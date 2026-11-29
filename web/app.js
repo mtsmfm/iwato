@@ -805,9 +805,9 @@
     window.IwatoI18n.bind($('provider-submit'), profile?.oauth ? connectKey(profile) : 'providers.add');
     window.IwatoI18n.bind($('provider-profile-yaml'), profile?.custom ? 'providers.yaml.edit' : 'providers.yaml.view');
   }
-  const connectKey = (profile) => ['xai', 'codex', 'claude', 'antigravity'].includes(profile?.oauthFlow) ? 'providers.connect.' + profile.oauthFlow : 'providers.connect.atlassian';
+  const connectKey = (profile) => ['xai', 'codex', 'claude'].includes(profile?.oauthFlow) ? 'providers.connect.' + profile.oauthFlow : 'providers.connect.atlassian';
   // The sign-ins with a pasted code (/api/oauth/KIND, code_flow.go).
-  const codeFlows = ['claude', 'antigravity'];
+  const codeFlows = ['claude'];
   // The gateway's refresh of an OAuth provider, in words.
   const shortTime = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? window.IwatoI18n.date(t, { dateStyle: 'short', timeStyle: 'short' }) : ''; };
   function needsReauthorization(r) {

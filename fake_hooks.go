@@ -21,11 +21,10 @@ type fakeBackend struct {
 	routes func(*Server, *http.ServeMux)
 	// The sign-in backends standing in for the real ones; origin is the
 	// page's.
-	oauth       func(s *Server, origin string) oauthBackend
-	claude      func(s *Server, origin string) codeBackend
-	antigravity func(s *Server, origin string) codeBackend
-	xai         func(s *Server, origin string) deviceBackend
-	codex       func(s *Server, origin string) deviceBackend
+	oauth  func(s *Server, origin string) oauthBackend
+	claude func(s *Server, origin string) codeBackend
+	xai    func(s *Server, origin string) deviceBackend
+	codex  func(s *Server, origin string) deviceBackend
 }
 
 // fakeRun is serve -fake: its configuration and runtime, and setup, which

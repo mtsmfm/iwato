@@ -16,8 +16,7 @@ import (
 // without a network, and an authorization page Iwato serves itself
 // (/fake/ID/authorize). It redirects to the flow's loopback listener, or,
 // for the manual redirect (/fake/ID/code), shows the code to paste as the
-// service's page does: CODE#STATE for Claude, the code alone for
-// Antigravity.
+// service's page does: CODE#STATE.
 
 type fakeCodeOAuth struct{ origin, service string }
 
@@ -25,12 +24,7 @@ func (d fakeCodeOAuth) AuthorizeEndpoint() string {
 	return d.origin + "/fake/" + d.service + "/authorize"
 }
 func (d fakeCodeOAuth) ManualRedirect() string { return d.origin + "/fake/" + d.service + "/code" }
-func (d fakeCodeOAuth) ClientID() string {
-	if d.service == "antigravity" {
-		return antigravityClientID
-	}
-	return claudeClientID
-}
+func (fakeCodeOAuth) ClientID() string { return claudeClientID }
 
 func (fakeCodeOAuth) Exchange(_ context.Context, code, verifier, state, _ string) (oauthTokens, error) {
 	if code != "fake-code" || verifier == "" || state == "" {
@@ -60,7 +54,7 @@ var fakeCodePage = template.Must(template.New("").Parse(`<!doctype html><meta ch
 // redirect page (serve -fake only).
 func (s *Server) handleFakeCode(w http.ResponseWriter, r *http.Request) {
 	service, page, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/fake/"), "/")
-	name := map[string]string{"claude": "Claude", "antigravity": "Google"}[service]
+	name := map[string]string{"claude": "Claude"}[service]
 	q := r.URL.Query()
 	state := q.Get("state")
 	if r.Method != http.MethodGet || name == "" || !fakeCodeState.MatchString(state) {
@@ -86,9 +80,6 @@ func (s *Server) handleFakeCode(w http.ResponseWriter, r *http.Request) {
 		ok = u.Path == "/fake/"+service+"/code" && u.RawQuery == "" && s.allowedOrigin(u.Scheme+"://"+u.Host)
 	}
 	asked := q.Get("code") == "true"
-	if service == "antigravity" {
-		asked = q.Get("access_type") == "offline" && q.Get("client_id") == antigravityClientID
-	}
 	if !ok || q.Get("code_challenge_method") != "S256" || !asked {
 		http.Error(w, "invalid authorization request", 400)
 		return

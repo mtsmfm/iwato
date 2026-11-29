@@ -5,7 +5,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Subscription usage (ADR 0026)
 
 - [ ] Antigravity's (Gemini's) usage is not read since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software: the reader was removed (in git history: `parseGeminiUsage`, `geminiUsageScript`, PR #151 and #152). Bring it back only if Google allows it (ask on the Google AI Developers Forum's Antigravity category or the subscription's support)
-- [ ] Decide on the Antigravity sign-in provider itself (Iwato signs in with agy's client, the gateway refreshes): read Antigravity's terms; the user docs warn about it meanwhile
+- [ ] The Antigravity CLI's sign-in provider was removed for the same reason (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the gateway's refresh
 
 ## macOS (ADR 0002)
 
