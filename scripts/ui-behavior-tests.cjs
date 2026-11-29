@@ -2815,11 +2815,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // new server and a reload.
   const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); n.children.forEach((c) => walk(c, pred, out)); return out; };
   const up = await environment({status: 'running'});
-  const next = {version: '0.3.0', commit: 'abcdef1' + '0'.repeat(33)};
+  const next = {version: '0.3.0', commit: 'abcdef1' + '0'.repeat(33), built: '2026-11-29T12:05:00Z'};
   up.setSandboxHandler(() => response({fake: true, sandboxes: [{...up.sandbox}], server: {version: '0.3.0', commit: '98cb328'}, update: next}));
   await up.tickPoll();
   assert.equal(up.els['update-button'].hidden, false, 'the button shows when there is an update');
-  assert.equal(up.els['update-button'].title, 'v0.3.0 · abcdef1 に更新できます');
+  assert.match(up.els['update-button'].title, /^v0\.3\.0 · abcdef1 \(11\/\d\d \d\d:\d\d\) に更新できます$/, 'the build names when it was built');
   let current = {version: '0.3.0', commit: '98cb328'}, phase = '', down = false; const applied = [];
   up.setUpdateHandler((path, opt) => {
     if (path === '/api/update/apply') { applied.push({body: JSON.parse(opt.body), csrf: opt.headers['X-CSRF-Token']}); phase = 'downloading'; return response({enabled: true, current, latest: next, supported: true, phase}); }
@@ -2831,7 +2831,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const dialog = walk(up.document.body, (n) => n.className.includes('update-dialog'))[0];
   assert(dialog && !dialog.hidden, 'the dialog opens');
   const all = walk(dialog, () => true).map((n) => n.textContent || '').join('\n');
-  assert(all.includes('v0.3.0 · 98cb328 → v0.3.0 · abcdef1') && /再起動します/.test(all) && /ファイルは残ります/.test(all), 'versions and the restart warning');
+  assert(/v0\.3\.0 · 98cb328 → v0\.3\.0 · abcdef1 \(11\/\d\d \d\d:\d\d\)/.test(all) && /再起動します/.test(all) && /ファイルは残ります/.test(all), 'versions and the restart warning');
   assert.deepEqual(walk(dialog, (n) => n.tagName === 'li').map((n) => n.textContent), ['api'], 'the running sandboxes, valid names only');
   let reloaded = 0; up.location.reload = () => { reloaded++; };
   const sleeps = () => [...up.timeouts.entries()].filter(([, timer]) => timer.ms === 1500);

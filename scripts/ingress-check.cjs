@@ -147,7 +147,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await autostartBox.isChecked(), 'starting at sign-in is turned on');
     // Iwato's update: the fake's next edge build changes the gateway.
     const update = settings.locator('.update-settings');
-    await update.getByText(/^新しい版: v[\d.]+ · 2222222$/).waitFor();
+    await update.getByText(/^新しい版: v[\d.]+ · 2222222 \(\d+\/\d+ \d\d:\d\d\)$/).waitFor();
     check((await update.innerText()).includes('この版: v') && (await update.innerText()).includes('1111111'), 'the settings show this build and the new one');
     check(await page.locator('#update-button').isVisible(), 'the sidebar shows 更新');
     await update.getByRole('button', { name: '更新', exact: true }).click();
