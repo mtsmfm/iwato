@@ -701,7 +701,7 @@
       name: p.name, profile: text(p.profile, 128), createdAt: text(p.createdAt, 64),
       // kind: the profile the page groups it under (one with its own
       // profile, made before ADR 0022, under the built-in one: legacy).
-      kind: text(p.legacy || p.profile, 128), legacy: Boolean(p.legacy),
+      kind: text(p.legacy || p.profile, 128), legacy: Boolean(p.legacy), retired: p.retired === true,
       keys: (Array.isArray(p.keys) ? p.keys : []).filter((k) => typeof k === 'string').slice(0, 16).map((k) => k.slice(0, 64)),
       attached: (Array.isArray(p.attached) ? p.attached : []).filter((s) => typeof s === 'string').slice(0, 64).map((s) => s.slice(0, 64)),
       applying: (Array.isArray(p.applying) ? p.applying : []).filter((a) => a && typeof a.sandbox === 'string').slice(0, 64).map((a) => ({ sandbox: a.sandbox.slice(0, 64), attach: a.attach === true, state: text(a.state, 32), reason: text(a.reason, 200) })),
@@ -1369,6 +1369,7 @@
         info.append(element('span', 'volume-path', p.name),
           element('span', 'panel-meta', (profile.id ? '' : p.profile + ' · ') + (p.keys.join(', ') || t('providers.noValues')) + ' · ' + (p.attached.length ? t('providers.attachedTo', { sandboxes: p.attached.join(', ') }) : t('providers.attachedNone'))));
         if (p.legacy) info.append(element('span', 'panel-meta provider-access-summary', t('providers.legacy')));
+        if (p.retired) info.append(element('span', 'panel-meta provider-retired', t('providers.retired')));
         for (const a of p.applying) info.append(applyNote(a, true));
         if (profile.oauth) {
           const r = element('span', 'panel-meta provider-refresh', refreshText(p.refresh));

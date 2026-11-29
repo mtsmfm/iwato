@@ -20,9 +20,7 @@ import (
 // (5 hours, the week), read inside a running sandbox the
 // provider is attached to, with one exec of curl. The token is the provider's
 // placeholder in that sandbox; the sandbox's proxy puts the gateway's
-// credential in on the way out, so Iwato never holds it. Antigravity's is
-// not read since Google was reported (Nov 2026) to suspend Antigravity
-// access used through third-party software (docs/TODO.md).
+// credential in on the way out, so Iwato never holds it.
 
 // usageWindow is one limit window: how much of it is used and when it
 // resets.

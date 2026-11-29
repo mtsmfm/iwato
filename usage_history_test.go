@@ -51,12 +51,13 @@ func TestUsageHistoryFile(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	reset := now.Add(24 * time.Hour)
 	old := `{"at":"` + now.Add(-usageKeep-time.Hour).Format(time.RFC3339) + `","service":"claude","kind":"7d","used":5}` + "\n"
-	if err := os.WriteFile(path, []byte(old+"not json\n"), 0600); err != nil {
+	gone := `{"at":"` + now.Add(-time.Hour).Format(time.RFC3339) + `","service":"gemini","kind":"5h","used":5}` + "\n"
+	if err := os.WriteFile(path, []byte(old+"not json\n"+gone), 0600); err != nil {
 		t.Fatal(err)
 	}
 	h := loadUsageHistory(path, now)
 	if len(h.points) != 0 {
-		t.Fatalf("old and broken lines kept: %+v", h.points)
+		t.Fatalf("old, broken and no longer read lines kept: %+v", h.points)
 	}
 	read := func(at time.Time, used float64) usageReport {
 		return usageReport{Service: "claude", At: at, Windows: []usageWindow{{Kind: "7d", Used: used, ResetsAt: reset}}}

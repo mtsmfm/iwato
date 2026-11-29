@@ -79,6 +79,12 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await row.waitFor({ state: 'detached' });
     check(true, 'an unused provider is deleted after the warning');
 
+    // A provider of a profile Iwato no longer offers says so.
+    const retired = panel.locator('.provider-row', { hasText: 'antigravity-subscription' });
+    check((await retired.locator('.provider-retired').innerText()).includes('もう扱わない'), 'a retired provider says to detach and delete it');
+    await retired.scrollIntoViewIfNeeded();
+    await shot('providers-retired.png');
+
     // No name: the placeholder says what Iwato makes; the result names it.
     const byName = (g, name) => group(g).locator('.provider-row', { has: page.locator('.volume-path', { hasText: new RegExp('^' + name + '$') }) });
     check(await page.getAttribute('#provider-name', 'placeholder') === '名前 (省略すると github)', 'the placeholder shows the generated name');

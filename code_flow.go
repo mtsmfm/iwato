@@ -224,9 +224,6 @@ func (s *Server) handleCodeOAuth(w http.ResponseWriter, r *http.Request, svc *co
 		failErr(w, 400, err)
 		return
 	}
-	if state == "" {
-		state = f.state
-	}
 	if status, msg := s.codeAccept(svc, f, code, state, "", f.manualBack); status != 200 {
 		fail(w, status, msg)
 		return

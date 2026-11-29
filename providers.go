@@ -206,6 +206,8 @@ type ProviderView struct {
 	// its own before ADR 0022 (providerBase): it works as it is, with its
 	// profile's endpoints; the page asks to add it again.
 	Legacy string `json:"legacy,omitempty"`
+	// Retired: its profile is one Iwato no longer offers (retiredProfiles).
+	Retired bool `json:"retired,omitempty"`
 }
 
 // ApplyView is a provider change a sandbox is applying: state pending,
@@ -351,7 +353,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		views := []ProviderView{}
 		for _, p := range list {
 			v := ProviderView{Name: p.Name, Profile: p.Profile, Keys: append([]string{}, p.Keys...), Attached: []string{}, Applying: append([]ApplyView{}, applying[p.Name]...)}
-			v.Legacy = legacyBase(p)
+			v.Legacy, v.Retired = legacyBase(p), retiredProfiles[p.Profile]
 			if !p.CreatedAt.IsZero() {
 				v.CreatedAt = p.CreatedAt.UTC().Format(time.RFC3339)
 			}
@@ -541,7 +543,10 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, safeCLIError(err))
 			return
 		}
-		if i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name }); i >= 0 && legacyBase(list[i]) != "" {
+		i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })
+		// A retired profile goes with its last provider.
+		lastRetired := i >= 0 && retiredProfiles[list[i].Profile] && !slices.ContainsFunc(list, func(p ProviderInfo) bool { return p.Name != name && p.Profile == list[i].Profile })
+		if i >= 0 && (legacyBase(list[i]) != "" || lastRetired) {
 			// Its own profile, made before ADR 0022, goes with it.
 			if store, ok := s.rt.(profileStore); ok {
 				if err := store.DeleteProviderProfile(ctx, list[i].Profile); err != nil {
@@ -552,6 +557,12 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
+
+// retiredProfiles are built-in profiles Iwato no longer offers
+// (docs/TODO.md). Their providers made before stay in the gateway until the
+// owner deletes them: the page says so, they cannot be attached again, and
+// the profile goes from the gateway with the last of them.
+var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true}
 
 // profileOAuth: the gateway refreshes the credential of the profile's
 // providers.
@@ -638,6 +649,10 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 		// A rule approved before that carries the credential uninspected
 		// would keep the sandbox from provisioning (credential_conflicts.go).
 		i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == body.Provider })
+		if retiredProfiles[list[i].Profile] {
+			failCode(w, 409, "provider_retired", map[string]any{"name": body.Provider}, body.Provider+" は Iwato がもう扱わない種類のプロバイダーです。消してください")
+			return
+		}
 		conflicts, cerr := s.conflictsForAttach(ctx, sb, list[i])
 		if cerr != nil {
 			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(cerr)}, "ポリシーを確かめられません: "+safeCLIError(cerr))

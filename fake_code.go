@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// The fake's pasted-code sign-ins (Claude, Antigravity): the code exchange
+// The fake's pasted-code sign-in (Claude): the code exchange
 // without a network, and an authorization page Iwato serves itself
 // (/fake/ID/authorize). It redirects to the flow's loopback listener, or,
 // for the manual redirect (/fake/ID/code), shows the code to paste as the
