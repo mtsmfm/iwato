@@ -154,12 +154,12 @@ func TestFilesSecretURL(t *testing.T) {
 	if !strings.Contains(body, base+"/dev/") || strings.Contains(body, "/web/") {
 		t.Fatalf("secret root: %s", body)
 	}
-	davExpect(t, s, 201, davReq{method: "PUT", path: base + "/dev/x.txt", body: "via url"})
-	if got := davExpect(t, s, 200, davReq{method: "GET", path: base + "/dev/x.txt"}); got != "via url" {
+	davExpect(t, s, 201, davReq{method: "PUT", path: base + "/dev/tmp/x.txt", body: "via url"})
+	if got := davExpect(t, s, 200, davReq{method: "GET", path: base + "/dev/tmp/x.txt"}); got != "via url" {
 		t.Fatalf("GET: %q", got)
 	}
 	// MOVE keeps the secret in the destination.
-	davExpect(t, s, 201, davReq{method: "MOVE", path: base + "/dev/x.txt", header: map[string]string{"Destination": s.origin + base + "/dev/y.txt"}})
+	davExpect(t, s, 201, davReq{method: "MOVE", path: base + "/dev/tmp/x.txt", header: map[string]string{"Destination": s.origin + base + "/dev/tmp/y.txt"}})
 	// localhost is this PC too.
 	_, port, _ := strings.Cut(s.host, ":")
 	davExpect(t, s, 207, davReq{method: "PROPFIND", path: base + "/dev/", host: "localhost:" + port})

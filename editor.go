@@ -81,7 +81,8 @@ var (
 	// errNoRipgrep: the sandbox has no rg, or rg could not read the folder;
 	// the listing walks SFTP instead.
 	errNoRipgrep = errors.New("no ripgrep in the sandbox")
-	// errEditorOutside: a terminal's path is not under the root.
+	// errEditorOutside: a path is not under the root (FilesRoot.sftpPath
+	// wraps it with the root).
 	errEditorOutside = errors.New("outside the editor's root")
 	// errEditorNoDir: the folder to list does not exist.
 	errEditorNoDir = errCode("editor_no_dir", nil, "フォルダーがありません")
@@ -483,6 +484,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 	switch {
 	case errors.Is(err, dav.ErrStopped):
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
+	case errors.Is(err, errFilesUnavailable):
+		failErr(w, 501, err)
 	case errors.Is(err, errEditorChanged):
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
 	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
@@ -620,7 +623,7 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 	full := terminalPath(p, dir)
 	rel, err := root.sftpPath(full, false)
 	if errors.Is(err, errEditorOutside) {
-		failCode(w, 400, "editor_outside", map[string]any{"root": root.Path}, root.Path+" の外のファイルはエディタで開けません")
+		failErr(w, 400, err)
 		return
 	}
 	isDir := false
@@ -648,7 +651,7 @@ func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox,
 		failErr(w, 400, err)
 		return
 	}
-	key := sb.Name + "\x00" + dir
+	key := sb.Name + "\x00" + root.abs(dir)
 	if r.URL.Query().Get("refresh") == "" {
 		if v := s.editorLists.get(key); v != nil {
 			jsonResponse(w, 200, v)

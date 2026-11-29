@@ -115,9 +115,9 @@
   // Paths are absolute; the page shows the home as ~.
   let home = '/home/dev';
 
-  // folderOf normalizes a folder typed in to an absolute path without a
-  // trailing slash: ~ is the home, and a relative path is taken from it
-  // (as folders were saved before paths were absolute).
+  // folderOf normalizes a folder typed in (or saved) to an absolute path
+  // without a trailing slash: ~ is the home, and a relative path is taken
+  // from it.
   function folderOf(value) {
     let v = String(value || '').trim();
     if (v === '' || v === '~' || v === '.') return home;
@@ -1554,6 +1554,7 @@
             // Outside what the sandbox serves (OpenShell's workspace).
             this.dir = root;
             this.dirInput.value = tilde(this.dir);
+            if (!this.quick.hidden) this.loadList(false);
             this.renderTree();
           } else if (!this.dirSaved && this.dir === home && data.work === true) {
             this.dir = home + '/work';

@@ -24,6 +24,8 @@ type Options struct {
 	// the root at /, the home and /tmp are ordinary folders a drag to the
 	// trash would empty.
 	Keep []string
+	// KeepTop keeps every folder of the root too.
+	KeepTop bool
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
@@ -91,7 +93,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
 	}
-	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name, o.Keep...), LockSystem: p.lockSystem(name), Logger: logError}
+	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name, o.KeepTop, o.Keep...), LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }
 

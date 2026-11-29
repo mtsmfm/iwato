@@ -2116,7 +2116,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };
   const panelHeader = (title, ...controls) => { const h = element('div', 'panel-header'); h.append(element('h3', 'panel-title', title), ...controls); return h; };
   const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => true});
-  store['iwato-editor-dir:dev'] = '/home/dev/work/iwato'; // saved before paths were absolute: under the home
+  store['iwato-editor-dir:dev'] = 'work/iwato'; // relative: taken from the home
   const sandbox = {name: 'dev', status: 'running'};
   const p = new Panel(sandbox);
   assert.equal(p.tree.hidden, false, 'the tree shows by default on a PC');

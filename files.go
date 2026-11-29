@@ -69,7 +69,7 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 	} else if r, ok := strings.CutPrefix(p, strings.TrimSuffix(root, "/")+"/"); ok {
 		rel = r
 	} else {
-		return "", errEditorOutside
+		return "", errCodeEn("editor_outside", map[string]any{"root": fr.Path}, fr.Path+" の外のファイルはエディタで開けません", "outside "+fr.Path, errEditorOutside)
 	}
 	if rel == "." && !dir {
 		return "", errEditorPath
@@ -453,23 +453,29 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
-	if r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY" { // COPY and MOVE may replace a folder
+	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY") { // COPY and MOVE may replace a folder
 		sb, _ := s.lookupSandbox(first)
-		o.Keep = s.filesKept(r.Context(), sb)
+		keep, top, err := s.filesKept(r.Context(), sb)
+		if err != nil {
+			// Not knowing what to keep, nothing is deleted.
+			http.Error(w, "サンドボックスに接続できません", http.StatusServiceUnavailable)
+			return
+		}
+		o.Keep, o.KeepTop = keep, top
 	}
 	s.files.ServeSandbox(w, r, first, o)
 }
 
 // filesKept are the folders WebDAV does not delete or move (dav.Options):
 // the home and the others the policy lets the sandbox user write (/tmp),
-// as SFTP's paths. None when the root is not known (a stopped sandbox,
-// whose drive is read-only anyway).
-func (s *Server) filesKept(ctx context.Context, sb Sandbox) []string {
+// as SFTP's paths, and with the root at / every folder in it (the
+// workspace among them).
+func (s *Server) filesKept(ctx context.Context, sb Sandbox) ([]string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	root, err := s.filesRoot(ctx, sb)
 	if err != nil {
-		return nil
+		return nil, false, err
 	}
 	var keep []string
 	for _, p := range append([]string{homeDir}, sandboxPolicy(sb).Filesystem.ReadWrite...) {
@@ -477,7 +483,7 @@ func (s *Server) filesKept(ctx context.Context, sb Sandbox) []string {
 			keep = append(keep, rel)
 		}
 	}
-	return keep
+	return keep, root.Path == "/", nil
 }
 
 // handleFiles is the page's API for the credentials:

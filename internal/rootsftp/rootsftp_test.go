@@ -208,7 +208,8 @@ func TestWholeFilesystem(t *testing.T) {
 }
 
 // A rename between filesystems (here /dev/shm and the test's folder)
-// copies and removes: a file, and a folder with a file and a link.
+// copies and removes a file; a folder stays where it is, and so does a
+// file whose destination is there.
 func TestMoveAcrossFilesystems(t *testing.T) {
 	shm, err := os.MkdirTemp("/dev/shm", "iwato-move-")
 	if err != nil {
@@ -216,40 +217,30 @@ func TestMoveAcrossFilesystems(t *testing.T) {
 	}
 	defer os.RemoveAll(shm)
 	dst := t.TempDir()
-	if err := os.WriteFile(filepath.Join(shm, "a.txt"), []byte("one"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(shm, "d", "e"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(shm, "d", "e", "b.txt"), []byte("two"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("e/b.txt", filepath.Join(shm, "d", "link")); err != nil {
-		t.Fatal(err)
+	for name, text := range map[string]string{"a.txt": "one", "c.txt": "three", "d/b.txt": "two"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(shm, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(shm, name), []byte(text), 0o640); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c := client(t, "/")
 	if err := c.Rename(filepath.Join(shm, "a.txt"), filepath.Join(dst, "a.txt")); err != nil {
 		t.Fatal("move a file:", err)
 	}
-	if err := c.Rename(filepath.Join(shm, "d"), filepath.Join(dst, "d")); err != nil {
-		t.Fatal("move a folder:", err)
-	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "one" {
 		t.Errorf("a.txt: %q", b)
 	}
-	if fi, _ := os.Stat(filepath.Join(dst, "a.txt")); fi == nil || fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(filepath.Join(dst, "a.txt")); fi == nil || fi.Mode().Perm() != 0o640 {
 		t.Errorf("a.txt's mode: %v", fi)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "d", "link")); string(b) != "two" {
-		t.Errorf("through the link: %q", b)
+	if _, err := os.Stat(filepath.Join(shm, "a.txt")); !os.IsNotExist(err) {
+		t.Error("the source stayed:", err)
 	}
-	if entries, _ := os.ReadDir(shm); len(entries) != 0 {
-		t.Errorf("left behind: %v", entries)
+	if err := c.Rename(filepath.Join(shm, "d"), filepath.Join(dst, "d")); err == nil {
+		t.Error("moved a folder across filesystems")
 	}
-	// posix-rename onto a file that is there is refused, and both stay.
-	if err := os.WriteFile(filepath.Join(shm, "c.txt"), []byte("three"), 0o644); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(dst, "d")); !os.IsNotExist(err) {
+		t.Error("a folder's copy was left:", err)
 	}
 	if err := c.PosixRename(filepath.Join(shm, "c.txt"), filepath.Join(dst, "a.txt")); err == nil {
 		t.Error("replaced a file across filesystems")

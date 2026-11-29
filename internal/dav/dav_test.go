@@ -551,7 +551,7 @@ func TestGetPastShortReads(t *testing.T) {
 	must(t, mem.WriteFile("f.bin", data))
 	p := NewPool(func(context.Context, string) (Transport, error) { return shortTransport{mem.Transport()}, nil })
 	defer p.CloseAll()
-	f, err := newFS(p, "dev").OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
+	f, err := newFS(p, "dev", false).OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,5 +608,13 @@ func TestKeep(t *testing.T) {
 	}
 	if code := do("DELETE", "/k/other/"); code != 204 {
 		t.Errorf("a sibling: %d", code)
+	}
+	top := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/t", KeepTop: true})
+	}))
+	defer top.Close()
+	r, _ := http.NewRequest("DELETE", top.URL+"/t/home/", nil)
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
+		t.Errorf("KeepTop: DELETE /home: %v %v", res, err)
 	}
 }

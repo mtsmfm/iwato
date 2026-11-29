@@ -30,18 +30,20 @@ type sftpFS struct {
 	pool *Pool
 	name string
 	keep []string // Options.Keep
+	top  bool     // Options.KeepTop
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
 }
 
-func newFS(p *Pool, name string, keep ...string) *sftpFS {
-	return &sftpFS{pool: p, name: name, keep: keep, infos: map[string]os.FileInfo{}}
+func newFS(p *Pool, name string, top bool, keep ...string) *sftpFS {
+	return &sftpFS{pool: p, name: name, keep: keep, top: top, infos: map[string]os.FileInfo{}}
 }
 
-// kept tells the root, a folder of keep, and a folder above one.
+// kept tells the root, a folder of keep, a folder above one, and with top
+// anything in the root.
 func (f *sftpFS) kept(p string) bool {
-	if p == "." {
+	if p == "." || (f.top && !strings.Contains(p, "/")) {
 		return true
 	}
 	for _, k := range f.keep {
@@ -372,7 +374,7 @@ func (r renamed) Name() string { return r.name }
 // read as a GET does. ctx bounds only the stat: the channel is leased from
 // the first read until Close.
 func (p *Pool) OpenRead(ctx context.Context, name, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	f := newFS(p, name)
+	f := newFS(p, name, false)
 	fi, err := f.stat(ctx, file)
 	if err != nil {
 		return nil, nil, err
