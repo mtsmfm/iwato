@@ -2219,8 +2219,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert(dialog(), 'the guide opens'); assert.match(textOf(dialog()), /1 \/ 5/); assert.match(textOf(dialog()), /tailscale\.com\/download/);
   assert.doesNotMatch(textOf(dialog()), /なぜ必要か/, 'no why on the obvious step');
   await press('次へ'); assert.match(textOf(dialog()), /2 \/ 5/); assert.match(textOf(dialog()), /console\.tailscale\.com\/admin\/dns/); assert.match(textOf(dialog()), /なぜ必要か/);
-  await press('次へ'); assert.match(textOf(dialog()), /"tag:iwato": \["autogroup:admin"\]/);
-  await press('次へ'); assert.match(textOf(dialog()), /trust-credentials/);
+  await press('次へ'); assert.match(textOf(dialog()), /"tag:iwato": \["autogroup:admin"\]/); assert.match(textOf(dialog()), /grant を消している場合だけ[\s\S]*"dst": \["tag:iwato"\]/, 'the grants for a tailnet without the default grant');
+  await press('次へ'); assert.match(textOf(dialog()), /trust-credentials/); assert.match(textOf(dialog()), /auth key \(tskey-auth-…: Reusable・Pre-approved・tag tag:iwato[\s\S]*最長 90 日/, 'the auth key and its expiry');
   const secret = walk(dialog(), (n) => n.type === 'password')[0];
   assert.equal(walk(dialog(), (n) => n.textContent === '次へ')[0].disabled, true, 'next waits for a key');
   secret.value = 'nope'; secret.listeners.input(); await press('次へ');
@@ -2469,11 +2469,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(walk(body, (n) => n.attributes['aria-label'] === 'ノード名の接頭辞')[0].required, true, 'the prefix is required with Tailscale');
   const owners = walk(body, (n) => n.attributes['aria-label'] === '通すログイン名')[0];
   assert.equal(owners.value, 'alice@github', 'owners are prefilled with the suggestion');
-  const steps = walk(body, (n) => n.className === 'files-steps ingress-steps')[0];
-  assert.equal(steps.open, true, 'setup steps open while no secret is set');
-  assert.equal(walk(steps, (n) => n.className === 'ingress-code')[0].textContent, '"tagOwners": {\n  "tag:iwato": ["autogroup:admin"]\n}');
-  walk(steps, (n) => n.textContent === 'コピー')[0].click(); await flush();
-  assert.equal(se.copied.at(-1), '"tagOwners": {\n  "tag:iwato": ["autogroup:admin"]\n}');
   // The secret: sent once, the input emptied, only the hint shown.
   const secretInput = walk(body, (n) => n.type === 'password')[0];
   secretInput.value = ' tskey' + '-client-kXYZ-secretvalueWXYZ ';
@@ -2489,9 +2484,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(posts[1].body, {provider: 'tailscale', tag: 'tag:iwato', hostnamePrefix: 'iwato-', owners: ['alice@github', 'bob@github'], tailnetOnly: false});
   assert(walk(body, (n) => n.className === 'stack-form ingress-tailscale').every((n) => !n.hidden), 'saved Tailscale shows its settings');
   assert.equal(walk(body, (n) => n.className === 'ingress-state')[0].dataset.state, 'on');
-  assert.equal(walk(body, (n) => n.className === 'files-steps ingress-steps')[0].open, false, 'steps fold once a secret is set');
   se.els['settings-close'].click(); assert.equal(se.els['settings-panel'].hidden, true);
-  ok('設定: local by default, Tailscale opt-in with prefilled owners, the secret sent once and shown as a hint, setup snippets with copy');
+  ok('設定: local by default, Tailscale opt-in with prefilled owners, the secret sent once and shown as a hint, no steps of its own');
   }
 
   {

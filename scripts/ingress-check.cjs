@@ -2,7 +2,7 @@
 // Port exposure in a real browser against `serve -fake`: the ポート tab with
 // the local provider (the default: *.localhost links, opened in the
 // browser: the ingress's page, never the admin UI), the settings (設定:
-// Tailscale chosen, owners prefilled, the setup snippets copied, the
+// Tailscale chosen, owners prefilled, no setup steps of its own, the
 // secret saved and shown as a hint), the ポート tab with the node and the
 // ports as links, and a stopped sandbox; also the settings' standard
 // image (「標準イメージを更新」) and the recreate dialog's
@@ -98,9 +98,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await settings.getByLabel('Tailscale (スマホからも)').check();
     await settings.locator('.ingress-settings textarea').waitFor();
     check(await settings.locator('textarea').inputValue() === 'owner@github', 'owners are prefilled with this PC\'s Tailscale user');
-    check(await settings.locator('details.ingress-steps').evaluate((d) => d.open), 'the setup steps are open while no secret is set');
-    await settings.locator('.ingress-snippet').first().getByRole('button', { name: /コピー/ }).click();
-    check((await page.evaluate(() => navigator.clipboard.readText())).includes('"tag:iwato": ["autogroup:admin"]'), 'the tagOwners snippet is copied');
+    check(await settings.locator('.ingress-steps').count() === 0, 'no setup steps in the settings: the guide has them');
     // The standard image: since when, and the update on request.
     const image = settings.locator('.image-settings');
     check(/作成: .+ · 取得: .+/.test(await image.locator('.image-times').innerText()), 'the image shows when it was made and pulled');
@@ -167,8 +165,6 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await updateDialog.isHidden() && await settings.isVisible(), 'Escape closes only the update dialog');
     check(await noSideScroll(settings.locator('.login-body')), 'the settings do not scroll sideways');
     await shot('settings.png');
-    await settings.locator('details.ingress-steps').scrollIntoViewIfNeeded();
-    await shot('settings-steps.png');
 
     // The secret: saved, then only the hint.
     await settings.getByLabel('OAuth クライアントのシークレット').fill('tskey' + '-client-kFake-0123456789abcdefWXYZ');
