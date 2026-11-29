@@ -23,10 +23,25 @@ import (
 // lines, gives the screen again. A resize is recorded where the session sees
 // it, which can differ by a few output chunks from where the screen took it.
 //
-// A recorder stops at max bytes, with an "e" line, and on the first write
-// error: it never blocks or fails the session.
+// At max bytes a recording goes on in a new part, when the session gives
+// its screen's state (SetState): an "e" line ("next part") ends this one,
+// and the next starts with its header (part 2, 3, …; t from 0 again) and an
+// "s" line, the screen's state (screen.Term.State) for a replay to start
+// from. Only output starts a part: it comes on the goroutine that feeds the
+// screen, between chunks, so the state holds everything recorded before
+// (a resize or the end past the limit stays in the full part). The limit
+// counts from after the state line. Without the state it stops there. It
+// also stops on the first write error: it never blocks or fails the session.
+//
+//	{"k":"h","v":1,"at":"…","sandbox":"dev","term":"main","cols":80,"rows":24,"part":2}
+//	{"t":0,"k":"s","d":"<base64 of the state>"}
 type Recorder struct {
 	mu      sync.Mutex
+	open    func(part int) io.WriteCloser
+	state   func() ([]byte, error)
+	head    TraceHeader
+	part    int
+	base    int64 // the part's bytes before its output (header and state)
 	w       io.Closer
 	cw      *countWriter
 	enc     *json.Encoder
@@ -41,6 +56,9 @@ type TraceHeader struct {
 	Cols, Rows    int
 }
 
+// TraceNext is the "e" line's reason when a part ends for the next.
+const TraceNext = "next part"
+
 type traceLine struct {
 	T       int64  `json:"t"`
 	K       string `json:"k"`
@@ -52,14 +70,42 @@ type traceLine struct {
 	Rows    int    `json:"rows,omitempty"`
 	D       []byte `json:"d,omitempty"`
 	Why     string `json:"why,omitempty"`
+	Part    int    `json:"part,omitempty"`
 }
 
-// NewRecorder starts a recording on w (which it closes), up to max bytes.
-func NewRecorder(w io.WriteCloser, h TraceHeader, max int64) *Recorder {
-	cw := &countWriter{w: w}
-	r := &Recorder{w: w, cw: cw, enc: json.NewEncoder(cw), start: time.Now(), max: max}
-	r.put(traceLine{K: "h", V: 1, At: r.start.UTC().Format(time.RFC3339Nano), Sandbox: h.Sandbox, Term: h.Term, Cols: h.Cols, Rows: h.Rows})
+// NewRecorder starts a recording on open(1), and its later parts on
+// open(2), …, which it closes; each part up to max bytes.
+func NewRecorder(open func(part int) io.WriteCloser, h TraceHeader, max int64) *Recorder {
+	r := &Recorder{open: open, head: h, max: max}
+	r.begin(nil)
 	return r
+}
+
+// SetState gives the screen's state for the next parts.
+func (r *Recorder) SetState(state func() ([]byte, error)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.state = state
+	r.mu.Unlock()
+}
+
+// begin opens the next part: its header, then the state it starts from.
+func (r *Recorder) begin(state []byte) {
+	r.part++
+	w := r.open(r.part)
+	r.w, r.cw, r.start = w, &countWriter{w: w}, time.Now()
+	r.enc = json.NewEncoder(r.cw)
+	part := 0
+	if r.part > 1 {
+		part = r.part
+	}
+	r.put(traceLine{K: "h", V: 1, At: r.start.UTC().Format(time.RFC3339Nano), Sandbox: r.head.Sandbox, Term: r.head.Term, Cols: r.head.Cols, Rows: r.head.Rows, Part: part})
+	if state != nil {
+		r.put(traceLine{K: "s", D: state})
+	}
+	r.base = r.cw.n
 }
 
 // put writes one line; the caller holds mu (or is the constructor).
@@ -67,10 +113,23 @@ func (r *Recorder) put(l traceLine) {
 	if r.stopped {
 		return
 	}
-	if r.cw.n >= r.max {
-		r.stopped = true
-		_ = r.enc.Encode(traceLine{T: time.Since(r.start).Milliseconds(), K: "e", Why: "limit"})
-		return
+	if r.cw.n-r.base >= r.max && (r.state == nil || l.K == "o") {
+		var state []byte
+		if r.state != nil {
+			state, _ = r.state()
+		}
+		if state == nil {
+			r.stopped = true
+			_ = r.enc.Encode(traceLine{T: time.Since(r.start).Milliseconds(), K: "e", Why: "limit"})
+			return
+		}
+		_ = r.enc.Encode(traceLine{T: time.Since(r.start).Milliseconds(), K: "e", Why: TraceNext})
+		_ = r.w.Close()
+		r.begin(state)
+		if r.stopped {
+			return
+		}
+		l.T = time.Since(r.start).Milliseconds()
 	}
 	if err := r.enc.Encode(l); err != nil {
 		r.stopped = true
@@ -105,6 +164,7 @@ func (r *Recorder) Resize(cols, rows int) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.head.Cols, r.head.Rows = cols, rows
 	r.put(traceLine{T: time.Since(r.start).Milliseconds(), K: "r", Cols: cols, Rows: rows})
 }
 

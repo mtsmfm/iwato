@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"iwato/internal/screen"
 )
 
 func TestReplayReadsARecordingAndATruncatedOne(t *testing.T) {
@@ -84,5 +86,30 @@ func TestFindShowsHowALineCameTwiceWithoutTheText(t *testing.T) {
 		if strings.Contains(got, secret) {
 			t.Errorf("%q shows in:\n%s", secret, got)
 		}
+	}
+}
+
+// A later part starts from the screen the part before ended with.
+func TestReplayStartsAPartFromItsState(t *testing.T) {
+	before := screen.New(20, 4)
+	before.Write([]byte("first part\r\n"))
+	state, err := before.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := `{"t":0,"k":"h","v":1,"at":"2026-10-10T00:20:00Z","sandbox":"dev","term":"main","cols":20,"rows":4,"part":2}
+{"t":0,"k":"s","d":"` + base64.StdEncoding.EncodeToString(state) + `"}
+{"t":5,"k":"o","d":"` + base64.StdEncoding.EncodeToString([]byte("second")) + `"}
+`
+	p := filepath.Join(t.TempDir(), "dev-main-x-2.jsonl")
+	if err := os.WriteFile(p, []byte(part), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := run(&out, p, options{at: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "(part 2)") || !strings.Contains(s, "starts from the previous part's screen") || !strings.Contains(s, "first part\nsecond") {
+		t.Errorf("replay:\n%s", s)
 	}
 }
