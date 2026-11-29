@@ -86,7 +86,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.click('#menu-button');
       const usage = page.locator('#menu-usage');
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
-      check(/Claude\s*Fable\s*Codex/.test(await usage.innerText()) && !(await usage.innerText()).includes('%'), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
+      check(/Claude\s*Fable\s*Codex/.test(await usage.innerText()) && !/%|Gemini/.test(await usage.innerText()), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
       await usage.locator('.usage-service').first().click();
       const dialog = page.locator('.usage-dialog');
       await dialog.locator('.usage-chart-line').waitFor({ timeout: 10000 });

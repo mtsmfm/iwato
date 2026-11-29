@@ -21,14 +21,14 @@ import (
 // provider is attached to, with one exec of curl. The token is the provider's
 // placeholder in that sandbox; the sandbox's proxy puts the gateway's
 // credential in on the way out, so Iwato never holds it. Antigravity's is
-// not read: Google's terms forbid third-party software on its sign-ins
-// (docs/TODO.md).
+// not read since Google was reported (Nov 2026) to suspend Antigravity
+// access used through third-party software (docs/TODO.md).
 
 // usageWindow is one limit window: how much of it is used and when it
 // resets.
 type usageWindow struct {
-	// Kind is 5h, 7d, 7d-opus, 7d-sonnet, 5h-model or 7d-model (Model
-	// names the model or group; others: the window's hours, 12h).
+	// Kind is 5h, 7d, 7d-opus, 7d-sonnet or 7d-model (Model names the
+	// model; others: the window's hours, 12h).
 	Kind     string    `json:"kind"`
 	Model    string    `json:"model,omitempty"`
 	Used     float64   `json:"used"` // percent, 0-100

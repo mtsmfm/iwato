@@ -41,7 +41,7 @@ func TestUsageForecast(t *testing.T) {
 	if forecast(usageWindow{Kind: "7d", Used: 40}, at, nil) != nil || forecast(usageWindow{Kind: "weird", Used: 40, ResetsAt: reset}, at, nil) != nil {
 		t.Error("a window without a reset or a length has no forecast")
 	}
-	if got := windowHours("7d-opus") + windowHours("5h-model") + windowHours("12h"); got != 168+5+12 {
+	if got := windowHours("7d-opus") + windowHours("7d-model") + windowHours("12h"); got != 168+168+12 {
 		t.Errorf("window hours: %v", got)
 	}
 }

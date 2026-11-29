@@ -4,7 +4,8 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## Subscription usage (ADR 0026)
 
-- [ ] Antigravity's (Gemini's) usage is not read since reports of Antigravity suspensions for third-party software (Nov 2026): the reader was removed (in git history: `parseGeminiUsage`, `geminiUsageScript`, PR #151 and #152). Bring it back only if Google allows it (ask on the Google AI Developers Forum's Antigravity category or the subscription's support)
+- [ ] Antigravity's (Gemini's) usage is not read since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software: the reader was removed (in git history: `parseGeminiUsage`, `geminiUsageScript`, PR #151 and #152). Bring it back only if Google allows it (ask on the Google AI Developers Forum's Antigravity category or the subscription's support)
+- [ ] Decide on the Antigravity sign-in provider itself (Iwato signs in with agy's client, the gateway refreshes): read Antigravity's terms; the user docs warn about it meanwhile
 
 ## macOS (ADR 0002)
 
