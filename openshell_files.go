@@ -142,8 +142,10 @@ func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string,
 
 // listFilesScript lists the files under $1 (absolute) with ripgrep,
 // NUL-separated: what .gitignore leaves, hidden files too, not the globs
-// after $1 (-g). Exit 127: no rg; 3: no such folder.
+// after $1 (-g). Exit 127: no rg; 3: no such folder; 4: one the user may
+// not list (Landlock keeps / and /home from being listed).
 const listFilesScript = `cd -- "$1" 2>/dev/null || exit 3
+ls . >/dev/null 2>&1 || exit 4
 shift
 command -v rg >/dev/null 2>&1 || exit 127
 exec rg --files --hidden --no-messages --no-config -0 "$@" 2>/dev/null`
@@ -189,10 +191,8 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 			return nil, false, errNoRipgrep
 		case code == 3:
 			return nil, false, errEditorNoDir
-		case code == 2 && len(out) == 0:
-			// rg could not read the folder (Landlock keeps / and /home
-			// from being listed): the SFTP walk lists what the server
-			// shows there.
+		case code == 4:
+			// The SFTP walk lists what the server shows there.
 			return nil, false, errNoRipgrep
 		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
 			return nil, false, fmt.Errorf("rg exited %d", code)

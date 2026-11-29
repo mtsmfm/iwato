@@ -29,6 +29,10 @@ type Options struct {
 	// Hold are prefixes of paths (relative to the root) kept with
 	// everything under them: what a program in the sandbox needs there.
 	Hold []string
+	// Root is the root's absolute path in the sandbox, for links with an
+	// absolute target on the way to a kept folder ("": such links count
+	// as kept).
+	Root string
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
@@ -97,7 +101,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		return
 	}
 	fsys := newFS(p, name, o.KeepTop, o.Hold, o.Keep...)
-	fsys.moving = r.Method == "MOVE"
+	fsys.moving, fsys.root = r.Method == "MOVE", o.Root
 	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: fsys, LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }

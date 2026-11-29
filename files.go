@@ -439,9 +439,13 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
 	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY") { // COPY and MOVE may replace a folder
 		sb, _ := s.lookupSandbox(first)
-		// A stopped sandbox's writes are refused by ServeSandbox.
-		if err := s.filesKept(r.Context(), sb, &o); err != nil && !errors.Is(err, dav.ErrStopped) {
+		if err := s.filesKept(r.Context(), sb, &o); err != nil {
 			// Not knowing what to keep, nothing is deleted.
+			if errors.Is(err, dav.ErrStopped) {
+				w.Header().Set("Retry-After", "10")
+				http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "サンドボックスに接続できません", http.StatusServiceUnavailable)
 			return
 		}
@@ -453,7 +457,8 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 // home and the other folders the policy lets the sandbox user write
 // (/tmp), as SFTP's paths, with the root at / every folder in it (the
 // workspace among them), and the daemon's socket folder with what is in
-// it (without it no terminal attaches).
+// it (without it no terminal attaches). The paths are the sandbox's
+// settings now (sandboxPolicy), as is what the server lists (filesShown).
 func (s *Server) filesKept(ctx context.Context, sb Sandbox, o *dav.Options) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -466,7 +471,7 @@ func (s *Server) filesKept(ctx context.Context, sb Sandbox, o *dav.Options) erro
 			o.Keep = append(o.Keep, rel)
 		}
 	}
-	o.KeepTop = root.Path == "/"
+	o.KeepTop, o.Root = root.Path == "/", root.Path
 	if rel, err := root.sftpPath(termd.DirPrefix, false); err == nil {
 		o.Hold = []string{rel}
 	}

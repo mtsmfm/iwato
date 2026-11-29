@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -32,6 +33,7 @@ type sftpFS struct {
 	keep []string // Options.Keep
 	top  bool     // Options.KeepTop
 	hold []string // Options.Hold
+	root string   // Options.Root
 	// moving: the request is a MOVE, whose replaced destination is set
 	// aside (aside: destination -> its temporary name) until the rename
 	// is done, and put back when it fails.
@@ -50,13 +52,15 @@ func newFS(p *Pool, name string, top bool, hold []string, keep ...string) *sftpF
 // on the way to it (an alias of /tmp is /tmp); also when those links
 // cannot be followed.
 func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
-	dir, ok := realDir(c, path.Dir(p))
+	dir, ok := realDir(c, path.Dir(p), f.root)
 	return !ok || f.kept(p) || f.kept(path.Join(dir, path.Base(p)))
 }
 
 // realDir is dir with its links followed, relative to the root ("." for
-// it); false when a link cannot be read or they loop.
-func realDir(c *sftp.Client, dir string) (string, bool) {
+// it; root is its absolute path in the sandbox, which an absolute target
+// starts with); false when a link cannot be read, leads out of the root
+// or they loop.
+func realDir(c *sftp.Client, dir, root string) (string, bool) {
 	parts := strings.Split(dir, "/")
 	cur := ""
 	for hops := 0; len(parts) > 0; {
@@ -82,7 +86,12 @@ func realDir(c *sftp.Client, dir string) (string, bool) {
 			return dir, false
 		}
 		if strings.HasPrefix(target, "/") {
-			cur = ""
+			r := strings.TrimSuffix(path.Clean(root), "/")
+			t := path.Clean(target)
+			if root == "" || (t != r && r != "" && !strings.HasPrefix(t, r+"/")) {
+				return dir, false
+			}
+			target, cur = strings.TrimPrefix(t, r), ""
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
@@ -257,8 +266,24 @@ func removeAll(c *sftp.Client, p string) error {
 	return c.RemoveDirectory(p)
 }
 
-func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
+func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) (err error) {
 	from, to := rel(oldName), rel(newName)
+	// webdav removes an existing destination first (Overwrite: T), so a
+	// rename that does not replace (OpenShell's) is enough. That removal
+	// only set it aside (moving): it goes once the rename is done, and
+	// comes back on any failure (a folder across filesystems, a kept
+	// source).
+	f.mu.Lock()
+	old, set := f.aside[to]
+	delete(f.aside, to)
+	f.mu.Unlock()
+	if set {
+		defer func() {
+			if rerr := f.settle(ctx, old, to, err == nil); rerr != nil && err == nil {
+				err = rerr
+			}
+		}()
+	}
 	if f.kept(from) || to == "." {
 		return os.ErrPermission
 	}
@@ -271,21 +296,29 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 		return os.ErrPermission
 	}
 	f.changed()
-	// webdav removes an existing destination first (Overwrite: T), so a
-	// rename that does not replace (OpenShell's) is enough. That removal
-	// only set it aside (moving): it goes once the rename is done, and
-	// comes back when the rename fails (a folder across filesystems).
-	err = l.c.Rename(from, to)
-	f.mu.Lock()
-	old, set := f.aside[to]
-	delete(f.aside, to)
-	f.mu.Unlock()
-	if set {
-		if err != nil {
-			_ = l.c.Rename(old, to)
+	return l.c.Rename(from, to)
+}
+
+// settle removes a destination set aside once the rename is done, else
+// puts it back; a failure to do either goes to the log (where the
+// destination is), and putting it back is retried on a channel of its
+// own.
+func (f *sftpFS) settle(ctx context.Context, old, to string, done bool) error {
+	l, err := f.pool.acquire(context.WithoutCancel(ctx), f.name, "settle "+to)
+	if err == nil {
+		defer l.release()
+		if done {
+			err = removeAll(l.c, old)
 		} else {
-			_ = removeAll(l.c, old)
+			err = l.c.Rename(old, to)
 		}
+	}
+	if err != nil {
+		if done {
+			log.Printf("files: %s: the replaced %s is left as %s: %v", f.name, to, old, err)
+			return nil
+		}
+		log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
 	}
 	return err
 }

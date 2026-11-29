@@ -712,3 +712,51 @@ func TestMoveKeepsTheReplacedWhenItFails(t *testing.T) {
 		t.Errorf("after replacing: %v", entries)
 	}
 }
+
+// A MOVE refused for its source (kept) puts back the destination it set
+// aside; links with an absolute target are read against Options.Root.
+func TestMoveRefusedPutsBack(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"tmp", "dst/out", "data"} {
+		must(t, os.MkdirAll(filepath.Join(root, d), 0755))
+	}
+	must(t, os.WriteFile(filepath.Join(root, "dst", "out", "keep.txt"), []byte("x"), 0644))
+	must(t, os.WriteFile(filepath.Join(root, "data", "d.txt"), []byte("x"), 0644))
+	must(t, os.Symlink("/sandbox", filepath.Join(root, "lnk")))
+	must(t, os.Symlink("/etc", filepath.Join(root, "out")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"tmp", "data"}, Root: "/sandbox"})
+	}))
+	defer srv.Close()
+	do := func(method, p, dst string) int {
+		r, _ := http.NewRequest(method, srv.URL+p, nil)
+		if dst != "" {
+			r.Header.Set("Destination", srv.URL+dst)
+			r.Header.Set("Overwrite", "T")
+		}
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := do("MOVE", "/k/tmp/", "/k/dst/out/"); c < 400 {
+		t.Errorf("MOVE of a kept folder: %d", c)
+	}
+	if _, err := os.Stat(filepath.Join(root, "dst", "out", "keep.txt")); err != nil {
+		t.Error("the destination was not put back:", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "dst")); len(entries) != 1 {
+		t.Errorf("left in dst: %v", entries)
+	}
+	if c := do("DELETE", "/k/lnk/data/", ""); c < 400 {
+		t.Errorf("DELETE of a kept folder through an absolute link: %d", c)
+	}
+	if c := do("DELETE", "/k/out/x", ""); c < 400 {
+		t.Errorf("DELETE through a link out of the root: %d", c)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "d.txt")); err != nil {
+		t.Error("data/d.txt went:", err)
+	}
+}
