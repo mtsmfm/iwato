@@ -275,13 +275,12 @@
         form.addEventListener('submit', (event) => { event.preventDefault(); this.saveSettings(); });
         nodes.push(form);
 
-        // Tailscale's secret, nodes and steps: only while it is chosen.
+        // Tailscale's secret and nodes: only while it is chosen.
         this.tsExtra = element('div', 'stack-form ingress-tailscale');
         this.tsExtra.append(this.secretBlock());
         this.adminEl = d.admin ? this.adminBlock() : element('div');
         this.nodesEl = d.nodes.length ? this.nodeList() : element('div');
         this.tsExtra.append(this.adminEl, this.nodesEl);
-        this.tsExtra.append(this.setupSteps());
         this.tsExtra.append(element('p', 'panel-meta', t('ingress.ctNote')));
         nodes.push(this.tsExtra);
         this.body.replaceChildren(...nodes);
@@ -368,24 +367,6 @@
           box.append(row);
         }
         return box;
-      }
-
-      setupSteps() {
-        const d = this.data;
-        const tag = d.tag || d.defaults.tag;
-        const steps = element('details', 'files-steps ingress-steps');
-        steps.open = !d.secret.set;
-        steps.append(element('summary', '', t('ingress.steps')));
-        const ol = element('ol');
-        const li = (...parts) => { const l = element('li'); l.append(...parts.map((x) => typeof x === 'string' ? element('span', '', x) : x)); ol.append(l); return l; };
-        li(t('ingress.step.dns'), adminLink('dns'));
-        li(element('span', '', t('ingress.step.tag')), adminLink('acls'), snippet('tagOwners', tagOwnersSnippet(tag)));
-        li(t('ingress.step.oauth', { tag }), adminLink('settings/trust-credentials'));
-        li(t('ingress.step.secret'));
-        steps.append(ol);
-        steps.append(element('p', 'panel-meta', t('ingress.step.authkey', { tag })));
-        steps.append(element('p', 'panel-meta', t('ingress.step.grants', { tag })), snippet('grants', grantsSnippet(tag)));
-        return steps;
       }
 
       async saveSettings() {
@@ -570,7 +551,7 @@
           body.append(guide.section([['guide.where', adminLink('dns')], ['guide.what', t('guide.ts.dns.what')]]), guide.why(t('guide.ts.dns.why')));
         } },
         { key: 'guide.ts.tag', render(body) {
-          body.append(guide.section([['guide.where', adminLink('acls')], ['guide.what', [t('guide.ts.tag.what'), snippet('tagOwners', tagOwnersSnippet(tag))]]]), guide.why(t('guide.ts.tag.why')));
+          body.append(guide.section([['guide.where', adminLink('acls')], ['guide.what', [t('guide.ts.tag.what'), snippet('tagOwners', tagOwnersSnippet(tag)), t('guide.ts.tag.grants', { tag }), snippet('grants', grantsSnippet(tag))]]]), guide.why(t('guide.ts.tag.why')));
         } },
         { key: 'guide.ts.key', render(body, c, nav) {
           const input = element('input', 'text-input');
@@ -580,7 +561,7 @@
           input.value = c.secret || '';
           const line = errorLine();
           const label = d.secret.set ? t('guide.ts.key.replace', { hint: d.secret.hint }) : t('guide.ts.key.label');
-          body.append(guide.section([['guide.where', adminLink('settings/trust-credentials')], ['guide.what', t('guide.ts.key.what', { tag })]]), field(label, input), line, guide.why(t('guide.ts.key.why')));
+          body.append(guide.section([['guide.where', adminLink('settings/trust-credentials')], ['guide.what', t('guide.ts.key.what', { tag })]]), field(label, input), line, guide.why(t('guide.ts.key.why', { tag })));
           const update = () => { c.secret = input.value; line.textContent = ''; nav.setNext(d.secret.set || input.value.trim() !== ''); };
           input.addEventListener('input', update);
           update();
