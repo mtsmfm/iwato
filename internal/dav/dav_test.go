@@ -631,6 +631,10 @@ func TestKeep(t *testing.T) {
 			t.Errorf("Hold: DELETE %s: %v %v", p, res, err)
 		}
 	}
+	r, _ = http.NewRequest("PUT", hold.URL+"/h/tmp/iwato-term-1000/dev.sock", strings.NewReader("y"))
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
+		t.Errorf("Hold: PUT over the socket: %v %v", res, err)
+	}
 }
 
 // A kept folder reached through a link is kept too; the link itself goes.

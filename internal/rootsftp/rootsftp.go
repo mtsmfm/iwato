@@ -22,10 +22,13 @@
 package rootsftp
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -113,8 +116,8 @@ func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(
 // moveAcross renames, and copies then removes a file a rename cannot move:
 // with / served, /tmp, the workspace and the home are different
 // filesystems (EXDEV). Only to a destination that is not there, and not a
-// folder (which may hold a mount or folders it cannot write), nor a file
-// of another user: those stay refused. A source that cannot be removed takes the
+// folder (which may hold a mount or folders it cannot write), a file of
+// another user or one over maxMoveCopy: those stay refused. A source that cannot be removed takes the
 // copy back.
 func moveAcross(from, to string) error {
 	err := os.Rename(from, to)
@@ -122,7 +125,7 @@ func moveAcross(from, to string) error {
 		return err
 	}
 	fi, lerr := os.Lstat(from)
-	if lerr != nil || !fi.Mode().IsRegular() {
+	if lerr != nil || !fi.Mode().IsRegular() || fi.Size() > maxMoveCopy {
 		return err
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
@@ -131,10 +134,20 @@ func moveAcross(from, to string) error {
 	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
 		return err
 	}
-	if err := copyFile(from, to, fi); err != nil {
-		if !errors.Is(err, os.ErrExist) { // made meanwhile by another: not ours
-			os.Remove(to)
-		}
+	// The copy goes to a hidden name next to to (WebDAV lists no such
+	// name) and takes to's place only once whole: a copy cut short (the
+	// server ended) is never to.
+	tmp := tempNext(to)
+	if err := copyFile(from, tmp, fi); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
+		os.Remove(tmp) // made meanwhile by another
+		return os.ErrExist
+	}
+	if err := os.Rename(tmp, to); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if err := os.Remove(from); err != nil {
@@ -142,6 +155,19 @@ func moveAcross(from, to string) error {
 		return err
 	}
 	return nil
+}
+
+// maxMoveCopy is the largest file moveAcross copies: the copy runs within
+// one SFTP request, which Iwato's pool gives up on after a minute without
+// an answer (dav.Pool.Stall).
+const maxMoveCopy = 1 << 30
+
+// tempNext is a hidden name next to p, as internal/dav names its
+// temporary files (and leaves out of listings).
+func tempNext(p string) string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return path.Join(path.Dir(p), "."+path.Base(p)+".iwato-"+hex.EncodeToString(b))
 }
 
 // copyFile copies a regular file with its permissions and modification
@@ -377,7 +403,7 @@ func (h *handler) list(p string) ([]os.FileInfo, error) {
 			return nil, err
 		}
 	}
-	if p == "." {
+	if real, _ := filepath.EvalSymlinks(abs(p)); p == "." || real == "/" {
 		list = slices.DeleteFunc(list, func(fi os.FileInfo) bool { return hidden[fi.Name()] })
 	}
 	return list, nil

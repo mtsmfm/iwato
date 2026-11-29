@@ -619,6 +619,10 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
+	if s.rt.Status(ctx, sb).State != "running" { // the pool may still hold its connection
+		editorFail(w, sb.Name, "resolve", dav.ErrStopped)
+		return
+	}
 	dir := ""
 	if td, ok := s.rt.(termDirRuntime); ok && !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~") && validTermName(q.Get("term")) {
 		dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)

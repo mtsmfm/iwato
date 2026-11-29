@@ -437,7 +437,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
-	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY") { // COPY and MOVE may replace a folder
+	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY" || r.Method == "PUT") { // COPY and MOVE may replace a folder, PUT a held file
 		sb, _ := s.lookupSandbox(first)
 		if err := s.filesKept(r.Context(), sb, &o); err != nil {
 			// Not knowing what to keep, nothing is deleted.

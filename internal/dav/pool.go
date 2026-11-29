@@ -1,6 +1,6 @@
 // Package dav serves a sandbox's files over WebDAV (golang.org/x/net/webdav),
 // backed by an SFTP server in the sandbox: the sandbox daemon's, rooted at
-// the home, or OpenShell's (its supervisor answers the SSH subsystem
+// / (the home with an older daemon), or OpenShell's (its supervisor answers the SSH subsystem
 // "sftp"), rooted at the workspace.
 // Iwato keeps no files; every request becomes SFTP requests.
 package dav

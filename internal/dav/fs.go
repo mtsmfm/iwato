@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -17,13 +18,14 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/net/webdav"
 )
 
-// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (the home, or
-// the workspace with OpenShell's SFTP server).
+// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (/, the home
+// with an older daemon, or the workspace with OpenShell's SFTP server).
 // One is made per request: it remembers the file infos the request has
 // already read, so a listing (PROPFIND, Depth 1) costs one stat and one
 // readdir instead of a few round trips per entry.
@@ -101,16 +103,24 @@ func realDir(c *sftp.Client, dir, root string) (string, bool) {
 	return cur, true
 }
 
+// held tells a path under a prefix of hold, which no request writes.
+func (f *sftpFS) held(p string) bool {
+	for _, h := range f.hold {
+		if strings.HasPrefix(p, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // kept tells the root, a folder of keep, a folder above one, and with top
 // anything in the root.
 func (f *sftpFS) kept(p string) bool {
 	if p == "." || (f.top && !strings.Contains(p, "/")) {
 		return true
 	}
-	for _, h := range f.hold {
-		if strings.HasPrefix(p, h) {
-			return true
-		}
+	if f.held(p) {
+		return true
 	}
 	for _, k := range f.keep {
 		if k == p || strings.HasPrefix(k, p+"/") {
@@ -300,26 +310,32 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) (err error
 }
 
 // settle removes a destination set aside once the rename is done, else
-// puts it back; a failure to do either goes to the log (where the
-// destination is), and putting it back is retried on a channel of its
-// own.
+// puts it back, on a channel of its own. When something took its place
+// meanwhile, it comes back visible as NAME.restored-TIME next to it; what
+// cannot be done goes to the log, with where the destination is.
 func (f *sftpFS) settle(ctx context.Context, old, to string, done bool) error {
 	l, err := f.pool.acquire(context.WithoutCancel(ctx), f.name, "settle "+to)
-	if err == nil {
-		defer l.release()
-		if done {
-			err = removeAll(l.c, old)
-		} else {
-			err = l.c.Rename(old, to)
-		}
-	}
 	if err != nil {
-		if done {
-			log.Printf("files: %s: the replaced %s is left as %s: %v", f.name, to, old, err)
-			return nil
-		}
-		log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
+		log.Printf("files: %s: %s is left as %s: %v", f.name, to, old, err)
+		return err
 	}
+	defer l.release()
+	if done {
+		if err := removeAll(l.c, old); err != nil {
+			log.Printf("files: %s: the replaced %s is left as %s: %v", f.name, to, old, err)
+		}
+		return nil
+	}
+	if err := l.c.Rename(old, to); err == nil {
+		return nil
+	}
+	alt := to + ".restored-" + time.Now().UTC().Format("20060102T150405Z")
+	err = l.c.Rename(old, alt)
+	if err == nil {
+		log.Printf("files: %s: %s was taken meanwhile; the one a MOVE replaced is %s", f.name, to, alt)
+		return fmt.Errorf("%s was taken meanwhile; the one replaced is %s", to, alt)
+	}
+	log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
 	return err
 }
 
@@ -342,7 +358,7 @@ func (f *sftpFS) OpenFile(ctx context.Context, name string, flag int, perm os.Fi
 // temporary name next to the file and replaces it only once complete, so
 // an interrupted upload leaves the old file as it was.
 func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, error) {
-	if p == "." {
+	if p == "." || f.held(p) {
 		return nil, os.ErrPermission
 	}
 	old, err := f.stat(ctx, p)
@@ -359,6 +375,12 @@ func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, e
 	l, err := f.pool.acquire(ctx, f.name, "put "+p)
 	if err != nil {
 		return nil, err
+	}
+	if len(f.hold) > 0 {
+		if dir, ok := realDir(l.c, path.Dir(p), f.root); !ok || f.held(path.Join(dir, path.Base(p))) {
+			l.release()
+			return nil, os.ErrPermission
+		}
 	}
 	f.changed()
 	tmp := tempName(p, false)
