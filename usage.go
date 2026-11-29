@@ -66,14 +66,15 @@ exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + c
 	{id: "gemini", profile: antigravityProfileID, parse: parseGeminiUsage, script: geminiUsageScript},
 }
 
-// geminiUsageScript asks agy's API (Cloud Code's v1internal) as agy does,
-// whose User-Agent it needs: loadCodeAssist for the project, then
+// geminiUsageScript asks agy's API (Cloud Code's v1internal) as the
+// Antigravity app does: loadCodeAssist for the project, then
 // retrieveUserQuotaSummary (the 5-hour and weekly windows of each group of
-// models) and retrieveUserQuota (each model's own 5-hour window: Google AI
-// Ultra's summary leaves Gemini out). It prints
+// models) and retrieveUserQuota (each model's own 5-hour window, for when
+// the summary has no Gemini group). The summary leaves the Gemini group out
+// for a User-Agent below Antigravity 2.7 (agy's own included). It prints
 // {"summary":...,"quota":...} and 200, or the answer that failed.
 var geminiUsageScript = `[ -n "${` + antigravityCredentialKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
-c() { curl -sS --max-time 12 -w '\n%{http_code}' -X POST -A antigravity -H "Authorization: Bearer $` + antigravityCredentialKey + `" -H 'Content-Type: application/json' -d "$2" "https://daily-cloudcode-pa.googleapis.com/v1internal:$1"; }
+c() { curl -sS --max-time 12 -w '\n%{http_code}' -X POST -A antigravity/2.9.1 -H "Authorization: Bearer $` + antigravityCredentialKey + `" -H 'Content-Type: application/json' -d "$2" "https://daily-cloudcode-pa.googleapis.com/v1internal:$1"; }
 ok() { [ "$(printf '%s' "$1" | tail -n 1)" = 200 ]; }
 body() { printf '%s' "$1" | sed '$d'; }
 a=$(c loadCodeAssist '{}'); ok "$a" || { printf '%s\n' "$a"; exit 0; }
