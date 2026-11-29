@@ -90,7 +90,6 @@ type Server struct {
 	files                               *dav.Pool // the sandboxes' files over WebDAV (files.go)
 	davKeys                             *davKeys
 	editorLists                         editorLists      // the editor's quick open lists (editor.go)
-	filesRoots                          filesRoots       // each sandbox's FilesRoot (files.go)
 	ingress                             *ingressManager  // sandbox ports exposed (ingress.go)
 	resets                              resetJob         // 「すべて消す」 (reset.go)
 	autoStop                            autoStops        // stopping once the terminals end (autostop.go)

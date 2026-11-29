@@ -25,7 +25,7 @@ import (
 // the daemon's first version (iwato-term), so that both binaries (the
 // image's iwato-entrypoint and an older sandbox's iwato-term) reach the
 // same daemon.
-func Dir() string { return fmt.Sprintf("/tmp/iwato-term-%d", os.Getuid()) }
+func Dir() string { return fmt.Sprintf("%s%d", DirPrefix, os.Getuid()) }
 
 // SocketPath is the socket of the daemon with key.
 func SocketPath(key string) string { return filepath.Join(Dir(), key+".sock") }

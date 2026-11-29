@@ -31,24 +31,27 @@ type sftpFS struct {
 	name string
 	keep []string // Options.Keep
 	top  bool     // Options.KeepTop
+	hold []string // Options.Hold
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
 }
 
-func newFS(p *Pool, name string, top bool, keep ...string) *sftpFS {
-	return &sftpFS{pool: p, name: name, keep: keep, top: top, infos: map[string]os.FileInfo{}}
+func newFS(p *Pool, name string, top bool, hold []string, keep ...string) *sftpFS {
+	return &sftpFS{pool: p, name: name, keep: keep, top: top, hold: hold, infos: map[string]os.FileInfo{}}
 }
 
 // keeps tells whether p is kept, as written or reached through the links
-// on the way to it (an alias of /tmp is /tmp).
+// on the way to it (an alias of /tmp is /tmp); also when those links
+// cannot be followed.
 func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
-	return f.kept(p) || f.kept(path.Join(realDir(c, path.Dir(p)), path.Base(p)))
+	dir, ok := realDir(c, path.Dir(p))
+	return !ok || f.kept(p) || f.kept(path.Join(dir, path.Base(p)))
 }
 
 // realDir is dir with its links followed, relative to the root ("." for
-// it); dir itself when a link cannot be read or they loop.
-func realDir(c *sftp.Client, dir string) string {
+// it); false when a link cannot be read or they loop.
+func realDir(c *sftp.Client, dir string) (string, bool) {
 	parts := strings.Split(dir, "/")
 	cur := ""
 	for hops := 0; len(parts) > 0; {
@@ -71,7 +74,7 @@ func realDir(c *sftp.Client, dir string) string {
 		}
 		target, err := c.ReadLink(next)
 		if hops++; err != nil || hops > 40 {
-			return dir
+			return dir, false
 		}
 		if strings.HasPrefix(target, "/") {
 			cur = ""
@@ -79,9 +82,9 @@ func realDir(c *sftp.Client, dir string) string {
 		parts = append(strings.Split(target, "/"), parts...)
 	}
 	if cur == "" {
-		return "."
+		return ".", true
 	}
-	return cur
+	return cur, true
 }
 
 // kept tells the root, a folder of keep, a folder above one, and with top
@@ -89,6 +92,11 @@ func realDir(c *sftp.Client, dir string) string {
 func (f *sftpFS) kept(p string) bool {
 	if p == "." || (f.top && !strings.Contains(p, "/")) {
 		return true
+	}
+	for _, h := range f.hold {
+		if strings.HasPrefix(p, h) {
+			return true
+		}
 	}
 	for _, k := range f.keep {
 		if k == p || strings.HasPrefix(k, p+"/") {
@@ -424,7 +432,7 @@ func (r renamed) Name() string { return r.name }
 // read as a GET does. ctx bounds only the stat: the channel is leased from
 // the first read until Close.
 func (p *Pool) OpenRead(ctx context.Context, name, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	f := newFS(p, name, false)
+	f := newFS(p, name, false, nil)
 	fi, err := f.stat(ctx, file)
 	if err != nil {
 		return nil, nil, err

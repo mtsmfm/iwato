@@ -46,6 +46,31 @@ func clientOptions(t Transport) []sftp.ClientOption {
 	return nil
 }
 
+// WithRoot is t telling the absolute path of its SFTP root in the sandbox
+// (Pool.Root), dialed with it so that the two never disagree.
+func WithRoot(t Transport, root string) Transport { return rootedTransport{t, root} }
+
+type rootedTransport struct {
+	Transport
+	root string
+}
+
+func (r rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
+
+// Root is the absolute path of the sandbox's SFTP root as its transport
+// (dialed when needed) tells it, "" when it does not (WithRoot). A sandbox
+// that does not run is ErrStopped.
+func (p *Pool) Root(ctx context.Context, name string) (string, error) {
+	cn, err := p.connFor(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if r, ok := cn.t.(rootedTransport); ok {
+		return r.root, nil
+	}
+	return "", nil
+}
+
 // NewClient opens an SFTP client on a new channel of t (without the pool's
 // watch; for tests and seeding).
 func NewClient(t Transport) (*sftp.Client, error) {

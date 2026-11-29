@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"iwato/internal/dav"
+	"iwato/internal/termd"
 )
 
 // Files (ファイル): a sandbox's home /home/dev as a network drive, through
@@ -55,9 +56,9 @@ type FilesRoot struct {
 }
 
 // sftpPath turns an absolute path into SFTP's, relative to the root ("."
-// for the root itself, allowed only for a folder): errEditorPath for a
-// path not absolute or with "..", errEditorOutside for one not under the
-// root.
+// for the root itself, allowed only for a folder: errEditorNotFile):
+// errEditorPath for a path not absolute or with "..", errEditorOutside for
+// one not under the root.
 func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 	if !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) || slices.Contains(strings.Split(p, "/"), "..") {
 		return "", errEditorPath
@@ -72,7 +73,7 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 		return "", errCodeEn("editor_outside", map[string]any{"root": fr.Path}, fr.Path+" の外のファイルはエディタで開けません", "outside "+fr.Path, errEditorOutside)
 	}
 	if rel == "." && !dir {
-		return "", errEditorPath
+		return "", errEditorNotFile
 	}
 	return rel, nil
 }
@@ -80,42 +81,25 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 // abs turns SFTP's path back into an absolute one.
 func (fr FilesRoot) abs(rel string) string { return path.Join(fr.Path, rel) }
 
-// filesRoots keeps each running sandbox's FilesRoot until it starts, stops
-// or goes away (filesChanged, which counts in gen so that an answer asked
-// before it is not kept).
-type filesRoots struct {
-	mu  sync.Mutex
-	m   map[string]FilesRoot
-	gen map[string]int
-}
-
-// filesRoot is the sandbox's FilesRoot (dav.ErrStopped when it does not
-// run).
+// filesRoot is the sandbox's FilesRoot as its files' transport tells it
+// (dialed with it), else as the runtime does; dav.ErrStopped when it does
+// not run.
 func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
+	if s.files == nil {
+		return FilesRoot{}, errFilesUnavailable
+	}
+	p, err := s.files.Root(ctx, sb.Name)
+	if err != nil {
+		return FilesRoot{}, err
+	}
+	if p != "" {
+		return FilesRoot{Path: p}, nil
+	}
 	rt, ok := s.rt.(filesRootRuntime)
 	if !ok {
 		return FilesRoot{}, errFilesUnavailable
 	}
-	s.filesRoots.mu.Lock()
-	fr, known := s.filesRoots.m[sb.Name]
-	gen := s.filesRoots.gen[sb.Name]
-	s.filesRoots.mu.Unlock()
-	if known {
-		return fr, nil
-	}
-	fr, err := rt.FilesRoot(ctx, sb)
-	if err != nil {
-		return fr, err
-	}
-	s.filesRoots.mu.Lock()
-	if s.filesRoots.m == nil {
-		s.filesRoots.m = map[string]FilesRoot{}
-	}
-	if s.filesRoots.gen[sb.Name] == gen {
-		s.filesRoots.m[sb.Name] = fr
-	}
-	s.filesRoots.mu.Unlock()
-	return fr, nil
+	return rt.FilesRoot(ctx, sb)
 }
 
 var errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
@@ -455,35 +439,37 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
 	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY") { // COPY and MOVE may replace a folder
 		sb, _ := s.lookupSandbox(first)
-		keep, top, err := s.filesKept(r.Context(), sb)
-		if err != nil {
+		if err := s.filesKept(r.Context(), sb, &o); err != nil {
 			// Not knowing what to keep, nothing is deleted.
 			http.Error(w, "サンドボックスに接続できません", http.StatusServiceUnavailable)
 			return
 		}
-		o.Keep, o.KeepTop = keep, top
 	}
 	s.files.ServeSandbox(w, r, first, o)
 }
 
-// filesKept are the folders WebDAV does not delete or move (dav.Options):
-// the home and the others the policy lets the sandbox user write (/tmp),
-// as SFTP's paths, and with the root at / every folder in it (the
-// workspace among them).
-func (s *Server) filesKept(ctx context.Context, sb Sandbox) ([]string, bool, error) {
+// filesKept sets what WebDAV does not delete or move (dav.Options): the
+// home and the other folders the policy lets the sandbox user write
+// (/tmp), as SFTP's paths, with the root at / every folder in it (the
+// workspace among them), and the daemon's socket folder with what is in
+// it (without it no terminal attaches).
+func (s *Server) filesKept(ctx context.Context, sb Sandbox, o *dav.Options) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	root, err := s.filesRoot(ctx, sb)
 	if err != nil {
-		return nil, false, err
+		return err
 	}
-	var keep []string
 	for _, p := range append([]string{homeDir}, sandboxPolicy(sb).Filesystem.ReadWrite...) {
 		if rel, err := root.sftpPath(p, true); err == nil && rel != "." {
-			keep = append(keep, rel)
+			o.Keep = append(o.Keep, rel)
 		}
 	}
-	return keep, root.Path == "/", nil
+	o.KeepTop = root.Path == "/"
+	if rel, err := root.sftpPath(termd.DirPrefix, false); err == nil {
+		o.Hold = []string{rel}
+	}
+	return nil
 }
 
 // handleFiles is the page's API for the credentials:
@@ -578,11 +564,4 @@ func (s *Server) filesChanged(name string) {
 	if s.files != nil {
 		s.files.Close(name)
 	}
-	s.filesRoots.mu.Lock()
-	delete(s.filesRoots.m, name)
-	if s.filesRoots.gen == nil {
-		s.filesRoots.gen = map[string]int{}
-	}
-	s.filesRoots.gen[name]++
-	s.filesRoots.mu.Unlock()
 }

@@ -551,7 +551,7 @@ func TestGetPastShortReads(t *testing.T) {
 	must(t, mem.WriteFile("f.bin", data))
 	p := NewPool(func(context.Context, string) (Transport, error) { return shortTransport{mem.Transport()}, nil })
 	defer p.CloseAll()
-	f, err := newFS(p, "dev", false).OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
+	f, err := newFS(p, "dev", false, nil).OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,6 +616,20 @@ func TestKeep(t *testing.T) {
 	r, _ := http.NewRequest("DELETE", top.URL+"/t/home/", nil)
 	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
 		t.Errorf("KeepTop: DELETE /home: %v %v", res, err)
+	}
+	// Hold: the daemon's socket folder and what is in it.
+	if err := e.mem.WriteFile("tmp/iwato-term-1000/dev.sock", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	hold := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/h", Hold: []string{"tmp/iwato-term-"}})
+	}))
+	defer hold.Close()
+	for _, p := range []string{"/h/tmp/iwato-term-1000/dev.sock", "/h/tmp/iwato-term-1000/"} {
+		r, _ := http.NewRequest("DELETE", hold.URL+p, nil)
+		if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
+			t.Errorf("Hold: DELETE %s: %v %v", p, res, err)
+		}
 	}
 }
 

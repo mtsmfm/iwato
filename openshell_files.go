@@ -35,10 +35,10 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again).
-		return &client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, o.workdirOr(ctx, w))}, nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, o.workdirOr(ctx, w))}, "/"), nil
 	}
 	if d.has(termd.CapSFTP) {
-		return &client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir), nil
 	}
 	// The relay lives as long as the transport (the pool closes it), not
 	// the request that opened it.
@@ -48,6 +48,9 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 			return nil, dav.ErrStopped
 		}
 		return nil, err
+	}
+	if dir, err := o.Workdir(ctx, w, "."); err == nil {
+		return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 	}
 	return client.SFTP{Client: c}, nil
 }
@@ -61,12 +64,13 @@ const workdirScript = `cd -P . && test -r "$1" && pwd`
 // filesShown are the paths the policy lets the sandbox user read
 // (sandboxPolicy) and the workspace, for the daemon's SFTP server to list
 // the folders on the way that it may not read (/home on the way to the
-// home). /proc and /dev are left out, as the server leaves them out of /.
+// home). /proc, /sys and /dev are left out, as the server leaves them out
+// of /.
 func filesShown(w Sandbox, workdir string) []string {
 	f := sandboxPolicy(w).Filesystem
 	var out []string
 	for _, p := range append(append(slices.Clone(f.ReadOnly), f.ReadWrite...), workdir) {
-		if p == "" || p == "/proc" || p == "/dev" || strings.HasPrefix(p, "/dev/") || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
+		if p == "" || p == "/proc" || p == "/sys" || p == "/dev" || strings.HasPrefix(p, "/dev/") || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
 			continue
 		}
 		out = append(out, p)

@@ -65,7 +65,11 @@ func (d *Fake) DialFiles(_ context.Context, w Sandbox) (dav.Transport, error) {
 		_ = m.Symlink("nowhere", home+"work/iwato/broken")
 		d.files[w.Name] = m
 	}
-	return m.Transport(), nil
+	root := "/"
+	if w.Name == "experiment" {
+		root = "/sandbox"
+	}
+	return dav.WithRoot(m.Transport(), root), nil
 }
 
 // FilesRoot is /; the "experiment" sandbox stands for one without the

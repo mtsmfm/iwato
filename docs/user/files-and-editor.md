@@ -2,7 +2,7 @@
 
 [日本語](ja/files-and-editor.md)
 
-Both show the sandbox's files from `/`: the home `/home/dev`, `/tmp` where agents leave files, the system's folders, as far as the sandbox user may read them (`/proc`, `/sys` and `/dev` are not listed). Only the home is kept when the sandbox is recreated: a file saved elsewhere is lost then. A sandbox made before this shows only the home, and one whose image does not follow Iwato's convention OpenShell's working directory ("Opens the working directory (…)"); recreating it with the standard image gives `/` ([sandboxes](sandboxes.md#your-own-images-and-the-sandbox-convention)).
+Both show the sandbox's files from `/`: the home `/home/dev`, `/tmp` where agents leave files, the system's folders, as far as the sandbox user may read them (`/proc`, `/sys` and `/dev` are not listed). Only the home is kept when the sandbox is recreated: a file saved elsewhere is lost then. A sandbox whose daemon serves only the home (made with an older standard image) shows only the home, and one whose image does not follow Iwato's convention OpenShell's working directory ("Opens the working directory (…)"); recreating it with the standard image gives `/` ([sandboxes](sandboxes.md#your-own-images-and-the-sandbox-convention)).
 
 ## Files: the sandbox as a network drive
 

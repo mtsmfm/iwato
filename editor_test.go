@@ -23,7 +23,7 @@ func TestFilesRootPath(t *testing.T) {
 		{whole, "/home/dev/work//x.go", "home/dev/work/x.go", false, nil},
 		{whole, "/tmp/", "tmp", true, nil},
 		{whole, "/", ".", true, nil},
-		{whole, "/", "", false, errEditorPath},
+		{whole, "/", "", false, errEditorNotFile},
 		{home, "/home/dev/work/x.go", "work/x.go", false, nil},
 		{home, "/home/dev", ".", true, nil},
 		{home, "/home/devx/a", "", false, errEditorOutside},

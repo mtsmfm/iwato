@@ -113,8 +113,8 @@ func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(
 // moveAcross renames, and copies then removes a file a rename cannot move:
 // with / served, /tmp, the workspace and the home are different
 // filesystems (EXDEV). Only to a destination that is not there, and not a
-// folder (which may hold a mount or folders it cannot write): moving a
-// folder across stays refused. A source that cannot be removed takes the
+// folder (which may hold a mount or folders it cannot write), nor a file
+// of another user: those stay refused. A source that cannot be removed takes the
 // copy back.
 func moveAcross(from, to string) error {
 	err := os.Rename(from, to)
@@ -124,6 +124,9 @@ func moveAcross(from, to string) error {
 	fi, lerr := os.Lstat(from)
 	if lerr != nil || !fi.Mode().IsRegular() {
 		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return err // the copy would be the server user's
 	}
 	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
 		return err
