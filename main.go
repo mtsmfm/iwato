@@ -240,6 +240,11 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 			return fmt.Errorf("session store: %w", e)
 		}
 	}
+	historyPath := ""
+	if opts.configPath != "" {
+		historyPath = filepath.Join(filepath.Dir(opts.configPath), "usage-history.jsonl")
+	}
+	s.usage.history = loadUsageHistory(historyPath, time.Now())
 	if opts.configPath != "" {
 		if s.davKeys, e = loadDavKeys(filepath.Join(filepath.Dir(opts.configPath), "dav-keys.json")); e != nil {
 			return fmt.Errorf("file credentials: %w", e)

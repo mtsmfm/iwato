@@ -31,6 +31,8 @@ type usageWindow struct {
 	Model    string    `json:"model,omitempty"`
 	Used     float64   `json:"used"` // percent, 0-100
 	ResetsAt time.Time `json:"resetsAt,omitzero"`
+	// Forecast is filled in by list, from the history.
+	Forecast *usageForecast `json:"forecast,omitempty"`
 }
 
 // usageReport is a service's last reading.
@@ -102,16 +104,27 @@ type usageMonitor struct {
 	mu      sync.Mutex
 	reports map[string]usageReport
 	tried   map[string]time.Time
+	history *usageHistory
 }
 
+// list is the last readings, each window with its forecast.
 func (m *usageMonitor) list() []usageReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []usageReport{}
 	for _, svc := range usageServices {
-		if r, ok := m.reports[svc.id]; ok {
-			out = append(out, r)
+		r, ok := m.reports[svc.id]
+		if !ok {
+			continue
 		}
+		r.Windows = slices.Clone(r.Windows)
+		for i, w := range r.Windows {
+			if h := windowHours(w.Kind); h > 0 && !w.ResetsAt.IsZero() {
+				pts := m.history.series(r.Service, w.Kind, w.Model, w.ResetsAt.Add(-time.Duration(h*float64(time.Hour))))
+				r.Windows[i].Forecast = forecast(w, r.At, pts)
+			}
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -185,6 +198,8 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 			old := m.reports[svc.id]
 			old.Service, old.Code, old.Params = svc.id, r.Code, r.Params
 			r = old
+		} else {
+			m.history.add(r)
 		}
 		m.reports[svc.id] = r
 		m.mu.Unlock()

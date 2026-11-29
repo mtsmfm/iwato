@@ -362,6 +362,9 @@ func (s *Server) resetFiles(ownerFiles bool) []resetWarn {
 	if s.davKeys != nil {
 		warnTo("app_passwords", nil, "could not delete the app passwords", s.davKeys.clear())
 	}
+	s.usage.mu.Lock()
+	s.usage.history.clear()
+	s.usage.mu.Unlock()
 	if s.configPath != "" {
 		dir := filepath.Dir(s.configPath)
 		warnTo("tailscale_states", nil, "could not delete the Tailscale node states", os.RemoveAll(filepath.Join(dir, "ingress")))

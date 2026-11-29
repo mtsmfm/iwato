@@ -95,6 +95,46 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 				"gemini": {Service: "gemini", At: now.Add(-time.Minute), Sandbox: "dev", Windows: []usageWindow{
 					{Kind: "5h", Used: 14, ResetsAt: now.Add(170 * time.Minute)}, {Kind: "5h-model", Model: "Claude", Used: 30, ResetsAt: now.Add(4 * time.Hour)}}},
 			}
+			seedFakeUsageHistory(s, now)
 		}}, nil
+	}
+}
+
+// seedFakeUsageHistory makes up hourly readings for the seeded windows,
+// from each window's start (and the week before it) to the reading, busier
+// in the day.
+func seedFakeUsageHistory(s *Server, now time.Time) {
+	for _, r := range s.usage.reports {
+		for _, w := range r.Windows {
+			hours := windowHours(w.Kind)
+			if hours == 0 || w.ResetsAt.IsZero() {
+				continue
+			}
+			start := w.ResetsAt.Add(-time.Duration(hours) * time.Hour)
+			run := func(from, to time.Time, end float64) {
+				var steps []float64
+				sum := 0.0
+				for t := from; t.Before(to); t = t.Add(time.Hour) {
+					v := 0.2
+					if h := t.In(time.FixedZone("JST", 9*3600)).Hour(); h >= 9 && h < 21 {
+						v = float64(1 + len(steps)*7%5)
+					}
+					steps, sum = append(steps, v), sum+v
+				}
+				acc := 0.0
+				for i, v := range steps {
+					acc += v / sum * end
+					at := from.Add(time.Duration(i+1) * time.Hour)
+					if at.After(to) {
+						at = to
+					}
+					s.usage.history.add(usageReport{Service: r.Service, At: at, Windows: []usageWindow{{Kind: w.Kind, Model: w.Model, Used: acc, ResetsAt: from.Add(time.Duration(hours) * time.Hour)}}})
+				}
+			}
+			if hours >= 24 {
+				run(start.Add(-time.Duration(hours)*time.Hour), start, 70)
+			}
+			run(start, r.At, w.Used)
+		}
 	}
 }
