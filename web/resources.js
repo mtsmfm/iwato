@@ -117,7 +117,7 @@
   }
 
   // subscriptionView keeps what the sidebar shows of GET /api/usage (usage.go).
-  const usageServices = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+  const usageServices = { claude: 'Claude', codex: 'Codex' };
   const usageCodes = ['usage_no_sandbox', 'usage_no_token', 'usage_http', 'usage_failed'];
   function subscriptionView(d) {
     const time = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : '';

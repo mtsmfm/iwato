@@ -2,6 +2,10 @@
 
 Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove items when done.
 
+## Subscription usage (ADR 0026)
+
+- [ ] Antigravity's (Gemini's) usage is not read since reports of Antigravity suspensions for third-party software (Nov 2026): the reader was removed (in git history: `parseGeminiUsage`, `geminiUsageScript`, PR #151 and #152). Bring it back only if Google allows it (ask on the Google AI Developers Forum's Antigravity category or the subscription's support)
+
 ## macOS (ADR 0002)
 
 - [ ] Release asset and a Homebrew tap (unsigned; `docs/user/getting-started.md` explains removing the quarantine attribute)
