@@ -352,7 +352,7 @@
         for (const s of services) {
           const cell = (w) => w
             ? [bar(passed(w) ? 0 : w.used / 100, passed(w) ? '' : level(w.used / 100, settings)), element('em', '', this.times ? left(w.resetsAt) : passed(w) ? '—' : Math.round(w.used) + '%')]
-            : [element('span'), element('em', 'usage-none', '—')];
+            : [element('span'), element('span')];
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { status: s.status }) : '');
           const title = [s.name, ...s.windows.map(line), why, t(this.times ? 'usage.show.percent' : 'usage.show.times')].filter(Boolean).join('\n');
