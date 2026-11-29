@@ -111,9 +111,9 @@
     return found.slice(0, limit);
   }
 
-  // The sandbox user's home (homeDir in config.go). Paths are absolute;
-  // the page shows the home as ~.
-  const home = '/home/dev';
+  // The sandbox user's home (homeDir in config.go; editor/root says it).
+  // Paths are absolute; the page shows the home as ~.
+  let home = '/home/dev';
 
   // folderOf normalizes a folder typed in to an absolute path without a
   // trailing slash: ~ is the home, and a relative path is taken from it
@@ -1546,10 +1546,16 @@
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/root', { timeoutMs: 70000 });
           if (this.disposed) return;
+          if (typeof data.homeDir === 'string' && data.homeDir.startsWith('/')) home = data.homeDir;
           const root = String(data.path || '/').slice(0, 300);
           this.rootNote.hidden = root === '/';
           this.rootNote.textContent = root === '/' ? '' : root === home ? t('editor.homeNote') : t('editor.rootNote', { path: root });
-          if (!this.dirSaved && this.dir === home && data.work === true) {
+          if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) {
+            // Outside what the sandbox serves (OpenShell's workspace).
+            this.dir = root;
+            this.dirInput.value = tilde(this.dir);
+            this.renderTree();
+          } else if (!this.dirSaved && this.dir === home && data.work === true) {
             this.dir = home + '/work';
             this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);

@@ -78,7 +78,8 @@ var (
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
 	errEditorMedia      = errCode("editor_not_media", nil, "音声・動画として開ける種類のファイルではありません")
 	errEditorImageLarge = errCode("editor_image_too_large", map[string]any{"max": maxEditorImageBytes >> 20}, fmt.Sprintf("画像が大きすぎます (%d MB まで)", maxEditorImageBytes>>20))
-	// errNoRipgrep: the sandbox has no rg; the listing walks SFTP instead.
+	// errNoRipgrep: the sandbox has no rg, or rg could not read the folder;
+	// the listing walks SFTP instead.
 	errNoRipgrep = errors.New("no ripgrep in the sandbox")
 	// errEditorOutside: a terminal's path is not under the root.
 	errEditorOutside = errors.New("outside the editor's root")
@@ -555,6 +556,10 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
+	if s.rt.Status(ctx, sb).State != "running" { // the root is kept while it runs
+		editorFail(w, sb.Name, "root", dav.ErrStopped)
+		return
+	}
 	v := struct {
 		FilesRoot
 		HomeDir string `json:"homeDir"`

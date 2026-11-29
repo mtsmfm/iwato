@@ -29,13 +29,27 @@ import (
 type sftpFS struct {
 	pool *Pool
 	name string
+	keep []string // Options.Keep
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
 }
 
-func newFS(p *Pool, name string) *sftpFS {
-	return &sftpFS{pool: p, name: name, infos: map[string]os.FileInfo{}}
+func newFS(p *Pool, name string, keep ...string) *sftpFS {
+	return &sftpFS{pool: p, name: name, keep: keep, infos: map[string]os.FileInfo{}}
+}
+
+// kept tells the root, a folder of keep, and a folder above one.
+func (f *sftpFS) kept(p string) bool {
+	if p == "." {
+		return true
+	}
+	for _, k := range f.keep {
+		if k == p || strings.HasPrefix(k, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // rel turns webdav's slash-rooted name into a path relative to the SFTP
@@ -128,7 +142,7 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 
 func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 	p := rel(name)
-	if p == "." {
+	if f.kept(p) {
 		return os.ErrPermission
 	}
 	l, err := f.pool.acquire(ctx, f.name, "delete "+p)
@@ -167,7 +181,7 @@ func removeAll(c *sftp.Client, p string) error {
 
 func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	from, to := rel(oldName), rel(newName)
-	if from == "." || to == "." {
+	if f.kept(from) || to == "." {
 		return os.ErrPermission
 	}
 	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)

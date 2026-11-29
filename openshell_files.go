@@ -93,16 +93,16 @@ func (o *OpenShell) FilesRoot(ctx context.Context, w Sandbox) (FilesRoot, error)
 		return FilesRoot{}, err
 	}
 	if d.has(termd.CapSFTPWhole) {
-		return FilesRoot{Path: "/", Home: true}, nil
+		return FilesRoot{Path: "/"}, nil
 	}
 	if d.has(termd.CapSFTP) {
-		return FilesRoot{Path: homeDir, Home: true}, nil
+		return FilesRoot{Path: homeDir}, nil
 	}
 	dir, err := o.Workdir(ctx, w, ".")
 	if err != nil {
 		return FilesRoot{}, err
 	}
-	return FilesRoot{Path: dir, Home: dir == homeDir}, nil
+	return FilesRoot{Path: dir}, nil
 }
 
 // Workdir is the absolute path of the sandbox's workspace (OpenShell's
@@ -153,7 +153,11 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 	if conn == nil { // a test's fake sandbox API
 		return nil, false, errNoRipgrep
 	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, append([]string{"/bin/sh", "-c", listFilesScript, "iwato-list-files", dir}, editorSkipGlobs()...), client.Options{})
+	args := append([]string{"/bin/sh", "-c", listFilesScript, "iwato-list-files", dir}, editorSkipGlobs()...)
+	if dir == "/" { // as the SFTP server leaves them out of /
+		args = append(args, "-g", "!/proc", "-g", "!/sys", "-g", "!/dev")
+	}
+	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, args, client.Options{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -179,6 +183,11 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 			return nil, false, errNoRipgrep
 		case code == 3:
 			return nil, false, errEditorNoDir
+		case code == 2 && len(out) == 0:
+			// rg could not read the folder (Landlock keeps / and /home
+			// from being listed): the SFTP walk lists what the server
+			// shows there.
+			return nil, false, errNoRipgrep
 		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
 			return nil, false, fmt.Errorf("rg exited %d", code)
 		}

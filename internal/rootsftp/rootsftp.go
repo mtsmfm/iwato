@@ -97,7 +97,7 @@ func (wholeFS) OpenFile(name string, flag int, perm os.FileMode) (*os.File, erro
 func (wholeFS) Stat(name string) (os.FileInfo, error)  { return os.Stat(abs(name)) }
 func (wholeFS) Lstat(name string) (os.FileInfo, error) { return os.Lstat(abs(name)) }
 func (wholeFS) Readlink(name string) (string, error)   { return os.Readlink(abs(name)) }
-func (wholeFS) Rename(o, n string) error               { return os.Rename(abs(o), abs(n)) }
+func (wholeFS) Rename(o, n string) error               { return moveAcross(abs(o), abs(n)) }
 func (wholeFS) Remove(name string) error               { return os.Remove(abs(name)) }
 func (wholeFS) Mkdir(name string, perm os.FileMode) error {
 	return os.Mkdir(abs(name), perm)
@@ -109,6 +109,71 @@ func (wholeFS) Symlink(target, n string) error            { return os.Symlink(ta
 func (wholeFS) Chmod(name string, mode os.FileMode) error { return os.Chmod(abs(name), mode) }
 func (wholeFS) Chtimes(name string, a, m time.Time) error { return os.Chtimes(abs(name), a, m) }
 func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(name), uid, gid) }
+
+// moveAcross renames, and copies then removes what a rename cannot move:
+// with / served, /tmp, the workspace and the home are different
+// filesystems (EXDEV).
+func moveAcross(from, to string) error {
+	err := os.Rename(from, to)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	if err := copyTree(from, to); err != nil {
+		os.RemoveAll(to)
+		return err
+	}
+	return os.RemoveAll(from)
+}
+
+// copyTree copies files, folders and links as they are, with their modes
+// and modification times.
+func copyTree(from, to string) error {
+	fi, err := os.Lstat(from)
+	if err != nil {
+		return err
+	}
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(from)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, to)
+	case fi.IsDir():
+		if err := os.Mkdir(to, fi.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(from)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyTree(path.Join(from, e.Name()), path.Join(to, e.Name())); err != nil {
+				return err
+			}
+		}
+	case fi.Mode().IsRegular():
+		src, err := os.Open(from)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(dst, src)
+		if cerr := dst.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	default:
+		return syscall.EXDEV // a device or a socket stays where it is
+	}
+	return os.Chtimes(to, fi.ModTime(), fi.ModTime())
+}
 
 type handler struct {
 	root fsys

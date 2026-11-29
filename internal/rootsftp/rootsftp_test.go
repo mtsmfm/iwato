@@ -206,3 +206,45 @@ func TestWholeFilesystem(t *testing.T) {
 		t.Error("/proc is left out of the list only:", err)
 	}
 }
+
+// A rename between filesystems (here /dev/shm and the test's folder)
+// copies and removes: a file, and a folder with a file and a link.
+func TestMoveAcrossFilesystems(t *testing.T) {
+	shm, err := os.MkdirTemp("/dev/shm", "iwato-move-")
+	if err != nil {
+		t.Skip("no /dev/shm to write:", err)
+	}
+	defer os.RemoveAll(shm)
+	dst := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shm, "a.txt"), []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(shm, "d", "e"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shm, "d", "e", "b.txt"), []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("e/b.txt", filepath.Join(shm, "d", "link")); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t, "/")
+	if err := c.Rename(filepath.Join(shm, "a.txt"), filepath.Join(dst, "a.txt")); err != nil {
+		t.Fatal("move a file:", err)
+	}
+	if err := c.Rename(filepath.Join(shm, "d"), filepath.Join(dst, "d")); err != nil {
+		t.Fatal("move a folder:", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "one" {
+		t.Errorf("a.txt: %q", b)
+	}
+	if fi, _ := os.Stat(filepath.Join(dst, "a.txt")); fi == nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("a.txt's mode: %v", fi)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "d", "link")); string(b) != "two" {
+		t.Errorf("through the link: %q", b)
+	}
+	if entries, _ := os.ReadDir(shm); len(entries) != 0 {
+		t.Errorf("left behind: %v", entries)
+	}
+}

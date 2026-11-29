@@ -561,3 +561,52 @@ func TestGetPastShortReads(t *testing.T) {
 		t.Fatalf("read %d of %d bytes: %v", len(got), len(data), err)
 	}
 }
+
+// Keep: the folders kept and those above them are neither deleted nor
+// moved, and nothing inside goes; a sibling goes.
+func TestKeep(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{"home/dev/a.txt", "tmp/b.txt", "other/c.txt"} {
+		if err := e.mem.WriteFile(p, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"home/dev", "tmp"}})
+	}))
+	defer keep.Close()
+	do := func(method, p string, h ...string) int {
+		r, _ := http.NewRequest(method, keep.URL+p, nil)
+		for i := 0; i+1 < len(h); i += 2 {
+			r.Header.Set(h[i], h[i+1])
+		}
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for _, p := range []string{"/k/home/dev/", "/k/home/", "/k/tmp/"} {
+		if code := do("DELETE", p); code < 400 {
+			t.Errorf("DELETE %s: %d", p, code)
+		}
+	}
+	if code := do("MOVE", "/k/home/", "Destination", keep.URL+"/k/elsewhere/"); code < 400 {
+		t.Errorf("MOVE /home: %d", code)
+	}
+	if code := do("COPY", "/k/other/", "Destination", keep.URL+"/k/tmp/", "Overwrite", "T"); code < 400 {
+		t.Errorf("COPY over /tmp: %d", code)
+	}
+	for _, p := range []string{"home/dev/a.txt", "tmp/b.txt"} {
+		if res, _ := e.do("GET", "/dav/dev/"+p, nil); res.StatusCode != 200 {
+			t.Errorf("%s went: %d", p, res.StatusCode)
+		}
+	}
+	if code := do("DELETE", "/k/tmp/b.txt"); code != 204 {
+		t.Errorf("a file inside: %d", code)
+	}
+	if code := do("DELETE", "/k/other/"); code != 204 {
+		t.Errorf("a sibling: %d", code)
+	}
+}

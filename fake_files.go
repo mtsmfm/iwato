@@ -74,7 +74,7 @@ func (d *Fake) FilesRoot(_ context.Context, w Sandbox) (FilesRoot, error) {
 	if w.Name == "experiment" {
 		return FilesRoot{Path: "/sandbox"}, nil
 	}
-	return FilesRoot{Path: "/", Home: true}, nil
+	return FilesRoot{Path: "/"}, nil
 }
 
 var fakeEditorFiles = map[string]string{

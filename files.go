@@ -49,10 +49,9 @@ type filesRuntime interface {
 // FilesRoot is where a sandbox's files (the SFTP root) are in the sandbox:
 // Path, absolute: / with the daemon's SFTP server, the home with an older
 // daemon's, else the workspace (OpenShell's SFTP); recreating the sandbox
-// gives /. Home tells whether the home is under it.
+// gives /.
 type FilesRoot struct {
 	Path string `json:"path"`
-	Home bool   `json:"home"`
 }
 
 // sftpPath turns an absolute path into SFTP's, relative to the root ("."
@@ -82,10 +81,12 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 func (fr FilesRoot) abs(rel string) string { return path.Join(fr.Path, rel) }
 
 // filesRoots keeps each running sandbox's FilesRoot until it starts, stops
-// or goes away (filesChanged).
+// or goes away (filesChanged, which counts in gen so that an answer asked
+// before it is not kept).
 type filesRoots struct {
-	mu sync.Mutex
-	m  map[string]FilesRoot
+	mu  sync.Mutex
+	m   map[string]FilesRoot
+	gen map[string]int
 }
 
 // filesRoot is the sandbox's FilesRoot (dav.ErrStopped when it does not
@@ -97,6 +98,7 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	}
 	s.filesRoots.mu.Lock()
 	fr, known := s.filesRoots.m[sb.Name]
+	gen := s.filesRoots.gen[sb.Name]
 	s.filesRoots.mu.Unlock()
 	if known {
 		return fr, nil
@@ -109,7 +111,9 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if s.filesRoots.m == nil {
 		s.filesRoots.m = map[string]FilesRoot{}
 	}
-	s.filesRoots.m[sb.Name] = fr
+	if s.filesRoots.gen[sb.Name] == gen {
+		s.filesRoots.m[sb.Name] = fr
+	}
 	s.filesRoots.mu.Unlock()
 	return fr, nil
 }
@@ -448,7 +452,32 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ファイルは使えません", http.StatusNotImplemented)
 		return
 	}
-	s.files.ServeSandbox(w, r, first, dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly})
+	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
+	if r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY" { // COPY and MOVE may replace a folder
+		sb, _ := s.lookupSandbox(first)
+		o.Keep = s.filesKept(r.Context(), sb)
+	}
+	s.files.ServeSandbox(w, r, first, o)
+}
+
+// filesKept are the folders WebDAV does not delete or move (dav.Options):
+// the home and the others the policy lets the sandbox user write (/tmp),
+// as SFTP's paths. None when the root is not known (a stopped sandbox,
+// whose drive is read-only anyway).
+func (s *Server) filesKept(ctx context.Context, sb Sandbox) []string {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	root, err := s.filesRoot(ctx, sb)
+	if err != nil {
+		return nil
+	}
+	var keep []string
+	for _, p := range append([]string{homeDir}, sandboxPolicy(sb).Filesystem.ReadWrite...) {
+		if rel, err := root.sftpPath(p, true); err == nil && rel != "." {
+			keep = append(keep, rel)
+		}
+	}
+	return keep
 }
 
 // handleFiles is the page's API for the credentials:
@@ -545,5 +574,9 @@ func (s *Server) filesChanged(name string) {
 	}
 	s.filesRoots.mu.Lock()
 	delete(s.filesRoots.m, name)
+	if s.filesRoots.gen == nil {
+		s.filesRoots.gen = map[string]int{}
+	}
+	s.filesRoots.gen[name]++
 	s.filesRoots.mu.Unlock()
 }

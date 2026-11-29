@@ -19,6 +19,11 @@ type Options struct {
 	// ReadOnly refuses every method that changes something (LOCK
 	// included: Finder then mounts the folder read-only).
 	ReadOnly bool
+	// Keep are folders (relative to the root) that DELETE and MOVE refuse,
+	// with the folders above them, before touching anything inside: with
+	// the root at /, the home and /tmp are ordinary folders a drag to the
+	// trash would empty.
+	Keep []string
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
@@ -86,7 +91,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
 	}
-	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name), LockSystem: p.lockSystem(name), Logger: logError}
+	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name, o.Keep...), LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }
 

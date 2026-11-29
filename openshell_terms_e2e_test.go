@@ -314,8 +314,8 @@ func TestOpenShellTerminalsSurviveRestartE2E(t *testing.T) {
 		if d := cur.daemons[lw.Name]; !d.ok || d.bin != termd.LegacyPath || !d.has(termd.CapSFTP) || !d.restartUpdates {
 			t.Fatalf("round %d: the legacy daemon: %+v", round, d)
 		}
-		// Its files are the daemon's SFTP's, at the home.
-		if root, err := cur.FilesRoot(ctx, lw); err != nil || root != (FilesRoot{Path: homeDir, Home: true}) {
+		// Its files are the daemon's SFTP's (the current one's: from /).
+		if root, err := cur.FilesRoot(ctx, lw); err != nil || root != (FilesRoot{Path: "/"}) {
 			t.Fatalf("round %d: the legacy sandbox's files: %v %v", round, root, err)
 		}
 		tr, err := cur.DialFiles(ctx, lw)

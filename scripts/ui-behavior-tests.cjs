@@ -2139,7 +2139,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     rootAnswer = {path: '/sandbox', home: false, work: false};
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
-    assert.equal(r.dir, '/home/dev'); assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /\/sandbox/);
+    assert.equal(r.dir, '/sandbox', 'a folder outside the root becomes the root'); assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /\/sandbox/);
     r.dispose();
     rootAnswer = {path: '/home/dev', home: true, work: true};
     const h = new Panel({name: 'old', status: 'running'});

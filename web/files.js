@@ -279,7 +279,7 @@
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/root');
           if (seq !== this.seq) return;
-          this.filesRoot = { path: text(data.path, 300) };
+          this.filesRoot = { path: text(data.path, 300), home: text(data.homeDir, 300) };
         } catch (_) {
           if (seq === this.seq) this.filesRoot = null;
         }
@@ -290,7 +290,7 @@
         const r = this.filesRoot;
         const whole = !r || r.path === '/';
         this.rootNote.hidden = whole || this.sandbox.status !== 'running';
-        this.rootNote.textContent = whole ? '' : r.path === '/home/dev' ? t('files.homeNote') : t('files.rootNote', { path: r.path });
+        this.rootNote.textContent = whole ? '' : r.path === r.home ? t('files.homeNote') : t('files.rootNote', { path: r.path });
       }
 
       startGuide() {
