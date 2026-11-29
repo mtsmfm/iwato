@@ -70,3 +70,26 @@ func dump(t *Term) string {
 	}
 	return s
 }
+
+// A resize waiting to be undone (resizeUndo) carries over: sizing back
+// without output in between puts the same screen back on both.
+func TestStateKeepsAResizeToUndo(t *testing.T) {
+	a := New(40, 12)
+	for i := range 30 {
+		a.Write([]byte(fmt.Sprintf("row %d with some text to wrap around\r\n", i)))
+	}
+	a.Resize(20, 6)
+	data, err := a.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := FromState(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Resize(40, 12)
+	b.Resize(40, 12)
+	if got, want := dump(b), dump(a); got != want {
+		t.Errorf("after sizing back:\n%s\nwant:\n%s", got, want)
+	}
+}
