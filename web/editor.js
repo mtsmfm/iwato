@@ -648,7 +648,7 @@
         if (!expandedMemory.has(sandbox.name)) {
           try {
             const saved = JSON.parse(localStorage.getItem(treeKey(sandbox.name)) || '[]');
-            if (Array.isArray(saved)) for (const p of saved.slice(0, maxExpanded)) if (typeof p === 'string') this.expanded.add(p);
+            if (Array.isArray(saved)) for (const p of saved.slice(0, maxExpanded)) if (typeof p === 'string' && p.startsWith('/')) this.expanded.add(p);
           } catch (_) { /* storage unavailable */ }
         }
         this.treeOpen = !narrow();

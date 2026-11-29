@@ -129,7 +129,9 @@ func moveAcross(from, to string) error {
 		return err
 	}
 	if err := copyFile(from, to, fi); err != nil {
-		os.Remove(to)
+		if !errors.Is(err, os.ErrExist) { // made meanwhile by another: not ours
+			os.Remove(to)
+		}
 		return err
 	}
 	if err := os.Remove(from); err != nil {

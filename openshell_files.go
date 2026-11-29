@@ -33,6 +33,8 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		return nil, err
 	}
 	if d.has(termd.CapSFTPWhole) {
+		// Show is fixed for the connection (until the sandbox starts or
+		// stops again).
 		return &client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, o.workdirOr(ctx, w))}, nil
 	}
 	if d.has(termd.CapSFTP) {

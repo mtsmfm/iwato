@@ -618,3 +618,34 @@ func TestKeep(t *testing.T) {
 		t.Errorf("KeepTop: DELETE /home: %v %v", res, err)
 	}
 }
+
+// A kept folder reached through a link is kept too; the link itself goes.
+func TestKeepThroughALink(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "home"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "tmp", "b.txt"), []byte("x"), 0644))
+	must(t, os.Symlink("..", filepath.Join(root, "home", "up")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"tmp"}})
+	}))
+	defer srv.Close()
+	del := func(p string) int {
+		r, _ := http.NewRequest("DELETE", srv.URL+p, nil)
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := del("/k/home/up/tmp/"); c < 400 {
+		t.Errorf("DELETE through the link: %d", c)
+	}
+	if _, err := os.Stat(filepath.Join(root, "tmp", "b.txt")); err != nil {
+		t.Error("tmp/b.txt went:", err)
+	}
+	if c := del("/k/home/up"); c != 204 {
+		t.Errorf("the link itself: %d", c)
+	}
+}

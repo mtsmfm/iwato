@@ -67,11 +67,7 @@ func pasteImageType(data []byte) (string, error) {
 
 // pasteImage writes the image into the sandbox and returns its absolute
 // path in the sandbox.
-func pasteImage(ctx context.Context, pool *dav.Pool, rt filesRootRuntime, w Sandbox, ext string, data []byte, now time.Time) (string, error) {
-	root, err := rt.FilesRoot(ctx, w)
-	if err != nil {
-		return "", err
-	}
+func pasteImage(ctx context.Context, pool *dav.Pool, root FilesRoot, w Sandbox, ext string, data []byte, now time.Time) (string, error) {
 	dir, err := root.sftpPath(homeDir+"/"+pasteDir, true)
 	if err != nil {
 		dir = pasteDir
@@ -146,7 +142,7 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 	if !ok || !s.require(w, r, true) {
 		return
 	}
-	rt, hasRT := s.rt.(filesRootRuntime)
+	_, hasRT := s.rt.(filesRootRuntime)
 	if s.files == nil || !hasRT {
 		failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
 		return
@@ -174,7 +170,11 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	p, err := pasteImage(ctx, s.files, rt, sb, ext, data, time.Now())
+	root, err := s.filesRoot(ctx, sb)
+	p := ""
+	if err == nil {
+		p, err = pasteImage(ctx, s.files, root, sb, ext, data, time.Now())
+	}
 	if err != nil {
 		if errors.Is(err, dav.ErrStopped) {
 			failCode(w, 409, "sandbox_stopped", nil, "サンドボックスは停止しています")

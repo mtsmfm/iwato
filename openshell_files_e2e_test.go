@@ -164,7 +164,11 @@ func TestOpenShellFilesE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pasted, err := pasteImage(ctx, pool, o, w, ext, img, time.Now())
+	root, err := o.FilesRoot(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pasted, err := pasteImage(ctx, pool, root, w, ext, img, time.Now())
 	if err != nil {
 		t.Fatal("paste:", err)
 	}

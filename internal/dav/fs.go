@@ -40,6 +40,50 @@ func newFS(p *Pool, name string, top bool, keep ...string) *sftpFS {
 	return &sftpFS{pool: p, name: name, keep: keep, top: top, infos: map[string]os.FileInfo{}}
 }
 
+// keeps tells whether p is kept, as written or reached through the links
+// on the way to it (an alias of /tmp is /tmp).
+func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
+	return f.kept(p) || f.kept(path.Join(realDir(c, path.Dir(p)), path.Base(p)))
+}
+
+// realDir is dir with its links followed, relative to the root ("." for
+// it); dir itself when a link cannot be read or they loop.
+func realDir(c *sftp.Client, dir string) string {
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for hops := 0; len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if cur = path.Dir(cur); cur == "." {
+				cur = ""
+			}
+			continue
+		}
+		next := path.Join(cur, part)
+		fi, err := c.Lstat(next)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		target, err := c.ReadLink(next)
+		if hops++; err != nil || hops > 40 {
+			return dir
+		}
+		if strings.HasPrefix(target, "/") {
+			cur = ""
+		}
+		parts = append(strings.Split(target, "/"), parts...)
+	}
+	if cur == "" {
+		return "."
+	}
+	return cur
+}
+
 // kept tells the root, a folder of keep, a folder above one, and with top
 // anything in the root.
 func (f *sftpFS) kept(p string) bool {
@@ -152,6 +196,9 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 		return err
 	}
 	defer l.release()
+	if f.keeps(l.c, p) {
+		return os.ErrPermission
+	}
 	f.changed()
 	return removeAll(l.c, p)
 }
@@ -191,6 +238,9 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 		return err
 	}
 	defer l.release()
+	if f.keeps(l.c, from) {
+		return os.ErrPermission
+	}
 	f.changed()
 	// webdav removes an existing destination first (Overwrite: T), so a
 	// rename that does not replace (OpenShell's) is enough.

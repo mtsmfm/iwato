@@ -523,6 +523,11 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		failErr(w, 501, errFilesUnavailable)
 		return
 	}
+	if save {
+		// A phone's upload may take longer than the server's ReadTimeout,
+		// which passes while the root is looked up.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
+	}
 	rctx, rcancel := timeout(r.Context(), time.Minute)
 	root, err := s.filesRoot(rctx, sb)
 	rcancel()
@@ -621,7 +626,7 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 		dcancel()
 	}
 	full := terminalPath(p, dir)
-	rel, err := root.sftpPath(full, false)
+	rel, err := root.sftpPath(full, true)
 	if errors.Is(err, errEditorOutside) {
 		failErr(w, 400, err)
 		return
