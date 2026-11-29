@@ -71,10 +71,11 @@ exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + c
 // retrieveUserQuotaSummary (the 5-hour and weekly windows of each group of
 // models) and retrieveUserQuota (each model's own 5-hour window, for when
 // the summary has no Gemini group). The summary leaves the Gemini group out
-// for a User-Agent below Antigravity 2.7 (agy's own included). It prints
+// for a User-Agent below Antigravity 2.7 (agy's own included); this one is
+// CodexBar's. It prints
 // {"summary":...,"quota":...} and 200, or the answer that failed.
 var geminiUsageScript = `[ -n "${` + antigravityCredentialKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
-c() { curl -sS --max-time 12 -w '\n%{http_code}' -X POST -A antigravity/2.9.1 -H "Authorization: Bearer $` + antigravityCredentialKey + `" -H 'Content-Type: application/json' -d "$2" "https://daily-cloudcode-pa.googleapis.com/v1internal:$1"; }
+c() { curl -sS --max-time 12 -w '\n%{http_code}' -X POST -A 'antigravity/hub/2.9.1 linux/amd64' -H "Authorization: Bearer $` + antigravityCredentialKey + `" -H 'Content-Type: application/json' -d "$2" "https://daily-cloudcode-pa.googleapis.com/v1internal:$1"; }
 ok() { [ "$(printf '%s' "$1" | tail -n 1)" = 200 ]; }
 body() { printf '%s' "$1" | sed '$d'; }
 a=$(c loadCodeAssist '{}'); ok "$a" || { printf '%s\n' "$a"; exit 0; }
