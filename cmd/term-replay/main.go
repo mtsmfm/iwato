@@ -295,6 +295,8 @@ func (f *finder) what(l line) string {
 		return "output with the text"
 	case l.K == "o":
 		return "output without the text"
+	case l.K == "s":
+		return "the previous part's screen"
 	}
 	return "the header"
 }

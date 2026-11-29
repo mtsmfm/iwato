@@ -260,3 +260,29 @@ type closeSignal struct {
 }
 
 func (s *closeSignal) Close() error { close(s.c); return nil }
+
+// Only output starts a new part: a resize or the end past the limit stays
+// in the full part. The limit counts from after the state line, however
+// big the state is.
+func TestRecorderStartsPartsOnlyOnOutput(t *testing.T) {
+	var parts []*bufCloser
+	rec := NewRecorder(func(int) io.WriteCloser { b := &bufCloser{}; parts = append(parts, b); return b }, TraceHeader{Cols: 80, Rows: 24}, 300)
+	rec.SetState(func() ([]byte, error) { return []byte(strings.Repeat("s", 1000)), nil })
+	rec.Output([]byte(strings.Repeat("x", 400)))
+	rec.Resize(100, 30)
+	if len(parts) != 1 || !strings.Contains(parts[0].String(), `"k":"r"`) {
+		t.Fatalf("a resize past the limit started a part: %d parts", len(parts))
+	}
+	for range 6 {
+		rec.Output([]byte(strings.Repeat("y", 120)))
+	}
+	rec.End(nil)
+	// 400 bytes fill part 1; 120-byte chunks (with JSON, about 190) two to a part.
+	if len(parts) != 4 {
+		t.Errorf("%d parts, want 4", len(parts))
+	}
+	last := parts[len(parts)-1].String()
+	if !strings.Contains(last, `"k":"o"`) || !strings.Contains(last, `"why":"closed"`) || !strings.Contains(last, `"cols":100`) {
+		t.Errorf("last part %q", last)
+	}
+}

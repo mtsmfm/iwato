@@ -27,8 +27,11 @@ import (
 // its screen's state (SetState): an "e" line ("next part") ends this one,
 // and the next starts with its header (part 2, 3, …; t from 0 again) and an
 // "s" line, the screen's state (screen.Term.State) for a replay to start
-// from. Without the state it stops there. It also stops on the first write
-// error: it never blocks or fails the session.
+// from. Only output starts a part: it comes on the goroutine that feeds the
+// screen, between chunks, so the state holds everything recorded before
+// (a resize or the end past the limit stays in the full part). The limit
+// counts from after the state line. Without the state it stops there. It
+// also stops on the first write error: it never blocks or fails the session.
 //
 //	{"k":"h","v":1,"at":"…","sandbox":"dev","term":"main","cols":80,"rows":24,"part":2}
 //	{"t":0,"k":"s","d":"<base64 of the state>"}
@@ -38,6 +41,7 @@ type Recorder struct {
 	state   func() ([]byte, error)
 	head    TraceHeader
 	part    int
+	base    int64 // the part's bytes before its output (header and state)
 	w       io.Closer
 	cw      *countWriter
 	enc     *json.Encoder
@@ -101,6 +105,7 @@ func (r *Recorder) begin(state []byte) {
 	if state != nil {
 		r.put(traceLine{K: "s", D: state})
 	}
+	r.base = r.cw.n
 }
 
 // put writes one line; the caller holds mu (or is the constructor).
@@ -108,7 +113,7 @@ func (r *Recorder) put(l traceLine) {
 	if r.stopped {
 		return
 	}
-	if r.cw.n >= r.max {
+	if r.cw.n-r.base >= r.max && (r.state == nil || l.K == "o") {
 		var state []byte
 		if r.state != nil {
 			state, _ = r.state()

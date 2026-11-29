@@ -56,7 +56,7 @@ Push notifications need a secure context: `http://127.0.0.1` on the PC, or the H
 
 To investigate a broken screen later, add `"termTrace": true` to `iwato.json`. Each terminal then records its output from when it opens, inside the sandbox in `~/.local/state/iwato/term-trace/<sandbox>-<terminal>-<time>.jsonl` (mode 0600; the home persists). Nothing is stored on the host.
 
-- One JSON object per line: `h` (the first line, with the size), `o` (output; `d` is base64), `r` (a resize), `e` (the end, with the reason). `t` is milliseconds since the first line
+- One JSON object per line: `h` (the first line, with the size), `o` (output; `d` is base64), `r` (a resize), `e` (the end, with the reason); in a later part the header has `part` and is followed by `s`, the screen's state it starts from (base64 of Iwato's own encoding). `t` is milliseconds since the first line
 - Only output and sizes are recorded, never input. But the output includes whatever was on screen (tokens, source code)
 - At 64 MiB a recording goes on in `<...>-2.jsonl`, `-3.jsonl` and so on (the file ends with `e` and `why: next part`). Each part starts from the screen the one before ended with, so it replays alone, and `-at` counts from its own start. A terminal keeps its last 3 parts (a busy program such as agy fills one in about 20 minutes). Files older than 14 days are deleted when the next recording starts
 - If writing into the sandbox falls behind, the recording stops and the terminal goes on. If the recording cannot start, the terminal still opens (the log says why)
