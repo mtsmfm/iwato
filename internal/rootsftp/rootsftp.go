@@ -159,8 +159,8 @@ func moveAcross(from, to string) error {
 
 // maxMoveCopy is the largest file moveAcross copies: the copy runs within
 // one SFTP request, which Iwato's pool gives up on after a minute without
-// an answer (dav.Pool.Stall).
-const maxMoveCopy = 1 << 30
+// an answer (dav.Pool.Stall), even on a slow volume.
+const maxMoveCopy = 128 << 20
 
 // tempNext is a hidden name next to p, as internal/dav names its
 // temporary files (and leaves out of listings).

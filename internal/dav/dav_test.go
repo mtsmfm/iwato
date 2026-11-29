@@ -635,6 +635,15 @@ func TestKeep(t *testing.T) {
 	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
 		t.Errorf("Hold: PUT over the socket: %v %v", res, err)
 	}
+	r, _ = http.NewRequest("MKCOL", hold.URL+"/h/tmp/iwato-term-1000/x/", nil)
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
+		t.Errorf("Hold: MKCOL: %v %v", res, err)
+	}
+	r, _ = http.NewRequest("MOVE", hold.URL+"/h/other/c.txt", nil)
+	r.Header.Set("Destination", hold.URL+"/h/tmp/iwato-term-1000/new.sock")
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
+		t.Errorf("Hold: MOVE into it: %v %v", res, err)
+	}
 }
 
 // A kept folder reached through a link is kept too; the link itself goes.
@@ -762,5 +771,26 @@ func TestMoveRefusedPutsBack(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "data", "d.txt")); err != nil {
 		t.Error("data/d.txt went:", err)
+	}
+}
+
+// With nothing kept (a workspace root), a link out of the root is no
+// reason to refuse a delete.
+func TestNothingKeptFollowsLinks(t *testing.T) {
+	root, out := t.TempDir(), t.TempDir()
+	must(t, os.WriteFile(filepath.Join(out, "old.log"), []byte("x"), 0644))
+	must(t, os.Symlink(out, filepath.Join(root, "cache")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Root: "/sandbox"})
+	}))
+	defer srv.Close()
+	r, _ := http.NewRequest("DELETE", srv.URL+"/k/cache/old.log", nil)
+	res, err := http.DefaultClient.Do(r)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != 204 {
+		t.Errorf("DELETE through a link: %d", res.StatusCode)
 	}
 }

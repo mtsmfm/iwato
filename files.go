@@ -53,6 +53,8 @@ type filesRuntime interface {
 // gives /.
 type FilesRoot struct {
 	Path string `json:"path"`
+	// Workdir is the sandbox's workspace when known (WebDAV keeps it).
+	Workdir string `json:"-"`
 }
 
 // sftpPath turns an absolute path into SFTP's, relative to the root ("."
@@ -88,12 +90,12 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if s.files == nil {
 		return FilesRoot{}, errFilesUnavailable
 	}
-	p, err := s.files.Root(ctx, sb.Name)
+	p, workdir, err := s.files.Root(ctx, sb.Name)
 	if err != nil {
 		return FilesRoot{}, err
 	}
 	if p != "" {
-		return FilesRoot{Path: p}, nil
+		return FilesRoot{Path: p, Workdir: workdir}, nil
 	}
 	rt, ok := s.rt.(filesRootRuntime)
 	if !ok {
@@ -437,7 +439,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
-	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY" || r.Method == "PUT") { // COPY and MOVE may replace a folder, PUT a held file
+	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY" || r.Method == "PUT" || r.Method == "MKCOL" || r.Method == "LOCK") { // COPY and MOVE may replace a folder; PUT, MKCOL and LOCK may write into a held one
 		sb, _ := s.lookupSandbox(first)
 		if err := s.filesKept(r.Context(), sb, &o); err != nil {
 			// Not knowing what to keep, nothing is deleted.
@@ -455,8 +457,8 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 
 // filesKept sets what WebDAV does not delete or move (dav.Options): the
 // home and the other folders the policy lets the sandbox user write
-// (/tmp), as SFTP's paths, with the root at / every folder in it (the
-// workspace among them), and the daemon's socket folder with what is in
+// (/tmp) and the workspace, as SFTP's paths, with the root at / every
+// folder in it, and the daemon's socket folder with what is in
 // it (without it no terminal attaches). The paths are the sandbox's
 // settings now (sandboxPolicy), as is what the server lists (filesShown).
 func (s *Server) filesKept(ctx context.Context, sb Sandbox, o *dav.Options) error {
@@ -466,7 +468,7 @@ func (s *Server) filesKept(ctx context.Context, sb Sandbox, o *dav.Options) erro
 	if err != nil {
 		return err
 	}
-	for _, p := range append([]string{homeDir}, sandboxPolicy(sb).Filesystem.ReadWrite...) {
+	for _, p := range append([]string{homeDir, root.Workdir}, sandboxPolicy(sb).Filesystem.ReadWrite...) {
 		if rel, err := root.sftpPath(p, true); err == nil && rel != "." {
 			o.Keep = append(o.Keep, rel)
 		}

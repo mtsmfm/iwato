@@ -1,5 +1,5 @@
-// The editor tab (エディタ): open a text file of the sandbox's workspace (the
-// SFTP root: the home with the standard image), edit it, save it
+// The editor tab (エディタ): open a text file of the sandbox (the SFTP root:
+// / with the standard image; paths are absolute), edit it, save it
 // (editor.go). Files open as tabs; Ctrl+P (⌘P) opens one by a fuzzy match
 // on the files under the chosen folder (remembered per sandbox), Ctrl+S
 // (⌘S) saves; phones get the same as buttons. A tree of the folder (on the
@@ -642,7 +642,7 @@
           this.savedDir = saved;
           this.dir = folderOf(saved || '');
         } catch (_) { this.dir = home; }
-        // The tree: folder (relative to the workspace, '' for it) ->
+        // The tree: folder (absolute) ->
         // {entries, total, truncated, error, loading, stale}.
         this.treeDirs = {};
         this.expanded = new Set(expandedMemory.get(sandbox.name) || []);

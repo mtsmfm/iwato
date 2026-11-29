@@ -3,12 +3,16 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"iwato/internal/dav"
 )
 
 // An upload outlasts the server's ReadTimeout (15 seconds in serve).
@@ -260,5 +264,25 @@ func TestFilesStoppedSandbox(t *testing.T) {
 	}
 	if got := davExpect(t, s, 200, q("GET", "/dav/dev/kept.txt")); got != "x" {
 		t.Fatalf("after start: %q", got)
+	}
+}
+
+// What WebDAV keeps in a sandbox served from /: the home, the policy's
+// writable paths, the workspace, every folder of / and the daemon's
+// socket folder.
+func TestFilesKept(t *testing.T) {
+	s, _, _ := newFilesServer(t)
+	sb, _ := s.lookupSandbox("dev")
+	var o dav.Options
+	if err := s.filesKept(context.Background(), sb, &o); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"home/dev", "tmp", "sandbox"} {
+		if !slices.Contains(o.Keep, want) {
+			t.Errorf("Keep %q lacks %s", o.Keep, want)
+		}
+	}
+	if !o.KeepTop || o.Root != "/" || !slices.Equal(o.Hold, []string{"tmp/iwato-term-"}) {
+		t.Errorf("%+v", o)
 	}
 }

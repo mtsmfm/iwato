@@ -35,10 +35,11 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again).
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, o.workdirOr(ctx, w))}, "/"), nil
+		workdir := o.workdirOr(ctx, w)
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/", workdir), nil
 	}
 	if d.has(termd.CapSFTP) {
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir), nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir, ""), nil
 	}
 	// The relay lives as long as the transport (the pool closes it), not
 	// the request that opened it.
@@ -50,7 +51,7 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		return nil, err
 	}
 	if dir, err := o.Workdir(ctx, w, "."); err == nil {
-		return dav.WithRoot(client.SFTP{Client: c}, dir), nil
+		return dav.WithRoot(client.SFTP{Client: c}, dir, dir), nil
 	}
 	return client.SFTP{Client: c}, nil
 }

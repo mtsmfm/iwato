@@ -275,7 +275,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForSelector(quickSel, { state: 'visible' });
     await page.fill(quickSel + ' input', 'bintool');
     await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'bin/tool', quickSel + ' .editor-quick-item');
-    check(/rg で読めない/.test(await page.evaluate((sel) => document.querySelector(sel).textContent, quickSel + ' .editor-quick-meta')), 'without rg the list says it walked the files');
+    check(/rg がないか読めない/.test(await page.evaluate((sel) => document.querySelector(sel).textContent, quickSel + ' .editor-quick-meta')), 'without rg the list says it walked the files');
     if (phone) await click(page, quickSel, 'bin/tool', 'li');
     else await page.keyboard.press('Enter');
     await page.waitForFunction((sel) => /バイナリ/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');

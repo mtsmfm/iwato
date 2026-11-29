@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
+- Supersedes: the SFTP root of [ADR 0012](0012-iwato-entrypoint-in-the-image.md) (`-root /home/dev`) and of [ADR 0005](0005-sandbox-image-convention.md) ("It is rooted at the home")
 
 ## Context
 

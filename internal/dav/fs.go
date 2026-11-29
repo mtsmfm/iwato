@@ -54,6 +54,9 @@ func newFS(p *Pool, name string, top bool, hold []string, keep ...string) *sftpF
 // on the way to it (an alias of /tmp is /tmp); also when those links
 // cannot be followed.
 func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
+	if len(f.keep) == 0 && !f.top && len(f.hold) == 0 {
+		return p == "."
+	}
 	dir, ok := realDir(c, path.Dir(p), f.root)
 	return !ok || f.kept(p) || f.kept(path.Join(dir, path.Base(p)))
 }
@@ -202,6 +205,9 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 	if p == "." {
 		return os.ErrExist
 	}
+	if f.held(p) {
+		return os.ErrPermission
+	}
 	l, err := f.pool.acquire(ctx, f.name, "mkdir "+p)
 	if err != nil {
 		return err
@@ -294,7 +300,7 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) (err error
 			}
 		}()
 	}
-	if f.kept(from) || to == "." {
+	if f.kept(from) || to == "." || f.held(to) {
 		return os.ErrPermission
 	}
 	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)
@@ -322,7 +328,12 @@ func (f *sftpFS) settle(ctx context.Context, old, to string, done bool) error {
 	defer l.release()
 	if done {
 		if err := removeAll(l.c, old); err != nil {
-			log.Printf("files: %s: the replaced %s is left as %s: %v", f.name, to, old, err)
+			// What is left would be hidden (tempPattern): give it a name.
+			alt := to + ".replaced-" + time.Now().UTC().Format("20060102T150405Z")
+			if l.c.Rename(old, alt) == nil {
+				old = alt
+			}
+			log.Printf("files: %s: what is left of the replaced %s is %s: %v", f.name, to, old, err)
 		}
 		return nil
 	}
