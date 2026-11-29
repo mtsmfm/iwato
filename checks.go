@@ -210,7 +210,7 @@ func needsEngine(r *http.Request) bool {
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		return false
 	}
-	return p == "/api/sandboxes" || p == "/api/images/update" || p == "/api/reset" ||
+	return p == "/api/sandboxes" && r.Method == http.MethodPost || p == "/api/images/update" || p == "/api/reset" ||
 		p == "/api/provider-profiles" || strings.HasPrefix(p, "/api/provider-profiles/")
 }
 

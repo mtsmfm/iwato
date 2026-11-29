@@ -370,6 +370,10 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		s.handleCreateSandbox(w, r)
 		return
 	}
+	if r.Method == http.MethodPut {
+		s.handleOrderSandboxes(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		fail(w, 405, "method not allowed")
 		return

@@ -572,10 +572,19 @@ func (m *ingressManager) observe(list []Status) {
 	if len(sbs) != len(list) {
 		return
 	}
+	// By name: a reorder meanwhile keeps the length.
+	byName := map[string]Status{}
+	for _, st := range list {
+		byName[st.Name] = st
+	}
 	_, prepared := m.s.imagesReady()
-	states := make([]ingress.SandboxState, len(list))
-	for i, st := range list {
-		states[i] = sandboxState(sbs[i], st, prepared)
+	states := make([]ingress.SandboxState, len(sbs))
+	for i, sb := range sbs {
+		st, ok := byName[sb.Name]
+		if !ok {
+			return
+		}
+		states[i] = sandboxState(sb, st, prepared)
 	}
 	go m.apply(context.WithoutCancel(m.s.ctx), states, false)
 }
