@@ -286,6 +286,47 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"ok": true, "name": body.Name, "createdAt": time.Now().UTC()})
 }
 
+// handleOrderSandboxes sets the list's order (the sidebar's). Names it
+// does not know are ignored, and sandboxes it leaves out (made meanwhile by
+// another page) go last, in their order.
+func (s *Server) handleOrderSandboxes(w http.ResponseWriter, r *http.Request) {
+	if !s.require(w, r, true) {
+		return
+	}
+	var body struct {
+		Names []string `json:"names"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "invalid request")
+		return
+	}
+	err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
+		return orderSandboxes(list, body.Names), nil
+	})
+	if err != nil {
+		failErr(w, 409, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"ok": true})
+}
+
+func orderSandboxes(list []Sandbox, names []string) []Sandbox {
+	at := map[string]int{}
+	for i, name := range names {
+		if _, seen := at[name]; !seen {
+			at[name] = i
+		}
+	}
+	rank := func(sb Sandbox) int {
+		if i, ok := at[sb.Name]; ok {
+			return i
+		}
+		return len(names)
+	}
+	slices.SortStableFunc(list, func(a, b Sandbox) int { return rank(a) - rank(b) })
+	return list
+}
+
 func (s *Server) forgetSandbox(name string) error {
 	return s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
 		out := list[:0]

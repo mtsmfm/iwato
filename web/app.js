@@ -321,20 +321,147 @@
     $('menu-button').setAttribute('aria-expanded', 'false');
   }
 
-  // Running sandboxes first; the rest below a separator. The nav is rebuilt
-  // only when the order changes, so a focused entry keeps its focus.
+  // Running sandboxes first; the rest below a separator; each group in the
+  // owner's order (the list's, `state.order`). The nav is rebuilt only when
+  // the order changes, so a focused entry keeps its focus.
   const navSeparator = element('div', 'nav-separator');
   navSeparator.setAttribute('role', 'separator');
+  state.order = [];
+  // A list read while a new order is being saved still has the old one.
+  // One save at a time, so the last order is the one kept.
+  let orderEdits = 0;
+  let orderSending = null;
+  let orderQueued = false;
+  function saveOrder() {
+    if (orderSending) { orderQueued = true; return; }
+    orderSending = api('/api/sandboxes', { method: 'PUT', body: JSON.stringify({ names: state.order }) })
+      .catch((error) => showNotice(t('notice.orderFailed'), error.message))
+      .finally(() => {
+        orderSending = null;
+        orderEdits++;
+        if (orderQueued) { orderQueued = false; saveOrder(); }
+      });
+  }
+  const ordered = () => {
+    const at = new Map(state.order.map((name, i) => [name, i]));
+    const rank = (card) => at.has(card.sandbox.name) ? at.get(card.sandbox.name) : Infinity;
+    return [...cards.values()].sort((a, b) => rank(a) - rank(b));
+  };
+  const navGroup = (card) => card.sandbox.status === 'running';
+  // The sidebar's order: running first.
+  const navOrder = () => {
+    const all = ordered();
+    return [...all.filter(navGroup), ...all.filter((card) => !navGroup(card))];
+  };
+  // `group` (cards of one group, in their new order) takes the places its
+  // cards had; the other group's stay where they were.
+  function reorder(group) {
+    const names = new Set(group.map((card) => card.sandbox.name));
+    const queue = group.map((card) => card.sandbox.name);
+    state.order = ordered().map((card) => names.has(card.sandbox.name) ? queue.shift() : card.sandbox.name);
+    orderEdits++;
+    orderNav();
+    saveOrder();
+  }
   function orderNav() {
-    if (!cards.size) return;
-    const all = [...cards.values()];
-    const running = all.filter((card) => card.sandbox.status === 'running').map((card) => card.nav);
-    const rest = all.filter((card) => card.sandbox.status !== 'running').map((card) => card.nav);
+    if (!cards.size || navDrag?.moved) return;
+    const all = ordered();
+    const running = all.filter(navGroup).map((card) => card.nav);
+    const rest = all.filter((card) => !navGroup(card)).map((card) => card.nav);
     navSeparator.hidden = !running.length || !rest.length;
     [...running, ...rest].forEach((node, i) => { node.title = i < 9 ? 'Ctrl+' + (i + 1) : ''; });
     const order = [...running, navSeparator, ...rest];
     const nav = $('sandbox-nav');
     if (nav.children.length !== order.length || order.some((node, i) => nav.children[i] !== node)) nav.replaceChildren(...order);
+  }
+
+  // Dragging an entry within its group reorders it: a mouse once it moves,
+  // a finger or pen after a long press (a quick swipe still scrolls the
+  // phone's chip row). Alt+↑/↓ moves the focused entry.
+  let navDrag = null;
+  {
+    const nav = $('sandbox-nav');
+    const cardOf = (node) => [...cards.values()].find((card) => card.nav === node);
+    const horizontal = () => getComputedStyle(nav).flexDirection === 'row';
+    const end = (keep) => {
+      const drag = navDrag;
+      navDrag = null;
+      clearTimeout(drag.timer);
+      drag.card.nav.classList.remove('dragging');
+      nav.classList.remove('dragging');
+      if (!drag.moved) return;
+      // The click that ends the drag does not open the sandbox.
+      const swallow = (event) => { event.preventDefault(); event.stopPropagation(); };
+      // A touch's click can come a little later than its pointerup.
+      nav.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => nav.removeEventListener('click', swallow, { capture: true }), 400);
+      const group = [...nav.children].map(cardOf).filter((card) => card && navGroup(card) === navGroup(drag.card));
+      if (keep && group.some((card, i) => card !== drag.start[i])) reorder(group);
+      else orderNav();
+    };
+    const start = () => {
+      navDrag.moved = true;
+      navDrag.card.nav.classList.add('dragging');
+      nav.classList.add('dragging');
+      try { nav.setPointerCapture(navDrag.pointer); } catch (_) { /* pointer gone */ }
+    };
+    nav.addEventListener('pointerdown', (event) => {
+      const node = event.target.closest('.nav-sandbox');
+      const card = node && cardOf(node);
+      // A press whose release was lost (the window lost focus) ends here.
+      if (navDrag) end(false);
+      if (!card || event.button !== 0) return;
+      const group = ordered().filter((c) => navGroup(c) === navGroup(card));
+      if (group.length < 2) return;
+      navDrag = { card, start: group, pointer: event.pointerId, x: event.clientX, y: event.clientY, mouse: event.pointerType === 'mouse', moved: false };
+      if (!navDrag.mouse) navDrag.timer = setTimeout(() => { if (navDrag && !navDrag.moved) start(); }, 400);
+    });
+    nav.addEventListener('pointermove', (event) => {
+      if (!navDrag || event.pointerId !== navDrag.pointer) return;
+      const far = Math.hypot(event.clientX - navDrag.x, event.clientY - navDrag.y) > (navDrag.mouse ? 5 : 8);
+      if (!navDrag.moved) {
+        if (!far) return;
+        if (!navDrag.mouse) { end(false); return; }
+        start();
+      }
+      const across = horizontal();
+      const at = across ? event.clientX : event.clientY;
+      const box = nav.getBoundingClientRect();
+      const edge = at - (across ? box.left : box.top);
+      const size = across ? box.width : box.height;
+      if (edge < 24) nav[across ? 'scrollLeft' : 'scrollTop'] -= 12;
+      else if (edge > size - 24) nav[across ? 'scrollLeft' : 'scrollTop'] += 12;
+      const dragged = navDrag.card.nav;
+      const others = [...nav.children].filter((node) => node !== dragged && cardOf(node) && navGroup(cardOf(node)) === navGroup(navDrag.card));
+      if (!others.length) return;
+      const before = others.find((node) => {
+        const r = node.getBoundingClientRect();
+        return at < (across ? r.left + r.width / 2 : r.top + r.height / 2);
+      });
+      const target = before || others[others.length - 1].nextSibling;
+      if (target !== dragged && dragged.nextSibling !== target) nav.insertBefore(dragged, target);
+    });
+    nav.addEventListener('pointerup', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(true); });
+    nav.addEventListener('pointercancel', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(false); });
+    nav.addEventListener('lostpointercapture', (event) => { if (navDrag?.moved && event.pointerId === navDrag.pointer) end(false); });
+    window.addEventListener('blur', () => { if (navDrag) end(false); });
+    // A long press would open the context menu, and the finger would scroll.
+    nav.addEventListener('contextmenu', (event) => { if (navDrag) event.preventDefault(); });
+    nav.addEventListener('touchmove', (event) => { if (navDrag?.moved) event.preventDefault(); }, { passive: false });
+    nav.addEventListener('keydown', (event) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const card = cardOf(event.target);
+      if (!card) return;
+      event.preventDefault();
+      const group = ordered().filter((c) => navGroup(c) === navGroup(card));
+      const from = group.indexOf(card);
+      const to = from + (event.key === 'ArrowUp' ? -1 : 1);
+      if (to < 0 || to >= group.length) return;
+      group.splice(from, 1);
+      group.splice(to, 0, card);
+      reorder(group);
+      card.nav.focus();
+    });
   }
 
   // The badges count only the agent's proposals: OpenShell drafts one from
@@ -1925,6 +2052,7 @@
     if (state.refreshing) return state.refreshing;
     state.refreshing = (async () => {
       try {
+        const edits = orderEdits;
         const data = await api('/api/sandboxes');
         const sandboxes = validateSandboxes(data);
         if (state.disposed) return;
@@ -1939,6 +2067,7 @@
         renderBuild(data.server);
         renderUpdate(data.update);
         const names = new Set(sandboxes.map((item) => item.name));
+        if (!orderSending && edits === orderEdits) state.order = sandboxes.map((item) => item.name);
         for (const [name, card] of cards) {
           if (!names.has(name)) { card.dispose(); cards.delete(name); }
         }
@@ -1948,7 +2077,7 @@
           else { cards.get(item.name).update(item); cards.get(item.name).autoConnect(); }
         }
         // A notification's sandbox is selected first, not connected after another.
-        if (!cards.has(state.selected)) selectCard(cards.get(state.openRequest?.sandbox) || cards.values().next().value || null);
+        if (!cards.has(state.selected)) selectCard(cards.get(state.openRequest?.sandbox) || navOrder()[0] || null);
         applyOpen();
         if (!document.hidden) for (const item of sandboxes) cards.get(item.name)?.pollProposals(item.pending);
         $('empty-state').hidden = sandboxes.length > 0;
@@ -6470,7 +6599,7 @@
     }
     if (!switcher) {
       if (cards.size < 2) return;
-      switcher = { names: [...new Set([...recent, ...cards.keys()])], at: 0 };
+      switcher = { names: [...new Set([...recent, ...navOrder().map((card) => card.sandbox.name)])], at: 0 };
     }
     const count = switcher.names.length;
     switcher.at = (switcher.at + (event.shiftKey ? count - 1 : 1)) % count;
