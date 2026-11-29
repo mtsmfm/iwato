@@ -142,12 +142,11 @@ func moveAcross(from, to string) error {
 		os.Remove(tmp)
 		return err
 	}
-	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
-		os.Remove(tmp) // made meanwhile by another
-		return os.ErrExist
-	}
-	if err := os.Rename(tmp, to); err != nil {
-		os.Remove(tmp)
+	// A hard link takes to only when nothing is there (made meanwhile by
+	// another: EEXIST).
+	err = os.Link(tmp, to)
+	os.Remove(tmp)
+	if err != nil {
 		return err
 	}
 	if err := os.Remove(from); err != nil {

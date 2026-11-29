@@ -24,7 +24,7 @@ type Options struct {
 	// the root at /, the home and /tmp are ordinary folders a drag to the
 	// trash would empty.
 	Keep []string
-	// KeepTop keeps every folder of the root too.
+	// KeepTop keeps everything in the root too (its folders, chiefly).
 	KeepTop bool
 	// Hold are prefixes of paths (relative to the root) kept with
 	// everything under them: what a program in the sandbox needs there.

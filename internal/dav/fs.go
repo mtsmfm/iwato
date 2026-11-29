@@ -106,6 +106,16 @@ func realDir(c *sftp.Client, dir, root string) (string, bool) {
 	return cur, true
 }
 
+// holds tells whether p is held (held), as written or reached through the
+// links on the way to it; also when those links cannot be followed.
+func (f *sftpFS) holds(c *sftp.Client, p string) bool {
+	if len(f.hold) == 0 {
+		return false
+	}
+	dir, ok := realDir(c, path.Dir(p), f.root)
+	return !ok || f.held(p) || f.held(path.Join(dir, path.Base(p)))
+}
+
 // held tells a path under a prefix of hold, which no request writes.
 func (f *sftpFS) held(p string) bool {
 	for _, h := range f.hold {
@@ -213,6 +223,9 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 		return err
 	}
 	defer l.release()
+	if f.holds(l.c, p) {
+		return os.ErrPermission
+	}
 	f.changed()
 	if err := l.c.Mkdir(p); err != nil {
 		// SFTP v3 has no "exists" status; say so when it does.
@@ -308,7 +321,7 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) (err error
 		return err
 	}
 	defer l.release()
-	if f.keeps(l.c, from) {
+	if f.keeps(l.c, from) || f.holds(l.c, to) {
 		return os.ErrPermission
 	}
 	f.changed()
@@ -387,11 +400,9 @@ func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, e
 	if err != nil {
 		return nil, err
 	}
-	if len(f.hold) > 0 {
-		if dir, ok := realDir(l.c, path.Dir(p), f.root); !ok || f.held(path.Join(dir, path.Base(p))) {
-			l.release()
-			return nil, os.ErrPermission
-		}
+	if f.holds(l.c, p) {
+		l.release()
+		return nil, os.ErrPermission
 	}
 	f.changed()
 	tmp := tempName(p, false)

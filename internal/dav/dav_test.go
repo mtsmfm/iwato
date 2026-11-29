@@ -794,3 +794,38 @@ func TestNothingKeptFollowsLinks(t *testing.T) {
 		t.Errorf("DELETE through a link: %d", res.StatusCode)
 	}
 }
+
+// Nothing writes into a held folder reached through a link: MKCOL, a MOVE
+// to a new name.
+func TestHoldThroughALink(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "tmp", "iwato-term-1000"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "home"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "home", "x"), []byte("x"), 0644))
+	must(t, os.Symlink("../tmp", filepath.Join(root, "home", "t")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Hold: []string{"tmp/iwato-term-"}, Root: "/"})
+	}))
+	defer srv.Close()
+	do := func(method, p, dst string) int {
+		r, _ := http.NewRequest(method, srv.URL+p, nil)
+		if dst != "" {
+			r.Header.Set("Destination", srv.URL+dst)
+		}
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := do("MKCOL", "/k/home/t/iwato-term-1000/x/", ""); c < 400 {
+		t.Errorf("MKCOL through the link: %d", c)
+	}
+	if c := do("MOVE", "/k/home/x", "/k/home/t/iwato-term-1000/new.sock"); c < 400 {
+		t.Errorf("MOVE through the link: %d", c)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "tmp", "iwato-term-1000")); len(entries) != 0 {
+		t.Errorf("written into the held folder: %v", entries)
+	}
+}
