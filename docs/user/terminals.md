@@ -58,7 +58,7 @@ To investigate a broken screen later, add `"termTrace": true` to `iwato.json`. E
 
 - One JSON object per line: `h` (the first line, with the size), `o` (output; `d` is base64), `r` (a resize), `e` (the end, with the reason). `t` is milliseconds since the first line
 - Only output and sizes are recorded, never input. But the output includes whatever was on screen (tokens, source code)
-- A file stops at 64 MiB (`e` with `why: limit`). Files older than 14 days are deleted when the next recording starts
+- At 64 MiB a recording goes on in `<...>-2.jsonl`, `-3.jsonl` and so on (the file ends with `e` and `why: next part`). Each part starts from the screen the one before ended with, so it replays alone, and `-at` counts from its own start. A terminal keeps its last 3 parts (a busy program such as agy fills one in about 20 minutes). Files older than 14 days are deleted when the next recording starts
 - If writing into the sandbox falls behind, the recording stops and the terminal goes on. If the recording cannot start, the terminal still opens (the log says why)
 - Problems from before the recording started cannot be seen. A resize may be a few outputs off from where the screen applied it
 - To replay a recording, run `go run ./cmd/term-replay [-at MS] [-hist] FILE` in a checkout of this repository (also inside a sandbox). It feeds the recording through Iwato's own emulator (`internal/screen`) and prints when the alternate screen was entered and left, the resizes (and whether the screen came back with a size that came back), and the last screen. If the same breakage shows, the emulator is the cause; if not, the frames or the browser's drawing are

@@ -1,11 +1,14 @@
 package hostterm
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"iwato/internal/screen"
 	"iwato/internal/termsync/termsynctest"
 )
 
@@ -104,9 +107,73 @@ type bufCloser struct{ strings.Builder }
 
 func (*bufCloser) Close() error { return nil }
 
+// one is a recording's destination that has no later parts.
+func one(w io.WriteCloser) func(int) io.WriteCloser {
+	return func(part int) io.WriteCloser {
+		if part > 1 {
+			panic("a second part")
+		}
+		return w
+	}
+}
+
+// At its limit a recorded session goes on in a new part that starts from
+// the screen's state: replaying the last part alone gives the screen.
+func TestRecorderGoesOnInParts(t *testing.T) {
+	var parts []*bufCloser
+	rec := NewRecorder(func(int) io.WriteCloser { b := &bufCloser{}; parts = append(parts, b); return b }, TraceHeader{Sandbox: "dev", Term: "main", Cols: 40, Rows: 10}, 4000)
+	f := newFake()
+	s := NewRecorded(f, 40, 10, rec)
+	var all strings.Builder
+	go func() {
+		for i := range 400 {
+			line := fmt.Sprintf("\x1b[3%dmline %d\x1b[0m 漢字\r\n", i%8, i)
+			all.WriteString(line)
+			f.w.Write([]byte(line))
+		}
+		f.w.Write([]byte("\x1b[5;3Hend"))
+		f.w.Close()
+	}()
+	<-s.Done()
+	if len(parts) < 3 {
+		t.Fatalf("%d parts", len(parts))
+	}
+	var term *screen.Term
+	for i, l := range strings.Split(strings.TrimSpace(parts[len(parts)-1].String()), "\n") {
+		var r traceLine
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case i == 0 && (r.K != "h" || r.Part != len(parts)):
+			t.Fatalf("header %q", l)
+		case i == 1 && r.K != "s":
+			t.Fatalf("no state after the header: %q", l)
+		case r.K == "s":
+			var err error
+			if term, err = screen.FromState(r.D); err != nil {
+				t.Fatal(err)
+			}
+		case r.K == "o":
+			term.Write(r.D)
+		}
+	}
+	if !strings.Contains(parts[0].String(), `"why":"next part"`) {
+		t.Error("the first part does not end for the next")
+	}
+	want := screen.New(40, 10)
+	want.Write([]byte(all.String() + "\x1b[5;3Hend"))
+	for y := range 10 {
+		got, exp := screen.Text(screen.AppendRow(nil, term.Row(y).C, false)), screen.Text(screen.AppendRow(nil, want.Row(y).C, false))
+		if got != exp {
+			t.Errorf("row %d: %q, want %q", y, got, exp)
+		}
+	}
+}
+
 func TestRecorderKeepsOutputAndSizes(t *testing.T) {
 	var out bufCloser
-	rec := NewRecorder(&out, TraceHeader{Sandbox: "dev", Term: "main", Cols: 80, Rows: 24}, 1<<20)
+	rec := NewRecorder(one(&out), TraceHeader{Sandbox: "dev", Term: "main", Cols: 80, Rows: 24}, 1<<20)
 	f := newFake()
 	s := NewRecorded(f, 80, 24, rec)
 	go f.w.Write([]byte("hello\r\n"))
@@ -142,7 +209,7 @@ func TestRecorderKeepsOutputAndSizes(t *testing.T) {
 
 func TestRecorderStopsAtItsLimit(t *testing.T) {
 	var out bufCloser
-	rec := NewRecorder(&out, TraceHeader{Cols: 80, Rows: 24}, 200)
+	rec := NewRecorder(one(&out), TraceHeader{Cols: 80, Rows: 24}, 200)
 	for i := 0; i < 20; i++ {
 		rec.Output([]byte("0123456789"))
 	}
@@ -163,7 +230,7 @@ func TestAsyncWriterNeverBlocksTheRecorder(t *testing.T) {
 	defer close(block)
 	failed := make(chan error, 4)
 	a := NewAsyncWriter(func() (io.WriteCloser, error) { <-block; return nil, io.EOF }, func(err error) { failed <- err }, 2)
-	rec := NewRecorder(a, TraceHeader{Cols: 80, Rows: 24}, 1<<20)
+	rec := NewRecorder(func(int) io.WriteCloser { return a }, TraceHeader{Cols: 80, Rows: 24}, 1<<20)
 	for i := 0; i < 10; i++ {
 		rec.Output([]byte("x")) // returns at once even though nothing drains
 	}

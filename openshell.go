@@ -1199,16 +1199,22 @@ func (o *OpenShell) forgetDaemon(name string) {
 	o.termMu.Unlock()
 }
 
-// traceMax bounds one terminal recording.
-const traceMax = 64 << 20
+// traceMax bounds one part of a terminal recording; traceParts is how many
+// of a terminal's last parts are kept (a busy program fills a part in
+// 20 minutes).
+const (
+	traceMax   = 64 << 20
+	traceParts = 3
+)
 
 // traceScript writes a recording ($1, a file name) into the sandbox user's
 // ~/.local/state/iwato/term-trace (the home is a volume, so it stays), and
-// removes the ones older than 14 days first.
+// removes the ones older than 14 days and the part $2 (when given) first.
 const traceScript = exportHome + `umask 077
 d=${HOME:-/tmp}/.local/state/iwato/term-trace
 mkdir -p "$d" && chmod 700 "$d" || exit 1
 find "$d" -name '*.jsonl' -mtime +14 -delete 2>/dev/null
+[ -z "$2" ] || rm -f "$d/$2"
 exec cat >"$d/$1"`
 
 // openTrace starts the recording of a terminal when the configuration asks
@@ -1221,19 +1227,32 @@ func (o *OpenShell) openTrace(conn *grpc.ClientConn, w Sandbox, t TermRef, cols,
 	if !o.e.config.TermTrace || conn == nil {
 		return nil
 	}
-	name := fmt.Sprintf("%s-%s-%s.jsonl", w.Name, t.Name, time.Now().UTC().Format("20060102T150405Z"))
-	open := func() (io.WriteCloser, error) {
-		// Not the request's context: the recording lives as long as the terminal.
-		p, err := client.Start(context.Background(), conn, openshellWorkspace, w.Name, []string{"/bin/sh", "-c", traceScript, "iwato-term-trace", name}, client.Options{Env: termEnv})
-		if err != nil {
-			return nil, err
+	base := fmt.Sprintf("%s-%s-%s", w.Name, t.Name, time.Now().UTC().Format("20060102T150405Z"))
+	// Part 1 is base.jsonl, the next base-2.jsonl, …
+	name := func(part int) string {
+		if part <= 1 {
+			return base + ".jsonl"
 		}
-		go func() { _, _ = io.Copy(io.Discard, p) }()
-		log.Printf("terminal %s/%s: recording its output in the sandbox, ~/.local/state/iwato/term-trace/%s", w.Name, t.Name, name)
-		return procWriter{p}, nil
+		return fmt.Sprintf("%s-%d.jsonl", base, part)
 	}
 	failed := func(err error) { log.Printf("terminal %s/%s: recording stopped: %v", w.Name, t.Name, english(err)) }
-	return hostterm.NewRecorder(hostterm.NewAsyncWriter(open, failed, 256), hostterm.TraceHeader{Sandbox: w.Name, Term: t.Name, Cols: cols, Rows: rows}, traceMax)
+	parts := func(part int) io.WriteCloser {
+		args := []string{"/bin/sh", "-c", traceScript, "iwato-term-trace", name(part)}
+		if part > traceParts {
+			args = append(args, name(part-traceParts))
+		}
+		return hostterm.NewAsyncWriter(func() (io.WriteCloser, error) {
+			// Not the request's context: the recording lives as long as the terminal.
+			p, err := client.Start(context.Background(), conn, openshellWorkspace, w.Name, args, client.Options{Env: termEnv})
+			if err != nil {
+				return nil, err
+			}
+			go func() { _, _ = io.Copy(io.Discard, p) }()
+			log.Printf("terminal %s/%s: recording its output in the sandbox, ~/.local/state/iwato/term-trace/%s", w.Name, t.Name, name(part))
+			return procWriter{p}, nil
+		}, failed, 256)
+	}
+	return hostterm.NewRecorder(parts, hostterm.TraceHeader{Sandbox: w.Name, Term: t.Name, Cols: cols, Rows: rows}, traceMax)
 }
 
 // procWriter writes to a process's stdin; closing ends its input (so that

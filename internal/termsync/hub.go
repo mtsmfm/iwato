@@ -109,6 +109,14 @@ func (h *Hub) write(b []byte) error {
 	return h.input(b)
 }
 
+// State is the screen's state (screen.Term.State), for a recording's next
+// part.
+func (h *Hub) State() ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.term.State()
+}
+
 // Feed takes output from the program.
 func (h *Hub) Feed(b []byte) {
 	h.mu.Lock()

@@ -67,6 +67,7 @@ func NewRecorded(backend Backend, cols, rows int, rec *Recorder) *Session {
 		_, err := s.backend.Write(b)
 		return err
 	}, s.resize)
+	rec.SetState(s.hub.State)
 	go s.pump()
 	return s
 }

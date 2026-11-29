@@ -1,5 +1,7 @@
 // Command term-replay replays a terminal recording (Iwato's termTrace; in a
-// sandbox, ~/.local/state/iwato/term-trace/*.jsonl) through the same
+// sandbox, ~/.local/state/iwato/term-trace/*.jsonl; a long one goes on in
+// NAME-2.jsonl, NAME-3.jsonl, … each starting from the screen the one
+// before ended with, so each replays alone) through the same
 // emulator Iwato uses (internal/screen) and prints the screen, to find out
 // whether a broken screen comes from the emulator. It lists when the
 // program entered or left the alternate screen and when the size changed
@@ -46,6 +48,7 @@ type line struct {
 	Rows    int    `json:"rows"`
 	D       []byte `json:"d"`
 	Why     string `json:"why"`
+	Part    int    `json:"part"`
 }
 
 type options struct {
@@ -92,9 +95,21 @@ func run(w io.Writer, path string, o options) error {
 		}
 		switch l.K {
 		case "h":
-			fmt.Fprintf(w, "recording of %s/%s from %s, %dx%d\n", l.Sandbox, l.Term, l.At, l.Cols, l.Rows)
+			part := ""
+			if l.Part > 1 {
+				part = fmt.Sprintf(" (part %d)", l.Part)
+			}
+			fmt.Fprintf(w, "recording of %s/%s%s from %s, %dx%d\n", l.Sandbox, l.Term, part, l.At, l.Cols, l.Rows)
 			start, _ = time.Parse(time.RFC3339Nano, l.At)
 			term = screen.New(l.Cols, l.Rows)
+		case "s":
+			t, err := screen.FromState(l.D)
+			if err != nil {
+				return false, fmt.Errorf("line %d: the state the part starts from: %w", n, err)
+			}
+			term, alt = t, t.Alt()
+			cols, rows := t.Size()
+			fmt.Fprintf(w, "%s  starts from the previous part's screen, %dx%d, alternate screen %v\n", stamp(start, l.T), cols, rows, alt)
 		case "o":
 			if msg := b.output(term, l.T); msg != "" {
 				fmt.Fprintf(w, "%s  %s\n", strings.Repeat(" ", len(stamp(start, 0))), msg)
