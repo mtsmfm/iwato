@@ -16,7 +16,12 @@
     gateway: b.gateway === true
   } : null;
   // label: "v0.1.0 · abc1234", "PR #12 · v0.1.0 · abc1234".
-  const label = (b) => b ? [b.pr && 'PR #' + b.pr, b.version && 'v' + b.version, b.commit.slice(0, 7)].filter(Boolean).join(' · ') : '';
+  // label: 「v0.1.0 · 0ecdb57 (11/29 13:05)」, the date when it was built.
+  const label = (b) => {
+    if (!b) return '';
+    const built = Number.isFinite(Date.parse(b.built)) ? window.IwatoI18n.date(b.built, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    return [b.pr && 'PR #' + b.pr, b.version && 'v' + b.version, b.commit.slice(0, 7)].filter(Boolean).join(' · ') + (built ? ' (' + built + ')' : '');
+  };
   const names = (list) => (Array.isArray(list) ? list : []).filter((n) => typeof n === 'string' && /^[a-z0-9-]{1,63}$/.test(n)).slice(0, 100);
   const phases = new Set(['downloading', 'restarting', 'failed']);
   const params = (p) => {
