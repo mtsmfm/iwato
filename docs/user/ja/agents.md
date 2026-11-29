@@ -40,7 +40,7 @@ mise は GitHub の openai/codex のリリースから入れます。codex は�
 mise use -g agy
 ```
 
-mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。プロバイダーは「Antigravity CLI」(Google のアカウントでログイン) を使います ([プロバイダー](providers.md#antigravity-cli-の-google-でのログイン))。
+mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。ログインは `agy` 自身で行います。Iwato はそのプロバイダーを用意していません ([プロバイダー](providers.md#antigravity-cli))。
 
 ## そのほかのエージェント
 

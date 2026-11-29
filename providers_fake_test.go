@@ -144,7 +144,7 @@ func TestProviderChangeIsAppliedInTheBackground(t *testing.T) {
 func TestProviderAPIValidation(t *testing.T) {
 	s, _, do, cookie := providerServerCookie(t)
 	l := listProviders(t, do)
-	if len(l.Profiles) != len(providerProfiles) || l.Profiles[0].ID != claudeSubscriptionProfileID || !l.Profiles[0].OAuth || !l.Profiles[1].OAuth || !l.Profiles[2].OAuth || !l.Profiles[3].OAuth || !l.Profiles[6].OAuth || l.Profiles[7].ID != "iwato-github" || l.Profiles[8].Group != groupModels || len(l.Providers) != 11 {
+	if len(l.Profiles) != len(providerProfiles) || l.Profiles[0].ID != claudeSubscriptionProfileID || !l.Profiles[0].OAuth || !l.Profiles[1].OAuth || !l.Profiles[2].OAuth || !l.Profiles[5].OAuth || l.Profiles[6].ID != "iwato-github" || l.Profiles[7].Group != groupModels || len(l.Providers) != 11 {
 		t.Fatalf("%+v", l)
 	}
 	for _, c := range []struct{ body, want string }{
@@ -408,5 +408,48 @@ func TestRetiredProvider(t *testing.T) {
 	}
 	if code, body := do("POST", "/api/providers/claude-token/delete", `{}`); code != 200 {
 		t.Fatal(code, body)
+	}
+}
+
+// profileDeletes records the profiles the server deletes from the gateway.
+type profileDeletes struct {
+	*Fake
+	deleted []string
+}
+
+func (r *profileDeletes) DeleteProviderProfile(_ context.Context, id string) error {
+	r.deleted = append(r.deleted, id)
+	return nil
+}
+
+// A provider of a profile Iwato no longer offers is listed as retired,
+// cannot be attached again, and its profile goes with the last of them.
+func TestRetiredProviders(t *testing.T) {
+	c := testConfig()
+	d := NewFake()
+	d.seedProviders()
+	for _, name := range []string{"antigravity-subscription", "antigravity-subscription-2"} {
+		if err := d.CreateProvider(context.Background(), name, "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &profileDeletes{Fake: d}
+	s := newServer(c, rt, true, "127.0.0.1:29999")
+	cookie, csrf := reviewLogin(t, s)
+	do := func(method, path, body string) (int, string) {
+		w := reviewRequest(s, method, path, body, s.origin, "same-origin", s.host, cookie, csrf)
+		return w.Code, w.Body.String()
+	}
+	if code, body := do("GET", "/api/providers", ""); code != 200 || strings.Count(body, `"retired":true`) != 2 {
+		t.Fatalf("list %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"antigravity-subscription"}`); code != 409 || !strings.Contains(body, "provider_retired") {
+		t.Fatalf("attach %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/providers/antigravity-subscription/delete", `{}`); code != 200 || len(rt.deleted) != 0 {
+		t.Fatalf("first delete %d %s, profiles deleted %v", code, body, rt.deleted)
+	}
+	if code, body := do("POST", "/api/providers/antigravity-subscription-2/delete", `{}`); code != 200 || !slices.Equal(rt.deleted, []string{"iwato-antigravity-subscription"}) {
+		t.Fatalf("last delete %d %s, profiles deleted %v", code, body, rt.deleted)
 	}
 }

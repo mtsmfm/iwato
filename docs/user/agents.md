@@ -40,7 +40,7 @@ mise installs it from openai/codex's GitHub releases. codex only tells about new
 mise use -g agy
 ```
 
-mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Use the provider Antigravity CLI (sign in with a Google account). See [providers](providers.md#google-sign-in-for-the-antigravity-cli).
+mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Sign in with `agy` itself: Iwato offers no provider for it (see [providers](providers.md#antigravity-cli)).
 
 ## Other agents
 

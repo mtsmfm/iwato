@@ -77,7 +77,7 @@ type Server struct {
 	policyLocks                         policyLocks // one per sandbox: Iwato's policy writes (policy_lock.go)
 	oauth                               oauthFlows  // the Atlassian OAuth flow (atlassian_flow.go)
 	xai, codex                          deviceFlows // the device code sign-ins (device_flow.go)
-	claude, antigravity                 codeFlows   // the pasted-code sign-ins (code_flow.go)
+	claude                              codeFlows   // the pasted-code sign-ins (code_flow.go)
 	checks                              *checkState // the startup checks (checks.go); nil in tests
 	images                              *imageManager
 	retryImages                         func()
@@ -208,7 +208,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/oauth/xai/", s.handleXAIOAuth)
 	mux.HandleFunc("/api/oauth/codex/", s.handleCodexOAuth)
 	mux.HandleFunc("/api/oauth/claude/", s.handleClaudeOAuth)
-	mux.HandleFunc("/api/oauth/antigravity/", s.handleAntigravityOAuth)
 	if s.fake {
 		fakeHooks.routes(s, mux)
 	}

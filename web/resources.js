@@ -117,14 +117,14 @@
   }
 
   // subscriptionView keeps what the sidebar shows of GET /api/usage (usage.go).
-  const usageServices = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+  const usageServices = { claude: 'Claude', codex: 'Codex' };
   const usageCodes = ['usage_no_sandbox', 'usage_no_token', 'usage_http', 'usage_failed'];
   function subscriptionView(d) {
     const time = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : '';
     return (Array.isArray(d?.services) ? d.services : []).filter((r) => usageServices[r?.service]).slice(0, 4).map((r) => ({
       service: r.service, name: usageServices[r.service], at: time(r.at),
       code: usageCodes.includes(r.code) ? r.code : '', status: typeof r.params?.status === 'string' ? r.params.status.slice(0, 3) : '',
-      windows: (Array.isArray(r.windows) ? r.windows : []).filter((w) => /^(\d{1,3}h|7d(-opus|-sonnet)?)$/.test(w?.kind) || (/^(5h|7d)-model$/.test(w?.kind) && typeof w.model === 'string' && w.model))
+      windows: (Array.isArray(r.windows) ? r.windows : []).filter((w) => /^(\d{1,3}h|7d(-opus|-sonnet)?)$/.test(w?.kind) || (w?.kind === '7d-model' && typeof w.model === 'string' && w.model))
         .filter((w) => Number.isFinite(w.used)).slice(0, 8)
         .map((w) => ({ kind: w.kind, model: w.kind.endsWith('-model') ? w.model.slice(0, 40) : '', used: Math.max(0, Math.min(100, w.used)), resetsAt: time(w.resetsAt), hours: windowHours(w.kind),
           forecast: Number.isFinite(w.forecast?.atReset) ? { atReset: Math.max(0, w.forecast.atReset), fullAt: time(w.forecast.fullAt) } : null }))
@@ -355,7 +355,7 @@
 
     // The subscriptions' usage under the totals: a row per service, its
     // 5-hour and weekly windows as bars in columns, and below it a row per
-    // model's or group's window (Fable's week), in the column of its length.
+    // model's weekly window (Fable's week), in the week's column.
     // No numbers (the title has them): a mark where an even pace would be
     // now (windows of a day or more), amber when the pace runs it out
     // before the reset. A click opens the history (UsageHistory); an older
@@ -374,7 +374,7 @@
         const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const line = (w) => {
           const p = pace(w, now);
-          let text = (w.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + label(w) + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
+          let text = label(w) + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
           if (!passed(w) && p != null && w.hours >= 24) text += ' (' + t('usage.pace.even', { n: Math.round(p * 100) }) + ')';
           if (w.resetsAt) text += ' · ' + t('usage.reset.at', { time: time(w.resetsAt) });
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
@@ -411,7 +411,7 @@
           };
           const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
           rows.push(row(s.name, five, week, false, five || week));
-          for (const m of s.windows.filter((w) => /^(5h|7d)-/.test(w.kind))) rows.push(row(label(m), m.kind.startsWith('5h') ? m : null, m.kind.startsWith('7d') ? m : null, true, m));
+          for (const m of s.windows.filter((w) => /^7d-/.test(w.kind))) rows.push(row(label(m), null, m, true, m));
         }
         this.root.replaceChildren(...rows);
       }
@@ -463,7 +463,7 @@
         const tabs = element('div', 'usage-tabs');
         tabs.setAttribute('role', 'tablist');
         windows.forEach((x, i) => {
-          const b = element('button', 'usage-tab', (x.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + windowLabel(x) + (x.model && x.kind.startsWith('7d') ? ' ' + t('usage.window.7d') : ''));
+          const b = element('button', 'usage-tab', windowLabel(x) + (x.model ? ' ' + t('usage.window.7d') : ''));
           b.type = 'button';
           b.setAttribute('role', 'tab');
           b.setAttribute('aria-selected', String(i === index));

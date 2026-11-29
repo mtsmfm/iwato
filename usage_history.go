@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +56,8 @@ func loadUsageHistory(path string, now time.Time) *usageHistory {
 			sc := bufio.NewScanner(f)
 			for sc.Scan() {
 				var p usagePoint
-				if json.Unmarshal(sc.Bytes(), &p) == nil && p.Service != "" && p.Kind != "" && !p.At.IsZero() {
+				// A service no longer read (Gemini) is left out.
+				if json.Unmarshal(sc.Bytes(), &p) == nil && slices.ContainsFunc(usageServices, func(s usageService) bool { return s.id == p.Service }) && p.Kind != "" && !p.At.IsZero() {
 					h.points = append(h.points, p)
 				}
 			}

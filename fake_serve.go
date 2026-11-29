@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"net/http"
@@ -17,16 +18,11 @@ func init() {
 			mux.HandleFunc("/fake/atlassian/authorize", s.handleFakeAuthorize)
 			mux.HandleFunc("/fake/xai/device", s.handleFakeDevice)
 			mux.HandleFunc("/fake/codex/device", s.handleFakeDevice)
-			for _, id := range []string{"claude", "antigravity"} {
-				mux.HandleFunc("/fake/"+id+"/authorize", s.handleFakeCode)
-				mux.HandleFunc("/fake/"+id+"/code", s.handleFakeCode)
-			}
+			mux.HandleFunc("/fake/claude/authorize", s.handleFakeCode)
+			mux.HandleFunc("/fake/claude/code", s.handleFakeCode)
 		},
 		oauth:  func(_ *Server, origin string) oauthBackend { return fakeOAuth{origin: origin} },
 		claude: func(_ *Server, origin string) codeBackend { return fakeCodeOAuth{origin: origin, service: "claude"} },
-		antigravity: func(_ *Server, origin string) codeBackend {
-			return fakeCodeOAuth{origin: origin, service: "antigravity"}
-		},
 		xai: func(s *Server, origin string) deviceBackend {
 			return fakeXAIBackend{d: s.fakeDevices(), origin: origin, service: "xai"}
 		},
@@ -73,6 +69,8 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		d.oldRuntime = map[string]bool{"dev": true}
 		d.seedVolumes(c)
 		d.seedProviders()
+		// A provider of a profile Iwato no longer offers (retiredProfiles).
+		_ = d.CreateProvider(context.Background(), "antigravity-subscription", "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"})
 		return &fakeRun{config: c, rt: d, setup: func(s *Server) {
 			// With -fake-engine-down the engine check fails until the
 			// page checks again (fake_checks.go).
@@ -84,7 +82,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 			s.update = newFakeUpdate()
 			go s.update.loop(s.ctx)
 			s.autostart = &memoryAutostart{}
-			// The subscriptions' usage as read: Claude and Gemini now, Codex an
+			// The subscriptions' usage as read: Claude now, Codex an
 			// older reading (no running sandbox has it since).
 			now := time.Now().UTC()
 			s.usage.reports = map[string]usageReport{
@@ -92,8 +90,6 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 					{Kind: "5h", Used: 62, ResetsAt: now.Add(108 * time.Minute)}, {Kind: "7d", Used: 24, ResetsAt: now.Add(75 * time.Hour)}, {Kind: "7d-model", Model: "Fable", Used: 41, ResetsAt: now.Add(75 * time.Hour)}}},
 				"codex": {Service: "codex", At: now.Add(-40 * time.Minute), Sandbox: "dev", Code: "usage_no_sandbox", Windows: []usageWindow{
 					{Kind: "5h", Used: 3, ResetsAt: now.Add(252 * time.Minute)}, {Kind: "7d", Used: 88, ResetsAt: now.Add(100 * time.Hour)}}},
-				"gemini": {Service: "gemini", At: now.Add(-time.Minute), Sandbox: "dev", Windows: []usageWindow{
-					{Kind: "5h", Used: 14, ResetsAt: now.Add(170 * time.Minute)}, {Kind: "5h-model", Model: "Claude", Used: 30, ResetsAt: now.Add(4 * time.Hour)}}},
 			}
 			seedFakeUsageHistory(s, now)
 		}}, nil

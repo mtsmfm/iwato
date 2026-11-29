@@ -15,8 +15,8 @@ import (
 
 // Signing in with an agent's own public client by the authorization code
 // with PKCE S256 and state, the code coming back as the agent's own login
-// does: Claude Code (claude_oauth.go) and the Antigravity CLI
-// (antigravity.go).
+// does: Claude Code (claude_oauth.go). A client with a secret (an
+// installed app's, ADR 0030) hands it to the gateway too.
 //
 //  1. POST /api/oauth/ID/start {name, reconnect}: returns the
 //     authorization URL that comes back to the service's own page, which
@@ -98,12 +98,7 @@ type codeFlows struct {
 	backend codeBackend
 }
 
-func (s *Server) codeFlowsOf(svc *codeService) *codeFlows {
-	if svc == &antigravityService {
-		return &s.antigravity
-	}
-	return &s.claude
-}
+func (s *Server) codeFlowsOf(*codeService) *codeFlows { return &s.claude }
 
 func (s *Server) codeBackendOf(r *http.Request, svc *codeService) codeBackend {
 	if fl := s.codeFlowsOf(svc); fl.backend != nil {
@@ -228,9 +223,6 @@ func (s *Server) handleCodeOAuth(w http.ResponseWriter, r *http.Request, svc *co
 	if err != nil {
 		failErr(w, 400, err)
 		return
-	}
-	if state == "" {
-		state = f.state
 	}
 	if status, msg := s.codeAccept(svc, f, code, state, "", f.manualBack); status != 200 {
 		fail(w, status, msg)
@@ -408,7 +400,7 @@ func (s *Server) finishCode(svc *codeService, f *codeFlow, code, redirectURI str
 
 // cancelCodeFlows ends the flows of every code service (a reset).
 func (s *Server) cancelCodeFlows(canceled flowText) {
-	for _, fl := range []*codeFlows{&s.claude, &s.antigravity} {
+	for _, fl := range []*codeFlows{&s.claude} {
 		fl.mu.Lock()
 		if f := fl.current; f != nil {
 			if f.status == "waiting" || f.status == "exchanging" {
