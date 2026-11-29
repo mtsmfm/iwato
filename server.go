@@ -223,6 +223,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/timezone", s.handleTimezone)
 	mux.HandleFunc("/api/autostart", s.handleAutostart)
 	mux.HandleFunc("/api/usage", s.handleUsage)
+	mux.HandleFunc("/api/usage/history", s.handleUsageHistory)
 	mux.HandleFunc("/api/hostcheck", s.handleHostCheck)
 	mux.HandleFunc("/api/resources", s.handleResources)
 	mux.HandleFunc("/api/resources/", s.handleResources)

@@ -35,6 +35,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const requests = [];
     page.on('request', (r) => requests.push({ at: Date.now(), path: new URL(r.url()).pathname }));
     const shot = (name) => page.screenshot({ path: path.join(dir, name) });
+    const noSideScroll = (loc) => loc.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
     await page.goto(url);
     const nav = (name) => page.locator('#sandbox-nav .nav-sandbox', { has: page.locator('.nav-name', { hasText: new RegExp('^' + name + '$') }) });
     const card = page.locator('.terminal-card.selected');
@@ -85,9 +86,14 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.click('#menu-button');
       const usage = page.locator('#menu-usage');
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
-      check(/Claude\s*62%\s*24%\s*Fable\s*41%\s*Codex/.test(await usage.innerText()), "the menu's usage (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
+      check(/Claude\s*Fable\s*Codex\s*Gemini/.test(await usage.innerText()) && !(await usage.innerText()).includes('%'), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
       await usage.locator('.usage-service').first().click();
-      check(await usage.isVisible() && /Claude\s*1:4\d\s*3日/.test(await usage.innerText()), 'a tap shows the times to the resets and keeps the menu open');
+      const dialog = page.locator('.usage-dialog');
+      await dialog.locator('.usage-chart-line').waitFor({ timeout: 10000 });
+      check(await noSideScroll(dialog.locator('.usage-body')), 'the history fits a phone');
+      await shot('usage-dialog.png');
+      await dialog.getByRole('button', { name: '閉じる' }).click();
+      check(await dialog.count() === 0 && await usage.isVisible(), 'closing the history keeps the menu open');
       const box = await page.locator('#sidebar-actions').boundingBox();
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height, 'the menu fits the screen');
       await shot('usage-menu.png');
@@ -101,15 +107,28 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       const usage = page.locator('#usage-totals');
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
       const usageText = await usage.innerText();
-      check(/Claude\s*62%\s*24%\s*Fable\s*41%\s*Codex\s*3%\s*88%\s*Gemini\s*14%\s*Claude\s*30%/.test(usageText) && await usage.locator('.res-bar i.warn').count() === 1, 'a row per service: 5 hours and the week; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
+      const codexWeek = usage.locator('.usage-service', { hasText: 'Codex' }).locator('.usage-bar').nth(1);
+      check(/Claude\s*Fable\s*Codex\s*Gemini\s*Claude/.test(usageText) && !usageText.includes('%') && await codexWeek.locator('i.warn').count() === 1, 'a row per service, bars only; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
+      check(await usage.locator('.usage-pace').count() === 3, "an even-pace mark on the weeks' bars");
       const codex = usage.locator('.usage-service', { hasText: 'Codex' });
       check(await codex.evaluate((el) => el.classList.contains('usage-stale')) && (await codex.getAttribute('title')).includes('40 分前の値'), 'an older reading is dimmed, with why in its title');
-      check(await usage.locator('.usage-sub').count() === 2 && /Fable 41%/.test(await usage.locator('.usage-service').first().getAttribute('title')), "the models' and groups' windows are rows of their own, in the column of their length");
-      await usage.locator('.usage-service').first().click();
-      check(/Claude\s*1:4\d\s*3日\s*Fable\s*3日\s*Codex\s*4:1\d\s*4日\s*Gemini\s*2:4\d\s*Claude\s*3:5\d/.test(await usage.innerText()), 'a click shows the times to the resets (' + (await usage.innerText()).replace(/\n/g, ' ') + ')');
-      await usage.locator('.usage-service').first().click();
+      const claudeTitle = await usage.locator('.usage-service').first().getAttribute('title');
+      check(await usage.locator('.usage-sub').count() === 2 && /Fable 41%/.test(claudeTitle), "the models' and groups' windows are rows of their own, in the column of their length");
+      check(/5時間 62%/.test(claudeTitle) && /週 24% \(均等なら \d+%\)/.test(claudeTitle) && /このペースだと/.test(claudeTitle), 'the title has the numbers, the even pace and the forecast');
       await usage.scrollIntoViewIfNeeded();
       await shot('usage.png');
+      // The history: a tab per window, the readings and the forecast.
+      const row = usage.locator('.usage-service').first();
+      await row.click();
+      const dialog = page.locator('.usage-dialog');
+      await dialog.locator('.usage-chart-line').waitFor({ timeout: 10000 });
+      check(await dialog.getByRole('tab').count() === 3 && await dialog.getByRole('tab', { name: '5時間' }).getAttribute('aria-selected') === 'true', 'the history opens on the row\'s window, a tab per window');
+      check(/このペースだと/.test(await dialog.locator('.usage-verdict').innerText()), 'the forecast in a line');
+      await dialog.getByRole('tab', { name: '週', exact: true }).click();
+      check(await dialog.locator('.usage-chart-prev').count() === 1 && await dialog.locator('.usage-chart-even').count() === 1, "the week's chart has the previous week and an even pace");
+      await shot('usage-dialog.png');
+      await page.keyboard.press('Escape');
+      check(await dialog.count() === 0 && await row.evaluate((el) => el === document.activeElement), 'Esc closes it, back on the row');
       // Idle: the page polls; count a minute's requests.
       await page.waitForTimeout(2000);
       const from = Date.now();

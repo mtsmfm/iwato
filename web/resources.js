@@ -126,8 +126,40 @@
       code: usageCodes.includes(r.code) ? r.code : '', status: typeof r.params?.status === 'string' ? r.params.status.slice(0, 3) : '',
       windows: (Array.isArray(r.windows) ? r.windows : []).filter((w) => /^(\d{1,3}h|7d(-opus|-sonnet)?)$/.test(w?.kind) || (/^(5h|7d)-model$/.test(w?.kind) && typeof w.model === 'string' && w.model))
         .filter((w) => Number.isFinite(w.used)).slice(0, 8)
-        .map((w) => ({ kind: w.kind, model: w.kind.endsWith('-model') ? w.model.slice(0, 40) : '', used: Math.max(0, Math.min(100, w.used)), resetsAt: time(w.resetsAt) }))
+        .map((w) => ({ kind: w.kind, model: w.kind.endsWith('-model') ? w.model.slice(0, 40) : '', used: Math.max(0, Math.min(100, w.used)), resetsAt: time(w.resetsAt), hours: windowHours(w.kind),
+          forecast: Number.isFinite(w.forecast?.atReset) ? { atReset: Math.max(0, w.forecast.atReset), fullAt: time(w.forecast.fullAt) } : null }))
     }));
+  }
+
+  // windowHours is a window's length from its kind (5h, 7d-opus), as usage_history.go.
+  function windowHours(kind) {
+    const m = /^(\d{1,3})([hd])(-|$)/.exec(kind || '');
+    return m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
+  }
+
+  // historyView checks /api/usage/history: each window's readings as
+  // [time ms, percent, reset ms or 0], oldest first.
+  function historyView(d) {
+    return (Array.isArray(d?.windows) ? d.windows : []).slice(0, 8).map((w) => ({
+      kind: typeof w?.kind === 'string' ? w.kind : '', model: typeof w?.model === 'string' ? w.model.slice(0, 40) : '',
+      points: (Array.isArray(w?.points) ? w.points : []).filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map((p) => [p[0], Math.max(0, Math.min(100, p[1])), Number.isFinite(p[2]) ? p[2] : 0]).sort((a, b) => a[0] - b[0])
+    }));
+  }
+
+  // pace: how far through its window a reading is (0-1), for the even-pace mark.
+  function pace(w, now) {
+    if (!w.hours || !w.resetsAt) return null;
+    const left = (Date.parse(w.resetsAt) - now) / 3600e3;
+    return left < 0 || left > w.hours ? null : 1 - left / w.hours;
+  }
+
+  // duration as 「3日4時間」 / "3d 4h".
+  function duration(hours) {
+    const m = Math.max(0, Math.round(hours * 60));
+    const d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24, mm = m % 60;
+    if (d) return t(h ? 'usage.dur.dh' : 'usage.dur.d', { d, h });
+    if (h) return t(mm ? 'usage.dur.hm' : 'usage.dur.h', { h, m: mm });
+    return t('usage.dur.m', { m: mm });
   }
 
   function make({ element, button, panelHeader, api, onAuth }) {
@@ -322,61 +354,223 @@
     }
 
     // The subscriptions' usage under the totals: a row per service, its
-    // 5-hour and weekly windows in columns, and below it a row per model's
-    // or group's window (Fable's week), in the column of its length.
-    // A click shows the time to each reset instead of the percentages; an
-    // older reading is dimmed, with why in the title.
+    // 5-hour and weekly windows as bars in columns, and below it a row per
+    // model's or group's window (Fable's week), in the column of its length.
+    // No numbers (the title has them): a mark where an even pace would be
+    // now (windows of a day or more), amber when the pace runs it out
+    // before the reset. A click opens the history (UsageHistory); an older
+    // reading is dimmed, with why in the title.
     class Usage {
       constructor(root) {
         this.root = root;
         this.root.hidden = true;
-        this.times = false;
       }
 
       update(services, settings, now = Date.now()) {
-        this.services = services; this.settings = settings;
         this.root.hidden = !services.length;
         if (!services.length) return;
-        const left = (iso) => {
-          const ms = Date.parse(iso) - now;
-          if (!(ms > 0)) return '—';
-          return ms < 24 * 3600e3 ? Math.floor(ms / 3600e3) + ':' + String(Math.floor(ms / 60e3) % 60).padStart(2, '0') : t('usage.left.days', { n: Math.round(ms / 864e5) });
-        };
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
-        const label = (w) => w.model || (window.IwatoI18n.has('usage.window.' + w.kind) ? t('usage.window.' + w.kind) : w.kind);
-        const line = (w) => (w.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + label(w) + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%') +
-          (w.resetsAt ? ' · ' + t('usage.reset.at', { time: window.IwatoI18n.date(w.resetsAt, { dateStyle: 'medium', timeStyle: 'short' }) }) : '');
+        const label = (w) => windowLabel(w);
+        const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const line = (w) => {
+          const p = pace(w, now);
+          let text = (w.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + label(w) + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
+          if (!passed(w) && p != null && w.hours >= 24) text += ' (' + t('usage.pace.even', { n: Math.round(p * 100) }) + ')';
+          if (w.resetsAt) text += ' · ' + t('usage.reset.at', { time: time(w.resetsAt) });
+          if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
+          return text;
+        };
+        const cell = (w) => {
+          if (!w) return element('span');
+          if (passed(w)) return bar(0, '', 'res-bar usage-bar');
+          const b = bar(w.used / 100, level(w.used / 100, settings) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
+          const p = pace(w, now);
+          if (p != null && w.hours >= 24) {
+            const mark = element('span', 'usage-pace');
+            mark.style.left = (p * 100).toFixed(1) + '%';
+            b.append(mark);
+          }
+          return b;
+        };
         const head = element('div', 'usage-row usage-columns');
         head.append(element('span'), element('span', '', t('usage.window.5h')), element('span', '', t('usage.window.7d')));
         const rows = [element('h3', 'res-totals-head', t('usage.title')), head];
         for (const s of services) {
-          const cell = (w) => w
-            ? [bar(passed(w) ? 0 : w.used / 100, passed(w) ? '' : level(w.used / 100, settings)), element('em', '', this.times ? left(w.resetsAt) : passed(w) ? '—' : Math.round(w.used) + '%')]
-            : [element('span'), element('span')];
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { status: s.status }) : '');
-          const title = [s.name, ...s.windows.map(line), why, t(this.times ? 'usage.show.percent' : 'usage.show.times')].filter(Boolean).join('\n');
-          const row = (name, five, week, sub) => {
+          const title = [s.name, ...s.windows.map(line), why, t('usage.open')].filter(Boolean).join('\n');
+          const row = (name, five, week, sub, w) => {
             const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
             r.type = 'button';
             r.classList.toggle('usage-stale', !!stale);
             r.title = title;
-            r.setAttribute('aria-pressed', String(this.times));
-            r.append(element('strong', '', name), ...(five === undefined ? [element('span'), element('span')] : cell(five)), ...(week === undefined ? [element('span'), element('span')] : cell(week)));
-            r.addEventListener('click', () => {
-              // The rows are made again: the keyboard stays on this one.
-              const at = [...this.root.querySelectorAll('.usage-service')].indexOf(r);
-              this.times = !this.times;
-              this.update(this.services, this.settings);
-              if (document.activeElement === document.body || !document.activeElement) this.root.querySelectorAll('.usage-service')[at]?.focus({ preventScroll: true });
-            });
+            r.setAttribute('aria-haspopup', 'dialog');
+            r.append(element('strong', '', name), cell(five), cell(week));
+            r.addEventListener('click', () => openHistory(s, w, settings));
             return r;
           };
-          rows.push(row(s.name, s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, s.windows.find((w) => w.kind === '7d') || null, false));
-          for (const m of s.windows.filter((w) => /^(5h|7d)-/.test(w.kind))) rows.push(row(label(m), m.kind.startsWith('5h') ? m : undefined, m.kind.startsWith('7d') ? m : undefined, true));
+          const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
+          rows.push(row(s.name, five, week, false, five || week));
+          for (const m of s.windows.filter((w) => /^(5h|7d)-/.test(w.kind))) rows.push(row(label(m), m.kind.startsWith('5h') ? m : null, m.kind.startsWith('7d') ? m : null, true, m));
         }
         this.root.replaceChildren(...rows);
       }
+    }
+
+    function windowLabel(w) {
+      return w.model || (window.IwatoI18n.has('usage.window.' + w.kind) ? t('usage.window.' + w.kind) : w.kind);
+    }
+
+    // openHistory: a dialog with a tab per window of the service, the
+    // window's readings, the previous window's (for windows of a day or
+    // more) and where the current pace leads.
+    async function openHistory(s, first, settings) {
+      const dialog = element('section', 'banner banner-pair confirm-panel usage-dialog');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-label', t('usage.history.title', { name: s.name }));
+      const inner = element('div', 'login-body usage-body');
+      dialog.append(inner);
+      const opener = document.activeElement;
+      const close = () => {
+        document.removeEventListener('keydown', onKey, true);
+        dialog.remove();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      };
+      const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
+      document.addEventListener('keydown', onKey, true);
+      dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
+      (document.body || document.documentElement).append(dialog);
+      const head = element('div', 'usage-dialog-head');
+      const closeButton = button('button-subtle', t('common.close'), close);
+      head.append(element('h3', 'guide-title', s.name), closeButton);
+      const body = element('div', 'usage-dialog-main');
+      body.append(element('p', 'panel-meta', t('usage.history.loading')));
+      inner.append(head, body);
+      closeButton.focus({ preventScroll: true });
+      let history = [];
+      try {
+        history = historyView(await api('/api/usage/history?service=' + encodeURIComponent(s.service)));
+      } catch (error) {
+        if (error.status === 401 || error.status === 403) { close(); onAuth?.(); return; }
+        body.replaceChildren(element('p', 'guide-error', t('usage.history.failed', { message: error.message || String(error) })));
+        return;
+      }
+      const windows = s.windows.filter((w) => w.hours);
+      let index = Math.max(0, windows.indexOf(first));
+      const draw = () => {
+        const w = windows[index];
+        const tabs = element('div', 'usage-tabs');
+        tabs.setAttribute('role', 'tablist');
+        windows.forEach((x, i) => {
+          const b = element('button', 'usage-tab', (x.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + windowLabel(x) + (x.model && x.kind.startsWith('7d') ? ' ' + t('usage.window.7d') : ''));
+          b.type = 'button';
+          b.setAttribute('role', 'tab');
+          b.setAttribute('aria-selected', String(i === index));
+          b.addEventListener('click', () => { index = i; draw(); body.querySelector('[aria-selected=true]')?.focus({ preventScroll: true }); });
+          tabs.append(b);
+        });
+        const points = history.find((h) => h.kind === w.kind && h.model === w.model)?.points || [];
+        body.replaceChildren(...(windows.length > 1 ? [tabs] : []), ...windowView(s, w, points, settings));
+      };
+      if (!windows.length) { body.replaceChildren(element('p', 'panel-meta', t('usage.history.none'))); return; }
+      draw();
+    }
+
+    // windowView: the verdict, the chart, its legend and the numbers.
+    function windowView(s, w, points, settings) {
+      const now = Date.now(), H = 3600e3;
+      const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const reset = Date.parse(w.resetsAt), start = reset - w.hours * H;
+      const at = Date.parse(s.at) || now;
+      const f = w.forecast;
+      const out = [];
+      const verdict = element('div', 'usage-verdict');
+      const full = f && f.fullAt ? Date.parse(f.fullAt) : null;
+      verdict.dataset.level = level(w.used / 100, settings) || (full ? 'warn' : 'ok');
+      if (!w.resetsAt || reset <= now) verdict.append(element('strong', '', t('usage.history.reset')));
+      else if (full) verdict.append(element('strong', '', t('usage.pace.full', { time: time(full) })), element('span', '', t('usage.history.before', { left: duration((reset - full) / H) })));
+      else if (f) verdict.append(element('strong', '', t('usage.pace.reset', { n: Math.round(f.atReset) })));
+      else verdict.append(element('strong', '', Math.round(w.used) + '%'));
+      out.push(verdict);
+      if (w.resetsAt && reset > now) out.push(chart(w, points, start, at, full));
+      const stats = element('dl', 'usage-stats');
+      const stat = (key, value, note) => {
+        const d = element('div', 'usage-stat');
+        const dd = element('dd', '', value);
+        if (note) dd.append(element('small', '', note));
+        d.append(element('dt', '', t(key)), dd);
+        stats.append(d);
+      };
+      const p = pace(w, now);
+      stat('usage.history.now', Math.round(w.used) + '%', p != null && w.hours >= 24 ? t('usage.pace.even', { n: Math.round(p * 100) }) : '');
+      if (w.resetsAt && reset > now) stat('usage.history.left', duration((reset - now) / H), time(reset));
+      if (f && reset > at) {
+        const rate = (f.atReset - w.used) / ((reset - at) / H);
+        stat('usage.history.rate', w.hours > 24 ? t('usage.history.perDay', { n: (rate * 24).toFixed(1) }) : t('usage.history.perHour', { n: rate.toFixed(1) }), t(w.hours > 24 ? 'usage.history.rateDay' : 'usage.history.rateHour'));
+      }
+      out.push(stats);
+      if (s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3)) out.push(element('p', 'panel-meta', (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? ' · ' + t('usage.code.' + s.code, { status: s.status }) : '')));
+      out.push(element('p', 'panel-meta', t('usage.history.note')));
+      return out;
+    }
+
+    // chart: the window's readings, the previous window's (shifted onto
+    // this one), an even pace, and the forecast as a dashed line to the
+    // reset or to 100%.
+    function chart(w, points, start, at, full) {
+      const ns = 'http://www.w3.org/2000/svg', H = 3600e3, len = w.hours * H;
+      const svgEl = (tag, attrs) => { const n = document.createElementNS(ns, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
+      // Narrower on a phone, so the labels stay readable.
+      const W = window.innerWidth < 720 ? 360 : 600, HH = W < 600 ? 200 : 220, L = 36, R = 12, T = 14, B = 24;
+      const x = (ms) => L + (ms - start) / len * (W - L - R), y = (v) => T + (1 - Math.min(v, 110) / 110) * (HH - T - B);
+      const svg = svgEl('svg', { class: 'usage-chart', viewBox: `0 0 ${W} ${HH}`, role: 'img', 'aria-label': t('usage.history.chart') });
+      for (const v of [0, 50, 100]) {
+        svg.append(svgEl('line', { class: v === 100 ? 'usage-chart-limit' : 'usage-chart-grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
+        const label = svgEl('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end' });
+        label.textContent = v + '%';
+        svg.append(label);
+      }
+      const week = w.hours >= 48;
+      const step = week ? 24 : Math.max(1, Math.ceil(w.hours / 6));
+      for (let h = 0; h <= w.hours; h += step) {
+        svg.append(svgEl('line', { class: 'usage-chart-grid', x1: x(start + h * H), x2: x(start + h * H), y1: T, y2: HH - B }));
+        if (week && h + step > w.hours) break;
+        const label = svgEl('text', { x: x(start + (week ? h + step / 2 : h) * H), y: HH - 7, 'text-anchor': week || (h > 0 && h + step <= w.hours) ? 'middle' : h ? 'end' : 'start' });
+        label.textContent = window.IwatoI18n.date(start + (week ? h + step / 2 : h) * H, week ? { month: 'numeric', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+        svg.append(label);
+      }
+      const path = (pts) => pts.map(([ms, v], i) => (i ? 'L' : 'M') + x(ms).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
+      // A reading holds until the next one: steps, not slopes.
+      const steps = (pts) => pts.flatMap((p, i) => i ? [[p[0], pts[i - 1][1]], p] : [p]);
+      // A reading belongs to the window of its reset (Codex's moves by seconds).
+      const near = (a, b) => Math.abs(a - b) < H;
+      const prev = points.filter(([ms, , r]) => near(r, start) && ms >= start - len).map(([ms, v]) => [ms + len, v]);
+      const cur = points.filter(([ms, , r]) => near(r, start + len) && ms >= start && ms <= at).map(([ms, v]) => [ms, v]);
+      cur.unshift([start, 0]);
+      cur.push([at, w.used]);
+      if (w.hours >= 24 && prev.length) svg.append(svgEl('path', { class: 'usage-chart-prev', d: path(steps([[start, 0], ...prev])) }));
+      if (w.hours >= 24) svg.append(svgEl('path', { class: 'usage-chart-even', d: path([[start, 0], [start + len, 100]]) }));
+      const line = steps(cur);
+      svg.append(svgEl('path', { class: 'usage-chart-area', d: path(line) + ` L${x(at).toFixed(1)} ${y(0)} L${x(start)} ${y(0)} Z` }));
+      svg.append(svgEl('path', { class: 'usage-chart-line', d: path(line) }));
+      if (w.forecast) {
+        const end = full ? [full, 100] : [start + len, w.forecast.atReset];
+        svg.append(svgEl('path', { class: 'usage-chart-forecast' + (full ? ' warn' : ''), d: path([[at, w.used], end]) }));
+        if (full) svg.append(svgEl('circle', { class: 'usage-chart-full', cx: x(full), cy: y(100), r: 4 }));
+      }
+      svg.append(svgEl('line', { class: 'usage-chart-now', x1: x(at), x2: x(at), y1: T, y2: HH - B }));
+      svg.append(svgEl('circle', { class: 'usage-chart-dot', cx: x(at), cy: y(w.used), r: 3.5 }));
+      const box = element('div', 'usage-chart-box');
+      box.append(svg);
+      const legend = element('div', 'usage-legend');
+      const item = (cls, key) => { const sp = element('span'); sp.append(element('i', cls), t(key)); legend.append(sp); };
+      item('usage-key-line', 'usage.history.used');
+      if (w.forecast) item('usage-key-forecast' + (full ? ' warn' : ''), 'usage.history.forecast');
+      if (w.hours >= 24) item('usage-key-even', 'usage.history.even');
+      if (w.hours >= 24 && prev.length) item('usage-key-prev', 'usage.history.prev');
+      box.append(legend);
+      return box;
     }
 
     // The settings' section: show or hide, the levels, the notification.
@@ -449,5 +643,5 @@
     return { Row, Panel, Totals, Usage, Settings };
   }
 
-  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, make };
+  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, make };
 })();
