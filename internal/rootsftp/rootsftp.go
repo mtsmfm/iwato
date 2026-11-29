@@ -112,10 +112,14 @@ func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(
 
 // moveAcross renames, and copies then removes what a rename cannot move:
 // with / served, /tmp, the workspace and the home are different
-// filesystems (EXDEV).
+// filesystems (EXDEV). Only to a destination that is not there: a failed
+// copy removes what it made.
 func moveAcross(from, to string) error {
 	err := os.Rename(from, to)
 	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
 		return err
 	}
 	if err := copyTree(from, to); err != nil {

@@ -247,4 +247,17 @@ func TestMoveAcrossFilesystems(t *testing.T) {
 	if entries, _ := os.ReadDir(shm); len(entries) != 0 {
 		t.Errorf("left behind: %v", entries)
 	}
+	// posix-rename onto a file that is there is refused, and both stay.
+	if err := os.WriteFile(filepath.Join(shm, "c.txt"), []byte("three"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PosixRename(filepath.Join(shm, "c.txt"), filepath.Join(dst, "a.txt")); err == nil {
+		t.Error("replaced a file across filesystems")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "one" {
+		t.Errorf("the destination: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(shm, "c.txt")); string(b) != "three" {
+		t.Errorf("the source: %q", b)
+	}
 }
