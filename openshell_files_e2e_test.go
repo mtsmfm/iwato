@@ -25,7 +25,7 @@ import (
 
 // TestOpenShellFilesE2E reaches a sandbox's files through Iwato's WebDAV
 // handler and the daemon's SFTP server (iwato-entrypoint sftp, rooted at
-// the home, in a TTY-less exec), against the gateway that
+// /, in a TTY-less exec), against the gateway that
 // internal/openshell/wslc/e2e.sh runs (MODE=tls). (OpenShell's SFTP, for a
 // sandbox without the daemon, is TestOpenShellTerminalsSurviveRestartE2E's.)
 // It also tells whether the policy's filesystem.read_only holds for SFTP
@@ -99,8 +99,8 @@ func TestOpenShellFilesE2E(t *testing.T) {
 		return strings.TrimSpace(string(res.Stdout) + string(res.Stderr))
 	}
 
-	// SFTP's root is the home (the daemon's server; the workspace, the
-	// image's WORKDIR, is /sandbox). The fake wslc's sandboxes run on this machine, whose
+	// SFTP's root is / (the daemon's server; the workspace, the image's
+	// WORKDIR, is /sandbox). The fake wslc's sandboxes run on this machine, whose
 	// homeDir stands for the home volume (e2e.sh makes it when missing):
 	// the test keeps to a directory of its own there.
 	const sub = "iwato-files-e2e"
@@ -109,7 +109,7 @@ func TestOpenShellFilesE2E(t *testing.T) {
 		t.Fatalf("%s is there (from an earlier run?): this test would change it", dir)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	dav := "/dav/iwato-files/" + sub
+	dav := "/dav/iwato-files" + homeDir + "/" + sub
 
 	// A sandbox as Iwato makes it.
 	w := newSandbox("iwato-files")
@@ -118,13 +118,18 @@ func TestOpenShellFilesE2E(t *testing.T) {
 		t.Fatal("start:", err)
 	}
 	defer o.Delete(context.Background(), w, true)
-	// What the workload makes in its home is what WebDAV shows at its root.
+	// What the workload makes in its home is what WebDAV shows there; / is
+	// the root, without /proc.
 	if got := run(w.Name, `cd "$HOME" && mkdir -p `+sub+`/docs && echo from-sandbox > `+sub+`/docs/in.txt && echo "$HOME"`); got != homeDir {
 		t.Fatalf("the workload's home: %q", got)
 	}
 	body := expect(207, "PROPFIND", "/dav/iwato-files/", "", "Depth", "1")
+	if !strings.Contains(body, "/dav/iwato-files/home/") || !strings.Contains(body, "/dav/iwato-files/tmp/") || strings.Contains(body, "/dav/iwato-files/proc/") {
+		t.Fatalf("the root: %s", body)
+	}
+	body = expect(207, "PROPFIND", "/dav/iwato-files"+homeDir+"/", "", "Depth", "1")
 	if !strings.Contains(body, dav+"/") {
-		t.Fatalf("the root does not list the home's %s: %s", sub, body)
+		t.Fatalf("the home does not list %s: %s", sub, body)
 	}
 	body = expect(207, "PROPFIND", dav+"/docs/", "", "Depth", "1")
 	if !strings.Contains(body, dav+"/docs/in.txt") {
@@ -251,7 +256,7 @@ func TestOpenShellFilesE2E(t *testing.T) {
 		t.Fatal("start read-only:", err)
 	}
 	workload := run(ro.Name, "(echo x > "+dir+"/w.txt) 2>/dev/null && echo WROTE || echo DENIED")
-	code, _ := do("PUT", "/dav/iwato-files-ro/"+sub+"/s.txt", "via sftp")
+	code, _ := do("PUT", "/dav/iwato-files-ro"+homeDir+"/"+sub+"/s.txt", "via sftp")
 	sftpWrote := code == 201 && run(ro.Name, "cat "+dir+"/s.txt 2>/dev/null") == "via sftp"
 	t.Logf("read_only: workload write to the home: %s; SFTP (WebDAV PUT %d) write: %v", workload, code, sftpWrote)
 	switch {

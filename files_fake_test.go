@@ -110,7 +110,7 @@ func TestFilesAppPassword(t *testing.T) {
 		t.Fatalf("root for all: %s", body)
 	}
 	body = davExpect(t, s, 207, davReq{method: "PROPFIND", path: "/dav/dev/", host: pub, user: all.Key.ID, pass: all.Secret})
-	if !strings.Contains(body, "/dav/dev/README.md") {
+	if !strings.Contains(body, "/dav/dev/home/") || !strings.Contains(body, "/dav/dev/tmp/") {
 		t.Fatalf("dev: %s", body)
 	}
 	davExpect(t, s, 201, davReq{method: "PUT", path: "/dav/web/a.txt", body: "hello", host: pub, user: all.Key.ID, pass: all.Secret})
@@ -128,10 +128,10 @@ func TestFilesAppPassword(t *testing.T) {
 	davExpect(t, s, 404, davReq{method: "GET", path: "/dav/web/a.txt", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
 	davExpect(t, s, 404, davReq{method: "PROPFIND", path: "/dav/nope/", host: pub, user: all.Key.ID, pass: all.Secret})
 	// Read-only.
-	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
 	davExpect(t, s, 403, davReq{method: "PUT", path: "/dav/dev/b.txt", body: "x", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
-	davExpect(t, s, 403, davReq{method: "LOCK", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
-	davExpect(t, s, 403, davReq{method: "DELETE", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 403, davReq{method: "LOCK", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 403, davReq{method: "DELETE", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
 	// The list is read-only for everyone.
 	davExpect(t, s, 403, davReq{method: "MKCOL", path: "/dav/", host: pub, user: all.Key.ID, pass: all.Secret})
 
@@ -188,14 +188,14 @@ func TestFilesReadOnlySecretURL(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	k := makeKey(t, s, c, csrf, `{"name":"ro","kind":"url","readOnly":true}`)
 	base := "/dav/" + k.Secret
-	davExpect(t, s, 200, davReq{method: "GET", path: base + "/web/README.md"})
+	davExpect(t, s, 200, davReq{method: "GET", path: base + "/web/home/dev/README.md"})
 	davExpect(t, s, 403, davReq{method: "PUT", path: base + "/web/a.txt", body: "x"})
 }
 
 func TestFilesRequestChecks(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	k := makeKey(t, s, c, csrf, `{"name":"Mac","kind":"password"}`)
-	auth := davReq{method: "GET", path: "/dav/dev/README.md", host: s.publicHost(), user: k.Key.ID, pass: k.Secret}
+	auth := davReq{method: "GET", path: "/dav/dev/home/dev/README.md", host: s.publicHost(), user: k.Key.ID, pass: k.Secret}
 	// DNS rebinding: an unknown Host.
 	q := auth
 	q.host = "evil.example"

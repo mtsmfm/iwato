@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,12 +47,74 @@ type filesRuntime interface {
 }
 
 // FilesRoot is where a sandbox's files (the SFTP root) are in the sandbox:
-// Path, absolute; Home when that is the home (otherwise the workspace, in
-// a sandbox without the daemon's SFTP server; recreating gives the home).
+// Path, absolute: / with the daemon's SFTP server, the home with an older
+// daemon's, else the workspace (OpenShell's SFTP); recreating the sandbox
+// gives /. Home tells whether the home is under it.
 type FilesRoot struct {
 	Path string `json:"path"`
 	Home bool   `json:"home"`
 }
+
+// sftpPath turns an absolute path into SFTP's, relative to the root ("."
+// for the root itself, allowed only for a folder): errEditorPath for a
+// path not absolute or with "..", errEditorOutside for one not under the
+// root.
+func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
+	if !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) || slices.Contains(strings.Split(p, "/"), "..") {
+		return "", errEditorPath
+	}
+	p = path.Clean(p)
+	rel := ""
+	if root := path.Clean(fr.Path); p == root {
+		rel = "."
+	} else if r, ok := strings.CutPrefix(p, strings.TrimSuffix(root, "/")+"/"); ok {
+		rel = r
+	} else {
+		return "", errEditorOutside
+	}
+	if rel == "." && !dir {
+		return "", errEditorPath
+	}
+	return rel, nil
+}
+
+// abs turns SFTP's path back into an absolute one.
+func (fr FilesRoot) abs(rel string) string { return path.Join(fr.Path, rel) }
+
+// filesRoots keeps each running sandbox's FilesRoot until it starts, stops
+// or goes away (filesChanged).
+type filesRoots struct {
+	mu sync.Mutex
+	m  map[string]FilesRoot
+}
+
+// filesRoot is the sandbox's FilesRoot (dav.ErrStopped when it does not
+// run).
+func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
+	rt, ok := s.rt.(filesRootRuntime)
+	if !ok {
+		return FilesRoot{}, errFilesUnavailable
+	}
+	s.filesRoots.mu.Lock()
+	fr, known := s.filesRoots.m[sb.Name]
+	s.filesRoots.mu.Unlock()
+	if known {
+		return fr, nil
+	}
+	fr, err := rt.FilesRoot(ctx, sb)
+	if err != nil {
+		return fr, err
+	}
+	s.filesRoots.mu.Lock()
+	if s.filesRoots.m == nil {
+		s.filesRoots.m = map[string]FilesRoot{}
+	}
+	s.filesRoots.m[sb.Name] = fr
+	s.filesRoots.mu.Unlock()
+	return fr, nil
+}
+
+var errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
 
 // filesRootRuntime tells a running sandbox's FilesRoot (OpenShell and Fake).
 type filesRootRuntime interface {
@@ -480,4 +543,7 @@ func (s *Server) filesChanged(name string) {
 	if s.files != nil {
 		s.files.Close(name)
 	}
+	s.filesRoots.mu.Lock()
+	delete(s.filesRoots.m, name)
+	s.filesRoots.mu.Unlock()
 }

@@ -29,43 +29,52 @@ func (d *Fake) DialFiles(_ context.Context, w Sandbox) (dav.Transport, error) {
 	m := d.files[w.Name]
 	if m == nil {
 		m = dav.NewMemServer()
-		_ = m.WriteFile("README.md", []byte("# "+w.Name+"\n\nIwato の偽バックエンドのファイルです。\n"))
-		_ = m.WriteFile("src/main.go", []byte("package main\n\nfunc main() {}\n"))
+		// The home under / (the daemon's SFTP server); "experiment"'s root
+		// is its workspace.
+		home := homeDir[1:] + "/"
+		if w.Name == "experiment" {
+			home = ""
+		} else {
+			_ = m.WriteFile("tmp/agent-notes.md", []byte("# /tmp のメモ\n\nエージェントが置いたファイルです。\n"))
+			_ = m.WriteFile("etc/hostname", []byte(w.Name+"\n"))
+		}
+		_ = m.WriteFile(home+"README.md", []byte("# "+w.Name+"\n\nIwato の偽バックエンドのファイルです。\n"))
+		_ = m.WriteFile(home+"src/main.go", []byte("package main\n\nfunc main() {}\n"))
 		// For the editor's quick open (editor.go): a project, a tree the
 		// listing skips, and a file it does not open.
 		for p, text := range fakeEditorFiles {
-			_ = m.WriteFile(p, []byte(text))
+			_ = m.WriteFile(home+p, []byte(text))
 		}
-		_ = m.WriteFile("bin/tool", []byte("\x7fELF\x00\x00"))
+		_ = m.WriteFile(home+"bin/tool", []byte("\x7fELF\x00\x00"))
 		// For the image preview: a PNG, an SVG and a WebP, and HTML named
 		// as a PNG (refused: not an image).
-		_ = m.WriteFile("work/iwato/web/icon.png", fakePNG())
-		_ = m.WriteFile("work/iwato/web/logo.svg", []byte(fakeSVG))
+		_ = m.WriteFile(home+"work/iwato/web/icon.png", fakePNG())
+		_ = m.WriteFile(home+"work/iwato/web/logo.svg", []byte(fakeSVG))
 		webp, _ := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
-		_ = m.WriteFile("work/iwato/web/dot.webp", webp)
-		_ = m.WriteFile("work/iwato/web/fake.png", []byte("<!doctype html><script>alert(1)</script>"))
+		_ = m.WriteFile(home+"work/iwato/web/dot.webp", webp)
+		_ = m.WriteFile(home+"work/iwato/web/fake.png", []byte("<!doctype html><script>alert(1)</script>"))
 		// For the media player: a tone, a clip (VP9 in MP4, which Chromium
 		// builds without H.264 play too), and one no browser plays.
-		_ = m.WriteFile("work/iwato/media/tone.wav", fakeWAV())
+		_ = m.WriteFile(home+"work/iwato/media/tone.wav", fakeWAV())
 		clip, _ := base64.StdEncoding.DecodeString(fakeClip)
-		_ = m.WriteFile("work/iwato/media/clip.mp4", clip)
-		_ = m.WriteFile("work/iwato/media/broken.mp4", []byte("not a video"))
+		_ = m.WriteFile(home+"work/iwato/media/clip.mp4", clip)
+		_ = m.WriteFile(home+"work/iwato/media/broken.mp4", []byte("not a video"))
 		// For the tree: links (to a file, a folder, nowhere).
-		_ = m.Symlink("README.md", "work/iwato/LINK.md")
-		_ = m.Symlink("work/iwato", "iwato")
-		_ = m.Symlink("nowhere", "work/iwato/broken")
+		_ = m.Symlink("README.md", home+"work/iwato/LINK.md")
+		_ = m.Symlink("work/iwato", home+"iwato")
+		_ = m.Symlink("nowhere", home+"work/iwato/broken")
 		d.files[w.Name] = m
 	}
 	return m.Transport(), nil
 }
 
-// FilesRoot is the home; the "experiment" sandbox stands for one without
-// the daemon's SFTP server (the workspace; recreating gives the home).
+// FilesRoot is /; the "experiment" sandbox stands for one without the
+// daemon's SFTP server (the workspace; recreating gives /).
 func (d *Fake) FilesRoot(_ context.Context, w Sandbox) (FilesRoot, error) {
 	if w.Name == "experiment" {
 		return FilesRoot{Path: "/sandbox"}, nil
 	}
-	return FilesRoot{Path: homeDir, Home: true}, nil
+	return FilesRoot{Path: "/", Home: true}, nil
 }
 
 var fakeEditorFiles = map[string]string{

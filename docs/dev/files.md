@@ -1,6 +1,6 @@
 # Files (WebDAV over SFTP)
 
-The **Files** tab opens a sandbox's home `/home/dev` (OpenShell's working directory for images without Iwato's daemon, below) as a network drive in Windows Explorer, the macOS Finder or a WebDAV app on a phone. Iwato serves WebDAV at `/dav/` and translates it to the sandbox's SFTP. Iwato keeps no files of its own.
+The **Files** tab opens a sandbox's files from `/` (the home with an older daemon, OpenShell's working directory for images without Iwato's daemon, below) as a network drive in Windows Explorer, the macOS Finder or a WebDAV app on a phone. Iwato serves WebDAV at `/dav/` and translates it to the sandbox's SFTP. Iwato keeps no files of its own.
 
 ## How it works
 
@@ -20,9 +20,12 @@ The **Files** tab opens a sandbox's home `/home/dev` (OpenShell's working direct
 - Stopped (also not yet created, or starting): an empty folder with only `停止中です.txt` is shown (so the drive stays mounted), and writes get 503. For 3 seconds after learning that a sandbox is stopped, Iwato does not ask the gateway again
 - OpenShell allows 256 open handles per channel. A WebDAV request opens at most one file, and there are 4 channels, so this is not reached in practice
 
-## Root: the home (the daemon's SFTP), or OpenShell's working directory
+## Root: / (the daemon's SFTP), or OpenShell's working directory
 
-With the image convention (ADR 0005), the standard image carries Iwato's daemon, whose `iwato-entrypoint sftp -root /home/dev` (`internal/rootsftp`, confined with `os.Root`: no `..`, no link out of the home) Iwato starts as a TTY-less exec per SFTP channel (`internal/openshell/client/daemon_sftp.go`). Iwato uses it when the daemon's list says `sftp` (`openshell_files.go`, `DialFiles`, `FilesRoot`); the files tab and the editor note when it falls back to OpenShell's SFTP below ("Opens the working directory ({path})."; recreating the sandbox with the standard image gives the home). The standard image's `WORKDIR` is `/sandbox`, and terminals start in `~/work`.
+With the image convention (ADR 0005), the standard image carries Iwato's daemon, whose `iwato-entrypoint sftp -root / -show PATHS` (`internal/rootsftp`, [ADR 0032](../adr/0032-files-from-the-root.md)) Iwato starts as a TTY-less exec per SFTP channel (`internal/openshell/client/daemon_sftp.go`). Iwato uses it when the daemon's list says `sftp-whole` (`openshell_files.go`, `DialFiles`, `FilesRoot`); a daemon with only `sftp` gets `-root /home/dev` (confined with `os.Root`: no `..`, no link out of the home). The files tab and the editor note what is left out: "Opens the home only" for an older daemon, "Opens the working directory ({path})." for OpenShell's SFTP below; recreating the sandbox with the standard image gives `/`.
+
+- Landlock keeps the sandbox user from listing `/` and `/home` (checked 2026-11-29 in an Iwato sandbox: `ls /` is refused, `/home/dev`, `/tmp`, `/usr` and `/etc` list). A folder the server may not list answers the next components of the `-show` paths under it: `sandboxPolicy`'s read-only and read-write paths and the workspace, without `/proc` and `/dev` (`filesShown`). Writes outside what Landlock allows fail (`/usr`, `/home`)
+- `/` leaves `/proc`, `/sys` and `/dev` out of its listing: Explorer, the Finder and indexers read what they list, and those files never end or have no size. They open by path The standard image's `WORKDIR` is `/sandbox`, and terminals start in `~/work`.
 
 OpenShell's SFTP root (the fallback) is the sandbox's workdir (`crates/openshell-supervisor-process/src/ssh.rs` passes `workdir: None` for `RuntimeHelper::Sftp`, and `crates/openshell-sandbox/src/boundary_exec.rs` uses `spec.workdir.or(base_workdir)`). The driver takes the workdir from the image's `WORKDIR` (`/sandbox` when empty or `/`; `resolveWorkspace`). The standard image before the convention set `WORKDIR /home/dev`, so for sandboxes made from it the fallback shows the home volume too; images without `WORKDIR` get `/sandbox`.
 
@@ -35,7 +38,7 @@ Pasting or dropping an image into a terminal (on a phone, the **Image** key in t
 
 - Page (`web/term.js`, `web/app.js`): when the clipboard has text (`text/plain`), only the text is sent (spreadsheet cells come with a picture of themselves). Only when there is no text but a file (a screenshot, a copied image) and for dropped files, the image goes to `POST /api/sandboxes/NAME/paste-image` (body: the image bytes, Content-Type its type; CSRF etc. as for other changes). The returned path is pasted the way terminal pastes are (bracketed paste), followed by a space. The path is escaped with backslashes to be one shell word (as local terminals do on drop; Claude Code reads backslashes, not quotes)
 - Accepted: PNG, JPEG, GIF and WebP (both the Content-Type and the content, `http.DetectContentType`; the extension follows the content), up to 20 MB. 409 while stopped
-- Location: `.cache/iwato/paste/<UTC time>-<random>.<ext>` under the SFTP root (the home) (directory 0700, file 0600, owned by the workload's user). Each write removes files beyond the newest 50 and files older than 7 days (never the one just written)
+- Location: `.cache/iwato/paste/<UTC time>-<random>.<ext>` under the home (the SFTP root with OpenShell's) (directory 0700, file 0600, owned by the workload's user). Each write removes files beyond the newest 50 and files older than 7 days (never the one just written)
 - Absolute path: with the daemon's SFTP, the home. With OpenShell's: it answers realpath of the root with `/` (`sftp.rs`), so SFTP cannot tell it. An exec without a workdir starts in the same OpenShell workdir as SFTP, so after writing Iwato execs as the workload and runs `cd -P . && test -r <file> && pwd` (which also checks that the workload can read it). `/home/dev` with the standard image from before the convention (`WORKDIR /home/dev`); `/sandbox` with still older images or images without `WORKDIR`
 - e2e: `TestOpenShellFilesE2E` writes with the same function (`pasteImage`) and checks through a workload exec that the returned path is readable and has the same sha256
 

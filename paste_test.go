@@ -62,12 +62,13 @@ func TestPasteImage(t *testing.T) {
 		recent = append(recent, name)
 	}
 	old := now.Add(-8*24*time.Hour).Format(pasteTimeLayout) + "-0000abcd.jpg"
+	dir := homeDir[1:] + "/" + pasteDir // under / (FilesRoot)
 	err := s.files.Do(context.Background(), "dev", "test", func(c *sftp.Client) error {
-		if err := c.MkdirAll(pasteDir); err != nil {
+		if err := c.MkdirAll(dir); err != nil {
 			return err
 		}
 		for _, name := range append(recent, old, "mine.txt") {
-			f, err := c.Create(pasteDir + "/" + name)
+			f, err := c.Create(dir + "/" + name)
 			if err != nil {
 				return err
 			}
@@ -91,19 +92,19 @@ func TestPasteImage(t *testing.T) {
 	if !ok || !strings.HasPrefix(rel, pasteDir+"/") || !pasteName.MatchString(strings.TrimPrefix(rel, pasteDir+"/")) || !strings.HasSuffix(rel, ".png") {
 		t.Fatalf("path: %q", got.Path)
 	}
-	if data, err := read(rel); err != nil || !bytes.Equal(data, png) {
+	if data, err := read(got.Path[1:]); err != nil || !bytes.Equal(data, png) {
 		t.Fatalf("written: %v %q", err, data)
 	}
 	for i, name := range recent {
-		_, err := read(pasteDir + "/" + name)
+		_, err := read(dir + "/" + name)
 		if kept := i >= len(recent)-(pasteKeep-1); kept != (err == nil) {
 			t.Fatalf("%s (%d): kept %v, err %v", name, i, kept, err)
 		}
 	}
-	if _, err := read(pasteDir + "/" + old); !os.IsNotExist(err) {
+	if _, err := read(dir + "/" + old); !os.IsNotExist(err) {
 		t.Fatalf("8 days old: %v", err)
 	}
-	if _, err := read(pasteDir + "/mine.txt"); err != nil {
+	if _, err := read(dir + "/mine.txt"); err != nil {
 		t.Fatalf("the owner's file: %v", err)
 	}
 

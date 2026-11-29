@@ -25,7 +25,7 @@ func TestDaemonSFTPReadsPastOnePacket(t *testing.T) {
 	}
 	toServer, fromClient := io.Pipe()
 	toClient, fromServer := io.Pipe()
-	go rootsftp.Serve(dir, toServer, fromServer)
+	go rootsftp.Serve(dir, nil, toServer, fromServer)
 	c, err := sftp.NewClientPipe(toClient, fromClient, (&DaemonSFTP{}).ClientOptions()...)
 	if err != nil {
 		t.Fatal(err)

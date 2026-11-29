@@ -2,11 +2,11 @@
 
 [日本語](ja/files-and-editor.md)
 
-Both show the sandbox's home `/home/dev`. In a sandbox whose image does not follow Iwato's convention, they show OpenShell's working directory instead, with the note "Opens the working directory (…)". Recreating the sandbox with the standard image gives the home ([sandboxes](sandboxes.md#your-own-images-and-the-sandbox-convention)).
+Both show the sandbox's files from `/`: the home `/home/dev`, `/tmp` where agents leave files, the system's folders, as far as the sandbox user may read them (`/proc`, `/sys` and `/dev` are not listed). Only the home is kept when the sandbox is recreated: a file saved elsewhere is lost then. A sandbox made before this shows only the home, and one whose image does not follow Iwato's convention OpenShell's working directory ("Opens the working directory (…)"); recreating it with the standard image gives `/` ([sandboxes](sandboxes.md#your-own-images-and-the-sandbox-convention)).
 
-## Files: the home as a network drive
+## Files: the sandbox as a network drive
 
-Files (in the card's ⋯ menu) opens the home as a network drive (WebDAV) in Windows Explorer, the macOS Finder or a WebDAV app on a phone. Changes reach the sandbox at once. Iwato keeps no files of its own: it translates WebDAV to the sandbox's SFTP.
+Files (in the card's ⋯ menu) opens the sandbox's files as a network drive (WebDAV), with `/` at its top and the home at `home/dev`, in Windows Explorer, the macOS Finder or a WebDAV app on a phone. Changes reach the sandbox at once. Iwato keeps no files of its own: it translates WebDAV to the sandbox's SFTP.
 
 Connect a device with the guide: **Start the guide** in the Files tab (or **Add another device** once one is connected, or **Add with the guide** under File keys in the settings). It asks where you will open the files, the device's name and whether it can write (all sandboxes by default; "Only NAME" under More), makes the key, shows the values to enter (once), and waits until the device first uses it. By device:
 
@@ -24,13 +24,13 @@ Notes:
 
 ## The editor
 
-The **Editor** tab opens text files of the home and saves them in place, for when opening the drive in VS Code would be too much.
+The **Editor** tab opens text files of the sandbox and saves them in place, for when opening the drive in VS Code would be too much.
 
 - Open several files in tabs; unsaved files are marked
 - Tab indents the selected lines (without a selection it inserts the indent), Shift+Tab unindents. Esc then Tab leaves the editor
 - On a wide screen, the Side by side button in the tab row shows the editor on the left and the terminal on the right. Drag the line between them to change the widths; clicking a pane gives it the keyboard. The Policy and Ports tabs and the ⋯ views take their place until you go back to Terminal or Editor. This browser remembers the choice; a narrow window shows the tabs again
 - Ctrl+P (⌘P on a Mac) opens a file by part of its name (fuzzy, like VS Code's quick open; hidden paths come last unless you type the leading `.`); ↑↓ and Enter, Esc to close. Ctrl+S (⌘S) saves. On a phone, use the buttons Open a file and Save
-- Folder narrows the search to a folder under the home (for example `work/iwato`; at first `~/work` when it exists), remembered per sandbox in this browser
+- Folder narrows the search to a folder (for example `~/work/iwato` or `/tmp`; `~` is the home, and a path without `/` or `~` is taken from the home; at first `~/work` when it exists), remembered per sandbox in this browser
 - The folder's tree is on the left on a PC (**Tree** shows and hides it) and in a drawer on a phone. A folder is read when you open it (up to 2,000 entries; **Refresh** reads it again); open folders are remembered, and open files are marked. Hidden files are shown; heavy folders such as `node_modules` are not expanded by themselves. Symbolic links are marked, and only links to files open
 - The file list comes from `rg --files --hidden` run in the sandbox as the sandbox user (it follows `.gitignore` and leaves out `.git`, `node_modules`, `.cache` and similar; up to 50,000 files, cached for 30 seconds; Refresh the list reads it again). Images without `rg` are walked over SFTP
 - Opens UTF-8 text up to 5 MB, and images the browser can show up to 20 MB (PNG, JPEG, GIF, WebP, AVIF, SVG, BMP, ICO, recognised by content). Images are view-only, with the name, the size in pixels and bytes, a click to switch between fit and 100 %, and **Reload**; an SVG can also be opened with **Open as text**. Audio (MP3, WAV, Ogg, Opus, M4A, AAC, FLAC) and video (MP4, WebM, Ogg, MOV, MKV), recognised by name, play in the browser's player with seeking, at any size; they are play-only, with **Download** and **Reload**. A file the browser cannot play (some MOV or MKV codecs) says so; download it to open it in another app. Other binary files do not open

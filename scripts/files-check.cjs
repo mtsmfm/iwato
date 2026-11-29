@@ -92,7 +92,7 @@ function dav(origin, method, p, { user, pass, body, headers = {} } = {}) {
     await shot('files-password.png');
     await dlg.getByRole('button', { name: '次へ' }).click();
     let r = await dav(origin, 'PROPFIND', '/dav/dev/', { user: id, pass: secret });
-    check(r.status === 207 && r.body.includes('/dav/dev/README.md'), 'the app password lists the workspace (PROPFIND ' + r.status + ')');
+    check(r.status === 207 && r.body.includes('/dav/dev/home/') && r.body.includes('/dav/dev/tmp/'), 'the app password lists / (PROPFIND ' + r.status + ')');
     r = await dav(origin, 'PUT', '/dav/dev/from-explorer.txt', { user: id, pass: secret, body: 'hello' });
     const got = await dav(origin, 'GET', '/dav/dev/from-explorer.txt', { user: id, pass: secret });
     check(r.status === 201 && got.body === 'hello', 'a file is written and read back');
