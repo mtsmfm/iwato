@@ -96,7 +96,9 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
 	}
-	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name, o.KeepTop, o.Hold, o.Keep...), LockSystem: p.lockSystem(name), Logger: logError}
+	fsys := newFS(p, name, o.KeepTop, o.Hold, o.Keep...)
+	fsys.moving = r.Method == "MOVE"
+	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: fsys, LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }
 

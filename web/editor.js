@@ -639,6 +639,7 @@
         try {
           const saved = localStorage.getItem(dirKey(sandbox.name));
           this.dirSaved = saved !== null;
+          this.savedDir = saved;
           this.dir = folderOf(saved || '');
         } catch (_) { this.dir = home; }
         // The tree: folder (relative to the workspace, '' for it) ->
@@ -1551,8 +1552,10 @@
           this.rootNote.hidden = root === '/';
           this.rootNote.textContent = root === '/' ? '' : root === home ? t('editor.homeNote') : t('editor.rootNote', { path: root });
           if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) {
-            // Outside what the sandbox serves (OpenShell's workspace).
-            this.dir = root;
+            // Outside what the sandbox serves (OpenShell's workspace): a
+            // folder saved relative is taken from that root.
+            const saved = this.savedDir || '';
+            this.dir = saved && !/^[/~]/.test(saved) ? folderOf(root + '/' + saved) : root;
             this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);
             this.renderTree();

@@ -26,14 +26,14 @@ import (
 	"iwato/internal/termd"
 )
 
-// Files (ファイル): a sandbox's home /home/dev as a network drive, through
-// the daemon's SFTP server (docs/adr/0005); without it, the workspace
-// through OpenShell's SFTP.
+// Files (ファイル): a sandbox's files from / as a network drive, through the
+// daemon's SFTP server (docs/adr/0032; the home with an older daemon);
+// without it, the workspace through OpenShell's SFTP.
 // Iwato serves WebDAV at /dav/ and turns it into SFTP on the sandbox
 // (internal/dav).
 //
 //	/dav/                 the sandboxes the credential sees (read-only)
-//	/dav/<name>/…         sandbox <name>'s home (or workspace)/…
+//	/dav/<name>/…         sandbox <name>'s files (FilesRoot)/…
 //	/dav/<token>/<name>/… the same with a secret URL (this PC only)
 //
 // Credentials, made in the page: app passwords (Basic authentication; the
@@ -439,7 +439,8 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
 	if !key.ReadOnly && (r.Method == "DELETE" || r.Method == "MOVE" || r.Method == "COPY") { // COPY and MOVE may replace a folder
 		sb, _ := s.lookupSandbox(first)
-		if err := s.filesKept(r.Context(), sb, &o); err != nil {
+		// A stopped sandbox's writes are refused by ServeSandbox.
+		if err := s.filesKept(r.Context(), sb, &o); err != nil && !errors.Is(err, dav.ErrStopped) {
 			// Not knowing what to keep, nothing is deleted.
 			http.Error(w, "サンドボックスに接続できません", http.StatusServiceUnavailable)
 			return

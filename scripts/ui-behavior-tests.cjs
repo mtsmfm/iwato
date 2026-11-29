@@ -2103,7 +2103,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
   const calls = []; let failDir = null;
-  let rootAnswer = {path: '/', home: true, work: true};
+  let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url) => {
     if (url.endsWith('/editor/root')) return rootAnswer;
     calls.push(url);
@@ -2136,17 +2136,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(q.dirInput.value, '~/work');
     assert.equal(q.rootNote.hidden, true);
     q.dispose();
-    rootAnswer = {path: '/sandbox', home: false, work: false};
+    rootAnswer = {path: '/sandbox', homeDir: '/home/dev', work: false};
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
     assert.equal(r.dir, '/sandbox', 'a folder outside the root becomes the root'); assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /\/sandbox/);
     r.dispose();
-    rootAnswer = {path: '/home/dev', home: true, work: true};
+    store['iwato-editor-dir:ws'] = 'src';
+    const ws = new Panel({name: 'ws', status: 'running'});
+    ws.show(); await flush();
+    assert.equal(ws.dir, '/sandbox/src', 'a folder saved relative is taken from the workspace root');
+    ws.dispose();
+    rootAnswer = {path: '/home/dev', homeDir: '/home/dev', work: true};
     const h = new Panel({name: 'old', status: 'running'});
     h.show(); await flush();
     assert.equal(h.rootNote.hidden, false); assert.match(h.rootNote.textContent, /作り直す/, 'an older daemon: the home only');
     h.dispose();
-    rootAnswer = {path: '/', home: true, work: true};
+    rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
     calls.splice(before);
   }
   assert.deepEqual(rows().map(label), ['▸docs', '▸node_modules', '▸web', '↪LINK.md', 'README.md', '↪broken', '↪dlink', '多すぎるため 7 個まで表示しています (全部で 9 個)。クイックオープンで探せます']);
@@ -2181,7 +2186,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   q.dispose();
   // A phone: hidden until the button, closed again once a file is picked.
   narrowWidth = true;
-  rootAnswer = {path: '/', home: true, work: false};
+  rootAnswer = {path: '/', homeDir: '/home/dev', work: false};
   const r = new Panel({name: 'phone', status: 'running'}); r.show(); await flush();
   assert.equal(r.tree.hidden, true);
   assert.equal(r.main.dataset.tree, 'closed');

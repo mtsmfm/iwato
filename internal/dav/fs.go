@@ -32,6 +32,11 @@ type sftpFS struct {
 	keep []string // Options.Keep
 	top  bool     // Options.KeepTop
 	hold []string // Options.Hold
+	// moving: the request is a MOVE, whose replaced destination is set
+	// aside (aside: destination -> its temporary name) until the rename
+	// is done, and put back when it fails.
+	moving bool
+	aside  map[string]string
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
@@ -208,6 +213,22 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 		return os.ErrPermission
 	}
 	f.changed()
+	if f.moving {
+		if _, err := l.c.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		old := tempName(p, true)
+		if err := l.c.Rename(p, old); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		if f.aside == nil {
+			f.aside = map[string]string{}
+		}
+		f.aside[p] = old
+		f.mu.Unlock()
+		return nil
+	}
 	return removeAll(l.c, p)
 }
 
@@ -251,8 +272,22 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	}
 	f.changed()
 	// webdav removes an existing destination first (Overwrite: T), so a
-	// rename that does not replace (OpenShell's) is enough.
-	return l.c.Rename(from, to)
+	// rename that does not replace (OpenShell's) is enough. That removal
+	// only set it aside (moving): it goes once the rename is done, and
+	// comes back when the rename fails (a folder across filesystems).
+	err = l.c.Rename(from, to)
+	f.mu.Lock()
+	old, set := f.aside[to]
+	delete(f.aside, to)
+	f.mu.Unlock()
+	if set {
+		if err != nil {
+			_ = l.c.Rename(old, to)
+		} else {
+			_ = removeAll(l.c, old)
+		}
+	}
+	return err
 }
 
 func (f *sftpFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {

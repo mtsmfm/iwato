@@ -663,3 +663,52 @@ func TestKeepThroughALink(t *testing.T) {
 		t.Errorf("the link itself: %d", c)
 	}
 }
+
+// A MOVE that replaces its destination and then cannot rename (a folder
+// across filesystems: here into /dev/shm through a link) leaves the
+// destination as it was.
+func TestMoveKeepsTheReplacedWhenItFails(t *testing.T) {
+	shm, err := os.MkdirTemp("/dev/shm", "iwato-dav-")
+	if err != nil {
+		t.Skip("no /dev/shm to write:", err)
+	}
+	defer os.RemoveAll(shm)
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "src", "out"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "src", "out", "new.txt"), []byte("new"), 0644))
+	must(t, os.MkdirAll(filepath.Join(shm, "out"), 0755))
+	must(t, os.WriteFile(filepath.Join(shm, "out", "old.txt"), []byte("old"), 0644))
+	must(t, os.Symlink(shm, filepath.Join(root, "shm")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/dav/dev"})
+	}))
+	defer srv.Close()
+	move := func(from, to string) int {
+		r, _ := http.NewRequest("MOVE", srv.URL+from, nil)
+		r.Header.Set("Destination", srv.URL+to)
+		r.Header.Set("Overwrite", "T")
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := move("/dav/dev/src/out/", "/dav/dev/shm/out/"); c < 400 {
+		t.Fatalf("a folder moved across filesystems: %d", c)
+	}
+	if b, err := os.ReadFile(filepath.Join(shm, "out", "old.txt")); string(b) != "old" {
+		t.Errorf("the destination: %q %v", b, err)
+	}
+	if entries, _ := os.ReadDir(shm); len(entries) != 1 {
+		t.Errorf("left in the destination's folder: %v", entries)
+	}
+	// Within a filesystem the replaced destination goes.
+	must(t, os.MkdirAll(filepath.Join(root, "dst", "out"), 0755))
+	if c := move("/dav/dev/src/out/", "/dav/dev/dst/out/"); c != 204 {
+		t.Fatalf("replace: %d", c)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, "dst")); len(entries) != 1 || entries[0].Name() != "out" {
+		t.Errorf("after replacing: %v", entries)
+	}
+}
