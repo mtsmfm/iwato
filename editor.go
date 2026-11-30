@@ -581,17 +581,22 @@ func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		FilesRoot
 		HomeDir string `json:"homeDir"`
 		Work    bool   `json:"work"`
+		WorkDir string `json:"workDir,omitempty"` // ~/work, or work under a root without the home
 	}{FilesRoot: root, HomeDir: homeDir}
-	if work, err := root.sftpPath(homeDir+"/"+workDir, true); err == nil {
-		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
-			fi, err := c.Stat(work)
-			v.Work = err == nil && fi.IsDir()
-			return nil
-		})
-		if err != nil {
-			editorFail(w, sb.Name, "root", err)
-			return
+	work, err := root.sftpPath(homeDir+"/"+workDir, true)
+	if err != nil {
+		work = workDir
+	}
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
+		fi, err := c.Stat(work)
+		if v.Work = err == nil && fi.IsDir(); v.Work {
+			v.WorkDir = root.abs(work)
 		}
+		return nil
+	})
+	if err != nil {
+		editorFail(w, sb.Name, "root", err)
+		return
 	}
 	jsonResponse(w, 200, v)
 }

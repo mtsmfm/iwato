@@ -164,7 +164,7 @@ func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string,
 // after $1 (-g). Exit 127: no rg; 3: no such folder; 4: one the user may
 // not list (Landlock keeps / and /home from being listed).
 const listFilesScript = `cd -- "$1" 2>/dev/null || exit 3
-if command -v ls >/dev/null 2>&1 && ! ls -f . >/dev/null 2>&1; then exit 4; fi
+if command -v ls >/dev/null 2>&1 && ! ls . >/dev/null 2>&1; then exit 4; fi
 shift
 command -v rg >/dev/null 2>&1 || exit 127
 exec rg --files --hidden --no-messages --no-config -0 "$@" 2>/dev/null`

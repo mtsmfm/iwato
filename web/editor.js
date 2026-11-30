@@ -1565,12 +1565,13 @@
             // Outside what the sandbox serves (OpenShell's workspace): a
             // folder saved relative is taken from that root.
             const saved = this.savedDir || '';
-            this.dir = saved && !/^[/~]/.test(saved) ? folderOf(root + '/' + saved) : root;
+            const work = !this.dirSaved && data.work === true && typeof data.workDir === 'string' && data.workDir.startsWith(root + '/') ? data.workDir : root;
+            this.dir = saved && !/^[/~]/.test(saved) ? folderOf(root + '/' + saved) : work;
             this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);
             this.renderTree();
           } else if (!this.dirSaved && this.dir === home && data.work === true) {
-            this.dir = home + '/work';
+            this.dir = typeof data.workDir === 'string' && data.workDir.startsWith('/') ? data.workDir : home + '/work';
             this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);
             this.renderTree();

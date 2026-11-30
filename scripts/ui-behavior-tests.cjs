@@ -2146,6 +2146,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     ws.show(); await flush();
     assert.equal(ws.dir, '/sandbox/src', 'a folder saved relative is taken from the workspace root');
     ws.dispose();
+    rootAnswer = {path: '/sandbox', homeDir: '/home/dev', work: true, workDir: '/sandbox/work'};
+    const wk = new Panel({name: 'wk', status: 'running'});
+    wk.show(); await flush();
+    assert.equal(wk.dir, '/sandbox/work', 'a workspace root with work opens there');
+    wk.dispose();
     rootAnswer = {path: '/home/dev', homeDir: '/home/dev', work: true};
     const h = new Panel({name: 'old', status: 'running'});
     h.show(); await flush();

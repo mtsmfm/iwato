@@ -451,9 +451,9 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		// Limited only with the root at /, which the transport tells: a
 		// root it does not tell (OpenShell's workspace) is all writable.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-		path, err := s.files.Root(ctx, first)
+		rootPath, err := s.files.Root(ctx, first)
 		cancel()
-		root := FilesRoot{Path: path}
+		root := FilesRoot{Path: rootPath}
 		if err != nil {
 			// Not knowing what may change, nothing does.
 			switch {

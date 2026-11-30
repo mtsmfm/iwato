@@ -12,7 +12,7 @@ Each major design decision is recorded in its own file, so that later we can tra
 ```markdown
 # NNNN. Title
 
-- Status: Proposed | Accepted | Superseded by NNNN
+- Status: Proposed | Accepted | Superseded by NNNN | Accepted; its PART superseded by NNNN
 - Date: YYYY-MM-DD
 
 ## Context
