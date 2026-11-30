@@ -1557,6 +1557,7 @@
           this.rootPath = root;
           this.rootNote.hidden = root === '/';
           this.rootNote.textContent = root === '/' ? '' : t('editor.homeNote');
+          if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) this.setDir(root); // a folder saved outside an older daemon's home
           if (!this.dirSaved && this.dir === home && data.work === true) {
             this.dir = home + '/work';
             this.dirInput.value = tilde(this.dir);

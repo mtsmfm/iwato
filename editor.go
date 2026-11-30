@@ -491,7 +491,7 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 	case errors.Is(err, errFilesUnavailable):
 		failErr(w, 501, err)
 	case errors.Is(err, errFilesRecreate):
-		failErr(w, 409, err)
+		failErr(w, 422, err) // not 409: the page keeps it as "not openable"
 	case errors.Is(err, dav.ErrRootChanged):
 		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):
