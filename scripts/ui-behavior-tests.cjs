@@ -2074,7 +2074,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(E.rank('appjs', dots)[0].path, '.vscode/app.js');
   assert.equal(E.rank('.js', [...dots, 'web/app.js'])[0].path, 'web/app.js');
   assert.deepEqual([...E.rank('', dots, ['.bashrc'], 4).map((m) => m.path)], ['.bashrc', 'work/iwato/settings.json', 'env.go', 'config.go']);
-  for (const [typed, want] of [['./work/iwato/', 'work/iwato'], ['~/work', 'work'], ['~', ''], ['.', ''], ['  src ', 'src']]) assert.equal(E.folderOf(typed), want);
+  for (const [typed, want] of [['./work/iwato/', '/home/dev/work/iwato'], ['~/work', '/home/dev/work'], ['~', '/home/dev'], ['.', '/home/dev'], ['  src ', '/home/dev/src'], ['/tmp/x/../y/', '/tmp/y'], ['/', '/']]) assert.equal(E.folderOf(typed), want);
   assert.deepEqual({...E.lines('a\r\nb\r\n')}, {eol: '\r\n', text: 'a\nb\n'});
   assert.deepEqual({...E.lines('a\nb')}, {eol: '\n', text: 'a\nb'});
   assert.equal(E.lines('a\r\nb\n'), null); assert.equal(E.lines('a\rb'), null);
@@ -2092,20 +2092,20 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const store = {}; let narrowWidth = false;
   const box = {setInterval: () => 0, clearInterval: () => {}, window: {matchMedia: (q) => ({matches: q.includes('max-width') && narrowWidth})}, navigator: {languages: ['ja']}, localStorage: {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }}};
   vm.runInNewContext(i18nSource, box); vm.runInNewContext(editorSource, box); const E = box.window.IwatoEditor;
-  assert.deepEqual([...E.ancestors('work', 'work/a/b/c.md')], ['work/a', 'work/a/b']);
-  assert.equal(E.ancestors('work', 'other/x'), null); assert.deepEqual([...E.ancestors('', 'x.md')], []);
+  assert.deepEqual([...E.ancestors('/w', '/w/a/b/c.md')], ['/w/a', '/w/a/b']);
+  assert.equal(E.ancestors('/w', '/other/x'), null); assert.equal(E.ancestors('/w', '/wx/a'), null); assert.deepEqual([...E.ancestors('/', '/x.md')], []);
   assert.deepEqual(E.treeEntries({entries: [{name: '../x', kind: 'file'}, {name: 'a', kind: 'weird'}, {name: 'ok', kind: 'file', size: 3}], total: 1}).entries.map((e) => e.name), ['ok']);
   const fsTree = {
-    'work/iwato': {entries: [{name: 'docs', kind: 'dir'}, {name: 'node_modules', kind: 'dir', heavy: true}, {name: 'web', kind: 'dir'}, {name: 'LINK.md', kind: 'symlink', to: 'file'}, {name: 'README.md', kind: 'file', size: 9}, {name: 'broken', kind: 'symlink'}, {name: 'dlink', kind: 'symlink', to: 'dir'}], total: 9, truncated: true},
-    'work/iwato/docs': {entries: [{name: 'editor.md', kind: 'file'}], total: 1},
-    'work/iwato/web': {entries: [{name: 'app.js', kind: 'file'}], total: 1},
-    'work/iwato/node_modules': {entries: [{name: 'x.js', kind: 'file'}], total: 1},
-    '': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
+    '/home/dev/work/iwato': {entries: [{name: 'docs', kind: 'dir'}, {name: 'node_modules', kind: 'dir', heavy: true}, {name: 'web', kind: 'dir'}, {name: 'LINK.md', kind: 'symlink', to: 'file'}, {name: 'README.md', kind: 'file', size: 9}, {name: 'broken', kind: 'symlink'}, {name: 'dlink', kind: 'symlink', to: 'dir'}], total: 9, truncated: true},
+    '/home/dev/work/iwato/docs': {entries: [{name: 'editor.md', kind: 'file'}], total: 1},
+    '/home/dev/work/iwato/web': {entries: [{name: 'app.js', kind: 'file'}], total: 1},
+    '/home/dev/work/iwato/node_modules': {entries: [{name: 'x.js', kind: 'file'}], total: 1},
+    '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
   const calls = []; let failDir = null;
-  let rootAnswer = {path: '/home/dev', home: true, work: true};
+  let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url) => {
-    if (url.endsWith('/editor/root')) return rootAnswer;
+    if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2116,7 +2116,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };
   const panelHeader = (title, ...controls) => { const h = element('div', 'panel-header'); h.append(element('h3', 'panel-title', title), ...controls); return h; };
   const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => true});
-  store['iwato-editor-dir:dev'] = 'work/iwato';
+  store['iwato-editor-dir:dev'] = 'work/iwato'; // relative: taken from the home
   const sandbox = {name: 'dev', status: 'running'};
   const p = new Panel(sandbox);
   assert.equal(p.tree.hidden, false, 'the tree shows by default on a PC');
@@ -2125,66 +2125,73 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const rows = (panel = p) => panel.treeList.children.map((li) => li.className === 'editor-tree-row' ? li.children[0] : li);
   const row = (path, panel = p) => rows(panel).find((r) => r.dataset?.path === path);
   const label = (r) => r.dataset?.path ? r.children[0].textContent + r.children[1].textContent : r.textContent;
-  assert.deepEqual(calls, ['/api/sandboxes/dev/editor/dir?path=work%2Fiwato']);
+  assert.deepEqual(calls, ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato']);
   {
-    // Without a saved folder, ~/work when the sandbox has it; a root that is
-    // not the home gets the note.
+    // Without a saved folder, ~/work when the sandbox has it; a root other
+    // than / gets a note.
     const before = calls.length;
     const q = new Panel({name: 'box', status: 'running'});
     q.show(); await flush();
-    assert.equal(q.dir, 'work', 'without a saved folder, the editor opens ~/work');
+    assert.equal(q.dir, '/home/dev/work', 'without a saved folder, the editor opens ~/work');
+    assert.equal(q.dirInput.value, '~/work');
     assert.equal(q.rootNote.hidden, true);
     q.dispose();
-    rootAnswer = {path: '/sandbox', home: false, work: false};
+    // Without the daemon (OpenShell's SFTP): the server's note, no editor.
+    rootAnswer = Object.assign(new Error('このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます'), {code: 'editor_recreate', status: 409});
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
-    assert.equal(r.dir, ''); assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /\/sandbox/);
+    assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /作り直す/);
     r.dispose();
-    rootAnswer = {path: '/home/dev', home: true, work: true};
+    rootAnswer = {path: '/home/dev', homeDir: '/home/dev', work: true};
+    const h = new Panel({name: 'old', status: 'running'});
+    h.show(); await flush();
+    assert.equal(h.rootNote.hidden, false); assert.match(h.rootNote.textContent, /作り直す/, 'an older daemon: the home only');
+    h.dispose();
+    rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
     calls.splice(before);
   }
   assert.deepEqual(rows().map(label), ['▸docs', '▸node_modules', '▸web', '↪LINK.md', 'README.md', '↪broken', '↪dlink', '多すぎるため 7 個まで表示しています (全部で 9 個)。クイックオープンで探せます']);
-  assert.equal(row('work/iwato/broken').disabled, true); assert.equal(row('work/iwato/dlink').disabled, true); assert.equal(row('work/iwato/LINK.md').disabled, false);
-  assert.equal(row('work/iwato/node_modules').dataset.heavy, 'true');
-  row('work/iwato/docs').click(); await flush();
-  assert.equal(row('work/iwato/docs').getAttribute('aria-expanded'), 'true');
-  assert.equal(row('work/iwato/docs/editor.md').style.paddingLeft, '22px');
-  assert.deepEqual(JSON.parse(store['iwato-editor-tree:dev']), ['work/iwato/docs']);
-  row('work/iwato/README.md').click(); await flush();
-  assert(calls.includes('/api/sandboxes/dev/editor/file?path=work%2Fiwato%2FREADME.md'));
-  assert.equal(row('work/iwato/README.md').getAttribute('aria-current'), 'true');
+  assert.equal(row('/home/dev/work/iwato/broken').disabled, true); assert.equal(row('/home/dev/work/iwato/dlink').disabled, true); assert.equal(row('/home/dev/work/iwato/LINK.md').disabled, false);
+  assert.equal(row('/home/dev/work/iwato/node_modules').dataset.heavy, 'true');
+  row('/home/dev/work/iwato/docs').click(); await flush();
+  assert.equal(row('/home/dev/work/iwato/docs').getAttribute('aria-expanded'), 'true');
+  assert.equal(row('/home/dev/work/iwato/docs/editor.md').style.paddingLeft, '22px');
+  assert.deepEqual(JSON.parse(store['iwato-editor-tree:dev']), ['/home/dev/work/iwato/docs']);
+  row('/home/dev/work/iwato/README.md').click(); await flush();
+  assert(calls.includes('/api/sandboxes/dev/editor/file?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md'));
+  assert.equal(row('/home/dev/work/iwato/README.md').getAttribute('aria-current'), 'true');
   // Opened as quick open does: the tree expands down to it.
-  await p.open('work/iwato/web/app.js'); await flush();
-  assert.equal(row('work/iwato/web/app.js').getAttribute('aria-current'), 'true');
-  assert.equal(row('work/iwato/README.md').getAttribute('aria-current'), null);
-  await p.open('work/iwato/node_modules/x.js'); await flush();
-  assert.equal(row('work/iwato/node_modules').getAttribute('aria-expanded'), 'false', 'a heavy folder is not expanded by itself');
+  await p.open('/home/dev/work/iwato/web/app.js'); await flush();
+  assert.equal(row('/home/dev/work/iwato/web/app.js').getAttribute('aria-current'), 'true');
+  assert.equal(row('/home/dev/work/iwato/README.md').getAttribute('aria-current'), null);
+  await p.open('/home/dev/work/iwato/node_modules/x.js'); await flush();
+  assert.equal(row('/home/dev/work/iwato/node_modules').getAttribute('aria-expanded'), 'false', 'a heavy folder is not expanded by itself');
   // Refresh reads the folders shown again.
   const before = calls.length; p.refreshTree(); await flush();
-  assert.deepEqual(calls.slice(before).sort(), ['/api/sandboxes/dev/editor/dir?path=work%2Fiwato', '/api/sandboxes/dev/editor/dir?path=work%2Fiwato%2Fdocs', '/api/sandboxes/dev/editor/dir?path=work%2Fiwato%2Fweb']);
+  assert.deepEqual(calls.slice(before).sort(), ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato', '/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fdocs', '/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fweb']);
   // A failed folder says why and can be read again.
-  row('work/iwato/web').click(); failDir = 'work/iwato/web'; p.refreshTree(); await flush();
-  row('work/iwato/web').click(); await flush();
+  row('/home/dev/work/iwato/web').click(); failDir = '/home/dev/work/iwato/web'; p.refreshTree(); await flush();
+  row('/home/dev/work/iwato/web').click(); await flush();
   const note = rows().find((r) => r.className === 'editor-tree-note' && /停止/.test(r.textContent));
   assert(note, 'the error shows under the folder'); failDir = null;
   note.children[0].click(); await flush();
-  assert(row('work/iwato/web/app.js'), 'read again');
+  assert(row('/home/dev/work/iwato/web/app.js'), 'read again');
   // Another panel for the sandbox keeps the expanded folders.
   const q = new Panel(sandbox); q.show(); await flush();
-  assert.equal(row('work/iwato/docs', q).getAttribute('aria-expanded'), 'true'); assert(row('work/iwato/web/app.js', q));
+  assert.equal(row('/home/dev/work/iwato/docs', q).getAttribute('aria-expanded'), 'true'); assert(row('/home/dev/work/iwato/web/app.js', q));
   q.dispose();
   // A phone: hidden until the button, closed again once a file is picked.
   narrowWidth = true;
-  rootAnswer = {path: '/home/dev', home: true, work: false};
+  rootAnswer = {path: '/', homeDir: '/home/dev', work: false};
   const r = new Panel({name: 'phone', status: 'running'}); r.show(); await flush();
   assert.equal(r.tree.hidden, true);
   assert.equal(r.main.dataset.tree, 'closed');
   r.treeButton.click(); await flush();
   assert.equal(r.tree.hidden, false); assert.equal(r.treeButton.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(calls.slice(-1), ['/api/sandboxes/phone/editor/dir?path=']);
-  row('notes.md', r).click(); await flush();
+  assert.deepEqual(calls.slice(-1), ['/api/sandboxes/phone/editor/dir?path=%2Fhome%2Fdev']);
+  row('/home/dev/notes.md', r).click(); await flush();
   assert.equal(r.tree.hidden, true, 'picking a file closes the drawer');
-  assert.equal(r.current?.path, 'notes.md');
+  assert.equal(r.current?.path, '/home/dev/notes.md');
   r.dispose(); p.dispose();
   ok('the editor tree reads folders lazily, remembers them, opens and reveals files, and is a drawer on a phone');
   }
@@ -2317,7 +2324,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const store = {};
   const box = {setInterval: () => 0, clearInterval: () => {}, window: {}, navigator: {languages: ['ja']}, localStorage: {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }}};
   vm.runInNewContext(i18nSource, box); vm.runInNewContext(editorSource, box); const E = box.window.IwatoEditor;
-  assert.equal(E.relativeTo('docs/a.md', '../web/i.png?x#y'), 'web/i.png'); assert.equal(E.relativeTo('a.md', '../x.png'), ''); assert.equal(E.relativeTo('a.md', 'https://x/y.png'), ''); assert.equal(E.relativeTo('a.md', '/etc/x.png'), ''); assert.equal(E.relativeTo('d/a.md', 'my%20pic.png'), 'd/my pic.png');
+  assert.equal(E.relativeTo('/w/docs/a.md', '../web/i.png?x#y'), '/w/web/i.png'); assert.equal(E.relativeTo('/a.md', '../x.png'), ''); assert.equal(E.relativeTo('/a.md', 'https://x/y.png'), ''); assert.equal(E.relativeTo('/a.md', '/etc/x.png'), ''); assert.equal(E.relativeTo('/d/a.md', 'my%20pic.png'), '/d/my pic.png');
   const api = async (url) => { const p = decodeURIComponent(url.match(/path=([^&]*)/)?.[1] || ''); return url.includes('/editor/dir') ? {entries: [], total: 0} : {path: p, content: '# t\n<script>x</script>\n', version: 'v'}; };
   const element = (tag, className, text) => { const n = new Element(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; };
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };

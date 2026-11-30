@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/pkg/sftp"
@@ -10,14 +11,17 @@ import (
 )
 
 // DaemonSFTP opens SFTP channels on the daemon's SFTP server
-// (`iwato-entrypoint sftp`, rooted at Root): each channel is a TTY-less
-// exec of it, as the sandbox user, whose stdin and stdout carry SFTP.
+// (`iwato-entrypoint sftp`, rooted at Root; Show for /): each channel is a
+// TTY-less exec of it, as the sandbox user, whose stdin and stdout carry
+// SFTP.
 type DaemonSFTP struct {
 	Conn      grpc.ClientConnInterface
 	Workspace string
 	Sandbox   string
 	// Bin is the daemon's path in the sandbox, Root the folder it serves.
 	Bin, Root string
+	// Show: with Root /, the paths whose folders on the way are listed.
+	Show []string
 
 	mu     sync.Mutex
 	procs  map[*Process]struct{}
@@ -35,7 +39,11 @@ func (d *DaemonSFTP) OpenSFTP() (io.Reader, io.WriteCloser, error) {
 	d.mu.Unlock()
 	// The process lives as long as the channel, not the request that opened
 	// it (the pool bounds the opening).
-	p, err := Start(context.Background(), d.Conn, d.Workspace, d.Sandbox, termCommand(d.Bin, "sftp", "-root", d.Root), Options{})
+	args := []string{"sftp", "-root", d.Root}
+	if len(d.Show) > 0 {
+		args = append(args, "-show", strings.Join(d.Show, ":"))
+	}
+	p, err := Start(context.Background(), d.Conn, d.Workspace, d.Sandbox, termCommand(d.Bin, args...), Options{})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -28,7 +28,7 @@ import (
 )
 
 // The editor tab (エディタ, web/editor.js): the page opens a text file of the
-// sandbox's files (the SFTP root: the home, FilesRoot), edits it and saves
+// sandbox's files (the SFTP root, FilesRoot), edits it and saves
 // it, through the same SFTP pool as the files' WebDAV. The page's session
 // has full access, as with the terminal. Routes:
 //
@@ -42,10 +42,11 @@ import (
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
 //	POST /api/sandboxes/NAME/editor/file                         save {path, content, base, force}
 //
-// Paths are relative to the SFTP root (resolve's is as the terminal printed
-// it). A version is the content's SHA-256: a save names the version it was
-// edited from (base) and is refused (409, "changed") when the file is no
-// longer that, unless forced.
+// Paths are absolute (resolve's is as the terminal printed it), under the
+// SFTP root (FilesRoot: / with the daemon's SFTP server). A version is the
+// content's SHA-256: a save names the version it was edited from (base)
+// and is refused (409, "changed") when the file is no longer that, unless
+// forced.
 //
 // The raw route serves only images a browser shows (editorImageType, by
 // the content, not the name), under a CSP that sandboxes it and nosniff:
@@ -69,17 +70,20 @@ const (
 )
 
 var (
-	errEditorPath       = errCode("editor_path", nil, "パスはホームからの相対パスで指定してください (/ で始まるパスや .. は使えません)")
+	errEditorPath       = errCode("editor_path", nil, "パスは / で始まる絶対パスで指定してください (.. は使えません)")
 	errEditorBinary     = errCode("editor_binary", nil, "テキストではない (バイナリの) ファイルは開けません")
 	errEditorLarge      = errCode("editor_too_large", map[string]any{"max": maxEditorBytes >> 20}, fmt.Sprintf("ファイルが大きすぎます (%d MB まで)", maxEditorBytes>>20))
 	errEditorChanged    = errCode("editor_changed", nil, "ファイルはほかで変更されています")
 	errEditorNotFile    = errCode("editor_not_file", nil, "ファイルではありません")
+	errEditorReadOnly   = errCode("editor_read_only", nil, "ホームの外は読み取り専用です")
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
 	errEditorMedia      = errCode("editor_not_media", nil, "音声・動画として開ける種類のファイルではありません")
 	errEditorImageLarge = errCode("editor_image_too_large", map[string]any{"max": maxEditorImageBytes >> 20}, fmt.Sprintf("画像が大きすぎます (%d MB まで)", maxEditorImageBytes>>20))
-	// errNoRipgrep: the sandbox has no rg; the listing walks SFTP instead.
+	// errNoRipgrep: the sandbox has no rg, or rg could not read the folder;
+	// the listing walks SFTP instead.
 	errNoRipgrep = errors.New("no ripgrep in the sandbox")
-	// errEditorOutside: a terminal's path is not under the root.
+	// errEditorOutside: a path is not under the root (FilesRoot.sftpPath
+	// wraps it with the root).
 	errEditorOutside = errors.New("outside the editor's root")
 	// errEditorNoDir: the folder to list does not exist.
 	errEditorNoDir = errCode("editor_no_dir", nil, "フォルダーがありません")
@@ -97,30 +101,6 @@ func editorSkipGlobs() []string {
 		globs = append(globs, "-g", "!"+d)
 	}
 	return globs
-}
-
-// editorPath checks a path relative to the SFTP root and cleans it. dir
-// allows the root itself ("" or ".").
-func editorPath(p string, dir bool) (string, error) {
-	if strings.ContainsRune(p, 0) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") {
-		return "", errEditorPath
-	}
-	if p == "" {
-		if dir {
-			return ".", nil
-		}
-		return "", errEditorPath
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." {
-			return "", errEditorPath
-		}
-	}
-	c := path.Clean(p)
-	if c == "." && !dir {
-		return "", errEditorPath
-	}
-	return c, nil
 }
 
 // editorVersion is a content's version: its SHA-256.
@@ -216,9 +196,8 @@ func saveEditorFile(c *sftp.Client, p string, data []byte, base string, force bo
 	return editorVersion(data), nil
 }
 
-// fileListRuntime lists the files under dir (relative to the files' root:
-// the home, or the workspace) in the sandbox, as the sandbox user, with
-// ripgrep: errNoRipgrep when the image has none.
+// fileListRuntime lists the files under dir (absolute) in the sandbox, as
+// the sandbox user, with ripgrep: errNoRipgrep when the image has none.
 type fileListRuntime interface {
 	ListFiles(ctx context.Context, w Sandbox, dir string) (files []string, truncated bool, err error)
 }
@@ -274,6 +253,9 @@ func walkEditorFiles(ctx context.Context, c *sftp.Client, dir string) ([]string,
 		sub := queue[0]
 		queue = queue[1:]
 		entries, err := c.ReadDir(path.Join(dir, sub))
+		if err != nil && sub == "" {
+			return nil, false, err // the folder itself cannot be read
+		}
 		if err != nil {
 			continue
 		}
@@ -506,10 +488,18 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 	switch {
 	case errors.Is(err, dav.ErrStopped):
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
+	case errors.Is(err, errFilesUnavailable):
+		failErr(w, 501, err)
+	case errors.Is(err, errFilesRecreate):
+		failErr(w, 422, err) // not 409: the page keeps it as "not openable"
+	case errors.Is(err, dav.ErrRootChanged):
+		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
 	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
 		failErr(w, 400, err)
+	case errors.Is(err, errEditorReadOnly):
+		failErr(w, 403, err)
 	case errors.Is(err, errEditorBinary), errors.Is(err, errEditorImage), errors.Is(err, errEditorMedia):
 		failErr(w, 415, err)
 	case errors.Is(err, errEditorLarge), errors.Is(err, errEditorImageLarge):
@@ -540,66 +530,85 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	if s.files == nil {
-		failCode(w, 501, "editor_unavailable", nil, "エディタは使えません")
+		failErr(w, 501, errFilesUnavailable)
+		return
+	}
+	if save {
+		// A phone's upload may take longer than the server's ReadTimeout,
+		// which passes while the root is looked up.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
+	}
+	if parts[2] == "raw" || parts[2] == "media" {
+		// Errors too: the sandbox's bytes never make this origin's page.
+		editorRawHeaders(w)
+	}
+	rctx, rcancel := timeout(r.Context(), time.Minute)
+	root, err := s.filesRoot(rctx, sb)
+	rcancel()
+	if err != nil {
+		editorFail(w, sb.Name, parts[2], err)
 		return
 	}
 	switch {
 	case parts[2] == "root":
-		s.editorRoot(w, r, sb)
+		s.editorRoot(w, r, sb, root)
 	case parts[2] == "resolve":
-		s.editorResolve(w, r, sb)
+		s.editorResolve(w, r, sb, root)
 	case parts[2] == "files":
-		s.editorFiles(w, r, sb)
+		s.editorFiles(w, r, sb, root)
 	case parts[2] == "dir":
-		s.editorDir(w, r, sb)
+		s.editorDir(w, r, sb, root)
 	case parts[2] == "raw":
-		s.editorRaw(w, r, sb)
+		s.editorRaw(w, r, sb, root)
 	case parts[2] == "stat":
-		s.editorStat(w, r, sb)
+		s.editorStat(w, r, sb, root)
 	case parts[2] == "media":
-		s.editorMedia(w, r, sb)
+		s.editorMedia(w, r, sb, root)
 	case save:
-		s.editorSave(w, r, sb)
+		s.editorSave(w, r, sb, root)
 	default:
-		s.editorRead(w, r, sb)
+		s.editorRead(w, r, sb, root)
 	}
 }
 
-// editorRoot answers the sandbox's FilesRoot, and work: whether the root
-// has workDir (the editor's folder when the page has none saved). Home is
-// false for a sandbox whose daemon has no SFTP server (the page says that
-// recreating it gives the home); the files tab asks too.
-func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	rt, ok := s.rt.(filesRootRuntime)
-	if !ok {
-		failCode(w, 501, "editor_unavailable", nil, "エディタは使えません")
-		return
-	}
+// editorRoot answers the sandbox's FilesRoot, the home's path, and work:
+// whether ~/work is there (the editor's folder when the page has none
+// saved). The page says what a root other than / leaves out (recreating
+// the sandbox gives /); the files tab asks too.
+func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	if s.rt.Status(ctx, sb).State != "running" {
+	if s.rt.Status(ctx, sb).State != "running" { // the root is kept while it runs
 		editorFail(w, sb.Name, "root", dav.ErrStopped)
-		return
-	}
-	root, err := rt.FilesRoot(ctx, sb)
-	if err != nil {
-		editorFail(w, sb.Name, "root", err)
 		return
 	}
 	v := struct {
 		FilesRoot
-		Work bool `json:"work"`
-	}{FilesRoot: root}
-	err = s.files.Do(ctx, sb.Name, "editor root", func(c *sftp.Client) error {
-		fi, err := c.Stat(workDir)
-		v.Work = err == nil && fi.IsDir()
-		return nil
-	})
-	if err != nil {
+		HomeDir string `json:"homeDir"`
+		Work    bool   `json:"work"`
+	}{FilesRoot: root, HomeDir: homeDir}
+	work, err := root.sftpPath(homeDir+"/"+workDir, true)
+	if err == nil {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
+			fi, err := c.Stat(work)
+			v.Work = err == nil && fi.IsDir()
+			return nil
+		})
+	}
+	if err != nil && !errors.Is(err, errEditorOutside) {
 		editorFail(w, sb.Name, "root", err)
 		return
 	}
 	jsonResponse(w, 200, v)
+}
+
+// editorRawHeaders are the raw and media routes' headers: no sniffing, a
+// CSP that sandboxes what they serve, no caching.
+func editorRawHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	h.Set("Cache-Control", "no-store")
 }
 
 // termDirRuntime tells a terminal's working directory ("" when unknown).
@@ -607,10 +616,10 @@ type termDirRuntime interface {
 	TermDir(ctx context.Context, w Sandbox, term string) string
 }
 
-// terminalPath turns a path printed in a terminal into one relative to
-// root: ~/ is the home, and a relative path is taken from dir (the
-// terminal's working directory, else where terminals start).
-func terminalPath(p, dir, root string) (string, error) {
+// terminalPath turns a path printed in a terminal into an absolute one: ~/
+// is the home, and a relative path is taken from dir (the terminal's
+// working directory, else where terminals start).
+func terminalPath(p, dir string) string {
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
 		p = homeDir + p[1:]
@@ -620,36 +629,22 @@ func terminalPath(p, dir, root string) (string, error) {
 		}
 		p = dir + "/" + p
 	}
-	rel, ok := strings.CutPrefix(path.Clean(p), strings.TrimSuffix(root, "/")+"/")
-	if !ok {
-		return "", errEditorOutside
-	}
-	return editorPath(rel, false)
+	return path.Clean(p)
 }
 
 // editorResolve answers {path} for a path printed in a terminal when it is
 // a file under the root, and {path, dir: true} for a folder there.
-func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbox) {
+func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	q := r.URL.Query()
 	p := q.Get("path")
 	if p == "" || len(p) > 4096 || strings.ContainsRune(p, 0) {
 		failErr(w, 400, errEditorPath)
 		return
 	}
-	rt, ok := s.rt.(filesRootRuntime)
-	if !ok {
-		failCode(w, 501, "editor_unavailable", nil, "エディタは使えません")
-		return
-	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	if s.rt.Status(ctx, sb).State != "running" {
+	if s.rt.Status(ctx, sb).State != "running" { // the pool may still hold its connection
 		editorFail(w, sb.Name, "resolve", dav.ErrStopped)
-		return
-	}
-	root, err := rt.FilesRoot(ctx, sb)
-	if err != nil {
-		editorFail(w, sb.Name, "resolve", err)
 		return
 	}
 	dir := ""
@@ -658,14 +653,15 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 		dir = td.TermDir(dctx, sb, q.Get("term"))
 		dcancel()
 	}
-	rel, err := terminalPath(p, dir, root.Path)
+	full := terminalPath(p, dir)
+	rel, err := root.sftpPath(full, true)
 	if errors.Is(err, errEditorOutside) {
-		failCode(w, 400, "editor_outside", map[string]any{"root": root.Path}, root.Path+" の外のファイルはエディタで開けません")
+		failErr(w, 400, err)
 		return
 	}
 	isDir := false
 	if err == nil {
-		err = s.files.Do(ctx, sb.Name, "editor resolve "+rel, func(c *sftp.Client) error {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor resolve "+rel, func(c *sftp.Client) error {
 			fi, err := c.Stat(rel)
 			isDir = err == nil && fi.IsDir()
 			return err
@@ -676,19 +672,19 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 		return
 	}
 	if isDir {
-		jsonResponse(w, 200, map[string]any{"path": rel, "dir": true})
+		jsonResponse(w, 200, map[string]any{"path": full, "dir": true})
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"path": rel})
+	jsonResponse(w, 200, map[string]any{"path": full})
 }
 
-func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	dir, err := editorPath(r.URL.Query().Get("dir"), true)
+func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	dir, err := root.sftpPath(r.URL.Query().Get("dir"), true)
 	if err != nil {
 		failErr(w, 400, err)
 		return
 	}
-	key := sb.Name + "\x00" + dir
+	key := sb.Name + "\x00" + root.abs(dir)
 	if r.URL.Query().Get("refresh") == "" {
 		if v := s.editorLists.get(key); v != nil {
 			jsonResponse(w, 200, v)
@@ -705,11 +701,11 @@ func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox)
 			editorFail(w, sb.Name, "list "+dir, dav.ErrStopped)
 			return
 		}
-		v.Files, v.Truncated, err = rt.ListFiles(ctx, sb, dir)
+		v.Files, v.Truncated, err = rt.ListFiles(ctx, sb, root.abs(dir))
 	}
 	if errors.Is(err, errNoRipgrep) {
 		v.Via = "sftp"
-		err = s.files.Do(ctx, sb.Name, "editor list "+dir, func(c *sftp.Client) error {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor list "+dir, func(c *sftp.Client) error {
 			var e error
 			v.Files, v.Truncated, e = walkEditorFiles(ctx, c, dir)
 			return e
@@ -727,8 +723,8 @@ func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	jsonResponse(w, 200, v)
 }
 
-func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	dir, err := editorPath(r.URL.Query().Get("path"), true)
+func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	dir, err := root.sftpPath(r.URL.Query().Get("path"), true)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -736,7 +732,7 @@ func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox) {
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var v *editorDir
-	err = s.files.Do(ctx, sb.Name, "editor dir "+dir, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor dir "+dir, func(c *sftp.Client) error {
 		var e error
 		v, e = readEditorDir(c, dir, maxEditorDirEntries)
 		return e
@@ -745,11 +741,12 @@ func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox) {
 		editorFail(w, sb.Name, "dir "+dir, err)
 		return
 	}
+	v.Path = root.abs(dir)
 	jsonResponse(w, 200, v)
 }
 
-func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	p, err := editorPath(r.URL.Query().Get("path"), false)
+func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -757,7 +754,7 @@ func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var fi os.FileInfo
-	err = s.files.Do(ctx, sb.Name, "editor stat "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor stat "+p, func(c *sftp.Client) error {
 		var e error
 		fi, e = c.Stat(p)
 		return e
@@ -769,8 +766,8 @@ func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 	jsonResponse(w, 200, map[string]any{"size": fi.Size(), "mtime": fi.ModTime().UnixMilli()})
 }
 
-func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	p, err := editorPath(r.URL.Query().Get("path"), false)
+func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -778,26 +775,27 @@ func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var data []byte
-	err = s.files.Do(ctx, sb.Name, "editor read "+p, func(c *sftp.Client) error {
+	writable := true
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor read "+p, func(c *sftp.Client) error {
 		var e error
 		data, e = readEditorFile(c, p)
+		if area, limited := root.area(); e == nil && limited {
+			writable = dav.InArea(c, p, area, root.Path, true) // as a save judges it
+		}
 		return e
 	})
 	if err != nil {
 		editorFail(w, sb.Name, "read "+p, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"path": p, "content": string(data), "version": editorVersion(data)})
+	jsonResponse(w, 200, map[string]any{"path": root.abs(p), "content": string(data), "version": editorVersion(data), "writable": writable})
 }
 
 // editorRaw serves an image for the preview. Opened by itself (a new tab),
 // the CSP sandboxes it: an SVG runs no script and loads nothing.
-func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox) {
+func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	h.Set("Cache-Control", "no-store")
-	p, err := editorPath(r.URL.Query().Get("path"), false)
+	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -806,7 +804,7 @@ func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox) {
 	defer cancel()
 	var data []byte
 	var typ string
-	err = s.files.Do(ctx, sb.Name, "editor raw "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor raw "+p, func(c *sftp.Client) error {
 		var e error
 		data, typ, e = readEditorImage(c, p)
 		return e
@@ -825,12 +823,9 @@ func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox) {
 // editorMedia streams audio or video with Range (seeking) under the raw
 // route's headers. The response holds an SFTP lease while it is read, as a
 // WebDAV GET does, with no time limit (playback may pause).
-func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox) {
+func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	h.Set("Cache-Control", "no-store")
-	p, err := editorPath(r.URL.Query().Get("path"), false)
+	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -842,7 +837,7 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	f, fi, err := s.files.OpenRead(ctx, sb.Name, p)
+	f, fi, err := s.files.OpenReadAt(ctx, sb.Name, root.Path, p)
 	if err == nil && !fi.Mode().IsRegular() {
 		f.Close()
 		err = errEditorNotFile
@@ -857,9 +852,7 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
-func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox) {
-	// A phone's upload may take longer than the server's ReadTimeout.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
+func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	var body struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
@@ -870,7 +863,7 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 		failCode(w, 400, "editor_bad_body", nil, "保存する内容を受け取れませんでした")
 		return
 	}
-	p, err := editorPath(body.Path, false)
+	p, err := root.sftpPath(body.Path, false)
 	if err != nil {
 		failErr(w, 400, err)
 		return
@@ -883,7 +876,13 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var version string
-	err = s.files.Do(ctx, sb.Name, "editor save "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor save "+p, func(c *sftp.Client) error {
+		// A link to a file is written through (saveEditorFile); any other
+		// is replaced where it is.
+		_, serr := c.Stat(p)
+		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, serr == nil) {
+			return errEditorReadOnly
+		}
 		var e error
 		version, e = saveEditorFile(c, p, data, body.Base, body.Force)
 		return e
@@ -892,5 +891,5 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox) 
 		editorFail(w, sb.Name, "save "+p, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]string{"path": p, "version": version})
+	jsonResponse(w, 200, map[string]string{"path": root.abs(p), "version": version})
 }

@@ -4,18 +4,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 )
 
-// client serves dir and returns a client of it.
-func client(t *testing.T, dir string) *sftp.Client {
+// client serves dir (show: Serve's) and returns a client of it.
+func client(t *testing.T, dir string, show ...string) *sftp.Client {
 	t.Helper()
 	toServer, fromClient := io.Pipe()
 	toClient, fromServer := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- Serve(dir, toServer, fromServer) }()
+	go func() { done <- Serve(dir, show, toServer, fromServer) }()
 	c, err := sftp.NewClientPipe(toClient, fromClient)
 	if err != nil {
 		t.Fatal(err)
@@ -147,5 +149,133 @@ func TestConfinedToTheRoot(t *testing.T) {
 	}
 	if err := c.Remove("/work"); err != nil {
 		t.Fatal("remove an empty folder:", err)
+	}
+}
+
+// / serves absolute paths; a folder that cannot be read lists the shown
+// paths' next components under it, and / leaves out /proc, /sys and /dev.
+func TestWholeFilesystem(t *testing.T) {
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	for _, d := range []string{filepath.Join(locked, "dev", "work"), filepath.Join(locked, "other")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, ".hidden"), []byte("yes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o311); err != nil { // no read: not listed
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	c := client(t, "/", filepath.Join(locked, "dev"), filepath.Join(locked, "gone", "x"))
+
+	if b, err := c.Open(filepath.Join(base, ".hidden")); err != nil {
+		t.Fatal("open by its absolute path:", err)
+	} else {
+		got, _ := io.ReadAll(b)
+		b.Close()
+		if string(got) != "yes" {
+			t.Errorf("read %q", got)
+		}
+	}
+	entries, err := c.ReadDir(locked)
+	if err != nil {
+		t.Fatal("list a folder that cannot be read:", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	// Run as root, the folder is read whole.
+	if os.Geteuid() != 0 && (len(names) != 1 || names[0] != "dev" || !entries[0].IsDir()) {
+		t.Errorf("listed %q, want only dev (shown; gone does not exist)", names)
+	}
+	if _, err := c.ReadDir(filepath.Join(locked, "dev")); err != nil {
+		t.Error("a shown folder lists:", err)
+	}
+	link := filepath.Join(base, "ln")
+	if err := os.Symlink(locked, link); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := c.ReadDir(link); err != nil || (os.Geteuid() != 0 && len(entries) != 1) {
+		t.Errorf("through a link: %v %v", entries, err)
+	}
+	// A shown path written through a link (/home/dev with /home a link)
+	// shows when the link is listed.
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(locked, alias); err != nil {
+		t.Fatal(err)
+	}
+	c2 := client(t, "/", filepath.Join(alias, "dev"))
+	if entries, err := c2.ReadDir(alias); err != nil || (os.Geteuid() != 0 && len(entries) != 1) {
+		t.Errorf("a shown path written through the link: %v %v", entries, err)
+	}
+	root, err := c.ReadDir("/")
+	if err != nil {
+		t.Fatal("list /:", err)
+	}
+	for _, e := range root {
+		if e.Name() == "proc" || e.Name() == "sys" || e.Name() == "dev" {
+			t.Errorf("/ lists %s", e.Name())
+		}
+	}
+	if _, err := c.Stat("/proc/self"); err != nil {
+		t.Error("/proc is left out of the list only:", err)
+	}
+}
+
+// A rename between filesystems (here /dev/shm and the test's folder) is
+// refused, and both stay as they were.
+func TestMoveAcrossFilesystemsRefused(t *testing.T) {
+	shm, err := os.MkdirTemp("/dev/shm", "iwato-move-")
+	if err != nil {
+		t.Skip("no /dev/shm to write:", err)
+	}
+	defer os.RemoveAll(shm)
+	dst := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shm, "a.txt"), []byte("one"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	c := client(t, "/")
+	if err := c.Rename(filepath.Join(shm, "a.txt"), filepath.Join(dst, "a.txt")); err == nil {
+		t.Fatal("moved across filesystems")
+	}
+	if b, _ := os.ReadFile(filepath.Join(shm, "a.txt")); string(b) != "one" {
+		t.Errorf("the source: %q", b)
+	}
+	if entries, _ := os.ReadDir(dst); len(entries) != 0 {
+		t.Errorf("left in the destination: %v", entries)
+	}
+}
+
+// A named pipe is not opened (it would block the request).
+func TestNamedPipeRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	c := client(t, dir)
+	done := make(chan error, 1)
+	go func() {
+		f, err := c.Open("/pipe")
+		if err == nil {
+			f.Close()
+		}
+		if _, lerr := c.ReadDir("/pipe"); lerr == nil {
+			err = nil // listed: as wrong as opened
+		} else if err == nil {
+			err = lerr
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("opened a named pipe")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a named pipe blocked")
 	}
 }

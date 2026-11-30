@@ -1,5 +1,5 @@
-// The files (ファイル): a sandbox's workspace (the home with the standard
-// image) as a network drive. Iwato serves WebDAV at /dav/ (files.go). The
+// The files (ファイル): a sandbox's files (from / with the standard image)
+// as a network drive. Iwato serves WebDAV at /dav/ (files.go). The
 // files tab offers the WebDAV guide and lists the devices that see this
 // sandbox; the settings list every credential with its revoke (KeysSection).
 // The guide makes the credential: an app password (user name = ID), or for
@@ -242,8 +242,7 @@
         this.closeButton = button('button-subtle', t('common.close'), () => this.onClose?.());
         this.state = element('p', 'files-state');
         this.state.setAttribute('role', 'status');
-        // Where the files are: the home, or the workspace without the
-        // daemon's SFTP server (recreating gives the home).
+        // What a root other than / leaves out (renderRoot).
         this.rootNote = element('p', 'panel-meta files-root-note');
         this.rootNote.hidden = true;
         this.filesRoot = null;
@@ -272,23 +271,26 @@
       }
 
       // loadRoot asks where a running sandbox's files are (the editor's
-      // route) and notes when that is not the home.
+      // route) and notes when that is not / (recreating the sandbox gives
+      // /).
       async loadRoot(seq) {
         if (this.sandbox.status !== 'running' || !this.info?.available) { this.filesRoot = null; this.renderRoot(); return; }
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/root');
           if (seq !== this.seq) return;
-          this.filesRoot = { path: text(data.path, 300), home: data.home !== false };
-        } catch (_) {
-          if (seq === this.seq) this.filesRoot = null;
+          this.filesRoot = { path: text(data.path, 300) };
+        } catch (error) {
+          // editor_recreate: OpenShell's SFTP, the workspace.
+          if (seq === this.seq) this.filesRoot = error.code === 'editor_recreate' ? { path: '' } : null;
         }
         this.renderRoot();
       }
 
       renderRoot() {
         const r = this.filesRoot;
-        this.rootNote.hidden = !r || r.home || this.sandbox.status !== 'running';
-        this.rootNote.textContent = r && !r.home ? t('files.rootNote', { path: r.path }) : '';
+        const whole = !r || r.path === '/';
+        this.rootNote.hidden = whole || this.sandbox.status !== 'running';
+        this.rootNote.textContent = whole ? '' : r.path ? t('files.homeNote') : t('files.rootNote');
       }
 
       startGuide() {

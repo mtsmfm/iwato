@@ -65,10 +65,13 @@ const (
 	CapSFTP = "sftp"
 	// CapCwd: the cwd message.
 	CapCwd = "cwd"
+	// CapSFTPWhole: `iwato-entrypoint sftp -root / -show PATHS`, the whole
+	// filesystem.
+	CapSFTPWhole = "sftp-whole"
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd}
+var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole}
 
 // Has tells whether a daemon of version with caps (as its list or hello
 // said them) serves capability c. Version 1 said none: it has terminals.

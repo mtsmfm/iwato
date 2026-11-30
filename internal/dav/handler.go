@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -19,10 +20,24 @@ type Options struct {
 	// ReadOnly refuses every method that changes something (LOCK
 	// included: Finder then mounts the folder read-only).
 	ReadOnly bool
+	// Area, when Limited, is the only folder (relative to the root) in
+	// which requests change something: below it, its links followed, never
+	// it or what is above it. With the root at / it is the home, and the
+	// rest is read-only.
+	Area    string
+	Limited bool
+	// Root is the root's absolute path in the sandbox, for links with an
+	// absolute target; with CheckRoot, the request runs only on a
+	// transport whose root it is (ErrRootChanged otherwise).
+	Root      string
+	CheckRoot bool
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
 const StoppedFile = "停止中です.txt"
+
+// IsWrite tells the methods that change something.
+func IsWrite(method string) bool { return isWrite(method) }
 
 func isWrite(method string) bool {
 	switch method {
@@ -86,7 +101,40 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
 	}
-	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: newFS(p, name), LockSystem: p.lockSystem(name), Logger: logError}
+	if r.Method == "MOVE" || r.Method == "COPY" {
+		// webdav trims its prefix without a slash: /dav/dev2/x would be
+		// dev's 2/x.
+		if u, err := url.Parse(r.Header.Get("Destination")); err == nil && u.Path != o.Prefix && !strings.HasPrefix(u.Path, o.Prefix+"/") {
+			http.Error(w, "別のサンドボックスへは移動・コピーできません", http.StatusBadGateway)
+			return
+		}
+	}
+	fsys := newFS(p, name)
+	fsys.area, fsys.limited, fsys.root, fsys.check = o.Area, o.Limited, o.Root, o.CheckRoot
+	if fsys.limited || fsys.check {
+		// Refused here with 403 (webdav answers a PUT or a LOCK it cannot
+		// open with 404 or 500), and a MOVE's source before webdav removes
+		// the destination it replaces.
+		ok, err := fsys.allowed(r, o.Prefix)
+		switch {
+		case errors.Is(err, ErrStopped):
+			w.Header().Set("Retry-After", "10")
+			http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
+			return
+		case errors.Is(err, ErrRootChanged):
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "サンドボックスのファイルの場所が変わりました。もう一度試してください", http.StatusServiceUnavailable)
+			return
+		case err != nil:
+			log.Printf("files: %s: %s %s: %v", name, r.Method, RedactPath(r.URL.Path), LogText(err))
+			http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
+			return
+		case !ok:
+			http.Error(w, "この場所は読み取り専用です", http.StatusForbidden)
+			return
+		}
+	}
+	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: fsys, LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }
 

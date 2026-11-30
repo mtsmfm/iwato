@@ -1,5 +1,5 @@
-// The editor tab (エディタ): open a text file of the sandbox's workspace (the
-// SFTP root: the home with the standard image), edit it, save it
+// The editor tab (エディタ): open a text file of the sandbox (the SFTP root:
+// / with the standard image; paths are absolute), edit it, save it
 // (editor.go). Files open as tabs; Ctrl+P (⌘P) opens one by a fuzzy match
 // on the files under the chosen folder (remembered per sandbox), Ctrl+S
 // (⌘S) saves; phones get the same as buttons. A tree of the folder (on the
@@ -111,13 +111,29 @@
     return found.slice(0, limit);
   }
 
-  // folderOf normalizes a folder typed in: relative to the workspace, no
-  // leading ./ or ~/, no trailing slash ('' is the workspace).
+  // The sandbox user's home (homeDir in config.go; editor/root says it).
+  // Paths are absolute; the page shows the home as ~.
+  let home = '/home/dev';
+
+  // folderOf normalizes a folder typed in (or saved) to an absolute path
+  // without a trailing slash: ~ is the home, and a relative path is taken
+  // from it.
   function folderOf(value) {
-    let v = String(value || '').trim().replace(/\/+$/, '');
-    v = v.replace(/^~\/?/, '').replace(/^(\.\/)+/, '');
-    return v === '.' ? '' : v;
+    let v = String(value || '').trim();
+    if (v === '' || v === '~' || v === '.') return home;
+    if (v.startsWith('~/')) v = home + v.slice(1);
+    else if (!v.startsWith('/')) v = home + '/' + v.replace(/^(\.\/)+/, '');
+    const parts = [];
+    for (const part of v.split('/')) {
+      if (part === '' || part === '.') continue;
+      if (part === '..') parts.pop();
+      else parts.push(part);
+    }
+    return '/' + parts.join('/');
   }
+
+  const tilde = (p) => p === home ? '~' : p.startsWith(home + '/') ? '~' + p.slice(home.length) : p;
+  const dirOf = (p) => { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); };
 
   // lines splits a file's text by its line ending: a textarea turns CRLF
   // and a lone CR into LF, so the page edits LF text and saves it back with
@@ -138,7 +154,7 @@
   const dirKey = (name) => 'iwato-editor-dir:' + name;
   const treeKey = (name) => 'iwato-editor-tree:' + name;
   const narrow = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 720px)').matches;
-  const join = (dir, name) => dir ? dir + '/' + name : name;
+  const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
   // imageName: a name the preview opens without asking for text first (the
   // server decides by the content: editor.go editorImageType).
   const imageName = (p) => /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(p);
@@ -185,8 +201,9 @@
   // ancestors are the folders between dir (the tree's root) and the file
   // path, outermost first; null when path is not under dir.
   function ancestors(dir, path) {
-    if (dir && !path.startsWith(dir + '/')) return null;
-    const parts = (dir ? path.slice(dir.length + 1) : path).split('/');
+    const prefix = dir === '/' ? '/' : dir + '/';
+    if (!path.startsWith(prefix)) return null;
+    const parts = path.slice(prefix.length).split('/');
     parts.pop();
     const out = [];
     let cur = dir;
@@ -238,9 +255,9 @@
 
   const escapeHTML = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-  // relativeTo resolves a relative link of the file at from to a path
-  // under the workspace; '' for anything else (a scheme, an absolute path,
-  // above the workspace).
+  // relativeTo resolves a relative link of the file at from (absolute) to
+  // an absolute path; '' for anything else (a scheme, an absolute path,
+  // above /).
   function relativeTo(from, href) {
     href = String(href || '');
     if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || href[0] === '/' || href[0] === '#' || href[0] === '?') return '';
@@ -251,7 +268,7 @@
     for (const part of rel.split('/')) {
       if (part === '' || part === '.') continue;
       if (part !== '..') parts.push(part);
-      else if (!parts.length) return '';
+      else if (parts.length <= 1) return '';
       else parts.pop();
     }
     return parts.join('/');
@@ -329,6 +346,7 @@
     differs(content) { return this.dom.value !== content; }
     show(doc) {
       this.doc = doc;
+      this.dom.readOnly = !!doc.readOnly;
       this.dom.value = doc.value;
       this.dom.setSelectionRange?.(doc.start, doc.end);
       this.dom.scrollTop = doc.scroll;
@@ -353,6 +371,7 @@
       this.dom.scrollTop = Math.max(0, n * height - this.dom.clientHeight / 2);
     }
     key(event) {
+      if (this.dom.readOnly) return;
       if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       const t = this.dom;
       let insert = null;
@@ -433,13 +452,14 @@
       this.view = new CM.EditorView({ state: this.state('', '') });
       this.dom = this.view.dom;
     }
-    state(text, path, selection) {
+    state(text, path, selection, readOnly = false) {
       const CM = this.CM;
       const tab = tabText(path);
       // Tab: indents the selected lines, without a selection inserts
       // tabText. Shift+Tab unindents; Escape then Tab leaves the editor
       // (CodeMirror's own).
       const indent = (view) => {
+        if (view.state.readOnly) return false;
         if (view.state.selection.ranges.some((r) => !r.empty)) return CM.indentMore(view);
         view.dispatch(view.state.replaceSelection(tab), { scrollIntoView: true, userEvent: 'input' });
         return true;
@@ -452,7 +472,8 @@
           CM.indentUnit.of(tab),
           CM.EditorState.tabSize.of(4),
           codeExtensions(CM, { language: languageOf(path), label: t('editor.content'), className: 'editor-text' }),
-          CM.EditorView.updateListener.of((u) => { if (u.docChanged) this.onEdit(); })
+          CM.EditorView.updateListener.of((u) => { if (u.docChanged) this.onEdit(); }),
+          readOnly ? CM.EditorState.readOnly.of(true) : []
         ]
       });
     }
@@ -461,7 +482,7 @@
     show(doc) {
       if (!doc.state) {
         const len = doc.value.length;
-        doc.state = this.state(doc.value, doc.path, this.CM.EditorSelection.single(Math.min(doc.start || 0, len), Math.min(doc.end || 0, len)));
+        doc.state = this.state(doc.value, doc.path, this.CM.EditorSelection.single(Math.min(doc.start || 0, len), Math.min(doc.end || 0, len)), !!doc.readOnly);
       }
       this.view.setState(doc.state);
       if (doc.snapshot) this.view.dispatch({ effects: doc.snapshot });
@@ -621,15 +642,15 @@
           const saved = localStorage.getItem(dirKey(sandbox.name));
           this.dirSaved = saved !== null;
           this.dir = folderOf(saved || '');
-        } catch (_) { this.dir = ''; }
-        // The tree: folder (relative to the workspace, '' for it) ->
+        } catch (_) { this.dir = home; }
+        // The tree: folder (absolute) ->
         // {entries, total, truncated, error, loading, stale}.
         this.treeDirs = {};
         this.expanded = new Set(expandedMemory.get(sandbox.name) || []);
         if (!expandedMemory.has(sandbox.name)) {
           try {
             const saved = JSON.parse(localStorage.getItem(treeKey(sandbox.name)) || '[]');
-            if (Array.isArray(saved)) for (const p of saved.slice(0, maxExpanded)) if (typeof p === 'string') this.expanded.add(p);
+            if (Array.isArray(saved)) for (const p of saved.slice(0, maxExpanded)) if (typeof p === 'string' && p.startsWith('/')) this.expanded.add(p);
           } catch (_) { /* storage unavailable */ }
         }
         this.treeOpen = !narrow();
@@ -654,7 +675,7 @@
         this.dirInput.autocomplete = 'off';
         this.dirInput.spellcheck = false;
         this.dirInput.setAttribute('autocapitalize', 'off');
-        this.dirInput.value = this.dir;
+        this.dirInput.value = tilde(this.dir);
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.loadList(true));
         this.reloadList.title = t('editor.reloadList.title');
         folder.append(this.dirInput, this.reloadList);
@@ -931,12 +952,14 @@
       }
 
       setDir(value) {
-        const dir = folderOf(value);
-        this.dirInput.value = dir;
+        const root = this.rootPath;
+        let dir = folderOf(value);
+        if (root && root !== '/' && dir !== root && !dir.startsWith(root + '/')) dir = root; // outside what an older daemon serves
+        this.dirInput.value = tilde(dir);
         if (dir === this.dir) return;
         this.dir = dir;
         try { localStorage.setItem(dirKey(this.sandbox.name), dir); } catch (_) { /* storage unavailable */ }
-        this.status.textContent = t('editor.folder.status', { dir: dir || t('editor.home') });
+        this.status.textContent = t('editor.folder.status', { dir: tilde(dir) });
         if (!this.quick.hidden) this.loadList(false);
         this.renderTree();
       }
@@ -1031,8 +1054,8 @@
         this.treeButton.setAttribute('aria-expanded', String(this.treeOpen));
         this.tree.hidden = !this.treeOpen;
         if (!this.treeOpen || this.root.hidden) return;
-        this.treeTitle.textContent = this.dir || t('editor.home');
-        this.treeTitle.title = this.dir || t('editor.home');
+        this.treeTitle.textContent = tilde(this.dir);
+        this.treeTitle.title = this.dir;
         const at = typeof document !== 'undefined' ? document.activeElement : null;
         const focused = at && this.treeList.contains(at) ? at.dataset?.path : undefined;
         const rows = [];
@@ -1109,7 +1132,7 @@
         return li;
       }
 
-      full(rel) { return this.dir ? this.dir + '/' + rel : rel; }
+      full(rel) { return join(this.dir, rel); }
 
       // loadList reads the folder's files (the server keeps them briefly;
       // fresh asks it to read them again).
@@ -1153,10 +1176,11 @@
       renderQuick() {
         const list = this.lists[this.dir];
         if (!list) return;
-        const recent = this.recent.filter((p) => !this.dir || p.startsWith(this.dir + '/')).map((p) => this.dir ? p.slice(this.dir.length + 1) : p);
+        const prefix = join(this.dir, '');
+        const recent = this.recent.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length));
         this.matches = rank(this.quickInput.value, list.files, recent, 50);
         if (this.active >= this.matches.length) this.active = Math.max(0, this.matches.length - 1);
-        const where = (this.dir || t('editor.home')) + ' · ' + t(list.truncated ? 'editor.list.truncated' : 'editor.list.files', { count: list.files.length }) + (list.via === 'sftp' ? t('editor.list.sftp') : '');
+        const where = tilde(this.dir) + ' · ' + t(list.truncated ? 'editor.list.truncated' : 'editor.list.files', { count: list.files.length }) + (list.via === 'sftp' ? t('editor.list.sftp') : '');
         this.quickMeta.textContent = this.matches.length ? where : t('editor.list.none', { where });
         this.quickList.replaceChildren(...this.matches.map((m, i) => {
           const li = element('li', 'editor-quick-item');
@@ -1212,7 +1236,7 @@
         const go = (doc) => { if (at && !doc.image) this.text.goto(at.line, at.col || 1); };
         const known = this.docs.find((d) => d.path === path);
         if (known) { this.switchTo(known); go(known); return; }
-        this.status.textContent = t('editor.opening', { path });
+        this.status.textContent = t('editor.opening', { path: tilde(path) });
         try {
           let doc;
           if (mediaKind(path)) doc = await this.openMedia(path);
@@ -1235,9 +1259,9 @@
           const saved = this.docs.filter((d) => d !== doc && !this.dirty(d)).sort((a, b) => unused(b) - unused(a));
           while (this.docs.length > maxTabs && saved.length) dropMedia(this.docs.splice(this.docs.indexOf(saved.shift()), 1)[0]);
           this.renderTabs();
-          this.status.textContent = doc.path + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : '');
+          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
         } catch (error) {
-          this.status.textContent = path + ': ' + error.message;
+          this.status.textContent = tilde(path) + ': ' + error.message;
           if (!coarse()) this.focusTarget().focus();
         }
       }
@@ -1248,7 +1272,7 @@
         const split = lines(String(data.content ?? ''));
         if (!split) throw new Error(mixedEnding());
         await ready;
-        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0 };
+        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
       }
 
       rawURL(path) {
@@ -1304,10 +1328,7 @@
           const entry = typeof performance !== 'undefined' ? performance.getEntriesByName?.(img.src)?.pop() : null;
           if (entry?.decodedBodySize > 0) size = entry.decodedBodySize;
         } catch (_) { /* no resource timing */ }
-        if (!size) {
-          const i = path.lastIndexOf('/');
-          size = this.treeDirs[i < 0 ? '' : path.slice(0, i)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
-        }
+        if (!size) size = this.treeDirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
         return { img, width: img.naturalWidth || 0, height: img.naturalHeight || 0, size, stamp };
       }
 
@@ -1338,8 +1359,7 @@
           doc.unplayable = true;
           if (doc === this.current) this.mediaNote.hidden = false;
         });
-        const i = path.lastIndexOf('/');
-        const size = this.treeDirs[i < 0 ? '' : path.slice(0, i)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
+        const size = this.treeDirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
         return { img: el, media: kind, unplayable: !loaded, url, width: el.videoWidth || 0, height: el.videoHeight || 0, duration: el.duration, size };
       }
 
@@ -1351,7 +1371,7 @@
         this.imageBox.replaceChildren(doc.img);
         this.image.dataset.fit = doc.media ? 'media' : doc.fit ? 'fit' : 'actual';
         this.imageName.textContent = baseName(doc.path);
-        this.imageName.title = doc.path;
+        this.imageName.title = tilde(doc.path);
         const length = Number.isFinite(doc.duration) && doc.duration > 0 ? duration(doc.duration) : '';
         this.imageMeta.textContent = [doc.width && doc.height ? doc.width + ' × ' + doc.height + ' px' : '', length, doc.size ? sizeText(doc.size) : ''].filter(Boolean).join(' · ');
         this.imageFit.hidden = !!doc.media;
@@ -1384,9 +1404,9 @@
           if (i < 0) return;
           this.docs[i] = text;
           if (this.current === doc) { this.current = null; this.switchTo(text); } else this.render();
-          this.status.textContent = t('editor.openedAsText', { path: doc.path });
+          this.status.textContent = t('editor.openedAsText', { path: tilde(doc.path) });
         } catch (error) {
-          this.status.textContent = doc.path + ': ' + error.message;
+          this.status.textContent = tilde(doc.path) + ': ' + error.message;
         }
       }
 
@@ -1439,6 +1459,7 @@
         const doc = this.current;
         if (!doc || this.saving) return;
         if (doc.image) { this.status.textContent = t(doc.media ? 'editor.media.noSave' : 'editor.image.noSave'); return; }
+        if (doc.readOnly) { this.status.textContent = t('error.editor_read_only'); return; }
         if (this.sandbox.status && this.sandbox.status !== 'running') { this.status.textContent = t('editor.save.stopped'); return; }
         const value = this.text.value;
         this.saving = true;
@@ -1451,7 +1472,7 @@
           doc.content = value;
           doc.version = String(data.version || '');
           this.conflict.hidden = true;
-          this.status.textContent = t('editor.saved', { path: doc.path, time: clock() });
+          this.status.textContent = t('editor.saved', { path: tilde(doc.path), time: clock() });
           if (doc === this.current) this.focusText();
         } catch (error) {
           if (error.status === 409 && error.changed) {
@@ -1463,7 +1484,7 @@
           }
         } finally {
           this.saving = false;
-          this.saveButton.disabled = !!this.current?.image;
+          this.saveButton.disabled = !!this.current?.image || !!this.current?.readOnly;
           this.renderTabs();
         }
       }
@@ -1473,13 +1494,13 @@
         const doc = this.current;
         if (!doc) return;
         if (doc.image) {
-          this.status.textContent = t('editor.loading', { path: doc.path });
+          this.status.textContent = t('editor.loading', { path: tilde(doc.path) });
           try {
             const old = { ...doc };
             Object.assign(doc, await (doc.media ? this.loadMedia(doc.path) : this.loadImage(doc.path)));
             dropMedia(old);
             if (doc === this.current) this.showImage(doc);
-            this.status.textContent = t('editor.reloaded', { path: doc.path });
+            this.status.textContent = t('editor.reloaded', { path: tilde(doc.path) });
           } catch (error) {
             this.status.textContent = t('editor.reloadFailed', { message: error.message });
           }
@@ -1492,13 +1513,14 @@
           doc.eol = split.eol;
           doc.content = doc.value = split.text;
           doc.version = String(data.version || '');
+          doc.readOnly = data.writable === false;
           doc.start = doc.end = doc.scroll = 0;
           doc.state = doc.snapshot = null;
           this.conflict.hidden = true;
           this.previewImages = new Map();
           this.previewShown = null;
           if (doc === this.current) { this.current = null; this.switchTo(doc); }
-          this.status.textContent = t('editor.reloaded', { path: doc.path });
+          this.status.textContent = t('editor.reloaded', { path: tilde(doc.path) });
         } catch (error) {
           this.status.textContent = t('editor.reloadFailed', { message: error.message });
         }
@@ -1507,7 +1529,7 @@
       render() {
         this.empty.hidden = !!this.current;
         this.layoutView();
-        this.saveButton.disabled = !this.current || !!this.current.image || !!this.saving;
+        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.readOnly || !!this.saving;
         this.renderTabs();
         // Started again: read the folders that failed (stopped) again.
         if (this.sandbox.status === 'running' && this.treeStatus && this.treeStatus !== 'running') {
@@ -1523,23 +1545,32 @@
       }
 
       // loadRoot asks where the files are (once per run of the sandbox):
-      // ~/work becomes the folder when none is saved, and a root that is
-      // not the home gets a note.
+      // ~/work becomes the folder when none is saved, and a root other than
+      // / gets a note (recreating the sandbox gives /).
       async loadRoot() {
         this.rootAsked = true;
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/root', { timeoutMs: 70000 });
           if (this.disposed) return;
-          const home = data.home !== false;
-          this.rootNote.hidden = home;
-          this.rootNote.textContent = home ? '' : t('editor.rootNote', { path: String(data.path || '').slice(0, 300) });
-          if (!this.dirSaved && !this.dir && data.work === true) {
-            this.dir = 'work';
-            this.dirInput.value = 'work';
+          if (typeof data.homeDir === 'string' && data.homeDir.startsWith('/')) home = data.homeDir;
+          const root = String(data.path || '/').slice(0, 300);
+          this.rootPath = root;
+          this.rootNote.hidden = root === '/';
+          this.rootNote.textContent = root === '/' ? '' : t('editor.homeNote');
+          if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) this.setDir(root); // a folder saved outside an older daemon's home
+          if (!this.dirSaved && this.dir === home && data.work === true) {
+            this.dir = home + '/work';
+            this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);
             this.renderTree();
           }
-        } catch (_) {
+        } catch (error) {
+          if (error.code === 'editor_recreate') {
+            // OpenShell's SFTP (no daemon): no editor until recreated.
+            this.rootNote.hidden = false;
+            this.rootNote.textContent = error.message;
+            return;
+          }
           this.rootAsked = false;
         }
       }
@@ -1555,14 +1586,14 @@
           const select = button('editor-tab-select', baseName(doc.path), () => this.switchTo(doc));
           select.setAttribute('role', 'tab');
           select.setAttribute('aria-selected', String(doc === this.current));
-          select.title = doc.path + (dirty ? t('editor.unsaved.title') : '');
+          select.title = tilde(doc.path) + (dirty ? t('editor.unsaved.title') : '');
           if (dirty) {
             const mark = element('span', 'editor-dirty', '●');
             mark.setAttribute('aria-label', t('editor.unsaved'));
             select.append(mark);
           }
           const close = button('editor-tab-close', '×', () => this.closeDoc(doc));
-          close.title = t('editor.closeTab', { path: doc.path });
+          close.title = t('editor.closeTab', { path: tilde(doc.path) });
           close.setAttribute('aria-label', close.title);
           tab.append(select, close);
           return tab;

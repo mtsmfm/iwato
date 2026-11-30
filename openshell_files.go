@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"iwato/internal/dav"
@@ -14,10 +15,12 @@ import (
 // The pool takes OpenShell's packet size from the transport.
 var _ dav.ClientOptioner = client.SFTP{}
 
-// DialFiles opens the sandbox's files: the daemon's SFTP server, rooted at
-// the home, when its daemon has one (the image convention); otherwise
-// OpenShell's, rooted at the workspace, through the sandbox's SSH
-// connection (the same relay as the main terminal). A sandbox that does
+// DialFiles opens the sandbox's files: the daemon's SFTP server when its
+// daemon has one (the image convention), rooted at / (at the home for an
+// older daemon); otherwise OpenShell's, rooted at the workspace, through
+// the sandbox's SSH connection (the same relay as the main terminal),
+// which tells no root: the drive works there, the editor and paste do
+// not (recreating with the standard image gives /). A sandbox that does
 // not run is dav.ErrStopped.
 func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, error) {
 	if o.Status(ctx, w).State != "running" {
@@ -31,8 +34,11 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if err != nil {
 		return nil, err
 	}
+	if d.has(termd.CapSFTPWhole) {
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w)}, "/"), nil
+	}
 	if d.has(termd.CapSFTP) {
-		return &client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir), nil
 	}
 	// The relay lives as long as the transport (the pool closes it), not
 	// the request that opened it.
@@ -46,79 +52,41 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	return client.SFTP{Client: c}, nil
 }
 
-// workdirScript prints the workspace's absolute path once the workload can
-// read $1 under it. An exec without a workdir starts in the sandbox's
-// workdir, which is also SFTP's root (both take OpenShell's base workdir);
-// SFTP itself cannot tell it (its realpath answers "/" for the root).
-const workdirScript = `cd -P . && test -r "$1" && pwd`
+// conventionWorkspace is the workspace of the standard image (ADR 0005),
+// whose daemon serves /.
+const conventionWorkspace = "/sandbox"
 
-// FilesRoot is where DialFiles's files are in the sandbox: the home with
-// the daemon's SFTP server, else the workspace (OpenShell's SFTP root).
-func (o *OpenShell) FilesRoot(ctx context.Context, w Sandbox) (FilesRoot, error) {
-	if s := o.Status(ctx, w).State; s != "running" {
-		return FilesRoot{}, dav.ErrStopped
+// filesShown are the paths the policy lets the sandbox user read
+// (sandboxPolicy) and the workspace, for the daemon's SFTP server to list
+// the folders on the way that it may not read (/home on the way to the
+// home). /proc, /sys and /dev are left out, as the server leaves them out
+// of /.
+func filesShown(w Sandbox) []string {
+	f := sandboxPolicy(w).Filesystem
+	var out []string
+	for _, p := range append(append(slices.Clone(f.ReadOnly), f.ReadWrite...), conventionWorkspace) {
+		if p == "" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(h string) bool { return p == h || strings.HasPrefix(p, h+"/") }) || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
+			continue
+		}
+		out = append(out, p)
 	}
-	home, err := o.filesAtHome(ctx, w)
-	if err != nil {
-		return FilesRoot{}, err
-	}
-	if home {
-		return FilesRoot{Path: homeDir, Home: true}, nil
-	}
-	dir, err := o.Workdir(ctx, w, ".")
-	if err != nil {
-		return FilesRoot{}, err
-	}
-	return FilesRoot{Path: dir, Home: dir == homeDir}, nil
+	return out
 }
 
-// filesAtHome tells whether the sandbox's files are its daemon's (rooted
-// at the home).
-func (o *OpenShell) filesAtHome(ctx context.Context, w Sandbox) (bool, error) {
-	d, err := o.daemon(ctx, w)
-	return d.has(termd.CapSFTP), err
-}
-
-// Workdir is the absolute path of the sandbox's workspace (OpenShell's
-// SFTP root), as the workload sees it, after checking that the workload
-// can read rel there.
-func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string, error) {
-	_, conn, err := o.clients(ctx)
-	if err != nil {
-		return "", err
-	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, []string{"/bin/sh", "-c", workdirScript, "iwato-workdir", rel}, client.Options{})
-	if err != nil {
-		return "", err
-	}
-	defer p.Close()
-	p.CloseWrite()
-	out, _ := io.ReadAll(p)
-	code, err := p.Wait()
-	dir := strings.TrimSpace(string(out))
-	if err == nil && code != 0 {
-		err = fmt.Errorf("the sandbox does not see %s (exit %d): %s", rel, code, dir)
-	}
-	if err != nil {
-		return "", err
-	}
-	if !strings.HasPrefix(dir, "/") || strings.ContainsAny(dir, "\n\x00") {
-		return "", fmt.Errorf("the sandbox's workdir: %q", dir)
-	}
-	return dir, nil
-}
-
-// listFilesScript lists the files under $2 (relative to $1, the files'
-// root: the home, or "." for the workspace, the exec's directory) with
-// ripgrep, NUL-separated: what .gitignore leaves, hidden files too, not the
-// globs after $2 (-g). Exit 127: no rg; 3: no such folder.
-const listFilesScript = `cd -- "$1" 2>/dev/null && cd -- "$2" 2>/dev/null || exit 3
-shift 2
+// listFilesScript lists the files under $1 (absolute) with ripgrep,
+// NUL-separated: what .gitignore leaves, hidden files too, not the globs
+// after $1 (-g). Exit 127: no rg; 3: no such folder; 4: one the user may
+// not enter or list (Landlock keeps / and /home from being listed).
+const listFilesScript = `test -d "$1" || exit 3
+cd -- "$1" 2>/dev/null || exit 4
+if command -v ls >/dev/null 2>&1 && ! ls . >/dev/null 2>&1; then exit 4; fi
+shift
 command -v rg >/dev/null 2>&1 || exit 127
 exec rg --files --hidden --no-messages --no-config -0 "$@" 2>/dev/null`
 
-// ListFiles lists the files under dir with ripgrep as the sandbox user, at
-// most maxEditorFiles of them (and maxEditorList bytes of output).
+// ListFiles lists the files under dir (absolute) with ripgrep as the
+// sandbox user, at most maxEditorFiles of them (and maxEditorList bytes of
+// output).
 func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]string, bool, error) {
 	_, conn, err := o.clients(ctx)
 	if err != nil {
@@ -127,13 +95,11 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 	if conn == nil { // a test's fake sandbox API
 		return nil, false, errNoRipgrep
 	}
-	root := "."
-	if home, err := o.filesAtHome(ctx, w); err != nil {
-		return nil, false, err
-	} else if home {
-		root = homeDir
+	args := append([]string{"/bin/sh", "-c", listFilesScript, "iwato-list-files", dir}, editorSkipGlobs()...)
+	if dir == "/" { // as the SFTP server leaves them out of /
+		args = append(args, "-g", "!/proc", "-g", "!/sys", "-g", "!/dev")
 	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, append([]string{"/bin/sh", "-c", listFilesScript, "iwato-list-files", root, dir}, editorSkipGlobs()...), client.Options{})
+	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, args, client.Options{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -159,6 +125,9 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 			return nil, false, errNoRipgrep
 		case code == 3:
 			return nil, false, errEditorNoDir
+		case code == 4:
+			// The SFTP walk lists what the server shows there.
+			return nil, false, errNoRipgrep
 		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
 			return nil, false, fmt.Errorf("rg exited %d", code)
 		}

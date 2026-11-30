@@ -561,3 +561,135 @@ func TestGetPastShortReads(t *testing.T) {
 		t.Fatalf("read %d of %d bytes: %v", len(got), len(data), err)
 	}
 }
+
+// Limited to an area (the home), requests change only what lies below it,
+// links followed: the rest, the area and what is above it are read-only,
+// and a replacing MOVE from outside leaves its destination.
+func TestArea(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "home", "dev"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "tmp", "b.txt"), []byte("b"), 0644))
+	must(t, os.Symlink("../../tmp", filepath.Join(root, "home", "dev", "t")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Area: "home/dev", Limited: true, Root: "/"})
+	}))
+	defer srv.Close()
+	do := func(method, p, body string, h ...string) int {
+		r, _ := http.NewRequest(method, srv.URL+p, strings.NewReader(body))
+		for i := 0; i+1 < len(h); i += 2 {
+			r.Header.Set(h[i], h[i+1])
+		}
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := do("PUT", "/k/home/dev/a.txt", "a"); c != 201 {
+		t.Fatalf("PUT in the area: %d", c)
+	}
+	for _, c := range []struct{ method, p string }{
+		{"PUT", "/k/tmp/a.txt"}, {"PUT", "/k/home/dev/t/a.txt"}, {"MKCOL", "/k/tmp/d/"},
+		{"DELETE", "/k/tmp/b.txt"}, {"DELETE", "/k/home/dev/t/b.txt"}, {"DELETE", "/k/home/dev/"}, {"DELETE", "/k/home/"},
+	} {
+		if code := do(c.method, c.p, "x"); code != 403 {
+			t.Errorf("%s %s: %d", c.method, c.p, code)
+		}
+	}
+	if c := do("MOVE", "/k/tmp/b.txt", "", "Destination", srv.URL+"/k/home/dev/a.txt", "Overwrite", "T"); c != 403 {
+		t.Errorf("MOVE from outside: %d", c)
+	}
+	if c := do("MOVE", "/k/home/dev/a.txt", "", "Destination", srv.URL+"/k/tmp/a.txt"); c < 400 {
+		t.Errorf("MOVE out: %d", c)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "home", "dev", "a.txt")); string(b) != "a" {
+		t.Errorf("a.txt: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "tmp", "b.txt")); string(b) != "b" {
+		t.Errorf("b.txt: %q", b)
+	}
+	if c := do("DELETE", "/k/home/dev/t", ""); c != 204 {
+		t.Errorf("the link itself, in the area: %d", c)
+	}
+}
+
+// InArea follows links on both sides: an area reached through a link
+// (/home -> /var/home) is the area, and a change made through a last link
+// (an editor's save) is judged where it leads.
+func TestInArea(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "var", "home", "dev"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "tmp", "x.md"), []byte("x"), 0644))
+	must(t, os.Symlink("var/home", filepath.Join(root, "home")))
+	must(t, os.Symlink("/tmp/x.md", filepath.Join(root, "var", "home", "dev", "x.md")))
+	c, err := NewClient(&dirTransport{root: root})
+	must(t, err)
+	defer c.Close()
+	for _, tc := range []struct {
+		p    string
+		last bool
+		want bool
+	}{
+		{"home/dev/a.txt", false, true},
+		{"var/home/dev/a.txt", false, true},
+		{"home/dev/x.md", false, true},
+		{"home/dev/x.md", true, false},
+		{"tmp/x.md", false, false},
+		{"home/dev", false, false},
+	} {
+		if got := InArea(c, tc.p, "home/dev", "/", tc.last); got != tc.want {
+			t.Errorf("InArea(%q, last %v) = %v", tc.p, tc.last, got)
+		}
+	}
+}
+
+// With CheckRoot, a write runs only on a transport whose root is the one
+// looked up: another (here one that tells none) gets 503.
+func TestCheckRoot(t *testing.T) {
+	root := t.TempDir()
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Area: "home/dev", Limited: true, Root: "/", CheckRoot: true})
+	}))
+	defer srv.Close()
+	r, _ := http.NewRequest("PUT", srv.URL+"/k/home/dev/a.txt", strings.NewReader("a"))
+	res, err := http.DefaultClient.Do(r)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != 503 {
+		t.Errorf("PUT on another root: %d", res.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "home", "dev", "a.txt")); err == nil {
+		t.Error("written")
+	}
+}
+
+// A MOVE or COPY to another sandbox whose name starts with this one's is
+// refused, not run here (webdav trims its prefix without a slash).
+func TestDestinationOfAnotherSandbox(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0644))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/dav/dev"})
+	}))
+	defer srv.Close()
+	for _, m := range []string{"COPY", "MOVE"} {
+		r, _ := http.NewRequest(m, srv.URL+"/dav/dev/a.txt", nil)
+		r.Header.Set("Destination", srv.URL+"/dav/dev2/a.txt")
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		if res.StatusCode != 502 {
+			t.Errorf("%s: %d", m, res.StatusCode)
+		}
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 1 {
+		t.Errorf("written here: %v", entries)
+	}
+}

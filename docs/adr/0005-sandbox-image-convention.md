@@ -1,6 +1,6 @@
 # 0005. Sandbox convention: only the home persists, and the working directory is outside it
 
-- Status: Accepted
+- Status: Accepted; its SFTP root superseded by [0032](0032-files-from-the-root.md)
 - Date: 2026-10-17
 
 ## Context

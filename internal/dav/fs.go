@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -29,6 +30,12 @@ import (
 type sftpFS struct {
 	pool *Pool
 	name string
+	// Options.Area, Limited, Root and CheckRoot.
+	area     string
+	limited  bool
+	root     string
+	check    bool
+	realArea string // area with its links followed, once read
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
@@ -63,6 +70,163 @@ func tempName(p string, old bool) string {
 	return path.Join(path.Dir(p), "."+path.Base(p)+".iwato-"+kind+hex.EncodeToString(b))
 }
 
+// lease is a channel, of a transport whose root is f.root when f.check.
+func (f *sftpFS) lease(ctx context.Context, what string) (*lease, error) {
+	if f.check {
+		return f.pool.acquireAt(ctx, f.name, f.root, what)
+	}
+	return f.pool.acquire(ctx, f.name, what)
+}
+
+// writes tells whether a request may change p: anything but the root, or
+// when limited only what lies below the area, with the links on the way
+// followed (a link in the home to /tmp leads out of it).
+func (f *sftpFS) writes(c *sftp.Client, p string) bool {
+	return f.writesTo(c, p, false)
+}
+
+// writesTo is writes for a change that follows a link at p itself (last:
+// setting its time).
+func (f *sftpFS) writesTo(c *sftp.Client, p string, last bool) bool {
+	if p == "." {
+		return !f.limited
+	}
+	if !f.limited {
+		return true
+	}
+	f.mu.Lock()
+	area := f.realArea
+	f.mu.Unlock()
+	if area == "" {
+		var ok bool
+		if area, ok = realDir(c, f.area, f.root); !ok {
+			return false
+		}
+		f.mu.Lock()
+		f.realArea = area
+		f.mu.Unlock()
+	}
+	return inArea(c, p, area, f.root, last)
+}
+
+// InArea tells whether p (relative to the SFTP root, whose absolute path
+// is root) lies below area, both with their links followed (last: p's own
+// too, for a change made through it); not when a link cannot be followed
+// or leads out of the root.
+func InArea(c *sftp.Client, p, area, root string, last bool) bool {
+	a, ok := realDir(c, area, root)
+	return ok && inArea(c, p, a, root, last)
+}
+
+// inArea is InArea with the area's links followed already.
+func inArea(c *sftp.Client, p, area, root string, last bool) bool {
+	real, ok := realDir(c, path.Dir(p), root)
+	if !ok {
+		return false
+	}
+	real = path.Join(real, path.Base(p))
+	if last {
+		if real, ok = realDir(c, real, root); !ok {
+			return false
+		}
+	}
+	return strings.HasPrefix(real, area+"/")
+}
+
+// allowed tells whether a request may change what it names: the path of
+// a PUT, MKCOL, DELETE or PROPPATCH, a COPY's destination, a MOVE's
+// source and destination (a LOCK changes nothing but Iwato's memory; one
+// that creates a file is refused by create). err: no channel to tell.
+func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
+	var paths []string
+	switch r.Method {
+	case "PUT", "MKCOL", "DELETE", "PROPPATCH":
+		paths = []string{r.URL.Path}
+	case "COPY", "MOVE":
+		if r.Method == "MOVE" {
+			paths = []string{r.URL.Path}
+		}
+		// A destination not under the prefix ServeSandbox refused.
+		if u, err := url.Parse(r.Header.Get("Destination")); err == nil && (u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/")) {
+			paths = append(paths, u.Path)
+		}
+	}
+	if len(paths) == 0 && r.Method != "LOCK" && !f.check {
+		return true, nil
+	}
+	l, err := f.lease(r.Context(), "check "+r.Method+" "+r.URL.Path)
+	if err != nil {
+		return false, err
+	}
+	defer l.release()
+	if r.Method == "LOCK" && f.limited {
+		// A LOCK of a name not there creates a file (webdav answers 500
+		// when it may not); one of a file says it may be written (a
+		// folder's, as of the top one a Finder probes, says nothing).
+		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			if fi, err := l.c.Lstat(rel(rest)); err != nil || !fi.IsDir() {
+				paths = append(paths, r.URL.Path)
+			}
+		}
+	}
+	for _, p := range paths {
+		rest, ok := strings.CutPrefix(p, prefix)
+		// A PROPPATCH sets a time through a last link (patch).
+		if !ok || !f.writesTo(l.c, rel(rest), r.Method == "PROPPATCH") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// realDir is dir with its links followed, relative to the root ("." for
+// it; root is its absolute path in the sandbox, which an absolute target
+// starts with); false when a link cannot be read, leads out of the root
+// or they loop.
+func realDir(c *sftp.Client, dir, root string) (string, bool) {
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for hops := 0; len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if cur = path.Dir(cur); cur == "." {
+				cur = ""
+			}
+			continue
+		}
+		next := path.Join(cur, part)
+		fi, err := c.Lstat(next)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return dir, false
+		}
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		target, err := c.ReadLink(next)
+		if hops++; err != nil || hops > 40 {
+			return dir, false
+		}
+		if strings.HasPrefix(target, "/") {
+			r := strings.TrimSuffix(path.Clean(root), "/")
+			t := path.Clean(target)
+			if root == "" || (t != r && r != "" && !strings.HasPrefix(t, r+"/")) {
+				return dir, false
+			}
+			target, cur = strings.TrimPrefix(t, r), ""
+		}
+		parts = append(strings.Split(target, "/"), parts...)
+	}
+	if cur == "" {
+		return ".", true
+	}
+	return cur, true
+}
+
 func (f *sftpFS) cached(p string) (os.FileInfo, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -87,7 +251,7 @@ func (f *sftpFS) stat(ctx context.Context, p string) (os.FileInfo, error) {
 	if fi, ok := f.cached(p); ok {
 		return fi, nil
 	}
-	l, err := f.pool.acquire(ctx, f.name, "stat "+p)
+	l, err := f.lease(ctx, "stat "+p)
 	if err != nil {
 		return nil, err
 	}
@@ -110,11 +274,14 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 	if p == "." {
 		return os.ErrExist
 	}
-	l, err := f.pool.acquire(ctx, f.name, "mkdir "+p)
+	l, err := f.lease(ctx, "mkdir "+p)
 	if err != nil {
 		return err
 	}
 	defer l.release()
+	if !f.writes(l.c, p) {
+		return os.ErrPermission
+	}
 	f.changed()
 	if err := l.c.Mkdir(p); err != nil {
 		// SFTP v3 has no "exists" status; say so when it does.
@@ -131,11 +298,14 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 	if p == "." {
 		return os.ErrPermission
 	}
-	l, err := f.pool.acquire(ctx, f.name, "delete "+p)
+	l, err := f.lease(ctx, "delete "+p)
 	if err != nil {
 		return err
 	}
 	defer l.release()
+	if !f.writes(l.c, p) {
+		return os.ErrPermission
+	}
 	f.changed()
 	return removeAll(l.c, p)
 }
@@ -170,11 +340,14 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	if from == "." || to == "." {
 		return os.ErrPermission
 	}
-	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)
+	l, err := f.lease(ctx, "rename "+from+" -> "+to)
 	if err != nil {
 		return err
 	}
 	defer l.release()
+	if !f.writes(l.c, from) || !f.writes(l.c, to) {
+		return os.ErrPermission
+	}
 	f.changed()
 	// webdav removes an existing destination first (Overwrite: T), so a
 	// rename that does not replace (OpenShell's) is enough.
@@ -214,9 +387,13 @@ func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, e
 	case err != nil:
 		old = nil
 	}
-	l, err := f.pool.acquire(ctx, f.name, "put "+p)
+	l, err := f.lease(ctx, "put "+p)
 	if err != nil {
 		return nil, err
+	}
+	if !f.writes(l.c, p) {
+		l.release()
+		return nil, os.ErrPermission
 	}
 	f.changed()
 	tmp := tempName(p, false)
@@ -358,7 +535,17 @@ func (r renamed) Name() string { return r.name }
 // read as a GET does. ctx bounds only the stat: the channel is leased from
 // the first read until Close.
 func (p *Pool) OpenRead(ctx context.Context, name, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
+	return p.openRead(ctx, newFS(p, name), file)
+}
+
+// OpenReadAt is OpenRead on a transport whose root is root, exactly.
+func (p *Pool) OpenReadAt(ctx context.Context, name, root, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
 	f := newFS(p, name)
+	f.root, f.check = root, true
+	return p.openRead(ctx, f, file)
+}
+
+func (p *Pool) openRead(ctx context.Context, f *sftpFS, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
 	fi, err := f.stat(ctx, file)
 	if err != nil {
 		return nil, nil, err
@@ -389,7 +576,7 @@ func (r *readFile) open() error {
 	if r.file != nil {
 		return nil
 	}
-	l, err := r.fs.pool.acquire(r.ctx, r.fs.name, "get "+r.p)
+	l, err := r.fs.lease(r.ctx, "get "+r.p)
 	if err != nil {
 		return err
 	}
@@ -497,7 +684,7 @@ type dirFile struct {
 func (d *dirFile) Readdir(count int) ([]fs.FileInfo, error) {
 	if !d.read {
 		d.read = true
-		l, err := d.fs.pool.acquire(context.Background(), d.fs.name, "list "+d.p)
+		l, err := d.fs.lease(context.Background(), "list "+d.p)
 		if err != nil {
 			return nil, err
 		}
@@ -597,8 +784,8 @@ func (f *sftpFS) patch(ctx context.Context, p string, patches []webdav.Proppatch
 			if err != nil {
 				continue
 			}
-			if l, err := f.pool.acquire(ctx, f.name, "set the time of "+p); err == nil {
-				if err := l.c.Chtimes(p, t, t); err == nil {
+			if l, err := f.lease(ctx, "set the time of "+p); err == nil {
+				if f.writesTo(l.c, p, true) && l.c.Chtimes(p, t, t) == nil {
 					f.changed()
 				}
 				l.release()

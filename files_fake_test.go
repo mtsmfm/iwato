@@ -24,7 +24,7 @@ func TestFilesSlowUpload(t *testing.T) {
 	c, csrf := login(t, s)
 	request(t, s, "/api/sandboxes/dev/start", "POST", "", c, csrf)
 	k := makeKey(t, s, c, csrf, `{"name":"pc","kind":"password"}`)
-	r, _ := http.NewRequest("PUT", h.URL+"/dav/dev/slow.txt", &slowBody{parts: 6})
+	r, _ := http.NewRequest("PUT", h.URL+"/dav/dev/home/dev/slow.txt", &slowBody{parts: 6})
 	r.SetBasicAuth(k.Key.ID, k.Secret)
 	res, err := http.DefaultClient.Do(r)
 	if err != nil {
@@ -34,7 +34,7 @@ func TestFilesSlowUpload(t *testing.T) {
 	if res.StatusCode != 201 {
 		t.Fatalf("slow PUT: %d", res.StatusCode)
 	}
-	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/slow.txt", user: k.Key.ID, pass: k.Secret})
+	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/home/dev/slow.txt", user: k.Key.ID, pass: k.Secret})
 }
 
 func newFilesServer(t *testing.T) (*Server, *http.Cookie, string) {
@@ -110,11 +110,11 @@ func TestFilesAppPassword(t *testing.T) {
 		t.Fatalf("root for all: %s", body)
 	}
 	body = davExpect(t, s, 207, davReq{method: "PROPFIND", path: "/dav/dev/", host: pub, user: all.Key.ID, pass: all.Secret})
-	if !strings.Contains(body, "/dav/dev/README.md") {
+	if !strings.Contains(body, "/dav/dev/home/") || !strings.Contains(body, "/dav/dev/tmp/") {
 		t.Fatalf("dev: %s", body)
 	}
-	davExpect(t, s, 201, davReq{method: "PUT", path: "/dav/web/a.txt", body: "hello", host: pub, user: all.Key.ID, pass: all.Secret})
-	if got := davExpect(t, s, 200, davReq{method: "GET", path: "/dav/web/a.txt", host: pub, user: all.Key.ID, pass: all.Secret}); got != "hello" {
+	davExpect(t, s, 201, davReq{method: "PUT", path: "/dav/web/home/dev/a.txt", body: "hello", host: pub, user: all.Key.ID, pass: all.Secret})
+	if got := davExpect(t, s, 200, davReq{method: "GET", path: "/dav/web/home/dev/a.txt", host: pub, user: all.Key.ID, pass: all.Secret}); got != "hello" {
 		t.Fatalf("GET: %q", got)
 	}
 	// This PC (http://127.0.0.1) takes app passwords too.
@@ -125,13 +125,13 @@ func TestFilesAppPassword(t *testing.T) {
 	if !strings.Contains(body, "/dav/dev/") || strings.Contains(body, "/dav/web/") {
 		t.Fatalf("root for dev: %s", body)
 	}
-	davExpect(t, s, 404, davReq{method: "GET", path: "/dav/web/a.txt", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 404, davReq{method: "GET", path: "/dav/web/home/dev/a.txt", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
 	davExpect(t, s, 404, davReq{method: "PROPFIND", path: "/dav/nope/", host: pub, user: all.Key.ID, pass: all.Secret})
 	// Read-only.
-	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
-	davExpect(t, s, 403, davReq{method: "PUT", path: "/dav/dev/b.txt", body: "x", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
-	davExpect(t, s, 403, davReq{method: "LOCK", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
-	davExpect(t, s, 403, davReq{method: "DELETE", path: "/dav/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 200, davReq{method: "GET", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 403, davReq{method: "PUT", path: "/dav/dev/home/dev/b.txt", body: "x", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 403, davReq{method: "LOCK", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
+	davExpect(t, s, 403, davReq{method: "DELETE", path: "/dav/dev/home/dev/README.md", host: pub, user: devRO.Key.ID, pass: devRO.Secret})
 	// The list is read-only for everyone.
 	davExpect(t, s, 403, davReq{method: "MKCOL", path: "/dav/", host: pub, user: all.Key.ID, pass: all.Secret})
 
@@ -154,12 +154,12 @@ func TestFilesSecretURL(t *testing.T) {
 	if !strings.Contains(body, base+"/dev/") || strings.Contains(body, "/web/") {
 		t.Fatalf("secret root: %s", body)
 	}
-	davExpect(t, s, 201, davReq{method: "PUT", path: base + "/dev/x.txt", body: "via url"})
-	if got := davExpect(t, s, 200, davReq{method: "GET", path: base + "/dev/x.txt"}); got != "via url" {
+	davExpect(t, s, 201, davReq{method: "PUT", path: base + "/dev/home/dev/x.txt", body: "via url"})
+	if got := davExpect(t, s, 200, davReq{method: "GET", path: base + "/dev/home/dev/x.txt"}); got != "via url" {
 		t.Fatalf("GET: %q", got)
 	}
 	// MOVE keeps the secret in the destination.
-	davExpect(t, s, 201, davReq{method: "MOVE", path: base + "/dev/x.txt", header: map[string]string{"Destination": s.origin + base + "/dev/y.txt"}})
+	davExpect(t, s, 201, davReq{method: "MOVE", path: base + "/dev/home/dev/x.txt", header: map[string]string{"Destination": s.origin + base + "/dev/home/dev/y.txt"}})
 	// localhost is this PC too.
 	_, port, _ := strings.Cut(s.host, ":")
 	davExpect(t, s, 207, davReq{method: "PROPFIND", path: base + "/dev/", host: "localhost:" + port})
@@ -188,14 +188,14 @@ func TestFilesReadOnlySecretURL(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	k := makeKey(t, s, c, csrf, `{"name":"ro","kind":"url","readOnly":true}`)
 	base := "/dav/" + k.Secret
-	davExpect(t, s, 200, davReq{method: "GET", path: base + "/web/README.md"})
+	davExpect(t, s, 200, davReq{method: "GET", path: base + "/web/home/dev/README.md"})
 	davExpect(t, s, 403, davReq{method: "PUT", path: base + "/web/a.txt", body: "x"})
 }
 
 func TestFilesRequestChecks(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	k := makeKey(t, s, c, csrf, `{"name":"Mac","kind":"password"}`)
-	auth := davReq{method: "GET", path: "/dav/dev/README.md", host: s.publicHost(), user: k.Key.ID, pass: k.Secret}
+	auth := davReq{method: "GET", path: "/dav/dev/home/dev/README.md", host: s.publicHost(), user: k.Key.ID, pass: k.Secret}
 	// DNS rebinding: an unknown Host.
 	q := auth
 	q.host = "evil.example"
@@ -209,7 +209,7 @@ func TestFilesRequestChecks(t *testing.T) {
 	davExpect(t, s, 403, q)
 	// No Origin is fine (WebDAV clients), for writes too.
 	q = auth
-	q.method, q.path, q.body = "PUT", "/dav/dev/w.txt", "x"
+	q.method, q.path, q.body = "PUT", "/dav/dev/home/dev/w.txt", "x"
 	davExpect(t, s, 201, q)
 	// A sandbox's files never run as Iwato's pages.
 	res, _ := davDo(t, s, auth)
@@ -246,7 +246,7 @@ func TestFilesStoppedSandbox(t *testing.T) {
 		}
 		return davReq{method: method, path: path, body: body, host: s.publicHost(), user: k.Key.ID, pass: k.Secret}
 	}
-	davExpect(t, s, 201, q("PUT", "/dav/dev/kept.txt"))
+	davExpect(t, s, 201, q("PUT", "/dav/dev/home/dev/kept.txt"))
 	if res, b := request(t, s, "/api/sandboxes/dev/stop", "POST", "", c, csrf); res.StatusCode != 200 {
 		t.Fatal(res.StatusCode, string(b))
 	}
@@ -254,11 +254,42 @@ func TestFilesStoppedSandbox(t *testing.T) {
 	if !strings.Contains(body, ".txt") || strings.Contains(body, "kept.txt") {
 		t.Fatalf("stopped: %s", body)
 	}
-	davExpect(t, s, 503, q("PUT", "/dav/dev/new.txt"))
+	davExpect(t, s, 503, q("PUT", "/dav/dev/home/dev/new.txt"))
 	if res, b := request(t, s, "/api/sandboxes/dev/start", "POST", "", c, csrf); res.StatusCode != 200 {
 		t.Fatal(res.StatusCode, string(b))
 	}
-	if got := davExpect(t, s, 200, q("GET", "/dav/dev/kept.txt")); got != "x" {
+	if got := davExpect(t, s, 200, q("GET", "/dav/dev/home/dev/kept.txt")); got != "x" {
 		t.Fatalf("after start: %q", got)
+	}
+}
+
+// Served from /, the drive changes only what is in the home: the rest,
+// the home itself and what is above it are read-only, and a replacing
+// MOVE from outside leaves its destination.
+func TestFilesHomeOnly(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	k := makeKey(t, s, c, csrf, `{"name":"rw","kind":"url"}`)
+	base := "/dav/" + k.Secret + "/dev"
+	davExpect(t, s, 201, davReq{method: "PUT", path: base + "/home/dev/new.txt", body: "x"})
+	davExpect(t, s, 403, davReq{method: "PUT", path: base + "/tmp/new.txt", body: "x"})
+	davExpect(t, s, 403, davReq{method: "DELETE", path: base + "/tmp/agent-notes.md"})
+	davExpect(t, s, 403, davReq{method: "MKCOL", path: base + "/tmp/d/"})
+	for _, p := range []string{"/home/dev/", "/home/", "/etc/"} {
+		davExpect(t, s, 403, davReq{method: "DELETE", path: base + p})
+	}
+	davExpect(t, s, 403, davReq{method: "MOVE", path: base + "/tmp/agent-notes.md", header: map[string]string{"Destination": s.origin + base + "/home/dev/new.txt", "Overwrite": "T"}})
+	if got := davExpect(t, s, 200, davReq{method: "GET", path: base + "/home/dev/new.txt"}); got != "x" {
+		t.Fatalf("the destination after a refused MOVE: %q", got)
+	}
+	davExpect(t, s, 204, davReq{method: "DELETE", path: base + "/home/dev/new.txt"})
+	// The editor says so when it reads, and saves only in the home too.
+	for p, want := range map[string]string{"/tmp/agent-notes.md": `"writable":false`, "/home/dev/README.md": `"writable":true`} {
+		if res, b := request(t, s, "/api/sandboxes/dev/editor/file?path="+p, "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), want) {
+			t.Errorf("read %s: %d %s", p, res.StatusCode, b)
+		}
+	}
+	body := `{"path":"/tmp/agent-notes.md","content":"y","force":true}`
+	if res, b := request(t, s, "/api/sandboxes/dev/editor/file", "POST", body, c, csrf); res.StatusCode != 403 || !strings.Contains(string(b), "editor_read_only") {
+		t.Fatalf("save outside the home: %d %s", res.StatusCode, b)
 	}
 }

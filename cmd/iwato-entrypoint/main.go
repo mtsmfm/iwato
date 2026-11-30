@@ -1,7 +1,7 @@
 //go:build linux
 
 // Command iwato-entrypoint is Iwato's daemon in a sandbox: it keeps the
-// sandbox's terminals (internal/termd) and serves its home over SFTP
+// sandbox's terminals (internal/termd) and serves its files over SFTP
 // (internal/rootsftp). The sandbox image carries it at
 // /usr/local/lib/iwato/iwato-entrypoint (termd.Path; the WSLc driver
 // places it at termd.LegacyPath for sandboxes that run it there), and
@@ -11,15 +11,17 @@
 //	iwato-entrypoint attach [-spawn] -key KEY [-cols N -rows N] NAME [-- CMD ARG...]
 //	iwato-entrypoint list [-spawn] -key KEY
 //	iwato-entrypoint kill -key KEY NAME
-//	iwato-entrypoint sftp -root DIR
+//	iwato-entrypoint sftp -root DIR [-show PATH:PATH...]
 //
 // serve is the daemon (a new sandbox's main process; -detached: one that
 // attach -spawn started, which leaves when another serves the key); it
 // first writes the generated /AGENTS.md (agents.go). attach,
 // list and kill talk to it and write termd messages to stdout, errors
 // included: Iwato runs them through an exec that merges stderr into
-// stdout, so they never write to stderr. sftp serves DIR (the home) over
-// SFTP on stdin and stdout, as the exec's user, and writes nothing else.
+// stdout, so they never write to stderr. sftp serves DIR (/, or the home
+// for an older Iwato) over SFTP on stdin and stdout, as the exec's user,
+// and writes nothing else; -show lists the folders on the way to those
+// paths when they cannot be read (rootsftp.Serve).
 package main
 
 import (
@@ -28,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"iwato/internal/agentsmd"
 	"iwato/internal/rootsftp"
@@ -46,7 +49,8 @@ func main() {
 	detached := fs.Bool("detached", false, "serve: leave when another daemon serves the key")
 	cols := fs.Int("cols", 0, "attach: columns (0: keep)")
 	rows := fs.Int("rows", 0, "attach: rows (0: keep)")
-	root := fs.String("root", "", "sftp: the folder served (the home)")
+	root := fs.String("root", "", "sftp: the folder served")
+	show := fs.String("show", "", "sftp: colon-separated paths whose folders on the way are listed")
 	if err := fs.Parse(args); err != nil {
 		fail(termd.ErrInvalid, err.Error())
 	}
@@ -59,7 +63,11 @@ func main() {
 		if *root == "" {
 			os.Exit(2)
 		}
-		if err := rootsftp.Serve(*root, os.Stdin, os.Stdout); err != nil {
+		var paths []string
+		if *show != "" {
+			paths = strings.Split(*show, ":")
+		}
+		if err := rootsftp.Serve(*root, paths, os.Stdin, os.Stdout); err != nil {
 			os.Exit(1)
 		}
 	case "serve":
@@ -128,7 +136,7 @@ func dial(key string, spawn bool) termd.Conn {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: iwato-entrypoint serve|attach|list|kill [-key KEY] ... | sftp -root DIR")
+	fmt.Fprintln(os.Stderr, "usage: iwato-entrypoint serve|attach|list|kill [-key KEY] ... | sftp -root DIR [-show PATHS]")
 	os.Exit(2)
 }
 

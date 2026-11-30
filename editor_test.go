@@ -7,19 +7,35 @@ import (
 	"iwato/internal/dav"
 )
 
-func TestEditorPath(t *testing.T) {
-	for _, p := range []string{"/etc/passwd", "..", "../x", "a/../../x", "a/..", "~/x", "a\x00b", ""} {
-		if _, err := editorPath(p, false); err == nil {
-			t.Errorf("editorPath(%q) was taken", p)
+func TestFilesRootPath(t *testing.T) {
+	home, whole := FilesRoot{Path: homeDir}, FilesRoot{Path: "/"}
+	for _, p := range []string{"work/x", "..", "/home/dev/../x", "/home/dev/a/..", "~/x", "/a\x00b", ""} {
+		if _, err := whole.sftpPath(p, false); !errors.Is(err, errEditorPath) {
+			t.Errorf("sftpPath(%q): %v", p, err)
 		}
 	}
-	for p, want := range map[string]string{"a/b.go": "a/b.go", "./a//b": "a/b", "work/iwato/": "work/iwato"} {
-		if got, err := editorPath(p, false); err != nil || got != want {
-			t.Errorf("editorPath(%q) = %q, %v; want %q", p, got, err, want)
+	for _, c := range []struct {
+		root      FilesRoot
+		p, want   string
+		dir       bool
+		wantError error
+	}{
+		{whole, "/home/dev/work//x.go", "home/dev/work/x.go", false, nil},
+		{whole, "/tmp/", "tmp", true, nil},
+		{whole, "/", ".", true, nil},
+		{whole, "/", "", false, errEditorNotFile},
+		{home, "/home/dev/work/x.go", "work/x.go", false, nil},
+		{home, "/home/dev", ".", true, nil},
+		{home, "/home/devx/a", "", false, errEditorOutside},
+		{home, "/tmp/a", "", false, errEditorOutside},
+	} {
+		got, err := c.root.sftpPath(c.p, c.dir)
+		if got != c.want || !errors.Is(err, c.wantError) {
+			t.Errorf("%s: sftpPath(%q) = %q, %v", c.root.Path, c.p, got, err)
 		}
 	}
-	if got, err := editorPath("", true); err != nil || got != "." {
-		t.Errorf("the root folder: %q, %v", got, err)
+	if got := home.abs("."); got != homeDir {
+		t.Errorf("abs: %q", got)
 	}
 }
 

@@ -1,7 +1,7 @@
 // Package dav serves a sandbox's files over WebDAV (golang.org/x/net/webdav),
 // backed by an SFTP server in the sandbox: the sandbox daemon's, rooted at
-// the home, or OpenShell's (its supervisor answers the SSH subsystem
-// "sftp"), rooted at the workspace.
+// / (the home with an older daemon), or OpenShell's (its supervisor
+// answers the SSH subsystem "sftp"), rooted at the workspace.
 // Iwato keeps no files; every request becomes SFTP requests.
 package dav
 
@@ -44,6 +44,28 @@ func clientOptions(t Transport) []sftp.ClientOption {
 		return o.ClientOptions()
 	}
 	return nil
+}
+
+// WithRoot is t telling the absolute path of its SFTP root in the sandbox
+// (Pool.Root), dialed with it so that the two never disagree.
+func WithRoot(t Transport, root string) Transport { return rootedTransport{t, root} }
+
+type rootedTransport struct {
+	Transport
+	root string
+}
+
+func (r rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
+
+// Root is the absolute path of the sandbox's SFTP root as its transport
+// (dialed when needed) tells it, "" when it does not (WithRoot). A sandbox
+// that does not run is ErrStopped.
+func (p *Pool) Root(ctx context.Context, name string) (string, error) {
+	cn, err := p.connFor(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	return rootOf(cn.t), nil
 }
 
 // NewClient opens an SFTP client on a new channel of t (without the pool's
@@ -534,4 +556,52 @@ func (p *Pool) Do(ctx context.Context, name, what string, fn func(*sftp.Client) 
 	}
 	defer l.release()
 	return fn(l.c)
+}
+
+// LogText is an error's text for the log (Iwato sets its English one).
+var LogText = func(err error) string { return err.Error() }
+
+// ErrRootChanged: the sandbox's transport was dialed again with another
+// root (WithRoot) than the one a path was made for.
+var ErrRootChanged = errors.New("the sandbox's files root changed")
+
+// DoAt is Do on a channel of a transport whose root is root (acquireAt).
+func (p *Pool) DoAt(ctx context.Context, name, root, what string, fn func(*sftp.Client) error) error {
+	l, err := p.acquireAt(ctx, name, root, what)
+	if err != nil {
+		return err
+	}
+	defer l.release()
+	return fn(l.c)
+}
+
+// acquireAt is acquire on a transport whose root is root, exactly; for ""
+// (not known), on any but one rooted at /, the only root whose writes are
+// limited.
+func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, error) {
+	l, err := p.acquire(ctx, name, what)
+	if err != nil {
+		return nil, err
+	}
+	have := rootOf(l.cn.t)
+	if root != "" && have != root || root == "" && have == "/" {
+		l.release()
+		return nil, ErrRootChanged
+	}
+	return l, err
+}
+
+func rootOf(t Transport) string {
+	if r, ok := t.(rootedTransport); ok {
+		return r.root
+	}
+	return ""
+}
+
+// Unwrap is the transport WithRoot wrapped (t itself otherwise).
+func Unwrap(t Transport) Transport {
+	if r, ok := t.(rootedTransport); ok {
+		return r.Transport
+	}
+	return t
 }

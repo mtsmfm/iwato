@@ -71,26 +71,26 @@ func TestEditorRaw(t *testing.T) {
 		res, b := request(t, s, "/api/sandboxes/dev/editor/raw?path="+url.QueryEscape(p), "GET", "", cookie, "")
 		return res, string(b)
 	}
-	if res, _ := get("i/a.png", nil); res.StatusCode != 401 {
+	if res, _ := get("/i/a.png", nil); res.StatusCode != 401 {
 		t.Fatalf("without a session: %d", res.StatusCode)
 	}
 	// stat: what the preview polls to follow changes.
-	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=i/a.png", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"mtime":`) || !strings.Contains(string(b), `"size":`) {
+	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/a.png", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"mtime":`) || !strings.Contains(string(b), `"size":`) {
 		t.Fatal(res.StatusCode, string(b))
 	}
-	if res, _ := request(t, s, "/api/sandboxes/dev/editor/stat?path=i/none.png", "GET", "", c, ""); res.StatusCode != 404 {
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/none.png", "GET", "", c, ""); res.StatusCode != 404 {
 		t.Fatal("a missing file:", res.StatusCode)
 	}
-	for _, p := range []string{"/etc/passwd", "../x", "i/../..", "~/i/a.png", "", "i/dir"} {
+	for _, p := range []string{"i/a.png", "../x", "/i/../..", "~/i/a.png", "", "/i/dir"} {
 		if res, body := get(p, c); res.StatusCode != 400 {
 			t.Errorf("%q: %d %s", p, res.StatusCode, body)
 		}
 	}
-	if res, _ := get("i/nope.png", c); res.StatusCode != 404 {
+	if res, _ := get("/i/nope.png", c); res.StatusCode != 404 {
 		t.Errorf("missing: %d", res.StatusCode)
 	}
 	for p, want := range map[string]string{"i/a.png": "image/png", "i/link.png": "image/png", "i/a.jpg": "image/jpeg", "i/a.gif": "image/gif", "i/a.webp": "image/webp", "i/a.avif": "image/avif", "i/b.avif": "image/avif", "i/a.ico": "image/x-icon", "i/a.svg": "image/svg+xml"} {
-		res, body := get(p, c)
+		res, body := get("/"+p, c)
 		h := res.Header
 		src := files[p]
 		if p == "i/link.png" {
@@ -105,14 +105,14 @@ func TestEditorRaw(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"i/html.png", "i/x.svg", "i/ent.svg", "i/a.txt", "i/a.mp4", "i/a.pdf"} {
-		if res, body := get(p, c); res.StatusCode != 415 || strings.Contains(res.Header.Get("Content-Type"), "image") || strings.Contains(body, "alert") {
+		if res, body := get("/"+p, c); res.StatusCode != 415 || strings.Contains(res.Header.Get("Content-Type"), "image") || strings.Contains(body, "alert") {
 			t.Errorf("%s: %d %q %s", p, res.StatusCode, res.Header.Get("Content-Type"), body)
 		}
 	}
-	if res, body := get("i/big.png", c); res.StatusCode != 413 {
+	if res, body := get("/i/big.png", c); res.StatusCode != 413 {
 		t.Errorf("too big: %d %s", res.StatusCode, body)
 	}
-	if res, _ := request(t, s, "/api/sandboxes/dev/editor/raw?path=i/a.png", "POST", "", c, ""); res.StatusCode != 405 {
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/raw?path=/i/a.png", "POST", "", c, ""); res.StatusCode != 405 {
 		t.Errorf("POST: %d", res.StatusCode)
 	}
 }
@@ -158,10 +158,10 @@ func TestEditorMedia(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return res, b
 	}
-	if res, _ := get("m/a.wav", "", nil); res.StatusCode != 401 {
+	if res, _ := get("/m/a.wav", "", nil); res.StatusCode != 401 {
 		t.Fatalf("without a session: %d", res.StatusCode)
 	}
-	res, b := get("m/a.MP4", "bytes=200000-200099", c)
+	res, b := get("/m/a.MP4", "bytes=200000-200099", c)
 	h := res.Header
 	if res.StatusCode != 206 || !bytes.Equal(b, data[200000:200100]) || h.Get("Content-Range") != "bytes 200000-200099/300000" || h.Get("Content-Type") != "video/mp4" {
 		t.Errorf("range: %d %v (%d bytes)", res.StatusCode, h, len(b))
@@ -169,10 +169,10 @@ func TestEditorMedia(t *testing.T) {
 	if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'; sandbox" || h.Get("Content-Disposition") != "inline" {
 		t.Errorf("headers: %v", h)
 	}
-	if res, b := get("m/a.wav", "", c); res.StatusCode != 200 || !bytes.Equal(b, data) || res.Header.Get("Content-Type") != "audio/wav" {
+	if res, b := get("/m/a.wav", "", c); res.StatusCode != 200 || !bytes.Equal(b, data) || res.Header.Get("Content-Type") != "audio/wav" {
 		t.Errorf("whole: %d %q (%d bytes)", res.StatusCode, res.Header.Get("Content-Type"), len(b))
 	}
-	for p, want := range map[string]int{"m/a.html": 415, "m/a": 415, "m/dir.mp4": 400, "m/nope.mp4": 404, "../x.mp4": 400, "/etc/x.mp4": 400} {
+	for p, want := range map[string]int{"/m/a.html": 415, "/m/a": 415, "/m/dir.mp4": 400, "/m/nope.mp4": 404, "../x.mp4": 400, "m/a.mp4": 400} {
 		if res, b := get(p, "", c); res.StatusCode != want || strings.HasPrefix(res.Header.Get("Content-Type"), "video") || bytes.Contains(b, data[:50]) {
 			t.Errorf("%s: %d %q", p, res.StatusCode, res.Header.Get("Content-Type"))
 		}
@@ -208,15 +208,15 @@ func TestEditorDir(t *testing.T) {
 		res, b := request(t, s, "/api/sandboxes/dev/editor/dir?path="+url.QueryEscape(q), "GET", "", cookie, "")
 		return res.StatusCode, string(b)
 	}
-	if code, _ := get("t", nil); code != 401 {
+	if code, _ := get("/t", nil); code != 401 {
 		t.Fatalf("without a session: %d", code)
 	}
-	for _, q := range []string{"/etc", "../x", "t/../..", "~/t", "t/b.txt", "nope"} {
+	for _, q := range []string{"t", "../x", "/t/../..", "~/t", "/t/b.txt", "/nope"} {
 		if code, body := get(q, c); code != 400 {
 			t.Errorf("%q: %d %s", q, code, body)
 		}
 	}
-	code, body := get("t/", c)
+	code, body := get("/t/", c)
 	var d editorDir
 	if code != 200 || json.Unmarshal([]byte(body), &d) != nil {
 		t.Fatalf("list: %d %s", code, body)
@@ -226,10 +226,10 @@ func TestEditorDir(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s:%s:%s:%d:%v", e.Name, e.Kind, e.To, e.Size, e.Heavy))
 	}
 	want := []string{"Cdir:dir::0:false", "node_modules:dir::0:true", "zdir:dir::0:false", "A.md:file::5:false", "b.txt:file::5:false", "dlink:symlink:dir:0:false", "link:symlink:file:5:false"}
-	if d.Path != "t" || d.Total != 7 || d.Truncated || !slices.Equal(got, want) {
+	if d.Path != "/t" || d.Total != 7 || d.Truncated || !slices.Equal(got, want) {
 		t.Fatalf("list: %+v\n got %q\nwant %q", d, got, want)
 	}
-	if code, body := get("", c); code != 200 || !strings.Contains(body, `"name":"t","kind":"dir"`) {
+	if code, body := get("/", c); code != 200 || !strings.Contains(body, `"name":"t","kind":"dir"`) {
 		t.Fatalf("the root: %d %s", code, body)
 	}
 	err = s.files.Do(context.Background(), "dev", "test", func(sc *sftp.Client) error {
@@ -242,20 +242,19 @@ func TestEditorDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, _ := request(t, s, "/api/sandboxes/nope/editor/dir?path=t", "GET", "", c, ""); res.StatusCode != 404 {
+	if res, _ := request(t, s, "/api/sandboxes/nope/editor/dir?path=/t", "GET", "", c, ""); res.StatusCode != 404 {
 		t.Fatalf("unknown sandbox: %d", res.StatusCode)
 	}
 	if res, b := request(t, s, "/api/sandboxes/dev/stop", "POST", "", c, csrf); res.StatusCode != 200 {
 		t.Fatal(res.StatusCode, string(b))
 	}
-	if code, body := get("t", c); code != 409 {
+	if code, body := get("/t", c); code != 409 {
 		t.Fatalf("stopped: %d %s", code, body)
 	}
 }
 
 // A path printed in a terminal: ~/, absolute, or relative to the terminal's
-// working directory (~/work before a cd), and only a file or a folder under
-// the root.
+// working directory (~/work before a cd), as an absolute path.
 func TestEditorResolve(t *testing.T) {
 	s, c, _ := newFilesServer(t)
 	get := func(p string) (int, string) {
@@ -271,21 +270,21 @@ func TestEditorResolve(t *testing.T) {
 		return res.StatusCode, v.Path + v.Code
 	}
 	for p, want := range map[string]string{
-		"iwato/main.go":        "work/iwato/main.go",
-		"~/README.md":          "README.md",
-		"/home/dev/.bashrc":    ".bashrc",
-		"/etc/passwd":          "editor_outside",
-		"../../../etc/passwd":  "editor_outside",
+		"iwato/main.go":        "/home/dev/work/iwato/main.go",
+		"~/README.md":          "/home/dev/README.md",
+		"/home/dev/.bashrc":    "/home/dev/.bashrc",
+		"/etc/hostname":        "/etc/hostname",
+		"../../../etc/passwd":  "editor_missing",
 		"iwato/nope.go":        "editor_missing",
-		"iwato":                "work/iwato/",
-		"/home/dev/../dev/src": "src/",
+		"iwato":                "/home/dev/work/iwato/",
+		"/home/dev/../dev/src": "/home/dev/src/",
 	} {
 		if _, got := get(p); got != want {
 			t.Errorf("%q: %q, want %q", p, got, want)
 		}
 	}
 	s.rt.(*Fake).dirs = map[string]string{"dev/main": homeDir + "/work/iwato"}
-	if _, got := get("web/app.js"); got != "work/iwato/web/app.js" {
+	if _, got := get("web/app.js"); got != "/home/dev/work/iwato/web/app.js" {
 		t.Errorf("after a cd: %q", got)
 	}
 }
@@ -293,12 +292,12 @@ func TestEditorResolve(t *testing.T) {
 func TestEditorSavesLargeFiles(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	content := strings.Repeat("rule: value\r\n", 8000) // ~100 KB, over the 16 KB default body limit
-	body, _ := json.Marshal(map[string]any{"path": "big.yaml", "content": content, "force": true})
+	body, _ := json.Marshal(map[string]any{"path": "/home/dev/big.yaml", "content": content, "force": true})
 	res, b := request(t, s, "/api/sandboxes/dev/editor/file", "POST", string(body), c, csrf)
 	if res.StatusCode != 200 {
 		t.Fatalf("save: %d %s", res.StatusCode, b)
 	}
-	res, b = request(t, s, "/api/sandboxes/dev/editor/file?path=big.yaml", "GET", "", c, "")
+	res, b = request(t, s, "/api/sandboxes/dev/editor/file?path=/home/dev/big.yaml", "GET", "", c, "")
 	if res.StatusCode != 200 || !strings.Contains(string(b), strings.Repeat(`rule: value\r\n`, 3)) {
 		t.Fatalf("read back: %d %.200s", res.StatusCode, b)
 	}

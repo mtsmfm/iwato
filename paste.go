@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,14 +20,14 @@ import (
 
 // Pasting an image into the terminal (POST /api/sandboxes/NAME/paste-image,
 // the image's bytes as the body): Iwato writes it into the sandbox through
-// SFTP (the same pool as the files' WebDAV), under the files' root's
-// pasteDir (the home's, or the workspace's without the daemon's SFTP
-// server), and answers its absolute path, which the page pastes into the
-// terminal as text. Claude Code takes an image file's path in its prompt as
+// SFTP (the same pool as the files' WebDAV), into pasteDir (the home's, or
+// the workspace's with OpenShell's SFTP), and answers its absolute path,
+// which the page pastes into the terminal as text. Claude Code takes an image file's path in its prompt as
 // that image (as when a file is dropped on a local terminal).
 
 const (
-	// pasteDir is under the SFTP root (the home, FilesRoot).
+	// pasteDir is under the home, or the SFTP root when that does not
+	// hold the home (OpenShell's, the workspace).
 	pasteDir      = ".cache/iwato/paste"
 	maxPasteBytes = 20 << 20
 	// The pasted images kept: the newest pasteKeep, none older than
@@ -68,14 +67,18 @@ func pasteImageType(data []byte) (string, error) {
 
 // pasteImage writes the image into the sandbox and returns its absolute
 // path in the sandbox.
-func pasteImage(ctx context.Context, pool *dav.Pool, rt filesRootRuntime, w Sandbox, ext string, data []byte, now time.Time) (string, error) {
+func pasteImage(ctx context.Context, pool *dav.Pool, root FilesRoot, w Sandbox, ext string, data []byte, now time.Time) (string, error) {
+	dir, err := root.sftpPath(homeDir+"/"+pasteDir, true)
+	if err != nil {
+		dir = pasteDir
+	}
 	name := now.UTC().Format(pasteTimeLayout) + "-" + randomHex(4) + ext
-	rel := pasteDir + "/" + name
-	err := pool.Do(ctx, w.Name, "paste "+rel, func(c *sftp.Client) error {
-		if err := c.MkdirAll(pasteDir); err != nil {
-			return fmt.Errorf("mkdir %s: %w", pasteDir, err)
+	rel := dir + "/" + name
+	err = pool.DoAt(ctx, w.Name, root.Path, "paste "+rel, func(c *sftp.Client) error {
+		if err := c.MkdirAll(dir); err != nil {
+			return fmt.Errorf("mkdir %s: %w", dir, err)
 		}
-		_ = c.Chmod(pasteDir, 0700)
+		_ = c.Chmod(dir, 0700)
 		f, err := c.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 		if err != nil {
 			return err
@@ -89,23 +92,19 @@ func pasteImage(ctx context.Context, pool *dav.Pool, rt filesRootRuntime, w Sand
 			_ = c.Remove(rel)
 			return err
 		}
-		prunePasted(c, name, now)
+		prunePasted(c, dir, name, now)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	root, err := rt.FilesRoot(ctx, w)
-	if err != nil {
-		return "", err
-	}
-	return path.Join(root.Path, rel), nil
+	return root.abs(rel), nil
 }
 
 // prunePasted removes the pasted images beyond the newest pasteKeep and
 // those older than pasteMaxAge, never the one just written (keep).
-func prunePasted(c *sftp.Client, keep string, now time.Time) {
-	entries, err := c.ReadDir(pasteDir)
+func prunePasted(c *sftp.Client, dir, keep string, now time.Time) {
+	entries, err := c.ReadDir(dir)
 	if err != nil {
 		return
 	}
@@ -126,7 +125,7 @@ func prunePasted(c *sftp.Client, keep string, now time.Time) {
 		if i < pasteKeep && err == nil && now.Sub(t) < pasteMaxAge {
 			continue
 		}
-		if err := c.Remove(pasteDir + "/" + name); err != nil {
+		if err := c.Remove(dir + "/" + name); err != nil {
 			log.Printf("paste: remove %s: %v", name, english(err))
 		}
 	}
@@ -143,8 +142,7 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 	if !ok || !s.require(w, r, true) {
 		return
 	}
-	rt, hasRT := s.rt.(filesRootRuntime)
-	if s.files == nil || !hasRT {
+	if s.files == nil {
 		failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
 		return
 	}
@@ -171,10 +169,22 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	p, err := pasteImage(ctx, s.files, rt, sb, ext, data, time.Now())
+	root, err := s.filesRoot(ctx, sb)
+	p := ""
+	if err == nil {
+		p, err = pasteImage(ctx, s.files, root, sb, ext, data, time.Now())
+	}
 	if err != nil {
 		if errors.Is(err, dav.ErrStopped) {
 			failCode(w, 409, "sandbox_stopped", nil, "サンドボックスは停止しています")
+			return
+		}
+		if errors.Is(err, errFilesUnavailable) || errors.Is(err, errFilesRecreate) {
+			failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
+			return
+		}
+		if errors.Is(err, dav.ErrRootChanged) {
+			failCode(w, 409, "paste_root_changed", nil, "サンドボックスのファイルの場所が変わりました。もう一度貼り付けてください")
 			return
 		}
 		log.Printf("paste %s: %v", sb.Name, english(err))

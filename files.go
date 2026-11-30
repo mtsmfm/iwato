@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,14 +26,14 @@ import (
 	"iwato/internal/dav"
 )
 
-// Files (ファイル): a sandbox's home /home/dev as a network drive, through
-// the daemon's SFTP server (docs/adr/0005); without it, the workspace
-// through OpenShell's SFTP.
+// Files (ファイル): a sandbox's files from / as a network drive, through the
+// daemon's SFTP server (docs/adr/0032; the home with an older daemon);
+// without it, the workspace through OpenShell's SFTP.
 // Iwato serves WebDAV at /dav/ and turns it into SFTP on the sandbox
 // (internal/dav).
 //
 //	/dav/                 the sandboxes the credential sees (read-only)
-//	/dav/<name>/…         sandbox <name>'s home (or workspace)/…
+//	/dav/<name>/…         sandbox <name>'s files (FilesRoot)/…
 //	/dav/<token>/<name>/… the same with a secret URL (this PC only)
 //
 // Credentials, made in the page: app passwords (Basic authentication; the
@@ -46,17 +48,72 @@ type filesRuntime interface {
 }
 
 // FilesRoot is where a sandbox's files (the SFTP root) are in the sandbox:
-// Path, absolute; Home when that is the home (otherwise the workspace, in
-// a sandbox without the daemon's SFTP server; recreating gives the home).
+// Path, absolute: / with the daemon's SFTP server, the home with an older
+// daemon's, else the workspace (OpenShell's SFTP); recreating the sandbox
+// gives /.
 type FilesRoot struct {
 	Path string `json:"path"`
-	Home bool   `json:"home"`
 }
 
-// filesRootRuntime tells a running sandbox's FilesRoot (OpenShell and Fake).
-type filesRootRuntime interface {
-	FilesRoot(context.Context, Sandbox) (FilesRoot, error)
+// area is the folder (SFTP's path) in which the drive and the editor
+// change files, and whether there is one: with the root at / the home,
+// the rest read-only. Another root (the home, the workspace) is all
+// writable.
+func (fr FilesRoot) area() (string, bool) {
+	if fr.Path != "/" {
+		return "", false
+	}
+	return homeDir[1:], true
 }
+
+// sftpPath turns an absolute path into SFTP's, relative to the root ("."
+// for the root itself, allowed only for a folder: errEditorNotFile):
+// errEditorPath for a path not absolute or with "..", errEditorOutside for
+// one not under the root.
+func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
+	if !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) || slices.Contains(strings.Split(p, "/"), "..") {
+		return "", errEditorPath
+	}
+	p = path.Clean(p)
+	rel := ""
+	if root := path.Clean(fr.Path); p == root {
+		rel = "."
+	} else if r, ok := strings.CutPrefix(p, strings.TrimSuffix(root, "/")+"/"); ok {
+		rel = r
+	} else {
+		return "", errCodeEn("editor_outside", map[string]any{"root": fr.Path}, fr.Path+" の外のファイルはエディタで開けません", "outside "+fr.Path, errEditorOutside)
+	}
+	if rel == "." && !dir {
+		return "", errEditorNotFile
+	}
+	return rel, nil
+}
+
+func (fr FilesRoot) abs(rel string) string { return path.Join(fr.Path, rel) }
+
+// filesRoot is the sandbox's FilesRoot as its files' transport tells it
+// (dialed with it); dav.ErrStopped when it does not run.
+func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
+	if s.files == nil {
+		return FilesRoot{}, errFilesUnavailable
+	}
+	p, err := s.files.Root(ctx, sb.Name)
+	if err != nil {
+		return FilesRoot{}, err
+	}
+	if p == "" { // OpenShell's SFTP tells no root: no absolute paths
+		return FilesRoot{}, errFilesRecreate
+	}
+	return FilesRoot{Path: p}, nil
+}
+
+var (
+	errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
+	errFilesRecreate    = errCode("editor_recreate", nil, "このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます")
+)
+
+// The files' log lines are English (internal/dav).
+func init() { dav.LogText = english }
 
 const (
 	davKindPassword = "password"
@@ -385,7 +442,30 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ファイルは使えません", http.StatusNotImplemented)
 		return
 	}
-	s.files.ServeSandbox(w, r, first, dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly})
+	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
+	if !key.ReadOnly && dav.IsWrite(r.Method) {
+		// Limited only with the root at /; another root (the home, the
+		// workspace) is all writable, as is one the transport does not tell.
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		rootPath, err := s.files.Root(ctx, first)
+		cancel()
+		root := FilesRoot{Path: rootPath}
+		if err != nil {
+			// Not knowing what may change, nothing does.
+			switch {
+			case errors.Is(err, dav.ErrStopped):
+				w.Header().Set("Retry-After", "10")
+				http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
+			default:
+				log.Printf("files: %s: %s %s: the root: %v", first, r.Method, dav.RedactPath(r.URL.Path), english(err))
+				http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
+			}
+			return
+		}
+		o.Area, o.Limited = root.area()
+		o.Root, o.CheckRoot = root.Path, true
+	}
+	s.files.ServeSandbox(w, r, first, o)
 }
 
 // handleFiles is the page's API for the credentials:
