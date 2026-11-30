@@ -327,7 +327,7 @@ func (h *handler) list(p string) ([]os.FileInfo, error) {
 	} else if !fi.IsDir() {
 		return nil, syscall.ENOTDIR
 	}
-	d, err := h.root.Open(p)
+	d, err := h.root.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
 	var list []os.FileInfo
 	if err == nil {
 		list, err = d.Readdir(-1)

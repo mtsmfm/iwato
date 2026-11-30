@@ -668,8 +668,11 @@ func TestCheckRoot(t *testing.T) {
 	}
 }
 
-// A lazy root is asked again until it is told, then kept.
+// A lazy root is asked again until it is told (not within lazyRetry of a
+// failure), then kept.
 func TestLazyRoot(t *testing.T) {
+	defer func(d time.Duration) { lazyRetry = d }(lazyRetry)
+	lazyRetry = time.Hour
 	asked := 0
 	find := func(context.Context) (string, error) {
 		asked++
@@ -683,7 +686,10 @@ func TestLazyRoot(t *testing.T) {
 		return WithLazyRoot(&dirTransport{root: root}, find), nil
 	})
 	defer pool.CloseAll()
-	for i, want := range []string{"", "/sandbox", "/sandbox"} {
+	for i, want := range []string{"", "", "/sandbox", "/sandbox"} {
+		if i == 2 {
+			lazyRetry = 0
+		}
 		if got, err := pool.Root(context.Background(), "dev"); err != nil || got != want {
 			t.Errorf("Root %d: %q %v", i, got, err)
 		}

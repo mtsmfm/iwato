@@ -160,11 +160,12 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 		return false, err
 	}
 	defer l.release()
-	if r.Method == "LOCK" {
+	if r.Method == "LOCK" && f.limited {
 		// A LOCK of a name not there creates a file (webdav answers 500
-		// when it may not).
+		// when it may not); one of a file says it may be written (a
+		// folder's, as of the top one a Finder probes, says nothing).
 		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
-			if _, err := l.c.Lstat(rel(rest)); err != nil {
+			if fi, err := l.c.Lstat(rel(rest)); err != nil || !fi.IsDir() {
 				paths = append(paths, r.URL.Path)
 			}
 		}

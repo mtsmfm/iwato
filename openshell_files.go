@@ -37,11 +37,9 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again); without the workspace, / does not list it.
-		// Only listed in /: the image tells it without an exec.
+		// Only listed in /: the image tells it, without an exec that the
+		// dial would wait for.
 		workdir := o.imageWorkdir(ctx, w)
-		if workdir == "" {
-			workdir, _ = o.workspace(ctx, w)
-		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}
 	if d.has(termd.CapSFTP) {
@@ -56,22 +54,22 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// The root goes with the transport. Until it is known the drive works
-	// (all writable), the editor and paste do not (no absolute paths), and
-	// each of their requests asks again.
-	dir, err := o.workspace(ctx, w)
-	if err != nil {
-		log.Printf("files: %s: the workspace: %v", w.Name, english(err))
-		return dav.WithLazyRoot(client.SFTP{Client: c}, func(ctx context.Context) (string, error) { return o.workspace(ctx, w) }), nil
-	}
-	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
+	// The root goes with the transport, found when first needed (not by
+	// the dial, which every request waits for). Until it is known the drive
+	// works (all writable), the editor and paste do not (no absolute paths).
+	return dav.WithLazyRoot(client.SFTP{Client: c}, func(ctx context.Context) (string, error) {
+		dir, err := o.workspace(ctx, w)
+		if err != nil {
+			log.Printf("files: %s: the workspace: %v", w.Name, english(err))
+		}
+		return dir, err
+	}), nil
 }
 
 // workspace is the sandbox's workspace: as an exec sees it, else (no exec
-// runs, an image without /bin/sh) the image's WORKDIR. It is asked apart
-// from the request that dials: the transport keeps the answer.
+// runs, an image without /bin/sh) the image's WORKDIR.
 func (o *OpenShell) workspace(ctx context.Context, w Sandbox) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	dir, err := o.Workdir(ctx, w, ".")
 	if err == nil {

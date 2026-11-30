@@ -51,16 +51,21 @@ func clientOptions(t Transport) []sftp.ClientOption {
 func WithRoot(t Transport, root string) Transport { return &rootedTransport{Transport: t, root: root} }
 
 // WithLazyRoot is t whose root find tells when first asked (Pool.Root),
-// asked again until it does: a lookup that failed while dialing.
+// and is asked again until it does: one lookup at a time (the others
+// answer unknown meanwhile), none for lazyRetry after one failed.
 func WithLazyRoot(t Transport, find func(context.Context) (string, error)) Transport {
 	return &rootedTransport{Transport: t, find: find}
 }
 
+var lazyRetry = 10 * time.Second
+
 type rootedTransport struct {
 	Transport
-	mu   sync.Mutex
-	root string
-	find func(context.Context) (string, error) // until root is known
+	mu      sync.Mutex
+	root    string
+	find    func(context.Context) (string, error) // until root is known
+	finding bool
+	failed  time.Time
 }
 
 func (r *rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
@@ -74,20 +79,23 @@ func (r *rootedTransport) known() string {
 
 func (r *rootedTransport) get(ctx context.Context) string {
 	r.mu.Lock()
-	root, find := r.root, r.find
+	if r.root != "" || r.find == nil || r.finding || time.Since(r.failed) < lazyRetry {
+		defer r.mu.Unlock()
+		return r.root
+	}
+	r.finding = true
+	find := r.find
 	r.mu.Unlock()
-	if root != "" || find == nil {
-		return root
+	found, err := find(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.finding = false
+	if err != nil || found == "" {
+		r.failed = time.Now()
+		return ""
 	}
-	if found, err := find(ctx); err == nil && found != "" {
-		r.mu.Lock()
-		if r.root == "" {
-			r.root, r.find = found, nil
-		}
-		root = r.root
-		r.mu.Unlock()
-	}
-	return root
+	r.root, r.find = found, nil
+	return r.root
 }
 
 // Root is the absolute path of the sandbox's SFTP root as its transport
