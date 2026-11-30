@@ -261,6 +261,9 @@ func (h *handler) PosixRename(r *sftp.Request) error {
 func (h *handler) setstat(r *sftp.Request, p string) error {
 	flags, attrs := r.AttrFlags(), r.Attributes()
 	if flags.Size {
+		if err := h.openable(p); err != nil {
+			return err
+		}
 		f, err := h.root.OpenFile(p, os.O_WRONLY, 0)
 		if err != nil {
 			return err
@@ -342,7 +345,12 @@ func (h *handler) list(p string) ([]os.FileInfo, error) {
 		if !errors.Is(err, os.ErrPermission) {
 			return nil, err
 		}
+		// The shown paths are the policy's, as written: either side of
+		// a link (/home -> /var/home) may be among them.
 		if list = h.shown(real); list == nil {
+			list = h.shown(abs(p))
+		}
+		if list == nil {
 			return nil, err
 		}
 	}

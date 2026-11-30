@@ -19,25 +19,22 @@ type Options struct {
 	// ReadOnly refuses every method that changes something (LOCK
 	// included: Finder then mounts the folder read-only).
 	ReadOnly bool
-	// Keep are folders (relative to the root) that DELETE and MOVE refuse,
-	// with the folders above them, before touching anything inside: with
-	// the root at /, the home and /tmp are ordinary folders a drag to the
-	// trash would empty.
-	Keep []string
-	// KeepTop keeps everything in the root too (its folders, chiefly).
-	KeepTop bool
-	// Hold are prefixes of folders (relative to the root) that a number
-	// completes, kept with everything in them: the daemon's socket folder
-	// (/tmp/iwato-term-UID).
-	Hold []string
+	// Area, when Limited, is the only folder (relative to the root) in
+	// which requests change something: below it, its links followed, never
+	// it or what is above it. With the root at / it is the home, and the
+	// rest is read-only.
+	Area    string
+	Limited bool
 	// Root is the root's absolute path in the sandbox, for links with an
-	// absolute target on the way to a kept folder ("": such links count
-	// as kept).
+	// absolute target.
 	Root string
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
 const StoppedFile = "停止中です.txt"
+
+// IsWrite tells the methods that change something.
+func IsWrite(method string) bool { return isWrite(method) }
 
 func isWrite(method string) bool {
 	switch method {
@@ -101,8 +98,18 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
 	}
-	fsys := newFS(p, name, o.KeepTop, o.Hold, o.Keep...)
-	fsys.moving, fsys.root = r.Method == "MOVE", o.Root
+	fsys := newFS(p, name)
+	fsys.area, fsys.limited, fsys.root = o.Area, o.Limited, o.Root
+	switch r.Method {
+	case "MOVE", "PUT", "MKCOL", "DELETE":
+		// Refused here with 403 (webdav answers a PUT it cannot open with
+		// 404), and a MOVE's source before webdav removes the destination
+		// it replaces.
+		if p, ok := strings.CutPrefix(r.URL.Path, o.Prefix); ok && fsys.limited && !fsys.mayChange(r.Context(), rel(p)) {
+			http.Error(w, "この場所は読み取り専用です", http.StatusForbidden)
+			return
+		}
+	}
 	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: fsys, LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
 }

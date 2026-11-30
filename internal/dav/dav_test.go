@@ -551,7 +551,7 @@ func TestGetPastShortReads(t *testing.T) {
 	must(t, mem.WriteFile("f.bin", data))
 	p := NewPool(func(context.Context, string) (Transport, error) { return shortTransport{mem.Transport()}, nil })
 	defer p.CloseAll()
-	f, err := newFS(p, "dev", false, nil).OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
+	f, err := newFS(p, "dev").OpenFile(context.Background(), "/f.bin", os.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,304 +562,55 @@ func TestGetPastShortReads(t *testing.T) {
 	}
 }
 
-// Keep: the folders kept and those above them are neither deleted nor
-// moved, and nothing inside goes; a sibling goes.
-func TestKeep(t *testing.T) {
-	e := newEnv(t)
-	for _, p := range []string{"home/dev/a.txt", "tmp/b.txt", "other/c.txt"} {
-		if err := e.mem.WriteFile(p, []byte("x")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	keep := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"home/dev", "tmp"}})
+// Limited to an area (the home), requests change only what lies below it,
+// links followed: the rest, the area and what is above it are read-only,
+// and a replacing MOVE from outside leaves its destination.
+func TestArea(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "home", "dev"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "tmp", "b.txt"), []byte("b"), 0644))
+	must(t, os.Symlink("../../tmp", filepath.Join(root, "home", "dev", "t")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Area: "home/dev", Limited: true, Root: "/"})
 	}))
-	defer keep.Close()
-	do := func(method, p string, h ...string) int {
-		r, _ := http.NewRequest(method, keep.URL+p, nil)
+	defer srv.Close()
+	do := func(method, p, body string, h ...string) int {
+		r, _ := http.NewRequest(method, srv.URL+p, strings.NewReader(body))
 		for i := 0; i+1 < len(h); i += 2 {
 			r.Header.Set(h[i], h[i+1])
 		}
 		res, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		return res.StatusCode
-	}
-	for _, p := range []string{"/k/home/dev/", "/k/home/", "/k/tmp/"} {
-		if code := do("DELETE", p); code < 400 {
-			t.Errorf("DELETE %s: %d", p, code)
-		}
-	}
-	if code := do("MOVE", "/k/home/", "Destination", keep.URL+"/k/elsewhere/"); code < 400 {
-		t.Errorf("MOVE /home: %d", code)
-	}
-	if code := do("COPY", "/k/other/", "Destination", keep.URL+"/k/tmp/", "Overwrite", "T"); code < 400 {
-		t.Errorf("COPY over /tmp: %d", code)
-	}
-	for _, p := range []string{"home/dev/a.txt", "tmp/b.txt"} {
-		if res, _ := e.do("GET", "/dav/dev/"+p, nil); res.StatusCode != 200 {
-			t.Errorf("%s went: %d", p, res.StatusCode)
-		}
-	}
-	if code := do("DELETE", "/k/tmp/b.txt"); code != 204 {
-		t.Errorf("a file inside: %d", code)
-	}
-	if code := do("DELETE", "/k/other/"); code != 204 {
-		t.Errorf("a sibling: %d", code)
-	}
-	top := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/t", KeepTop: true})
-	}))
-	defer top.Close()
-	r, _ := http.NewRequest("DELETE", top.URL+"/t/home/", nil)
-	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
-		t.Errorf("KeepTop: DELETE /home: %v %v", res, err)
-	}
-	// Hold: the daemon's socket folder and what is in it.
-	if err := e.mem.WriteFile("tmp/iwato-term-1000/dev.sock", []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	hold := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.pool.ServeSandbox(w, r, "dev", Options{Prefix: "/h", Hold: []string{"tmp/iwato-term-"}})
-	}))
-	defer hold.Close()
-	for _, p := range []string{"/h/tmp/iwato-term-1000/dev.sock", "/h/tmp/iwato-term-1000/"} {
-		r, _ := http.NewRequest("DELETE", hold.URL+p, nil)
-		if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
-			t.Errorf("Hold: DELETE %s: %v %v", p, res, err)
-		}
-	}
-	r, _ = http.NewRequest("PUT", hold.URL+"/h/tmp/iwato-term-1000/dev.sock", strings.NewReader("y"))
-	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
-		t.Errorf("Hold: PUT over the socket: %v %v", res, err)
-	}
-	if err := e.mem.WriteFile("tmp/iwato-term-notes.md", []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	r, _ = http.NewRequest("DELETE", hold.URL+"/h/tmp/iwato-term-notes.md", nil)
-	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode != 204 {
-		t.Errorf("Hold: another file with the prefix: %v %v", res, err)
-	}
-	r, _ = http.NewRequest("MKCOL", hold.URL+"/h/tmp/iwato-term-1000/x/", nil)
-	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
-		t.Errorf("Hold: MKCOL: %v %v", res, err)
-	}
-	r, _ = http.NewRequest("MOVE", hold.URL+"/h/other/c.txt", nil)
-	r.Header.Set("Destination", hold.URL+"/h/tmp/iwato-term-1000/new.sock")
-	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
-		t.Errorf("Hold: MOVE into it: %v %v", res, err)
-	}
-}
-
-// A kept folder reached through a link is kept too; the link itself goes.
-func TestKeepThroughALink(t *testing.T) {
-	root := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
-	must(t, os.MkdirAll(filepath.Join(root, "home"), 0755))
-	must(t, os.WriteFile(filepath.Join(root, "tmp", "b.txt"), []byte("x"), 0644))
-	must(t, os.Symlink("..", filepath.Join(root, "home", "up")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"tmp"}})
-	}))
-	defer srv.Close()
-	del := func(p string) int {
-		r, _ := http.NewRequest("DELETE", srv.URL+p, nil)
-		res, err := http.DefaultClient.Do(r)
 		must(t, err)
 		res.Body.Close()
 		return res.StatusCode
 	}
-	if c := del("/k/home/up/tmp/"); c < 400 {
-		t.Errorf("DELETE through the link: %d", c)
+	if c := do("PUT", "/k/home/dev/a.txt", "a"); c != 201 {
+		t.Fatalf("PUT in the area: %d", c)
 	}
-	if _, err := os.Stat(filepath.Join(root, "tmp", "b.txt")); err != nil {
-		t.Error("tmp/b.txt went:", err)
-	}
-	if c := del("/k/home/up"); c != 204 {
-		t.Errorf("the link itself: %d", c)
-	}
-}
-
-// A MOVE that replaces its destination and then cannot rename (a folder
-// across filesystems: here into /dev/shm through a link) leaves the
-// destination as it was.
-func TestMoveKeepsTheReplacedWhenItFails(t *testing.T) {
-	shm, err := os.MkdirTemp("/dev/shm", "iwato-dav-")
-	if err != nil {
-		t.Skip("no /dev/shm to write:", err)
-	}
-	defer os.RemoveAll(shm)
-	root := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(root, "src", "out"), 0755))
-	must(t, os.WriteFile(filepath.Join(root, "src", "out", "new.txt"), []byte("new"), 0644))
-	must(t, os.MkdirAll(filepath.Join(shm, "out"), 0755))
-	must(t, os.WriteFile(filepath.Join(shm, "out", "old.txt"), []byte("old"), 0644))
-	must(t, os.Symlink(shm, filepath.Join(root, "shm")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/dav/dev"})
-	}))
-	defer srv.Close()
-	move := func(from, to string) int {
-		r, _ := http.NewRequest("MOVE", srv.URL+from, nil)
-		r.Header.Set("Destination", srv.URL+to)
-		r.Header.Set("Overwrite", "T")
-		res, err := http.DefaultClient.Do(r)
-		must(t, err)
-		res.Body.Close()
-		return res.StatusCode
-	}
-	if c := move("/dav/dev/src/out/", "/dav/dev/shm/out/"); c < 400 {
-		t.Fatalf("a folder moved across filesystems: %d", c)
-	}
-	if b, err := os.ReadFile(filepath.Join(shm, "out", "old.txt")); string(b) != "old" {
-		t.Errorf("the destination: %q %v", b, err)
-	}
-	if entries, _ := os.ReadDir(shm); len(entries) != 1 {
-		t.Errorf("left in the destination's folder: %v", entries)
-	}
-	// Within a filesystem the replaced destination goes.
-	must(t, os.MkdirAll(filepath.Join(root, "dst", "out"), 0755))
-	if c := move("/dav/dev/src/out/", "/dav/dev/dst/out/"); c != 204 {
-		t.Fatalf("replace: %d", c)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(root, "dst")); len(entries) != 1 || entries[0].Name() != "out" {
-		t.Errorf("after replacing: %v", entries)
-	}
-}
-
-// A MOVE refused for its source (kept) puts back the destination it set
-// aside; links with an absolute target are read against Options.Root.
-func TestMoveRefusedPutsBack(t *testing.T) {
-	root := t.TempDir()
-	for _, d := range []string{"tmp", "dst/out", "data"} {
-		must(t, os.MkdirAll(filepath.Join(root, d), 0755))
-	}
-	must(t, os.WriteFile(filepath.Join(root, "dst", "out", "keep.txt"), []byte("x"), 0644))
-	must(t, os.WriteFile(filepath.Join(root, "data", "d.txt"), []byte("x"), 0644))
-	must(t, os.Symlink("/sandbox", filepath.Join(root, "lnk")))
-	must(t, os.Symlink("/etc", filepath.Join(root, "out")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"tmp", "data"}, Root: "/sandbox"})
-	}))
-	defer srv.Close()
-	do := func(method, p, dst string) int {
-		r, _ := http.NewRequest(method, srv.URL+p, nil)
-		if dst != "" {
-			r.Header.Set("Destination", srv.URL+dst)
-			r.Header.Set("Overwrite", "T")
-		}
-		res, err := http.DefaultClient.Do(r)
-		must(t, err)
-		res.Body.Close()
-		return res.StatusCode
-	}
-	if c := do("MOVE", "/k/tmp/", "/k/dst/out/"); c < 400 {
-		t.Errorf("MOVE of a kept folder: %d", c)
-	}
-	if _, err := os.Stat(filepath.Join(root, "dst", "out", "keep.txt")); err != nil {
-		t.Error("the destination was not put back:", err)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(root, "dst")); len(entries) != 1 {
-		t.Errorf("left in dst: %v", entries)
-	}
-	if c := do("DELETE", "/k/lnk/data/", ""); c < 400 {
-		t.Errorf("DELETE of a kept folder through an absolute link: %d", c)
-	}
-	if c := do("DELETE", "/k/out/x", ""); c < 400 {
-		t.Errorf("DELETE through a link out of the root: %d", c)
-	}
-	if _, err := os.Stat(filepath.Join(root, "data", "d.txt")); err != nil {
-		t.Error("data/d.txt went:", err)
-	}
-}
-
-// With nothing kept (a workspace root), a link out of the root is no
-// reason to refuse a delete.
-func TestNothingKeptFollowsLinks(t *testing.T) {
-	root, out := t.TempDir(), t.TempDir()
-	must(t, os.WriteFile(filepath.Join(out, "old.log"), []byte("x"), 0644))
-	must(t, os.Symlink(out, filepath.Join(root, "cache")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Root: "/sandbox"})
-	}))
-	defer srv.Close()
-	r, _ := http.NewRequest("DELETE", srv.URL+"/k/cache/old.log", nil)
-	res, err := http.DefaultClient.Do(r)
-	must(t, err)
-	res.Body.Close()
-	if res.StatusCode != 204 {
-		t.Errorf("DELETE through a link: %d", res.StatusCode)
-	}
-}
-
-// Nothing writes into a held folder reached through a link: MKCOL, a MOVE
-// to a new name.
-func TestHoldThroughALink(t *testing.T) {
-	root := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(root, "tmp", "iwato-term-1000"), 0755))
-	must(t, os.MkdirAll(filepath.Join(root, "home"), 0755))
-	must(t, os.WriteFile(filepath.Join(root, "home", "x"), []byte("x"), 0644))
-	must(t, os.Symlink("../tmp", filepath.Join(root, "home", "t")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Hold: []string{"tmp/iwato-term-"}, Root: "/"})
-	}))
-	defer srv.Close()
-	do := func(method, p, dst string) int {
-		r, _ := http.NewRequest(method, srv.URL+p, nil)
-		if dst != "" {
-			r.Header.Set("Destination", srv.URL+dst)
-		}
-		res, err := http.DefaultClient.Do(r)
-		must(t, err)
-		res.Body.Close()
-		return res.StatusCode
-	}
-	if c := do("MKCOL", "/k/home/t/iwato-term-1000/x/", ""); c < 400 {
-		t.Errorf("MKCOL through the link: %d", c)
-	}
-	if c := do("MOVE", "/k/home/x", "/k/home/t/iwato-term-1000/new.sock"); c < 400 {
-		t.Errorf("MOVE through the link: %d", c)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(root, "tmp", "iwato-term-1000")); len(entries) != 0 {
-		t.Errorf("written into the held folder: %v", entries)
-	}
-}
-
-// A kept folder reached by its own links' target is kept too (/home a link
-// to /var/home: deleting /var/home/dev is deleting the home).
-func TestKeepItsRealPath(t *testing.T) {
-	root := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(root, "var", "home", "dev"), 0755))
-	must(t, os.WriteFile(filepath.Join(root, "var", "home", "dev", "a.txt"), []byte("x"), 0644))
-	must(t, os.Symlink("var/home", filepath.Join(root, "home")))
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
-	defer pool.CloseAll()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"home/dev"}, Root: "/"})
-	}))
-	defer srv.Close()
-	for _, p := range []string{"/k/var/home/dev/", "/k/var/home/", "/k/var/"} {
-		r, _ := http.NewRequest("DELETE", srv.URL+p, nil)
-		res, err := http.DefaultClient.Do(r)
-		must(t, err)
-		res.Body.Close()
-		if res.StatusCode < 400 {
-			t.Errorf("DELETE %s: %d", p, res.StatusCode)
+	for _, c := range []struct{ method, p string }{
+		{"PUT", "/k/tmp/a.txt"}, {"PUT", "/k/home/dev/t/a.txt"}, {"MKCOL", "/k/tmp/d/"},
+		{"DELETE", "/k/tmp/b.txt"}, {"DELETE", "/k/home/dev/t/b.txt"}, {"DELETE", "/k/home/dev/"}, {"DELETE", "/k/home/"},
+	} {
+		if code := do(c.method, c.p, "x"); code != 403 {
+			t.Errorf("%s %s: %d", c.method, c.p, code)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "var", "home", "dev", "a.txt")); err != nil {
-		t.Error("the home went:", err)
+	if c := do("MOVE", "/k/tmp/b.txt", "", "Destination", srv.URL+"/k/home/dev/a.txt", "Overwrite", "T"); c != 403 {
+		t.Errorf("MOVE from outside: %d", c)
+	}
+	if c := do("MOVE", "/k/home/dev/a.txt", "", "Destination", srv.URL+"/k/tmp/a.txt"); c < 400 {
+		t.Errorf("MOVE out: %d", c)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "home", "dev", "a.txt")); string(b) != "a" {
+		t.Errorf("a.txt: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "tmp", "b.txt")); string(b) != "b" {
+		t.Errorf("b.txt: %q", b)
+	}
+	if c := do("DELETE", "/k/home/dev/t", ""); c != 204 {
+		t.Errorf("the link itself, in the area: %d", c)
 	}
 }

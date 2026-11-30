@@ -132,9 +132,7 @@
     return '/' + parts.join('/');
   }
 
-  // tilde is a path as the page shows it: ~ for the home.
   const tilde = (p) => p === home ? '~' : p.startsWith(home + '/') ? '~' + p.slice(home.length) : p;
-  // dirOf is the folder a path is in.
   const dirOf = (p) => { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); };
 
   // lines splits a file's text by its line ending: a textarea turns CRLF
@@ -951,7 +949,11 @@
       }
 
       setDir(value) {
-        const dir = folderOf(value);
+        // A relative folder in a sandbox served from its workspace is the
+        // workspace's.
+        const typed = String(value || '').trim();
+        const root = this.rootPath;
+        const dir = root && root !== '/' && root !== home && typed && !/^[/~]/.test(typed) ? folderOf(root + '/' + typed) : folderOf(value);
         this.dirInput.value = tilde(dir);
         if (dir === this.dir) return;
         this.dir = dir;
@@ -1256,7 +1258,7 @@
           const saved = this.docs.filter((d) => d !== doc && !this.dirty(d)).sort((a, b) => unused(b) - unused(a));
           while (this.docs.length > maxTabs && saved.length) dropMedia(this.docs.splice(this.docs.indexOf(saved.shift()), 1)[0]);
           this.renderTabs();
-          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : '');
+          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : this.outsideHome(doc.path) ? t('editor.outsideHome') : '');
         } catch (error) {
           this.status.textContent = tilde(path) + ': ' + error.message;
           if (!coarse()) this.focusTarget().focus();
@@ -1539,6 +1541,10 @@
         else if (this.status.textContent === stopped) this.status.textContent = '';
       }
 
+      // outsideHome tells a path the server keeps read-only: outside the
+      // home when the files are served from /.
+      outsideHome(p) { return this.rootPath === '/' && p !== home && !p.startsWith(home + '/'); }
+
       // loadRoot asks where the files are (once per run of the sandbox):
       // ~/work becomes the folder when none is saved, and a root other than
       // / gets a note (recreating the sandbox gives /).
@@ -1549,6 +1555,7 @@
           if (this.disposed) return;
           if (typeof data.homeDir === 'string' && data.homeDir.startsWith('/')) home = data.homeDir;
           const root = String(data.path || '/').slice(0, 300);
+          this.rootPath = root;
           this.rootNote.hidden = root === '/';
           this.rootNote.textContent = root === '/' ? '' : root === home ? t('editor.homeNote') : t('editor.rootNote', { path: root });
           if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) {

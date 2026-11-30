@@ -69,7 +69,7 @@ func (d *Fake) DialFiles(_ context.Context, w Sandbox) (dav.Transport, error) {
 	if w.Name == "experiment" {
 		root = "/sandbox"
 	}
-	return dav.WithRoot(m.Transport(), root, "/sandbox"), nil
+	return dav.WithRoot(m.Transport(), root), nil
 }
 
 // FilesRoot is /; the "experiment" sandbox stands for one without the

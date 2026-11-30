@@ -34,18 +34,16 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	}
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
-		// stops again).
-		// The workspace goes with the connection (listed in /, kept by
-		// WebDAV): without it the dial fails, and the next request tries
-		// again.
+		// stops again): without the workspace the dial fails, and the next
+		// request tries again.
 		workdir, err := o.Workdir(ctx, w, ".")
 		if err != nil {
 			return nil, err
 		}
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/", workdir), nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}
 	if d.has(termd.CapSFTP) {
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir, ""), nil
+		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir), nil
 	}
 	// The relay lives as long as the transport (the pool closes it), not
 	// the request that opened it.
@@ -61,7 +59,7 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		c.Close()
 		return nil, err
 	}
-	return dav.WithRoot(client.SFTP{Client: c}, dir, dir), nil
+	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }
 
 // workdirScript prints the workspace's absolute path once the workload can

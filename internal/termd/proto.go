@@ -70,9 +70,6 @@ const (
 	CapSFTPWhole = "sftp-whole"
 )
 
-// DirPrefix and the user's uid are the daemon's socket folder (Dir).
-const DirPrefix = "/tmp/iwato-term-"
-
 // Capabilities are this daemon's.
 var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole}
 

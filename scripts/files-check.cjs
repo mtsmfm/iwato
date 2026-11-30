@@ -93,8 +93,8 @@ function dav(origin, method, p, { user, pass, body, headers = {} } = {}) {
     await dlg.getByRole('button', { name: '次へ' }).click();
     let r = await dav(origin, 'PROPFIND', '/dav/dev/', { user: id, pass: secret });
     check(r.status === 207 && r.body.includes('/dav/dev/home/') && r.body.includes('/dav/dev/tmp/'), 'the app password lists / (PROPFIND ' + r.status + ')');
-    r = await dav(origin, 'PUT', '/dav/dev/from-explorer.txt', { user: id, pass: secret, body: 'hello' });
-    const got = await dav(origin, 'GET', '/dav/dev/from-explorer.txt', { user: id, pass: secret });
+    r = await dav(origin, 'PUT', '/dav/dev/home/dev/from-explorer.txt', { user: id, pass: secret, body: 'hello' });
+    const got = await dav(origin, 'GET', '/dav/dev/home/dev/from-explorer.txt', { user: id, pass: secret });
     check(r.status === 201 && got.body === 'hello', 'a file is written and read back');
     r = await dav(origin, 'PROPFIND', '/dav/dev/', { user: id, pass: secret + 'x' });
     check(r.status === 401, 'a wrong password is refused');
@@ -120,9 +120,9 @@ function dav(origin, method, p, { user, pass, body, headers = {} } = {}) {
     const token = (unc.match(/\\dav\\([a-z2-7]+)\\dev$/) || [])[1];
     check(unc.startsWith('\\\\127.0.0.1@') && !!token, 'Windows gets an Explorer path with the secret (' + unc + ')');
     const local = '/dav/' + token + '/dev/';
-    r = await dav(origin, 'PROPFIND', local);
+    r = await dav(origin, 'PROPFIND', local + 'home/dev/');
     check(r.status === 207 && r.body.includes('from-explorer.txt'), 'the secret URL lists without a password');
-    r = await dav(origin, 'PUT', local + 'x.txt', { body: 'x' });
+    r = await dav(origin, 'PUT', local + 'home/dev/x.txt', { body: 'x' });
     check(r.status === 403, 'a read-only URL refuses a write');
     r = await dav(origin, 'PROPFIND', local, { headers: { 'X-Forwarded-For': '100.64.0.2' } });
     check(r.status === 403, 'the secret URL is refused when relayed (tailscale serve)');

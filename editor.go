@@ -75,6 +75,7 @@ var (
 	errEditorLarge      = errCode("editor_too_large", map[string]any{"max": maxEditorBytes >> 20}, fmt.Sprintf("ファイルが大きすぎます (%d MB まで)", maxEditorBytes>>20))
 	errEditorChanged    = errCode("editor_changed", nil, "ファイルはほかで変更されています")
 	errEditorNotFile    = errCode("editor_not_file", nil, "ファイルではありません")
+	errEditorReadOnly   = errCode("editor_read_only", nil, "ホームの外は読み取り専用です")
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
 	errEditorMedia      = errCode("editor_not_media", nil, "音声・動画として開ける種類のファイルではありません")
 	errEditorImageLarge = errCode("editor_image_too_large", map[string]any{"max": maxEditorImageBytes >> 20}, fmt.Sprintf("画像が大きすぎます (%d MB まで)", maxEditorImageBytes>>20))
@@ -490,6 +491,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
 	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
 		failErr(w, 400, err)
+	case errors.Is(err, errEditorReadOnly):
+		failErr(w, 403, err)
 	case errors.Is(err, errEditorBinary), errors.Is(err, errEditorImage), errors.Is(err, errEditorMedia):
 		failErr(w, 415, err)
 	case errors.Is(err, errEditorLarge), errors.Is(err, errEditorImageLarge):
@@ -864,6 +867,9 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	defer cancel()
 	var version string
 	err = s.files.Do(ctx, sb.Name, "editor save "+p, func(c *sftp.Client) error {
+		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path) {
+			return errEditorReadOnly
+		}
 		var e error
 		version, e = saveEditorFile(c, p, data, body.Base, body.Force)
 		return e

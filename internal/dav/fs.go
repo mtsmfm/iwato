@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -17,82 +16,83 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/net/webdav"
 )
 
-// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (/, the home
-// with an older daemon, or the workspace with OpenShell's SFTP server).
+// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (the home, or
+// the workspace with OpenShell's SFTP server).
 // One is made per request: it remembers the file infos the request has
 // already read, so a listing (PROPFIND, Depth 1) costs one stat and one
 // readdir instead of a few round trips per entry.
 type sftpFS struct {
-	pool  *Pool
-	name  string
-	keep  []string  // Options.Keep
-	top   bool      // Options.KeepTop
-	hold  []string  // Options.Hold
-	root  string    // Options.Root
-	rkeep *[]string // realKeep, once read
-	// moving: the request is a MOVE, whose replaced destination is set
-	// aside (aside: destination -> its temporary name) until the rename
-	// is done, and put back when it fails.
-	moving bool
-	aside  map[string]string
+	pool *Pool
+	name string
+	// Options.Area, Limited and Root.
+	area    string
+	limited bool
+	root    string
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
 }
 
-func newFS(p *Pool, name string, top bool, hold []string, keep ...string) *sftpFS {
-	return &sftpFS{pool: p, name: name, keep: keep, top: top, hold: hold, infos: map[string]os.FileInfo{}}
+func newFS(p *Pool, name string) *sftpFS {
+	return &sftpFS{pool: p, name: name, infos: map[string]os.FileInfo{}}
 }
 
-// keeps tells whether p is kept, as written or reached through the links
-// on the way to it (an alias of /tmp is /tmp); also when those links
-// cannot be followed.
-func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
-	if len(f.keep) == 0 && !f.top && len(f.hold) == 0 {
-		return p == "."
+// rel turns webdav's slash-rooted name into a path relative to the SFTP
+// root. OpenShell reads an absolute path that starts with its root
+// ("/sandbox/…") as that root's, so relative paths are the unambiguous form.
+func rel(name string) string {
+	name = path.Clean("/" + name)
+	if name == "/" {
+		return "."
 	}
-	dir, ok := realDir(c, path.Dir(p), f.root)
-	if !ok {
-		return true
-	}
-	real := path.Join(dir, path.Base(p))
-	if f.kept(p) || f.kept(real) {
-		return true
-	}
-	// A kept folder may itself be reached through links (/home -> /var/home).
-	for _, k := range f.realKeep(c) {
-		if k == real || strings.HasPrefix(k, real+"/") {
-			return true
-		}
-	}
-	return false
+	return name[1:]
 }
 
-// realKeep are the kept folders with their links followed, for this
-// request.
-func (f *sftpFS) realKeep(c *sftp.Client) []string {
-	f.mu.Lock()
-	known := f.rkeep
-	f.mu.Unlock()
-	if known != nil {
-		return *known
+// tempPattern matches the names of the files Iwato writes while a PUT is in
+// progress; listings leave them out.
+var tempPattern = regexp.MustCompile(`^\..+\.iwato-(?:old-)?[0-9a-f]{12}$`)
+
+func tempName(p string, old bool) string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	kind := ""
+	if old {
+		kind = "old-"
 	}
-	var out []string
-	for _, k := range f.keep {
-		if r, ok := realDir(c, k, f.root); ok && r != k {
-			out = append(out, r)
-		}
+	return path.Join(path.Dir(p), "."+path.Base(p)+".iwato-"+kind+hex.EncodeToString(b))
+}
+
+// writes tells whether a request may change p: anything but the root, or
+// when limited only what lies below the area, with the links on the way
+// followed (a link in the home to /tmp leads out of it).
+func (f *sftpFS) writes(c *sftp.Client, p string) bool {
+	if p == "." {
+		return false
 	}
-	f.mu.Lock()
-	f.rkeep = &out
-	f.mu.Unlock()
-	return out
+	return !f.limited || InArea(c, p, f.area, f.root)
+}
+
+// InArea tells whether p (relative to the SFTP root, whose absolute path
+// is root) lies below area, with the links on the way followed; not when
+// they cannot be followed or lead out of the root.
+func InArea(c *sftp.Client, p, area, root string) bool {
+	dir, ok := realDir(c, path.Dir(p), root)
+	return ok && strings.HasPrefix(path.Join(dir, path.Base(p)), area+"/")
+}
+
+// mayChange is writes on a channel of its own.
+func (f *sftpFS) mayChange(ctx context.Context, p string) bool {
+	l, err := f.pool.acquire(ctx, f.name, "check "+p)
+	if err != nil {
+		return false
+	}
+	defer l.release()
+	return f.writes(l.c, p)
 }
 
 // realDir is dir with its links followed, relative to the root ("." for
@@ -138,74 +138,6 @@ func realDir(c *sftp.Client, dir, root string) (string, bool) {
 		return ".", true
 	}
 	return cur, true
-}
-
-// holds tells whether p is held (held), as written or reached through the
-// links on the way to it; also when those links cannot be followed.
-func (f *sftpFS) holds(c *sftp.Client, p string) bool {
-	if len(f.hold) == 0 {
-		return false
-	}
-	dir, ok := realDir(c, path.Dir(p), f.root)
-	return !ok || f.held(p) || f.held(path.Join(dir, path.Base(p)))
-}
-
-// held tells a path in a folder of hold (a prefix and a number: the
-// daemon's socket folder and its uid), which no request writes.
-func (f *sftpFS) held(p string) bool {
-	for _, h := range f.hold {
-		rest, ok := strings.CutPrefix(p, h)
-		n := 0
-		for ok && n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
-			n++
-		}
-		if ok && n > 0 && (n == len(rest) || rest[n] == '/') {
-			return true
-		}
-	}
-	return false
-}
-
-// kept tells the root, a folder of keep, a folder above one, and with top
-// anything in the root.
-func (f *sftpFS) kept(p string) bool {
-	if p == "." || (f.top && !strings.Contains(p, "/")) {
-		return true
-	}
-	if f.held(p) {
-		return true
-	}
-	for _, k := range f.keep {
-		if k == p || strings.HasPrefix(k, p+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-// rel turns webdav's slash-rooted name into a path relative to the SFTP
-// root. OpenShell reads an absolute path that starts with its root
-// ("/sandbox/…") as that root's, so relative paths are the unambiguous form.
-func rel(name string) string {
-	name = path.Clean("/" + name)
-	if name == "/" {
-		return "."
-	}
-	return name[1:]
-}
-
-// tempPattern matches the names of the files Iwato writes while a PUT is in
-// progress; listings leave them out.
-var tempPattern = regexp.MustCompile(`^\..+\.iwato-(?:old-)?[0-9a-f]{12}$`)
-
-func tempName(p string, old bool) string {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	kind := ""
-	if old {
-		kind = "old-"
-	}
-	return path.Join(path.Dir(p), "."+path.Base(p)+".iwato-"+kind+hex.EncodeToString(b))
 }
 
 func (f *sftpFS) cached(p string) (os.FileInfo, bool) {
@@ -255,15 +187,12 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 	if p == "." {
 		return os.ErrExist
 	}
-	if f.held(p) {
-		return os.ErrPermission
-	}
 	l, err := f.pool.acquire(ctx, f.name, "mkdir "+p)
 	if err != nil {
 		return err
 	}
 	defer l.release()
-	if f.holds(l.c, p) {
+	if !f.writes(l.c, p) {
 		return os.ErrPermission
 	}
 	f.changed()
@@ -279,7 +208,7 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 
 func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 	p := rel(name)
-	if f.kept(p) {
+	if p == "." {
 		return os.ErrPermission
 	}
 	l, err := f.pool.acquire(ctx, f.name, "delete "+p)
@@ -287,26 +216,10 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 		return err
 	}
 	defer l.release()
-	if f.keeps(l.c, p) {
+	if !f.writes(l.c, p) {
 		return os.ErrPermission
 	}
 	f.changed()
-	if f.moving {
-		if _, err := l.c.Lstat(p); errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		old := tempName(p, true)
-		if err := l.c.Rename(p, old); err != nil {
-			return err
-		}
-		f.mu.Lock()
-		if f.aside == nil {
-			f.aside = map[string]string{}
-		}
-		f.aside[p] = old
-		f.mu.Unlock()
-		return nil
-	}
 	return removeAll(l.c, p)
 }
 
@@ -337,85 +250,21 @@ func removeAll(c *sftp.Client, p string) error {
 
 func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	from, to := rel(oldName), rel(newName)
-	// webdav removes an existing destination first (Overwrite: T), so a
-	// rename that does not replace (OpenShell's) is enough. That removal
-	// only set it aside (moving): it goes once the rename is done, and
-	// comes back on any failure (a folder across filesystems, a kept
-	// source), on the rename's own channel.
-	f.mu.Lock()
-	old, set := f.aside[to]
-	delete(f.aside, to)
-	f.mu.Unlock()
+	if from == "." || to == "." {
+		return os.ErrPermission
+	}
 	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)
 	if err != nil {
-		if set {
-			f.putBack(ctx, old, to)
-		}
 		return err
 	}
 	defer l.release()
-	err = f.rename(l.c, from, to)
-	if set {
-		f.settle(l.c, old, to, err == nil)
-	}
-	return err
-}
-
-func (f *sftpFS) rename(c *sftp.Client, from, to string) error {
-	if f.kept(from) || to == "." || f.held(to) || f.keeps(c, from) || f.holds(c, to) {
+	if !f.writes(l.c, from) || !f.writes(l.c, to) {
 		return os.ErrPermission
 	}
 	f.changed()
-	return c.Rename(from, to)
-}
-
-// putBack puts a destination set aside back when no channel came for the
-// rename, trying for a while on one of its own.
-func (f *sftpFS) putBack(ctx context.Context, old, to string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	for {
-		l, err := f.pool.acquire(ctx, f.name, "put back "+to)
-		if err == nil {
-			f.settle(l.c, old, to, false)
-			l.release()
-			return
-		}
-		select {
-		case <-ctx.Done():
-			log.Printf("files: %s: %s is left as %s: %v", f.name, to, old, err)
-			return
-		case <-time.After(2 * time.Second):
-		}
-	}
-}
-
-// settle removes a destination set aside once the rename is done, else
-// puts it back. When something took its place meanwhile, it comes back
-// visible as NAME.restored-TIME next to it, and what cannot be removed is
-// left as NAME.replaced-TIME (hidden names are listed nowhere); the log
-// says where.
-func (f *sftpFS) settle(c *sftp.Client, old, to string, done bool) {
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	if done {
-		if err := removeAll(c, old); err != nil {
-			alt := to + ".replaced-" + stamp
-			if c.Rename(old, alt) == nil {
-				old = alt
-			}
-			log.Printf("files: %s: what is left of the replaced %s is %s: %v", f.name, to, old, err)
-		}
-		return
-	}
-	if c.Rename(old, to) == nil {
-		return
-	}
-	alt := to + ".restored-" + stamp
-	if err := c.Rename(old, alt); err != nil {
-		log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
-		return
-	}
-	log.Printf("files: %s: %s was taken meanwhile; the one a MOVE replaced is %s", f.name, to, alt)
+	// webdav removes an existing destination first (Overwrite: T), so a
+	// rename that does not replace (OpenShell's) is enough.
+	return l.c.Rename(from, to)
 }
 
 func (f *sftpFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
@@ -437,7 +286,7 @@ func (f *sftpFS) OpenFile(ctx context.Context, name string, flag int, perm os.Fi
 // temporary name next to the file and replaces it only once complete, so
 // an interrupted upload leaves the old file as it was.
 func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, error) {
-	if p == "." || f.held(p) {
+	if p == "." {
 		return nil, os.ErrPermission
 	}
 	old, err := f.stat(ctx, p)
@@ -455,7 +304,7 @@ func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, e
 	if err != nil {
 		return nil, err
 	}
-	if f.holds(l.c, p) {
+	if !f.writes(l.c, p) {
 		l.release()
 		return nil, os.ErrPermission
 	}
@@ -599,7 +448,7 @@ func (r renamed) Name() string { return r.name }
 // read as a GET does. ctx bounds only the stat: the channel is leased from
 // the first read until Close.
 func (p *Pool) OpenRead(ctx context.Context, name, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	f := newFS(p, name, false, nil)
+	f := newFS(p, name)
 	fi, err := f.stat(ctx, file)
 	if err != nil {
 		return nil, nil, err
@@ -839,7 +688,7 @@ func (f *sftpFS) patch(ctx context.Context, p string, patches []webdav.Proppatch
 				continue
 			}
 			if l, err := f.pool.acquire(ctx, f.name, "set the time of "+p); err == nil {
-				if err := l.c.Chtimes(p, t, t); err == nil {
+				if f.writes(l.c, p) && l.c.Chtimes(p, t, t) == nil {
 					f.changed()
 				}
 				l.release()

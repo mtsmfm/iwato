@@ -202,6 +202,16 @@ func TestWholeFilesystem(t *testing.T) {
 	if entries, err := c.ReadDir(link); err != nil || (os.Geteuid() != 0 && len(entries) != 1) {
 		t.Errorf("through a link: %v %v", entries, err)
 	}
+	// A shown path written through a link (/home/dev with /home a link)
+	// shows when the link is listed.
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(locked, alias); err != nil {
+		t.Fatal(err)
+	}
+	c2 := client(t, "/", filepath.Join(alias, "dev"))
+	if entries, err := c2.ReadDir(alias); err != nil || (os.Geteuid() != 0 && len(entries) != 1) {
+		t.Errorf("a shown path written through the link: %v %v", entries, err)
+	}
 	root, err := c.ReadDir("/")
 	if err != nil {
 		t.Fatal("list /:", err)
