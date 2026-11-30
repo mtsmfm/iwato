@@ -873,7 +873,10 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	defer cancel()
 	var version string
 	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor save "+p, func(c *sftp.Client) error {
-		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, true) {
+		// A link to a file is written through (saveEditorFile); any other
+		// is replaced where it is.
+		_, serr := c.Stat(p)
+		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, serr == nil) {
 			return errEditorReadOnly
 		}
 		var e error

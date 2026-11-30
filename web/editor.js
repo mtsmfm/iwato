@@ -346,6 +346,7 @@
     differs(content) { return this.dom.value !== content; }
     show(doc) {
       this.doc = doc;
+      this.dom.readOnly = !!doc.readOnly;
       this.dom.value = doc.value;
       this.dom.setSelectionRange?.(doc.start, doc.end);
       this.dom.scrollTop = doc.scroll;
@@ -450,7 +451,7 @@
       this.view = new CM.EditorView({ state: this.state('', '') });
       this.dom = this.view.dom;
     }
-    state(text, path, selection) {
+    state(text, path, selection, readOnly = false) {
       const CM = this.CM;
       const tab = tabText(path);
       // Tab: indents the selected lines, without a selection inserts
@@ -469,7 +470,8 @@
           CM.indentUnit.of(tab),
           CM.EditorState.tabSize.of(4),
           codeExtensions(CM, { language: languageOf(path), label: t('editor.content'), className: 'editor-text' }),
-          CM.EditorView.updateListener.of((u) => { if (u.docChanged) this.onEdit(); })
+          CM.EditorView.updateListener.of((u) => { if (u.docChanged) this.onEdit(); }),
+          readOnly ? CM.EditorState.readOnly.of(true) : []
         ]
       });
     }
@@ -478,7 +480,7 @@
     show(doc) {
       if (!doc.state) {
         const len = doc.value.length;
-        doc.state = this.state(doc.value, doc.path, this.CM.EditorSelection.single(Math.min(doc.start || 0, len), Math.min(doc.end || 0, len)));
+        doc.state = this.state(doc.value, doc.path, this.CM.EditorSelection.single(Math.min(doc.start || 0, len), Math.min(doc.end || 0, len)), !!doc.readOnly);
       }
       this.view.setState(doc.state);
       if (doc.snapshot) this.view.dispatch({ effects: doc.snapshot });
@@ -1458,6 +1460,7 @@
         const doc = this.current;
         if (!doc || this.saving) return;
         if (doc.image) { this.status.textContent = t(doc.media ? 'editor.media.noSave' : 'editor.image.noSave'); return; }
+        if (doc.readOnly) { this.status.textContent = t('error.editor_read_only'); return; }
         if (this.sandbox.status && this.sandbox.status !== 'running') { this.status.textContent = t('editor.save.stopped'); return; }
         const value = this.text.value;
         this.saving = true;
@@ -1482,7 +1485,7 @@
           }
         } finally {
           this.saving = false;
-          this.saveButton.disabled = !!this.current?.image;
+          this.saveButton.disabled = !!this.current?.image || !!this.current?.readOnly;
           this.renderTabs();
         }
       }
@@ -1511,6 +1514,7 @@
           doc.eol = split.eol;
           doc.content = doc.value = split.text;
           doc.version = String(data.version || '');
+          doc.readOnly = data.writable === false;
           doc.start = doc.end = doc.scroll = 0;
           doc.state = doc.snapshot = null;
           this.conflict.hidden = true;
@@ -1526,7 +1530,7 @@
       render() {
         this.empty.hidden = !!this.current;
         this.layoutView();
-        this.saveButton.disabled = !this.current || !!this.current.image || !!this.saving;
+        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.readOnly || !!this.saving;
         this.renderTabs();
         // Started again: read the folders that failed (stopped) again.
         if (this.sandbox.status === 'running' && this.treeStatus && this.treeStatus !== 'running') {

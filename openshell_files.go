@@ -54,10 +54,11 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
+	// Without the workspace's path (an image without /bin/sh), the root
+	// is asked again per request (FilesRoot).
 	dir, err := o.Workdir(ctx, w, ".")
 	if err != nil {
-		c.Close()
-		return nil, err
+		return client.SFTP{Client: c}, nil
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }

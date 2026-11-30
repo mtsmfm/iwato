@@ -113,8 +113,8 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 		paths = []string{r.URL.Path}
 	case "COPY", "MOVE":
 		u, err := url.Parse(r.Header.Get("Destination"))
-		if err != nil {
-			return false, nil
+		if err != nil || !strings.HasPrefix(u.Path, prefix) {
+			return true, nil // webdav refuses it (writes are checked again)
 		}
 		paths = []string{u.Path}
 		if r.Method == "MOVE" {
