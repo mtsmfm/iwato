@@ -668,17 +668,20 @@ func TestCheckRoot(t *testing.T) {
 	}
 }
 
-// A lazy root is asked again until it is told (not within lazyRetry of a
-// failure), then kept.
+// A lazy root is asked again until it is told (ErrRootUnknown within
+// lazyRetry of a failure), then kept; a request during a lookup waits for
+// it.
 func TestLazyRoot(t *testing.T) {
 	defer func(d time.Duration) { lazyRetry = d }(lazyRetry)
 	lazyRetry = time.Hour
 	asked := 0
+	release := make(chan struct{})
 	find := func(context.Context) (string, error) {
 		asked++
 		if asked == 1 {
 			return "", errors.New("not yet")
 		}
+		<-release
 		return "/sandbox", nil
 	}
 	root := t.TempDir()
@@ -686,12 +689,22 @@ func TestLazyRoot(t *testing.T) {
 		return WithLazyRoot(&dirTransport{root: root}, find), nil
 	})
 	defer pool.CloseAll()
-	for i, want := range []string{"", "", "/sandbox", "/sandbox"} {
-		if i == 2 {
-			lazyRetry = 0
-		}
-		if got, err := pool.Root(context.Background(), "dev"); err != nil || got != want {
+	ctx := context.Background()
+	for i := range 2 {
+		if got, err := pool.Root(ctx, "dev"); got != "" || !errors.Is(err, ErrRootUnknown) {
 			t.Errorf("Root %d: %q %v", i, got, err)
+		}
+	}
+	lazyRetry = 0
+	got := make(chan string, 2)
+	for range 2 {
+		go func() { r, _ := pool.Root(ctx, "dev"); got <- r }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	for range 2 {
+		if r := <-got; r != "/sandbox" {
+			t.Errorf("during a lookup: %q", r)
 		}
 	}
 	if asked != 2 {

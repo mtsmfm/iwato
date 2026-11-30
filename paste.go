@@ -183,6 +183,10 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 			failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
 			return
 		}
+		if errors.Is(err, dav.ErrRootUnknown) {
+			failCode(w, 503, "editor_root_unknown", nil, "サンドボックスのファイルの場所を調べています。もう一度試してください")
+			return
+		}
 		if errors.Is(err, dav.ErrRootChanged) {
 			failCode(w, 409, "paste_root_changed", nil, "サンドボックスのファイルの場所が変わりました。もう一度貼り付けてください")
 			return

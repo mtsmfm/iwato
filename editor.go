@@ -253,6 +253,9 @@ func walkEditorFiles(ctx context.Context, c *sftp.Client, dir string) ([]string,
 		sub := queue[0]
 		queue = queue[1:]
 		entries, err := c.ReadDir(path.Join(dir, sub))
+		if err != nil && sub == "" {
+			return nil, false, err // the folder itself cannot be read
+		}
 		if err != nil {
 			continue
 		}
@@ -487,6 +490,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
 	case errors.Is(err, errFilesUnavailable):
 		failErr(w, 501, err)
+	case errors.Is(err, dav.ErrRootUnknown):
+		failCode(w, 503, "editor_root_unknown", nil, "サンドボックスのファイルの場所を調べています。もう一度試してください")
 	case errors.Is(err, dav.ErrRootChanged):
 		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):

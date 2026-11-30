@@ -446,6 +446,9 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		rootPath, err := s.files.Root(ctx, first)
 		cancel()
+		if errors.Is(err, dav.ErrRootUnknown) {
+			err = nil // OpenShell's workspace, all writable (acquireAt)
+		}
 		root := FilesRoot{Path: rootPath}
 		if err != nil {
 			// Not knowing what may change, nothing does.
