@@ -37,9 +37,10 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again); without the workspace, / does not list it.
-		workdir, err := o.workspace(ctx, w)
-		if err != nil {
-			log.Printf("files: %s: the workspace: %v", w.Name, english(err))
+		// Only listed in /: the image tells it without an exec.
+		workdir := o.imageWorkdir(ctx, w)
+		if workdir == "" {
+			workdir, _ = o.workspace(ctx, w)
 		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}
@@ -55,12 +56,12 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// The root goes with the transport: without it, no transport (the
-	// next request dials again).
+	// The root goes with the transport. Without it the drive still works
+	// (all writable), the editor and paste do not (no absolute paths).
 	dir, err := o.workspace(ctx, w)
 	if err != nil {
-		c.Close()
-		return nil, err
+		log.Printf("files: %s: the workspace: %v", w.Name, english(err))
+		return client.SFTP{Client: c}, nil
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }
@@ -75,14 +76,20 @@ func (o *OpenShell) workspace(ctx context.Context, w Sandbox) (string, error) {
 	if err == nil {
 		return dir, nil
 	}
+	if dir := o.imageWorkdir(ctx, w); dir != "" {
+		return dir, nil
+	}
+	return "", err
+}
+
+// imageWorkdir is the workspace the sandbox's image gives, "" when the
+// image cannot be inspected.
+func (o *OpenShell) imageWorkdir(ctx context.Context, w Sandbox) string {
 	image := w.Image
 	if image == "" {
 		image = sandboxImage
 	}
-	if dir := o.e.imageWorkdir(ctx, image); dir != "" {
-		return dir, nil
-	}
-	return "", err
+	return o.e.imageWorkdir(ctx, image)
 }
 
 // workdirScript prints the workspace's absolute path once the workload can
@@ -164,8 +171,9 @@ func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string,
 // listFilesScript lists the files under $1 (absolute) with ripgrep,
 // NUL-separated: what .gitignore leaves, hidden files too, not the globs
 // after $1 (-g). Exit 127: no rg; 3: no such folder; 4: one the user may
-// not list (Landlock keeps / and /home from being listed).
-const listFilesScript = `cd -- "$1" 2>/dev/null || exit 3
+// not enter or list (Landlock keeps / and /home from being listed).
+const listFilesScript = `test -d "$1" || exit 3
+cd -- "$1" 2>/dev/null || exit 4
 if command -v ls >/dev/null 2>&1 && ! ls . >/dev/null 2>&1; then exit 4; fi
 shift
 command -v rg >/dev/null 2>&1 || exit 127

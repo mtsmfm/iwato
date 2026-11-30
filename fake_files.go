@@ -72,15 +72,6 @@ func (d *Fake) DialFiles(_ context.Context, w Sandbox) (dav.Transport, error) {
 	return dav.WithRoot(m.Transport(), root), nil
 }
 
-// FilesRoot is /; the "experiment" sandbox stands for one without the
-// daemon's SFTP server (the workspace; recreating gives /).
-func (d *Fake) FilesRoot(_ context.Context, w Sandbox) (FilesRoot, error) {
-	if w.Name == "experiment" {
-		return FilesRoot{Path: "/sandbox"}, nil
-	}
-	return FilesRoot{Path: "/"}, nil
-}
-
 var fakeEditorFiles = map[string]string{
 	".bashrc":                       "# ~/.bashrc\nexport EDITOR=vi\n",
 	"work/iwato/README.md":          "# Iwato\n\n偽バックエンドのプロジェクトです。\n",

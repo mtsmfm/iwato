@@ -137,6 +137,10 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 // block the request, or never end (with / served, /tmp has such files).
 // Opened without blocking, it is refused before it is used.
 func (h *handler) openFile(p string, flag int, perm os.FileMode) (*os.File, error) {
+	// A device is not opened at all (opening some has effects).
+	if fi, err := h.root.Stat(p); err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+		return nil, os.ErrPermission
+	}
 	f, err := h.root.OpenFile(p, flag|syscall.O_NONBLOCK|syscall.O_NOCTTY, perm)
 	if err != nil {
 		return nil, err

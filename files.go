@@ -112,11 +112,6 @@ var errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使
 // The files' log lines are English (internal/dav).
 func init() { dav.LogText = english }
 
-// filesRootRuntime tells a running sandbox's FilesRoot (OpenShell and Fake).
-type filesRootRuntime interface {
-	FilesRoot(context.Context, Sandbox) (FilesRoot, error)
-}
-
 const (
 	davKindPassword = "password"
 	davKindURL      = "url"
@@ -446,8 +441,8 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
 	if !key.ReadOnly && dav.IsWrite(r.Method) {
-		// Limited only with the root at /, which the transport tells: a
-		// root it does not tell (OpenShell's workspace) is all writable.
+		// Limited only with the root at /; another root (the home, the
+		// workspace) is all writable, as is one the transport does not tell.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		rootPath, err := s.files.Root(ctx, first)
 		cancel()
