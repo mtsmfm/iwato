@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -54,9 +55,12 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// Without an exec (an image without /bin/sh), the image tells the
-	// workspace.
+	// Without a shell (an image without /bin/sh), the image tells the
+	// workspace; another failure leaves the root to be asked per request.
 	dir, err := o.Workdir(ctx, w, ".")
+	if err != nil && !errors.Is(err, errNoShell) {
+		return client.SFTP{Client: c}, nil
+	}
 	if err != nil {
 		image := w.Image
 		if image == "" {
@@ -68,6 +72,9 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }
+
+// errNoShell: an exec found no /bin/sh (exit 127).
+var errNoShell = errors.New("no /bin/sh in the sandbox")
 
 // workdirScript prints the workspace's absolute path once the workload can
 // read $1 under it. An exec without a workdir starts in the sandbox's
@@ -133,7 +140,9 @@ func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string,
 	out, _ := io.ReadAll(p)
 	code, err := p.Wait()
 	dir := strings.TrimSpace(string(out))
-	if err == nil && code != 0 {
+	if err == nil && code == 127 {
+		err = errNoShell
+	} else if err == nil && code != 0 {
 		err = fmt.Errorf("the sandbox does not see %s (exit %d): %s", rel, code, dir)
 	}
 	if err != nil {

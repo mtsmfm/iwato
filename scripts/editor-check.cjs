@@ -268,7 +268,8 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await page.evaluate((sel) => document.querySelector(sel).disabled, panelSel + ' .editor-panel .panel-header .button-primary, ' + panelSel + ' .button-primary') && /読み取り専用/.test(await page.evaluate((sel) => document.querySelector(sel).textContent, panelSel + ' .editor-status')), 'a file outside the home is read-only: no save, and the status says so');
     await page.evaluate((sel) => __editorEnd(sel), textSel);
     await page.keyboard.type('zz');
-    check(await page.evaluate((sel) => __editorText(sel).startsWith('# /tmp') && !__editorText(sel).includes('zz'), textSel), 'its text takes no typing');
+    await page.keyboard.press('Tab');
+    check(await page.evaluate((sel) => __editorText(sel).startsWith('# /tmp') && !/zz|\t|  $/.test(__editorText(sel)), textSel), 'its text takes no typing, nor a Tab');
     await click(page, panelSel + ' .editor-tabs', '/tmp/agent-notes.md を閉じる');
 
     // A binary file, from the home (no rg in the fake: the SFTP walk).

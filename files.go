@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -460,6 +461,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Retry-After", "10")
 				http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
 			default:
+				log.Printf("files: %s: %s %s: the root: %v", first, r.Method, dav.RedactPath(r.URL.Path), english(err))
 				http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 			}
 			return

@@ -371,6 +371,7 @@
       this.dom.scrollTop = Math.max(0, n * height - this.dom.clientHeight / 2);
     }
     key(event) {
+      if (this.dom.readOnly) return;
       if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       const t = this.dom;
       let insert = null;
@@ -458,6 +459,7 @@
       // tabText. Shift+Tab unindents; Escape then Tab leaves the editor
       // (CodeMirror's own).
       const indent = (view) => {
+        if (view.state.readOnly) return false;
         if (view.state.selection.ranges.some((r) => !r.empty)) return CM.indentMore(view);
         view.dispatch(view.state.replaceSelection(tab), { scrollIntoView: true, userEvent: 'input' });
         return true;
