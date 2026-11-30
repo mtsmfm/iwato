@@ -56,12 +56,13 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// The root goes with the transport. Without it the drive still works
-	// (all writable), the editor and paste do not (no absolute paths).
+	// The root goes with the transport. Until it is known the drive works
+	// (all writable), the editor and paste do not (no absolute paths), and
+	// each of their requests asks again.
 	dir, err := o.workspace(ctx, w)
 	if err != nil {
 		log.Printf("files: %s: the workspace: %v", w.Name, english(err))
-		return client.SFTP{Client: c}, nil
+		return dav.WithLazyRoot(client.SFTP{Client: c}, func(ctx context.Context) (string, error) { return o.workspace(ctx, w) }), nil
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }

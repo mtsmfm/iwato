@@ -667,3 +667,28 @@ func TestCheckRoot(t *testing.T) {
 		t.Error("written")
 	}
 }
+
+// A lazy root is asked again until it is told, then kept.
+func TestLazyRoot(t *testing.T) {
+	asked := 0
+	find := func(context.Context) (string, error) {
+		asked++
+		if asked == 1 {
+			return "", errors.New("not yet")
+		}
+		return "/sandbox", nil
+	}
+	root := t.TempDir()
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) {
+		return WithLazyRoot(&dirTransport{root: root}, find), nil
+	})
+	defer pool.CloseAll()
+	for i, want := range []string{"", "/sandbox", "/sandbox"} {
+		if got, err := pool.Root(context.Background(), "dev"); err != nil || got != want {
+			t.Errorf("Root %d: %q %v", i, got, err)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("asked %d times", asked)
+	}
+}

@@ -102,7 +102,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 	}
 	fsys := newFS(p, name)
 	fsys.area, fsys.limited, fsys.root, fsys.check = o.Area, o.Limited, o.Root, o.CheckRoot
-	if fsys.limited {
+	if fsys.limited || fsys.check {
 		// Refused here with 403 (webdav answers a PUT or a LOCK it cannot
 		// open with 404 or 500), and a MOVE's source before webdav removes
 		// the destination it replaces.

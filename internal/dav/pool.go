@@ -48,14 +48,47 @@ func clientOptions(t Transport) []sftp.ClientOption {
 
 // WithRoot is t telling the absolute path of its SFTP root in the sandbox
 // (Pool.Root), dialed with it so that the two never disagree.
-func WithRoot(t Transport, root string) Transport { return rootedTransport{t, root} }
+func WithRoot(t Transport, root string) Transport { return &rootedTransport{Transport: t, root: root} }
+
+// WithLazyRoot is t whose root find tells when first asked (Pool.Root),
+// asked again until it does: a lookup that failed while dialing.
+func WithLazyRoot(t Transport, find func(context.Context) (string, error)) Transport {
+	return &rootedTransport{Transport: t, find: find}
+}
 
 type rootedTransport struct {
 	Transport
+	mu   sync.Mutex
 	root string
+	find func(context.Context) (string, error) // until root is known
 }
 
-func (r rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
+func (r *rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
+
+// known is the root, "" while find has not told it.
+func (r *rootedTransport) known() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.root
+}
+
+func (r *rootedTransport) get(ctx context.Context) string {
+	r.mu.Lock()
+	root, find := r.root, r.find
+	r.mu.Unlock()
+	if root != "" || find == nil {
+		return root
+	}
+	if found, err := find(ctx); err == nil && found != "" {
+		r.mu.Lock()
+		if r.root == "" {
+			r.root, r.find = found, nil
+		}
+		root = r.root
+		r.mu.Unlock()
+	}
+	return root
+}
 
 // Root is the absolute path of the sandbox's SFTP root as its transport
 // (dialed when needed) tells it, "" when it does not (WithRoot). A sandbox
@@ -65,7 +98,10 @@ func (p *Pool) Root(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return rootOf(cn.t), nil
+	if r, ok := cn.t.(*rootedTransport); ok {
+		return r.get(ctx), nil
+	}
+	return "", nil
 }
 
 // NewClient opens an SFTP client on a new channel of t (without the pool's
@@ -587,15 +623,15 @@ func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, 
 }
 
 func rootOf(t Transport) string {
-	if r, ok := t.(rootedTransport); ok {
-		return r.root
+	if r, ok := t.(*rootedTransport); ok {
+		return r.known()
 	}
 	return ""
 }
 
 // Unwrap is the transport WithRoot wrapped (t itself otherwise).
 func Unwrap(t Transport) Transport {
-	if r, ok := t.(rootedTransport); ok {
+	if r, ok := t.(*rootedTransport); ok {
 		return r.Transport
 	}
 	return t

@@ -31,10 +31,11 @@ type sftpFS struct {
 	pool *Pool
 	name string
 	// Options.Area, Limited, Root and CheckRoot.
-	area    string
-	limited bool
-	root    string
-	check   bool
+	area     string
+	limited  bool
+	root     string
+	check    bool
+	realArea string // area with its links followed, once read
 
 	mu    sync.Mutex
 	infos map[string]os.FileInfo
@@ -90,7 +91,22 @@ func (f *sftpFS) writesTo(c *sftp.Client, p string, last bool) bool {
 	if p == "." {
 		return !f.limited
 	}
-	return !f.limited || InArea(c, p, f.area, f.root, last)
+	if !f.limited {
+		return true
+	}
+	f.mu.Lock()
+	area := f.realArea
+	f.mu.Unlock()
+	if area == "" {
+		var ok bool
+		if area, ok = realDir(c, f.area, f.root); !ok {
+			return false
+		}
+		f.mu.Lock()
+		f.realArea = area
+		f.mu.Unlock()
+	}
+	return inArea(c, p, area, f.root, last)
 }
 
 // InArea tells whether p (relative to the SFTP root, whose absolute path
@@ -98,6 +114,12 @@ func (f *sftpFS) writesTo(c *sftp.Client, p string, last bool) bool {
 // too, for a change made through it); not when a link cannot be followed
 // or leads out of the root.
 func InArea(c *sftp.Client, p, area, root string, last bool) bool {
+	a, ok := realDir(c, area, root)
+	return ok && inArea(c, p, a, root, last)
+}
+
+// inArea is InArea with the area's links followed already.
+func inArea(c *sftp.Client, p, area, root string, last bool) bool {
 	real, ok := realDir(c, path.Dir(p), root)
 	if !ok {
 		return false
@@ -108,8 +130,7 @@ func InArea(c *sftp.Client, p, area, root string, last bool) bool {
 			return false
 		}
 	}
-	a, ok := realDir(c, area, root)
-	return ok && strings.HasPrefix(real, a+"/")
+	return strings.HasPrefix(real, area+"/")
 }
 
 // allowed tells whether a request may change what it names: the path of
@@ -131,7 +152,7 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 			paths = append(paths, u.Path)
 		}
 	}
-	if len(paths) == 0 && r.Method != "LOCK" {
+	if len(paths) == 0 && r.Method != "LOCK" && !f.check {
 		return true, nil
 	}
 	l, err := f.lease(r.Context(), "check "+r.Method+" "+r.URL.Path)
