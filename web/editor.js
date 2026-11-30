@@ -641,7 +641,6 @@
         try {
           const saved = localStorage.getItem(dirKey(sandbox.name));
           this.dirSaved = saved !== null;
-          this.savedDir = saved;
           this.dir = folderOf(saved || '');
         } catch (_) { this.dir = home; }
         // The tree: folder (absolute) ->
@@ -953,12 +952,9 @@
       }
 
       setDir(value) {
-        // A relative folder in a sandbox served from its workspace is the
-        // workspace's.
-        const typed = String(value || '').trim();
         const root = this.rootPath;
-        let dir = root && root !== '/' && root !== home && typed && !/^[/~]/.test(typed) ? folderOf(root + '/' + typed) : folderOf(value);
-        if (root && root !== '/' && dir !== root && !dir.startsWith(root + '/')) dir = root; // outside what is served
+        let dir = folderOf(value);
+        if (root && root !== '/' && dir !== root && !dir.startsWith(root + '/')) dir = root; // outside what an older daemon serves
         this.dirInput.value = tilde(dir);
         if (dir === this.dir) return;
         this.dir = dir;
@@ -1560,23 +1556,20 @@
           const root = String(data.path || '/').slice(0, 300);
           this.rootPath = root;
           this.rootNote.hidden = root === '/';
-          this.rootNote.textContent = root === '/' ? '' : root === home ? t('editor.homeNote') : t('editor.rootNote', { path: root });
-          if (root !== '/' && this.dir !== root && !this.dir.startsWith(root + '/')) {
-            // Outside what the sandbox serves (OpenShell's workspace): a
-            // folder saved relative is taken from that root.
-            const saved = this.savedDir || '';
-            const work = !this.dirSaved && data.work === true && typeof data.workDir === 'string' && data.workDir.startsWith(root + '/') ? data.workDir : root;
-            this.dir = saved && !/^[/~]/.test(saved) ? folderOf(root + '/' + saved) : work;
-            this.dirInput.value = tilde(this.dir);
-            if (!this.quick.hidden) this.loadList(false);
-            this.renderTree();
-          } else if (!this.dirSaved && this.dir === home && data.work === true) {
-            this.dir = typeof data.workDir === 'string' && data.workDir.startsWith('/') ? data.workDir : home + '/work';
+          this.rootNote.textContent = root === '/' ? '' : t('editor.homeNote');
+          if (!this.dirSaved && this.dir === home && data.work === true) {
+            this.dir = home + '/work';
             this.dirInput.value = tilde(this.dir);
             if (!this.quick.hidden) this.loadList(false);
             this.renderTree();
           }
-        } catch (_) {
+        } catch (error) {
+          if (error.code === 'editor_recreate') {
+            // OpenShell's SFTP (no daemon): no editor until recreated.
+            this.rootNote.hidden = false;
+            this.rootNote.textContent = error.message;
+            return;
+          }
           this.rootAsked = false;
         }
       }

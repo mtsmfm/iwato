@@ -100,4 +100,4 @@ Any image works. To get all of Iwato's features, an image follows Iwato's sandbo
 - The Policy Advisor guide in `/etc/openshell/skills/` and `/AGENTS.md`
 - `WORKDIR` outside the home (`/sandbox`) and the user's home at `/home/dev`
 
-In an image without the daemon, the main terminal is the sandbox's first process and extra terminals end when Iwato exits; files, the editor and image paste use OpenShell's SFTP, which shows the working directory instead of `/` (the files tab and the editor note "Opens the working directory (…)"). When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back the same way; recreating the sandbox brings the new daemon.
+In an image without the daemon, the main terminal is the sandbox's first process and extra terminals end when Iwato exits; the files tab uses OpenShell's SFTP, which shows the working directory instead of `/`, and the editor and image paste are not available. When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back the same way; recreating the sandbox brings the new daemon.

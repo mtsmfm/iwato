@@ -48,78 +48,14 @@ func clientOptions(t Transport) []sftp.ClientOption {
 
 // WithRoot is t telling the absolute path of its SFTP root in the sandbox
 // (Pool.Root), dialed with it so that the two never disagree.
-func WithRoot(t Transport, root string) Transport { return &rootedTransport{Transport: t, root: root} }
-
-// WithLazyRoot is t whose root find tells when first asked (Pool.Root),
-// and is asked again until it does: one lookup at a time (the others wait
-// for it), none for lazyRetry after one failed (ErrRootUnknown).
-func WithLazyRoot(t Transport, find func(context.Context) (string, error)) Transport {
-	return &rootedTransport{Transport: t, find: find}
-}
-
-var lazyRetry = 10 * time.Second
-
-// ErrRootUnknown: a lazy root not found yet (try again).
-var ErrRootUnknown = errors.New("the sandbox's files root is not known yet")
+func WithRoot(t Transport, root string) Transport { return rootedTransport{t, root} }
 
 type rootedTransport struct {
 	Transport
-	mu      sync.Mutex
-	root    string
-	find    func(context.Context) (string, error) // until root is known
-	finding chan struct{}                         // open while find runs
-	failed  time.Time
+	root string
 }
 
-func (r *rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
-
-// known is the root, "" while find has not told it.
-func (r *rootedTransport) known() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.root
-}
-
-func (r *rootedTransport) get(ctx context.Context) (string, error) {
-	for {
-		r.mu.Lock()
-		if r.root != "" || r.find == nil {
-			defer r.mu.Unlock()
-			return r.root, nil
-		}
-		if done := r.finding; done != nil {
-			r.mu.Unlock()
-			select {
-			case <-done:
-				continue
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		if time.Since(r.failed) < lazyRetry {
-			r.mu.Unlock()
-			return "", ErrRootUnknown
-		}
-		done := make(chan struct{})
-		r.finding = done
-		find := r.find
-		r.mu.Unlock()
-		found, err := find(ctx)
-		r.mu.Lock()
-		r.finding = nil
-		close(done)
-		if err != nil || found == "" {
-			if ctx.Err() == nil { // not the asking request gone
-				r.failed = time.Now()
-			}
-			r.mu.Unlock()
-			return "", ErrRootUnknown
-		}
-		r.root, r.find = found, nil
-		r.mu.Unlock()
-		return found, nil
-	}
-}
+func (r rootedTransport) ClientOptions() []sftp.ClientOption { return clientOptions(r.Transport) }
 
 // Root is the absolute path of the sandbox's SFTP root as its transport
 // (dialed when needed) tells it, "" when it does not (WithRoot). A sandbox
@@ -129,10 +65,7 @@ func (p *Pool) Root(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r, ok := cn.t.(*rootedTransport); ok {
-		return r.get(ctx)
-	}
-	return "", nil
+	return rootOf(cn.t), nil
 }
 
 // NewClient opens an SFTP client on a new channel of t (without the pool's
@@ -651,9 +584,6 @@ func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, 
 		return nil, err
 	}
 	have := rootOf(l.cn.t)
-	if r, ok := l.cn.t.(*rootedTransport); ok && have == "" && root != "" {
-		have, _ = r.get(ctx) // dialed again since the root was looked up
-	}
 	if root != "" && have != root || root == "" && have == "/" {
 		l.release()
 		return nil, ErrRootChanged
@@ -662,15 +592,15 @@ func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, 
 }
 
 func rootOf(t Transport) string {
-	if r, ok := t.(*rootedTransport); ok {
-		return r.known()
+	if r, ok := t.(rootedTransport); ok {
+		return r.root
 	}
 	return ""
 }
 
 // Unwrap is the transport WithRoot wrapped (t itself otherwise).
 func Unwrap(t Transport) Transport {
-	if r, ok := t.(*rootedTransport); ok {
+	if r, ok := t.(rootedTransport); ok {
 		return r.Transport
 	}
 	return t

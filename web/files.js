@@ -278,9 +278,10 @@
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/root');
           if (seq !== this.seq) return;
-          this.filesRoot = { path: text(data.path, 300), home: text(data.homeDir, 300) };
-        } catch (_) {
-          if (seq === this.seq) this.filesRoot = null;
+          this.filesRoot = { path: text(data.path, 300) };
+        } catch (error) {
+          // editor_recreate: OpenShell's SFTP, the workspace.
+          if (seq === this.seq) this.filesRoot = error.code === 'editor_recreate' ? { path: '' } : null;
         }
         this.renderRoot();
       }
@@ -289,7 +290,7 @@
         const r = this.filesRoot;
         const whole = !r || r.path === '/';
         this.rootNote.hidden = whole || this.sandbox.status !== 'running';
-        this.rootNote.textContent = whole ? '' : r.path === r.home ? t('files.homeNote') : t('files.rootNote', { path: r.path });
+        this.rootNote.textContent = whole ? '' : r.path ? t('files.homeNote') : t('files.rootNote');
       }
 
       startGuide() {

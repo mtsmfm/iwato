@@ -9,7 +9,6 @@ import (
 	stdlog "log"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"sync"
@@ -47,24 +46,6 @@ func (e *Engine) imageHasDaemon(ctx context.Context, ref string) bool {
 		labels = obj(d["Labels"])
 	}
 	return val(labels[daemonLabel]) == termd.Path
-}
-
-// imageWorkdir is the workspace OpenShell gives sandboxes of the local
-// image ref: its WORKDIR, /sandbox when it has none or it is / (the
-// drivers' resolveWorkspace); "" when the image cannot be inspected.
-func (e *Engine) imageWorkdir(ctx context.Context, ref string) string {
-	if e == nil {
-		return ""
-	}
-	d, err := e.inspect(ctx, "image", ref)
-	if err != nil || d == nil {
-		return ""
-	}
-	dir := path.Clean("/" + val(obj(d["Config"])["WorkingDir"]))
-	if dir == "/" {
-		return "/sandbox"
-	}
-	return dir
 }
 
 // ImageState is the image preparation progress shown in the UI.

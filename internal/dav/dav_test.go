@@ -668,50 +668,6 @@ func TestCheckRoot(t *testing.T) {
 	}
 }
 
-// A lazy root is asked again until it is told (ErrRootUnknown within
-// lazyRetry of a failure), then kept; a request during a lookup waits for
-// it.
-func TestLazyRoot(t *testing.T) {
-	defer func(d time.Duration) { lazyRetry = d }(lazyRetry)
-	lazyRetry = time.Hour
-	asked := 0
-	release := make(chan struct{})
-	find := func(context.Context) (string, error) {
-		asked++
-		if asked == 1 {
-			return "", errors.New("not yet")
-		}
-		<-release
-		return "/sandbox", nil
-	}
-	root := t.TempDir()
-	pool := NewPool(func(ctx context.Context, name string) (Transport, error) {
-		return WithLazyRoot(&dirTransport{root: root}, find), nil
-	})
-	defer pool.CloseAll()
-	ctx := context.Background()
-	for i := range 2 {
-		if got, err := pool.Root(ctx, "dev"); got != "" || !errors.Is(err, ErrRootUnknown) {
-			t.Errorf("Root %d: %q %v", i, got, err)
-		}
-	}
-	lazyRetry = 0
-	got := make(chan string, 2)
-	for range 2 {
-		go func() { r, _ := pool.Root(ctx, "dev"); got <- r }()
-	}
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	for range 2 {
-		if r := <-got; r != "/sandbox" {
-			t.Errorf("during a lookup: %q", r)
-		}
-	}
-	if asked != 2 {
-		t.Errorf("asked %d times", asked)
-	}
-}
-
 // A MOVE or COPY to another sandbox whose name starts with this one's is
 // refused, not run here (webdav trims its prefix without a slash).
 func TestDestinationOfAnotherSandbox(t *testing.T) {

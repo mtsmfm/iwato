@@ -101,13 +101,16 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if err != nil {
 		return FilesRoot{}, err
 	}
-	if p == "" { // a transport that does not tell its root: paths cannot be made
-		return FilesRoot{}, errFilesUnavailable
+	if p == "" { // OpenShell's SFTP tells no root: no absolute paths
+		return FilesRoot{}, errFilesRecreate
 	}
 	return FilesRoot{Path: p}, nil
 }
 
-var errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
+var (
+	errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
+	errFilesRecreate    = errCode("editor_recreate", nil, "このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます")
+)
 
 // The files' log lines are English (internal/dav).
 func init() { dav.LogText = english }
@@ -446,9 +449,6 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		rootPath, err := s.files.Root(ctx, first)
 		cancel()
-		if errors.Is(err, dav.ErrRootUnknown) {
-			err = nil // OpenShell's workspace, all writable (acquireAt)
-		}
 		root := FilesRoot{Path: rootPath}
 		if err != nil {
 			// Not knowing what may change, nothing does.

@@ -253,10 +253,7 @@ func TestOpenShellTerminalsSurviveRestartE2E(t *testing.T) {
 	if err := old.KillTerminal(ctx, l, mainTerm); err == nil {
 		t.Fatal("killed an old sandbox's main process")
 	}
-	// Its files are OpenShell's SFTP's, at the workspace.
-	if root, err := old.FilesRoot(ctx, l); err != nil || root != (FilesRoot{Path: "/sandbox"}) {
-		t.Fatal("the old sandbox's files:", root, err)
-	}
+	// Its files are OpenShell's SFTP's (telling no root).
 	if tr, err := old.DialFiles(ctx, l); err != nil {
 		t.Fatal("the old sandbox's files:", err)
 	} else if _, ok := dav.Unwrap(tr).(client.SFTP); !ok {
@@ -315,9 +312,6 @@ func TestOpenShellTerminalsSurviveRestartE2E(t *testing.T) {
 			t.Fatalf("round %d: the legacy daemon: %+v", round, d)
 		}
 		// Its files are the daemon's SFTP's (the current one's: from /).
-		if root, err := cur.FilesRoot(ctx, lw); err != nil || root != (FilesRoot{Path: "/"}) {
-			t.Fatalf("round %d: the legacy sandbox's files: %v %v", round, root, err)
-		}
 		tr, err := cur.DialFiles(ctx, lw)
 		if err != nil {
 			t.Fatal(err)

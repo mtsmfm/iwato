@@ -65,11 +65,10 @@ func (d *Fake) DialFiles(_ context.Context, w Sandbox) (dav.Transport, error) {
 		_ = m.Symlink("nowhere", home+"work/iwato/broken")
 		d.files[w.Name] = m
 	}
-	root := "/"
-	if w.Name == "experiment" {
-		root = "/sandbox"
+	if w.Name == "experiment" { // OpenShell's SFTP: no root told
+		return m.Transport(), nil
 	}
-	return dav.WithRoot(m.Transport(), root), nil
+	return dav.WithRoot(m.Transport(), "/"), nil
 }
 
 var fakeEditorFiles = map[string]string{

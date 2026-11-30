@@ -2105,7 +2105,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const calls = []; let failDir = null;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url) => {
-    if (url.endsWith('/editor/root')) return rootAnswer;
+    if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2136,21 +2136,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(q.dirInput.value, '~/work');
     assert.equal(q.rootNote.hidden, true);
     q.dispose();
-    rootAnswer = {path: '/sandbox', homeDir: '/home/dev', work: false};
+    // Without the daemon (OpenShell's SFTP): the server's note, no editor.
+    rootAnswer = Object.assign(new Error('このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます'), {code: 'editor_recreate', status: 409});
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
-    assert.equal(r.dir, '/sandbox', 'a folder outside the root becomes the root'); assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /\/sandbox/);
+    assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /作り直す/);
     r.dispose();
-    store['iwato-editor-dir:ws'] = 'src';
-    const ws = new Panel({name: 'ws', status: 'running'});
-    ws.show(); await flush();
-    assert.equal(ws.dir, '/sandbox/src', 'a folder saved relative is taken from the workspace root');
-    ws.dispose();
-    rootAnswer = {path: '/sandbox', homeDir: '/home/dev', work: true, workDir: '/sandbox/work'};
-    const wk = new Panel({name: 'wk', status: 'running'});
-    wk.show(); await flush();
-    assert.equal(wk.dir, '/sandbox/work', 'a workspace root with work opens there');
-    wk.dispose();
     rootAnswer = {path: '/home/dev', homeDir: '/home/dev', work: true};
     const h = new Panel({name: 'old', status: 'running'});
     h.show(); await flush();

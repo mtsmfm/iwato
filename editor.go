@@ -490,8 +490,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
 	case errors.Is(err, errFilesUnavailable):
 		failErr(w, 501, err)
-	case errors.Is(err, dav.ErrRootUnknown):
-		failCode(w, 503, "editor_root_unknown", nil, "サンドボックスのファイルの場所を調べています。もう一度試してください")
+	case errors.Is(err, errFilesRecreate):
+		failErr(w, 409, err)
 	case errors.Is(err, dav.ErrRootChanged):
 		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):
@@ -586,20 +586,16 @@ func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		FilesRoot
 		HomeDir string `json:"homeDir"`
 		Work    bool   `json:"work"`
-		WorkDir string `json:"workDir,omitempty"` // ~/work, or work under a root without the home
 	}{FilesRoot: root, HomeDir: homeDir}
 	work, err := root.sftpPath(homeDir+"/"+workDir, true)
-	if err != nil {
-		work = workDir
+	if err == nil {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
+			fi, err := c.Stat(work)
+			v.Work = err == nil && fi.IsDir()
+			return nil
+		})
 	}
-	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
-		fi, err := c.Stat(work)
-		if v.Work = err == nil && fi.IsDir(); v.Work {
-			v.WorkDir = root.abs(work)
-		}
-		return nil
-	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errEditorOutside) {
 		editorFail(w, sb.Name, "root", err)
 		return
 	}
