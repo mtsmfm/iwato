@@ -54,11 +54,17 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// Without the workspace's path (an image without /bin/sh), the root
-	// is asked again per request (FilesRoot).
+	// Without an exec (an image without /bin/sh), the image tells the
+	// workspace.
 	dir, err := o.Workdir(ctx, w, ".")
 	if err != nil {
-		return client.SFTP{Client: c}, nil
+		image := w.Image
+		if image == "" {
+			image = sandboxImage
+		}
+		if dir = o.e.imageWorkdir(ctx, image); dir == "" {
+			return client.SFTP{Client: c}, nil
+		}
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }
@@ -78,7 +84,7 @@ func filesShown(w Sandbox, workdir string) []string {
 	f := sandboxPolicy(w).Filesystem
 	var out []string
 	for _, p := range append(append(slices.Clone(f.ReadOnly), f.ReadWrite...), workdir) {
-		if p == "" || p == "/proc" || p == "/sys" || p == "/dev" || strings.HasPrefix(p, "/dev/") || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
+		if p == "" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(h string) bool { return p == h || strings.HasPrefix(p, h+"/") }) || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
 			continue
 		}
 		out = append(out, p)

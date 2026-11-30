@@ -104,12 +104,12 @@ func InArea(c *sftp.Client, p, area, root string, last bool) bool {
 }
 
 // allowed tells whether a request may change what it names: the path of
-// a PUT, MKCOL, DELETE or LOCK, a COPY's destination, a MOVE's source and
-// destination. err: no channel to tell.
+// a PUT, MKCOL, DELETE, LOCK or PROPPATCH, a COPY's destination, a MOVE's
+// source and destination. err: no channel to tell.
 func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 	var paths []string
 	switch r.Method {
-	case "PUT", "MKCOL", "DELETE", "LOCK":
+	case "PUT", "MKCOL", "DELETE", "LOCK", "PROPPATCH":
 		paths = []string{r.URL.Path}
 	case "COPY", "MOVE":
 		u, err := url.Parse(r.Header.Get("Destination"))
