@@ -1258,7 +1258,7 @@
           const saved = this.docs.filter((d) => d !== doc && !this.dirty(d)).sort((a, b) => unused(b) - unused(a));
           while (this.docs.length > maxTabs && saved.length) dropMedia(this.docs.splice(this.docs.indexOf(saved.shift()), 1)[0]);
           this.renderTabs();
-          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : this.outsideHome(doc.path) ? t('editor.outsideHome') : '');
+          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
         } catch (error) {
           this.status.textContent = tilde(path) + ': ' + error.message;
           if (!coarse()) this.focusTarget().focus();
@@ -1271,7 +1271,7 @@
         const split = lines(String(data.content ?? ''));
         if (!split) throw new Error(mixedEnding());
         await ready;
-        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0 };
+        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
       }
 
       rawURL(path) {
@@ -1540,10 +1540,6 @@
         if (this.sandbox.status && this.sandbox.status !== 'running') this.status.textContent = stopped;
         else if (this.status.textContent === stopped) this.status.textContent = '';
       }
-
-      // outsideHome tells a path the server keeps read-only: outside the
-      // home when the files are served from /.
-      outsideHome(p) { return this.rootPath === '/' && p !== home && !p.startsWith(home + '/'); }
 
       // loadRoot asks where the files are (once per run of the sandbox):
       // ~/work becomes the folder when none is saved, and a root other than

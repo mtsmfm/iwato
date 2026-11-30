@@ -282,7 +282,12 @@ func TestFilesHomeOnly(t *testing.T) {
 		t.Fatalf("the destination after a refused MOVE: %q", got)
 	}
 	davExpect(t, s, 204, davReq{method: "DELETE", path: base + "/home/dev/new.txt"})
-	// The editor saves only in the home too.
+	// The editor says so when it reads, and saves only in the home too.
+	for p, want := range map[string]string{"/tmp/agent-notes.md": `"writable":false`, "/home/dev/README.md": `"writable":true`} {
+		if res, b := request(t, s, "/api/sandboxes/dev/editor/file?path="+p, "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), want) {
+			t.Errorf("read %s: %d %s", p, res.StatusCode, b)
+		}
+	}
 	body := `{"path":"/tmp/agent-notes.md","content":"y","force":true}`
 	if res, b := request(t, s, "/api/sandboxes/dev/editor/file", "POST", body, c, csrf); res.StatusCode != 403 || !strings.Contains(string(b), "editor_read_only") {
 		t.Fatalf("save outside the home: %d %s", res.StatusCode, b)

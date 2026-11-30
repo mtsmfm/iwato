@@ -105,8 +105,8 @@ func InArea(c *sftp.Client, p, area, root string, last bool) bool {
 
 // allowed tells whether a request may change what it names: the path of
 // a PUT, MKCOL, DELETE or LOCK, a COPY's destination, a MOVE's source and
-// destination.
-func (f *sftpFS) allowed(r *http.Request, prefix string) bool {
+// destination. err: no channel to tell.
+func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 	var paths []string
 	switch r.Method {
 	case "PUT", "MKCOL", "DELETE", "LOCK":
@@ -114,30 +114,28 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) bool {
 	case "COPY", "MOVE":
 		u, err := url.Parse(r.Header.Get("Destination"))
 		if err != nil {
-			return false
+			return false, nil
 		}
 		paths = []string{u.Path}
 		if r.Method == "MOVE" {
 			paths = append(paths, r.URL.Path)
 		}
 	}
-	for _, p := range paths {
-		rest, ok := strings.CutPrefix(p, prefix)
-		if !ok || !f.mayChange(r.Context(), rel(rest)) {
-			return false
-		}
+	if len(paths) == 0 {
+		return true, nil
 	}
-	return true
-}
-
-// mayChange is writes on a channel of its own.
-func (f *sftpFS) mayChange(ctx context.Context, p string) bool {
-	l, err := f.pool.acquireAt(ctx, f.name, f.root, "check "+p)
+	l, err := f.pool.acquireAt(r.Context(), f.name, f.root, "check "+r.Method+" "+r.URL.Path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer l.release()
-	return f.writes(l.c, p)
+	for _, p := range paths {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok || !f.writes(l.c, rel(rest)) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // realDir is dir with its links followed, relative to the root ("." for
@@ -161,6 +159,9 @@ func realDir(c *sftp.Client, dir, root string) (string, bool) {
 		}
 		next := path.Join(cur, part)
 		fi, err := c.Lstat(next)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return dir, false
+		}
 		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
 			cur = next
 			continue

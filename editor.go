@@ -769,16 +769,20 @@ func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var data []byte
+	writable := true
 	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor read "+p, func(c *sftp.Client) error {
 		var e error
 		data, e = readEditorFile(c, p)
+		if area, limited := root.area(); e == nil && limited {
+			writable = dav.InArea(c, p, area, root.Path, true) // as a save judges it
+		}
 		return e
 	})
 	if err != nil {
 		editorFail(w, sb.Name, "read "+p, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"path": root.abs(p), "content": string(data), "version": editorVersion(data)})
+	jsonResponse(w, 200, map[string]any{"path": root.abs(p), "content": string(data), "version": editorVersion(data), "writable": writable})
 }
 
 // editorRaw serves an image for the preview. Opened by itself (a new tab),

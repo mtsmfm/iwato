@@ -242,8 +242,7 @@
         this.closeButton = button('button-subtle', t('common.close'), () => this.onClose?.());
         this.state = element('p', 'files-state');
         this.state.setAttribute('role', 'status');
-        // Where the files are: the home, or the workspace without the
-        // daemon's SFTP server (recreating gives the home).
+        // What a root other than / leaves out (renderRoot).
         this.rootNote = element('p', 'panel-meta files-root-note');
         this.rootNote.hidden = true;
         this.filesRoot = null;

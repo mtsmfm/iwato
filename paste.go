@@ -142,8 +142,7 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 	if !ok || !s.require(w, r, true) {
 		return
 	}
-	_, hasRT := s.rt.(filesRootRuntime)
-	if s.files == nil || !hasRT {
+	if s.files == nil {
 		failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
 		return
 	}

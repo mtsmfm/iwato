@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"slices"
 	"strings"
 
@@ -34,11 +35,10 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	}
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
-		// stops again): without the workspace the dial fails, and the next
-		// request tries again.
+		// stops again); without the workspace, / does not list it.
 		workdir, err := o.Workdir(ctx, w, ".")
 		if err != nil {
-			return nil, err
+			log.Printf("files: %s: the workspace: %v", w.Name, english(err))
 		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}

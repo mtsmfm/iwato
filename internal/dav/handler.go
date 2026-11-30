@@ -100,12 +100,24 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 	}
 	fsys := newFS(p, name)
 	fsys.area, fsys.limited, fsys.root = o.Area, o.Limited, o.Root
-	if fsys.limited && !fsys.allowed(r, o.Prefix) {
+	if fsys.limited {
 		// Refused here with 403 (webdav answers a PUT or a LOCK it cannot
 		// open with 404 or 500), and a MOVE's source before webdav removes
 		// the destination it replaces.
-		http.Error(w, "この場所は読み取り専用です", http.StatusForbidden)
-		return
+		ok, err := fsys.allowed(r, o.Prefix)
+		switch {
+		case errors.Is(err, ErrStopped):
+			w.Header().Set("Retry-After", "10")
+			http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
+			return
+		case err != nil:
+			log.Printf("files: %s: %s %s: %v", name, r.Method, RedactPath(r.URL.Path), err)
+			http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
+			return
+		case !ok:
+			http.Error(w, "この場所は読み取り専用です", http.StatusForbidden)
+			return
+		}
 	}
 	h := &webdav.Handler{Prefix: o.Prefix, FileSystem: fsys, LockSystem: p.lockSystem(name), Logger: logError}
 	h.ServeHTTP(w, r)
