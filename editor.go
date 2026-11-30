@@ -847,8 +847,6 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox,
 }
 
 func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
-	// A phone's upload may take longer than the server's ReadTimeout.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
 	var body struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`

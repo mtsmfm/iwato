@@ -447,18 +447,18 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	o := dav.Options{Prefix: prefix + "/" + first, ReadOnly: key.ReadOnly}
 	if !key.ReadOnly && dav.IsWrite(r.Method) {
-		sb, _ := s.lookupSandbox(first)
+		// Limited only with the root at /, which the transport tells: a
+		// root it does not tell (OpenShell's workspace) is all writable.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-		root, err := s.filesRoot(ctx, sb)
+		path, err := s.files.Root(ctx, first)
 		cancel()
+		root := FilesRoot{Path: path}
 		if err != nil {
 			// Not knowing what may change, nothing does.
 			switch {
 			case errors.Is(err, dav.ErrStopped):
 				w.Header().Set("Retry-After", "10")
 				http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
-			case errors.Is(err, errFilesUnavailable):
-				http.Error(w, "ファイルは使えません", http.StatusNotImplemented)
 			default:
 				http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 			}

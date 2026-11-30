@@ -179,6 +179,10 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 			failCode(w, 409, "sandbox_stopped", nil, "サンドボックスは停止しています")
 			return
 		}
+		if errors.Is(err, errFilesUnavailable) {
+			failCode(w, 501, "paste_unavailable", nil, "画像の貼り付けは使えません")
+			return
+		}
 		if errors.Is(err, dav.ErrRootChanged) {
 			failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 			return
