@@ -29,12 +29,13 @@ import (
 // already read, so a listing (PROPFIND, Depth 1) costs one stat and one
 // readdir instead of a few round trips per entry.
 type sftpFS struct {
-	pool *Pool
-	name string
-	keep []string // Options.Keep
-	top  bool     // Options.KeepTop
-	hold []string // Options.Hold
-	root string   // Options.Root
+	pool  *Pool
+	name  string
+	keep  []string  // Options.Keep
+	top   bool      // Options.KeepTop
+	hold  []string  // Options.Hold
+	root  string    // Options.Root
+	rkeep *[]string // realKeep, once read
 	// moving: the request is a MOVE, whose replaced destination is set
 	// aside (aside: destination -> its temporary name) until the rename
 	// is done, and put back when it fails.
@@ -57,7 +58,41 @@ func (f *sftpFS) keeps(c *sftp.Client, p string) bool {
 		return p == "."
 	}
 	dir, ok := realDir(c, path.Dir(p), f.root)
-	return !ok || f.kept(p) || f.kept(path.Join(dir, path.Base(p)))
+	if !ok {
+		return true
+	}
+	real := path.Join(dir, path.Base(p))
+	if f.kept(p) || f.kept(real) {
+		return true
+	}
+	// A kept folder may itself be reached through links (/home -> /var/home).
+	for _, k := range f.realKeep(c) {
+		if k == real || strings.HasPrefix(k, real+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// realKeep are the kept folders with their links followed, for this
+// request.
+func (f *sftpFS) realKeep(c *sftp.Client) []string {
+	f.mu.Lock()
+	known := f.rkeep
+	f.mu.Unlock()
+	if known != nil {
+		return *known
+	}
+	var out []string
+	for _, k := range f.keep {
+		if r, ok := realDir(c, k, f.root); ok && r != k {
+			out = append(out, r)
+		}
+	}
+	f.mu.Lock()
+	f.rkeep = &out
+	f.mu.Unlock()
+	return out
 }
 
 // realDir is dir with its links followed, relative to the root ("." for
@@ -115,10 +150,16 @@ func (f *sftpFS) holds(c *sftp.Client, p string) bool {
 	return !ok || f.held(p) || f.held(path.Join(dir, path.Base(p)))
 }
 
-// held tells a path under a prefix of hold, which no request writes.
+// held tells a path in a folder of hold (a prefix and a number: the
+// daemon's socket folder and its uid), which no request writes.
 func (f *sftpFS) held(p string) bool {
 	for _, h := range f.hold {
-		if strings.HasPrefix(p, h) {
+		rest, ok := strings.CutPrefix(p, h)
+		n := 0
+		for ok && n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+			n++
+		}
+		if ok && n > 0 && (n == len(rest) || rest[n] == '/') {
 			return true
 		}
 	}

@@ -26,8 +26,9 @@ type Options struct {
 	Keep []string
 	// KeepTop keeps everything in the root too (its folders, chiefly).
 	KeepTop bool
-	// Hold are prefixes of paths (relative to the root) kept with
-	// everything under them: what a program in the sandbox needs there.
+	// Hold are prefixes of folders (relative to the root) that a number
+	// completes, kept with everything in them: the daemon's socket folder
+	// (/tmp/iwato-term-UID).
 	Hold []string
 	// Root is the root's absolute path in the sandbox, for links with an
 	// absolute target on the way to a kept folder ("": such links count

@@ -635,6 +635,13 @@ func TestKeep(t *testing.T) {
 	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
 		t.Errorf("Hold: PUT over the socket: %v %v", res, err)
 	}
+	if err := e.mem.WriteFile("tmp/iwato-term-notes.md", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = http.NewRequest("DELETE", hold.URL+"/h/tmp/iwato-term-notes.md", nil)
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode != 204 {
+		t.Errorf("Hold: another file with the prefix: %v %v", res, err)
+	}
 	r, _ = http.NewRequest("MKCOL", hold.URL+"/h/tmp/iwato-term-1000/x/", nil)
 	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode < 400 {
 		t.Errorf("Hold: MKCOL: %v %v", res, err)
@@ -827,5 +834,32 @@ func TestHoldThroughALink(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(root, "tmp", "iwato-term-1000")); len(entries) != 0 {
 		t.Errorf("written into the held folder: %v", entries)
+	}
+}
+
+// A kept folder reached by its own links' target is kept too (/home a link
+// to /var/home: deleting /var/home/dev is deleting the home).
+func TestKeepItsRealPath(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "var", "home", "dev"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "var", "home", "dev", "a.txt"), []byte("x"), 0644))
+	must(t, os.Symlink("var/home", filepath.Join(root, "home")))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Keep: []string{"home/dev"}, Root: "/"})
+	}))
+	defer srv.Close()
+	for _, p := range []string{"/k/var/home/dev/", "/k/var/home/", "/k/var/"} {
+		r, _ := http.NewRequest("DELETE", srv.URL+p, nil)
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		if res.StatusCode < 400 {
+			t.Errorf("DELETE %s: %d", p, res.StatusCode)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "var", "home", "dev", "a.txt")); err != nil {
+		t.Error("the home went:", err)
 	}
 }

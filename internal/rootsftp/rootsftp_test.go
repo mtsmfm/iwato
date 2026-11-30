@@ -195,6 +195,13 @@ func TestWholeFilesystem(t *testing.T) {
 	if _, err := c.ReadDir(filepath.Join(locked, "dev")); err != nil {
 		t.Error("a shown folder lists:", err)
 	}
+	link := filepath.Join(base, "ln")
+	if err := os.Symlink(locked, link); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := c.ReadDir(link); err != nil || (os.Geteuid() != 0 && len(entries) != 1) {
+		t.Errorf("through a link: %v %v", entries, err)
+	}
 	root, err := c.ReadDir("/")
 	if err != nil {
 		t.Fatal("list /:", err)
@@ -209,49 +216,27 @@ func TestWholeFilesystem(t *testing.T) {
 	}
 }
 
-// A rename between filesystems (here /dev/shm and the test's folder)
-// copies and removes a file; a folder stays where it is, and so does a
-// file whose destination is there.
-func TestMoveAcrossFilesystems(t *testing.T) {
+// A rename between filesystems (here /dev/shm and the test's folder) is
+// refused, and both stay as they were.
+func TestMoveAcrossFilesystemsRefused(t *testing.T) {
 	shm, err := os.MkdirTemp("/dev/shm", "iwato-move-")
 	if err != nil {
 		t.Skip("no /dev/shm to write:", err)
 	}
 	defer os.RemoveAll(shm)
 	dst := t.TempDir()
-	for name, text := range map[string]string{"a.txt": "one", "c.txt": "three", "d/b.txt": "two"} {
-		os.MkdirAll(filepath.Dir(filepath.Join(shm, name)), 0o755)
-		if err := os.WriteFile(filepath.Join(shm, name), []byte(text), 0o640); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(shm, "a.txt"), []byte("one"), 0o640); err != nil {
+		t.Fatal(err)
 	}
 	c := client(t, "/")
-	if err := c.Rename(filepath.Join(shm, "a.txt"), filepath.Join(dst, "a.txt")); err != nil {
-		t.Fatal("move a file:", err)
+	if err := c.Rename(filepath.Join(shm, "a.txt"), filepath.Join(dst, "a.txt")); err == nil {
+		t.Fatal("moved across filesystems")
 	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "one" {
-		t.Errorf("a.txt: %q", b)
-	}
-	if fi, _ := os.Stat(filepath.Join(dst, "a.txt")); fi == nil || fi.Mode().Perm() != 0o640 {
-		t.Errorf("a.txt's mode: %v", fi)
-	}
-	if _, err := os.Stat(filepath.Join(shm, "a.txt")); !os.IsNotExist(err) {
-		t.Error("the source stayed:", err)
-	}
-	if err := c.Rename(filepath.Join(shm, "d"), filepath.Join(dst, "d")); err == nil {
-		t.Error("moved a folder across filesystems")
-	}
-	if _, err := os.Stat(filepath.Join(dst, "d")); !os.IsNotExist(err) {
-		t.Error("a folder's copy was left:", err)
-	}
-	if err := c.PosixRename(filepath.Join(shm, "c.txt"), filepath.Join(dst, "a.txt")); err == nil {
-		t.Error("replaced a file across filesystems")
-	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "one" {
-		t.Errorf("the destination: %q", b)
-	}
-	if b, _ := os.ReadFile(filepath.Join(shm, "c.txt")); string(b) != "three" {
+	if b, _ := os.ReadFile(filepath.Join(shm, "a.txt")); string(b) != "one" {
 		t.Errorf("the source: %q", b)
+	}
+	if entries, _ := os.ReadDir(dst); len(entries) != 0 {
+		t.Errorf("left in the destination: %v", entries)
 	}
 }
 
@@ -267,6 +252,11 @@ func TestNamedPipeRefused(t *testing.T) {
 		f, err := c.Open("/pipe")
 		if err == nil {
 			f.Close()
+		}
+		if _, lerr := c.ReadDir("/pipe"); lerr == nil {
+			err = nil // listed: as wrong as opened
+		} else if err == nil {
+			err = lerr
 		}
 		done <- err
 	}()

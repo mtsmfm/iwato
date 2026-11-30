@@ -22,8 +22,6 @@
 package rootsftp
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -100,7 +98,7 @@ func (wholeFS) OpenFile(name string, flag int, perm os.FileMode) (*os.File, erro
 func (wholeFS) Stat(name string) (os.FileInfo, error)  { return os.Stat(abs(name)) }
 func (wholeFS) Lstat(name string) (os.FileInfo, error) { return os.Lstat(abs(name)) }
 func (wholeFS) Readlink(name string) (string, error)   { return os.Readlink(abs(name)) }
-func (wholeFS) Rename(o, n string) error               { return moveAcross(abs(o), abs(n)) }
+func (wholeFS) Rename(o, n string) error               { return os.Rename(abs(o), abs(n)) }
 func (wholeFS) Remove(name string) error               { return os.Remove(abs(name)) }
 func (wholeFS) Mkdir(name string, perm os.FileMode) error {
 	return os.Mkdir(abs(name), perm)
@@ -112,95 +110,6 @@ func (wholeFS) Symlink(target, n string) error            { return os.Symlink(ta
 func (wholeFS) Chmod(name string, mode os.FileMode) error { return os.Chmod(abs(name), mode) }
 func (wholeFS) Chtimes(name string, a, m time.Time) error { return os.Chtimes(abs(name), a, m) }
 func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(name), uid, gid) }
-
-// moveAcross renames, and copies then removes a file a rename cannot move:
-// with / served, /tmp, the workspace and the home are different
-// filesystems (EXDEV). Only to a destination that is not there, and not a
-// folder (which may hold a mount or folders it cannot write), a file of
-// another user or one over maxMoveCopy: those stay refused. A source that cannot be removed takes the
-// copy back.
-func moveAcross(from, to string) error {
-	err := os.Rename(from, to)
-	if !errors.Is(err, syscall.EXDEV) {
-		return err
-	}
-	fi, lerr := os.Lstat(from)
-	if lerr != nil || !fi.Mode().IsRegular() || fi.Size() > maxMoveCopy {
-		return err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
-		return err // the copy would be the server user's
-	}
-	if _, lerr := os.Lstat(to); !errors.Is(lerr, os.ErrNotExist) {
-		return err
-	}
-	// The copy goes to a hidden name next to to (WebDAV lists no such
-	// name) and takes to's place only once whole: a copy cut short (the
-	// server ended) is never to.
-	tmp := tempNext(to)
-	if err := copyFile(from, tmp, fi); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	// A hard link takes to only when nothing is there (made meanwhile by
-	// another: EEXIST). Where links are refused, a rename after looking.
-	err = os.Link(tmp, to)
-	if err != nil && !errors.Is(err, os.ErrExist) {
-		if _, lerr := os.Lstat(to); errors.Is(lerr, os.ErrNotExist) {
-			err = os.Rename(tmp, to)
-		}
-	}
-	os.Remove(tmp)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(from); err != nil {
-		os.Remove(to)
-		return err
-	}
-	return nil
-}
-
-// maxMoveCopy is the largest file moveAcross copies: the copy runs within
-// one SFTP request, which Iwato's pool gives up on after a minute without
-// an answer (dav.Pool.Stall), even on a slow volume.
-const maxMoveCopy = 128 << 20
-
-// tempNext is a hidden name next to p, as internal/dav names its
-// temporary files (and leaves out of listings).
-func tempNext(p string) string {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	return path.Join(path.Dir(p), "."+path.Base(p)+".iwato-"+hex.EncodeToString(b))
-}
-
-// copyFile copies a regular file with its permissions and modification
-// time.
-func copyFile(from, to string, fi os.FileInfo) error {
-	src, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(dst, src)
-	if err == nil {
-		err = dst.Chmod(fi.Mode().Perm())
-	}
-	if err == nil {
-		err = dst.Sync() // before the source goes
-	}
-	if cerr := dst.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Chtimes(to, fi.ModTime(), fi.ModTime())
-}
 
 type handler struct {
 	root fsys
@@ -410,6 +319,12 @@ func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 // list reads folder p; with wholeFS, a folder it may not read lists the
 // next components of h.show under it, and / leaves out hidden.
 func (h *handler) list(p string) ([]os.FileInfo, error) {
+	// Only a folder is opened: a named pipe's open would block.
+	if fi, err := h.root.Stat(p); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return nil, syscall.ENOTDIR
+	}
 	d, err := h.root.Open(p)
 	var list []os.FileInfo
 	if err == nil {
@@ -419,24 +334,27 @@ func (h *handler) list(p string) ([]os.FileInfo, error) {
 	if _, whole := h.root.(wholeFS); !whole {
 		return list, err
 	}
+	real := abs(p) // with its links followed
+	if r, rerr := filepath.EvalSymlinks(real); rerr == nil {
+		real = r
+	}
 	if err != nil {
 		if !errors.Is(err, os.ErrPermission) {
 			return nil, err
 		}
-		if list = h.shown(p); list == nil {
+		if list = h.shown(real); list == nil {
 			return nil, err
 		}
 	}
-	if real, _ := filepath.EvalSymlinks(abs(p)); p == "." || real == "/" {
+	if real == "/" {
 		list = slices.DeleteFunc(list, func(fi os.FileInfo) bool { return hidden[fi.Name()] })
 	}
 	return list, nil
 }
 
-// shown lists the next components of h.show under folder p (nil when
-// none), as they are (Lstat).
-func (h *handler) shown(p string) []os.FileInfo {
-	dir := abs(p)
+// shown lists the next components of h.show under folder dir (absolute;
+// nil when none), as they are (Lstat).
+func (h *handler) shown(dir string) []os.FileInfo {
 	prefix := strings.TrimSuffix(dir, "/") + "/"
 	var list []os.FileInfo
 	seen := map[string]bool{}
