@@ -146,8 +146,7 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 		if r.Method == "MOVE" {
 			paths = []string{r.URL.Path}
 		}
-		// A destination not under the prefix webdav refuses (and every
-		// write is checked again).
+		// A destination not under the prefix ServeSandbox refused.
 		if u, err := url.Parse(r.Header.Get("Destination")); err == nil && (u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/")) {
 			paths = append(paths, u.Path)
 		}

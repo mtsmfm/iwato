@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -99,6 +100,14 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		log.Printf("files: %s: %v", name, err)
 		http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 		return
+	}
+	if r.Method == "MOVE" || r.Method == "COPY" {
+		// webdav trims its prefix without a slash: /dav/dev2/x would be
+		// dev's 2/x.
+		if u, err := url.Parse(r.Header.Get("Destination")); err == nil && u.Path != o.Prefix && !strings.HasPrefix(u.Path, o.Prefix+"/") {
+			http.Error(w, "別のサンドボックスへは移動・コピーできません", http.StatusBadGateway)
+			return
+		}
 	}
 	fsys := newFS(p, name)
 	fsys.area, fsys.limited, fsys.root, fsys.check = o.Area, o.Limited, o.Root, o.CheckRoot

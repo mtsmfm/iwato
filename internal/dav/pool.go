@@ -109,7 +109,9 @@ func (r *rootedTransport) get(ctx context.Context) (string, error) {
 		r.finding = nil
 		close(done)
 		if err != nil || found == "" {
-			r.failed = time.Now()
+			if ctx.Err() == nil { // not the asking request gone
+				r.failed = time.Now()
+			}
 			r.mu.Unlock()
 			return "", ErrRootUnknown
 		}
@@ -645,7 +647,14 @@ func (p *Pool) DoAt(ctx context.Context, name, root, what string, fn func(*sftp.
 // limited.
 func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, error) {
 	l, err := p.acquire(ctx, name, what)
-	if err == nil && (root != "" && rootOf(l.cn.t) != root || root == "" && rootOf(l.cn.t) == "/") {
+	if err != nil {
+		return nil, err
+	}
+	have := rootOf(l.cn.t)
+	if r, ok := l.cn.t.(*rootedTransport); ok && have == "" && root != "" {
+		have, _ = r.get(ctx) // dialed again since the root was looked up
+	}
+	if root != "" && have != root || root == "" && have == "/" {
 		l.release()
 		return nil, ErrRootChanged
 	}

@@ -711,3 +711,29 @@ func TestLazyRoot(t *testing.T) {
 		t.Errorf("asked %d times", asked)
 	}
 }
+
+// A MOVE or COPY to another sandbox whose name starts with this one's is
+// refused, not run here (webdav trims its prefix without a slash).
+func TestDestinationOfAnotherSandbox(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0644))
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/dav/dev"})
+	}))
+	defer srv.Close()
+	for _, m := range []string{"COPY", "MOVE"} {
+		r, _ := http.NewRequest(m, srv.URL+"/dav/dev/a.txt", nil)
+		r.Header.Set("Destination", srv.URL+"/dav/dev2/a.txt")
+		res, err := http.DefaultClient.Do(r)
+		must(t, err)
+		res.Body.Close()
+		if res.StatusCode != 502 {
+			t.Errorf("%s: %d", m, res.StatusCode)
+		}
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 1 {
+		t.Errorf("written here: %v", entries)
+	}
+}
