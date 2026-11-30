@@ -614,3 +614,34 @@ func TestArea(t *testing.T) {
 		t.Errorf("the link itself, in the area: %d", c)
 	}
 }
+
+// InArea follows links on both sides: an area reached through a link
+// (/home -> /var/home) is the area, and a change made through a last link
+// (an editor's save) is judged where it leads.
+func TestInArea(t *testing.T) {
+	root := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(root, "var", "home", "dev"), 0755))
+	must(t, os.MkdirAll(filepath.Join(root, "tmp"), 0755))
+	must(t, os.WriteFile(filepath.Join(root, "tmp", "x.md"), []byte("x"), 0644))
+	must(t, os.Symlink("var/home", filepath.Join(root, "home")))
+	must(t, os.Symlink("/tmp/x.md", filepath.Join(root, "var", "home", "dev", "x.md")))
+	c, err := NewClient(&dirTransport{root: root})
+	must(t, err)
+	defer c.Close()
+	for _, tc := range []struct {
+		p    string
+		last bool
+		want bool
+	}{
+		{"home/dev/a.txt", false, true},
+		{"var/home/dev/a.txt", false, true},
+		{"home/dev/x.md", false, true},
+		{"home/dev/x.md", true, false},
+		{"tmp/x.md", false, false},
+		{"home/dev", false, false},
+	} {
+		if got := InArea(c, tc.p, "home/dev", "/", tc.last); got != tc.want {
+			t.Errorf("InArea(%q, last %v) = %v", tc.p, tc.last, got)
+		}
+	}
+}

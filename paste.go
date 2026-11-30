@@ -74,7 +74,7 @@ func pasteImage(ctx context.Context, pool *dav.Pool, root FilesRoot, w Sandbox, 
 	}
 	name := now.UTC().Format(pasteTimeLayout) + "-" + randomHex(4) + ext
 	rel := dir + "/" + name
-	err = pool.Do(ctx, w.Name, "paste "+rel, func(c *sftp.Client) error {
+	err = pool.DoAt(ctx, w.Name, root.Path, "paste "+rel, func(c *sftp.Client) error {
 		if err := c.MkdirAll(dir); err != nil {
 			return fmt.Errorf("mkdir %s: %w", dir, err)
 		}

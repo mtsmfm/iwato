@@ -487,6 +487,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
 	case errors.Is(err, errFilesUnavailable):
 		failErr(w, 501, err)
+	case errors.Is(err, dav.ErrRootChanged):
+		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
 	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
@@ -581,7 +583,7 @@ func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		Work    bool   `json:"work"`
 	}{FilesRoot: root, HomeDir: homeDir}
 	if work, err := root.sftpPath(homeDir+"/"+workDir, true); err == nil {
-		err = s.files.Do(ctx, sb.Name, "editor root", func(c *sftp.Client) error {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor root", func(c *sftp.Client) error {
 			fi, err := c.Stat(work)
 			v.Work = err == nil && fi.IsDir()
 			return nil
@@ -653,7 +655,7 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 	}
 	isDir := false
 	if err == nil {
-		err = s.files.Do(ctx, sb.Name, "editor resolve "+rel, func(c *sftp.Client) error {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor resolve "+rel, func(c *sftp.Client) error {
 			fi, err := c.Stat(rel)
 			isDir = err == nil && fi.IsDir()
 			return err
@@ -697,7 +699,7 @@ func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox,
 	}
 	if errors.Is(err, errNoRipgrep) {
 		v.Via = "sftp"
-		err = s.files.Do(ctx, sb.Name, "editor list "+dir, func(c *sftp.Client) error {
+		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor list "+dir, func(c *sftp.Client) error {
 			var e error
 			v.Files, v.Truncated, e = walkEditorFiles(ctx, c, dir)
 			return e
@@ -724,7 +726,7 @@ func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var v *editorDir
-	err = s.files.Do(ctx, sb.Name, "editor dir "+dir, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor dir "+dir, func(c *sftp.Client) error {
 		var e error
 		v, e = readEditorDir(c, dir, maxEditorDirEntries)
 		return e
@@ -746,7 +748,7 @@ func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var fi os.FileInfo
-	err = s.files.Do(ctx, sb.Name, "editor stat "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor stat "+p, func(c *sftp.Client) error {
 		var e error
 		fi, e = c.Stat(p)
 		return e
@@ -767,7 +769,7 @@ func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var data []byte
-	err = s.files.Do(ctx, sb.Name, "editor read "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor read "+p, func(c *sftp.Client) error {
 		var e error
 		data, e = readEditorFile(c, p)
 		return e
@@ -792,7 +794,7 @@ func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 	defer cancel()
 	var data []byte
 	var typ string
-	err = s.files.Do(ctx, sb.Name, "editor raw "+p, func(c *sftp.Client) error {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor raw "+p, func(c *sftp.Client) error {
 		var e error
 		data, typ, e = readEditorImage(c, p)
 		return e
@@ -825,7 +827,7 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox,
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	f, fi, err := s.files.OpenRead(ctx, sb.Name, p)
+	f, fi, err := s.files.OpenReadAt(ctx, sb.Name, root.Path, p)
 	if err == nil && !fi.Mode().IsRegular() {
 		f.Close()
 		err = errEditorNotFile
@@ -866,8 +868,8 @@ func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	var version string
-	err = s.files.Do(ctx, sb.Name, "editor save "+p, func(c *sftp.Client) error {
-		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path) {
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor save "+p, func(c *sftp.Client) error {
+		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, true) {
 			return errEditorReadOnly
 		}
 		var e error

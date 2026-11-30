@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -71,23 +72,67 @@ func tempName(p string, old bool) string {
 // when limited only what lies below the area, with the links on the way
 // followed (a link in the home to /tmp leads out of it).
 func (f *sftpFS) writes(c *sftp.Client, p string) bool {
+	return f.writesTo(c, p, false)
+}
+
+// writesTo is writes for a change that follows a link at p itself (last:
+// setting its time).
+func (f *sftpFS) writesTo(c *sftp.Client, p string, last bool) bool {
 	if p == "." {
 		return false
 	}
-	return !f.limited || InArea(c, p, f.area, f.root)
+	return !f.limited || InArea(c, p, f.area, f.root, last)
 }
 
 // InArea tells whether p (relative to the SFTP root, whose absolute path
-// is root) lies below area, with the links on the way followed; not when
-// they cannot be followed or lead out of the root.
-func InArea(c *sftp.Client, p, area, root string) bool {
-	dir, ok := realDir(c, path.Dir(p), root)
-	return ok && strings.HasPrefix(path.Join(dir, path.Base(p)), area+"/")
+// is root) lies below area, both with their links followed (last: p's own
+// too, for a change made through it); not when a link cannot be followed
+// or leads out of the root.
+func InArea(c *sftp.Client, p, area, root string, last bool) bool {
+	real, ok := realDir(c, path.Dir(p), root)
+	if !ok {
+		return false
+	}
+	real = path.Join(real, path.Base(p))
+	if last {
+		if real, ok = realDir(c, real, root); !ok {
+			return false
+		}
+	}
+	a, ok := realDir(c, area, root)
+	return ok && strings.HasPrefix(real, a+"/")
+}
+
+// allowed tells whether a request may change what it names: the path of
+// a PUT, MKCOL, DELETE or LOCK, a COPY's destination, a MOVE's source and
+// destination.
+func (f *sftpFS) allowed(r *http.Request, prefix string) bool {
+	var paths []string
+	switch r.Method {
+	case "PUT", "MKCOL", "DELETE", "LOCK":
+		paths = []string{r.URL.Path}
+	case "COPY", "MOVE":
+		u, err := url.Parse(r.Header.Get("Destination"))
+		if err != nil {
+			return false
+		}
+		paths = []string{u.Path}
+		if r.Method == "MOVE" {
+			paths = append(paths, r.URL.Path)
+		}
+	}
+	for _, p := range paths {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok || !f.mayChange(r.Context(), rel(rest)) {
+			return false
+		}
+	}
+	return true
 }
 
 // mayChange is writes on a channel of its own.
 func (f *sftpFS) mayChange(ctx context.Context, p string) bool {
-	l, err := f.pool.acquire(ctx, f.name, "check "+p)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "check "+p)
 	if err != nil {
 		return false
 	}
@@ -164,7 +209,7 @@ func (f *sftpFS) stat(ctx context.Context, p string) (os.FileInfo, error) {
 	if fi, ok := f.cached(p); ok {
 		return fi, nil
 	}
-	l, err := f.pool.acquire(ctx, f.name, "stat "+p)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "stat "+p)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +232,7 @@ func (f *sftpFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error
 	if p == "." {
 		return os.ErrExist
 	}
-	l, err := f.pool.acquire(ctx, f.name, "mkdir "+p)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "mkdir "+p)
 	if err != nil {
 		return err
 	}
@@ -211,7 +256,7 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 	if p == "." {
 		return os.ErrPermission
 	}
-	l, err := f.pool.acquire(ctx, f.name, "delete "+p)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "delete "+p)
 	if err != nil {
 		return err
 	}
@@ -253,7 +298,7 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	if from == "." || to == "." {
 		return os.ErrPermission
 	}
-	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "rename "+from+" -> "+to)
 	if err != nil {
 		return err
 	}
@@ -300,7 +345,7 @@ func (f *sftpFS) create(ctx context.Context, p string, flag int) (webdav.File, e
 	case err != nil:
 		old = nil
 	}
-	l, err := f.pool.acquire(ctx, f.name, "put "+p)
+	l, err := f.pool.acquireAt(ctx, f.name, f.root, "put "+p)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +493,13 @@ func (r renamed) Name() string { return r.name }
 // read as a GET does. ctx bounds only the stat: the channel is leased from
 // the first read until Close.
 func (p *Pool) OpenRead(ctx context.Context, name, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
+	return p.OpenReadAt(ctx, name, "", file)
+}
+
+// OpenReadAt is OpenRead on a transport whose root is root (any, for "").
+func (p *Pool) OpenReadAt(ctx context.Context, name, root, file string) (io.ReadSeekCloser, fs.FileInfo, error) {
 	f := newFS(p, name)
+	f.root = root
 	fi, err := f.stat(ctx, file)
 	if err != nil {
 		return nil, nil, err
@@ -479,7 +530,7 @@ func (r *readFile) open() error {
 	if r.file != nil {
 		return nil
 	}
-	l, err := r.fs.pool.acquire(r.ctx, r.fs.name, "get "+r.p)
+	l, err := r.fs.pool.acquireAt(r.ctx, r.fs.name, r.fs.root, "get "+r.p)
 	if err != nil {
 		return err
 	}
@@ -587,7 +638,7 @@ type dirFile struct {
 func (d *dirFile) Readdir(count int) ([]fs.FileInfo, error) {
 	if !d.read {
 		d.read = true
-		l, err := d.fs.pool.acquire(context.Background(), d.fs.name, "list "+d.p)
+		l, err := d.fs.pool.acquireAt(context.Background(), d.fs.name, d.fs.root, "list "+d.p)
 		if err != nil {
 			return nil, err
 		}
@@ -687,8 +738,8 @@ func (f *sftpFS) patch(ctx context.Context, p string, patches []webdav.Proppatch
 			if err != nil {
 				continue
 			}
-			if l, err := f.pool.acquire(ctx, f.name, "set the time of "+p); err == nil {
-				if f.writes(l.c, p) && l.c.Chtimes(p, t, t) == nil {
+			if l, err := f.pool.acquireAt(ctx, f.name, f.root, "set the time of "+p); err == nil {
+				if f.writesTo(l.c, p, true) && l.c.Chtimes(p, t, t) == nil {
 					f.changed()
 				}
 				l.release()

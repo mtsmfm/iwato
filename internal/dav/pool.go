@@ -65,10 +65,7 @@ func (p *Pool) Root(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r, ok := cn.t.(rootedTransport); ok {
-		return r.root, nil
-	}
-	return "", nil
+	return rootOf(cn.t), nil
 }
 
 // NewClient opens an SFTP client on a new channel of t (without the pool's
@@ -553,10 +550,45 @@ func (p *Pool) janitor() {
 // first when needed); what (the operation and path) goes to the log when
 // the channel stalls. A sandbox that does not run is ErrStopped.
 func (p *Pool) Do(ctx context.Context, name, what string, fn func(*sftp.Client) error) error {
-	l, err := p.acquire(ctx, name, what)
+	return p.DoAt(ctx, name, "", what, fn)
+}
+
+// ErrRootChanged: the sandbox's transport was dialed again with another
+// root (WithRoot) than the one a path was made for.
+var ErrRootChanged = errors.New("the sandbox's files root changed")
+
+// DoAt is Do on a channel of a transport whose root is root (any, for "").
+func (p *Pool) DoAt(ctx context.Context, name, root, what string, fn func(*sftp.Client) error) error {
+	l, err := p.acquireAt(ctx, name, root, what)
 	if err != nil {
 		return err
 	}
 	defer l.release()
 	return fn(l.c)
+}
+
+// acquireAt is acquire on a transport whose root is root (any, for "";
+// a transport that tells none passes).
+func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, error) {
+	l, err := p.acquire(ctx, name, what)
+	if err == nil && root != "" && rootOf(l.cn.t) != "" && rootOf(l.cn.t) != root {
+		l.release()
+		return nil, ErrRootChanged
+	}
+	return l, err
+}
+
+func rootOf(t Transport) string {
+	if r, ok := t.(rootedTransport); ok {
+		return r.root
+	}
+	return ""
+}
+
+// Unwrap is the transport WithRoot wrapped (t itself otherwise).
+func Unwrap(t Transport) Transport {
+	if r, ok := t.(rootedTransport); ok {
+		return r.Transport
+	}
+	return t
 }

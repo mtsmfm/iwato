@@ -259,7 +259,7 @@ func TestOpenShellTerminalsSurviveRestartE2E(t *testing.T) {
 	}
 	if tr, err := old.DialFiles(ctx, l); err != nil {
 		t.Fatal("the old sandbox's files:", err)
-	} else if _, ok := tr.(client.SFTP); !ok {
+	} else if _, ok := dav.Unwrap(tr).(client.SFTP); !ok {
 		tr.Close()
 		t.Fatalf("the old sandbox's files are not OpenShell's SFTP: %T", tr)
 	} else {
