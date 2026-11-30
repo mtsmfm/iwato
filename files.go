@@ -92,8 +92,7 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 func (fr FilesRoot) abs(rel string) string { return path.Join(fr.Path, rel) }
 
 // filesRoot is the sandbox's FilesRoot as its files' transport tells it
-// (dialed with it), else as the runtime does; dav.ErrStopped when it does
-// not run.
+// (dialed with it); dav.ErrStopped when it does not run.
 func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if s.files == nil {
 		return FilesRoot{}, errFilesUnavailable
@@ -102,17 +101,16 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if err != nil {
 		return FilesRoot{}, err
 	}
-	if p != "" {
-		return FilesRoot{Path: p}, nil
-	}
-	rt, ok := s.rt.(filesRootRuntime)
-	if !ok {
+	if p == "" { // a transport that does not tell its root: paths cannot be made
 		return FilesRoot{}, errFilesUnavailable
 	}
-	return rt.FilesRoot(ctx, sb)
+	return FilesRoot{Path: p}, nil
 }
 
 var errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
+
+// The files' log lines are English (internal/dav).
+func init() { dav.LogText = english }
 
 // filesRootRuntime tells a running sandbox's FilesRoot (OpenShell and Fake).
 type filesRootRuntime interface {
@@ -467,7 +465,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		o.Area, o.Limited = root.area()
-		o.Root = root.Path
+		o.Root, o.CheckRoot = root.Path, true
 	}
 	s.files.ServeSandbox(w, r, first, o)
 }

@@ -645,3 +645,25 @@ func TestInArea(t *testing.T) {
 		}
 	}
 }
+
+// With CheckRoot, a write runs only on a transport whose root is the one
+// looked up: another (here one that tells none) gets 503.
+func TestCheckRoot(t *testing.T) {
+	root := t.TempDir()
+	pool := NewPool(func(ctx context.Context, name string) (Transport, error) { return &dirTransport{root: root}, nil })
+	defer pool.CloseAll()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pool.ServeSandbox(w, r, "dev", Options{Prefix: "/k", Area: "home/dev", Limited: true, Root: "/", CheckRoot: true})
+	}))
+	defer srv.Close()
+	r, _ := http.NewRequest("PUT", srv.URL+"/k/home/dev/a.txt", strings.NewReader("a"))
+	res, err := http.DefaultClient.Do(r)
+	must(t, err)
+	res.Body.Close()
+	if res.StatusCode != 503 {
+		t.Errorf("PUT on another root: %d", res.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(root, "home", "dev", "a.txt")); err == nil {
+		t.Error("written")
+	}
+}

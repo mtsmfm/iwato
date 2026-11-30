@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"iwato/internal/dav"
 	"iwato/internal/openshell/client"
@@ -37,14 +37,9 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again); without the workspace, / does not list it.
-		workdir, err := o.Workdir(ctx, w, ".")
+		workdir, err := o.workspace(ctx, w)
 		if err != nil {
 			log.Printf("files: %s: the workspace: %v", w.Name, english(err))
-			image := w.Image
-			if image == "" {
-				image = sandboxImage
-			}
-			workdir = o.e.imageWorkdir(ctx, image)
 		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}
@@ -60,26 +55,35 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	// Without a shell (an image without /bin/sh), the image tells the
-	// workspace; another failure leaves the root to be asked per request.
-	dir, err := o.Workdir(ctx, w, ".")
-	if err != nil && !errors.Is(err, errNoShell) {
-		return client.SFTP{Client: c}, nil
-	}
+	// The root goes with the transport: without it, no transport (the
+	// next request dials again).
+	dir, err := o.workspace(ctx, w)
 	if err != nil {
-		image := w.Image
-		if image == "" {
-			image = sandboxImage
-		}
-		if dir = o.e.imageWorkdir(ctx, image); dir == "" {
-			return client.SFTP{Client: c}, nil
-		}
+		c.Close()
+		return nil, err
 	}
 	return dav.WithRoot(client.SFTP{Client: c}, dir), nil
 }
 
-// errNoShell: an exec found no /bin/sh (exit 127).
-var errNoShell = errors.New("no /bin/sh in the sandbox")
+// workspace is the sandbox's workspace: as an exec sees it, else (no exec
+// runs, an image without /bin/sh) the image's WORKDIR. It is asked apart
+// from the request that dials: the transport keeps the answer.
+func (o *OpenShell) workspace(ctx context.Context, w Sandbox) (string, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	dir, err := o.Workdir(ctx, w, ".")
+	if err == nil {
+		return dir, nil
+	}
+	image := w.Image
+	if image == "" {
+		image = sandboxImage
+	}
+	if dir := o.e.imageWorkdir(ctx, image); dir != "" {
+		return dir, nil
+	}
+	return "", err
+}
 
 // workdirScript prints the workspace's absolute path once the workload can
 // read $1 under it. An exec without a workdir starts in the sandbox's
@@ -145,9 +149,7 @@ func (o *OpenShell) Workdir(ctx context.Context, w Sandbox, rel string) (string,
 	out, _ := io.ReadAll(p)
 	code, err := p.Wait()
 	dir := strings.TrimSpace(string(out))
-	if err == nil && code == 127 {
-		err = errNoShell
-	} else if err == nil && code != 0 {
+	if err == nil && code != 0 {
 		err = fmt.Errorf("the sandbox does not see %s (exit %d): %s", rel, code, dir)
 	}
 	if err != nil {
@@ -210,9 +212,8 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 			return nil, false, errNoRipgrep
 		case code == 3:
 			return nil, false, errEditorNoDir
-		case code == 4, code == 2 && len(out) == 0:
-			// The folder cannot be listed (4; without ls, rg's 2 and
-			// nothing): the SFTP walk lists what the server shows there.
+		case code == 4:
+			// The SFTP walk lists what the server shows there.
 			return nil, false, errNoRipgrep
 		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
 			return nil, false, fmt.Errorf("rg exited %d", code)

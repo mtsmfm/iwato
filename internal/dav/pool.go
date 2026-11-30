@@ -550,14 +550,23 @@ func (p *Pool) janitor() {
 // first when needed); what (the operation and path) goes to the log when
 // the channel stalls. A sandbox that does not run is ErrStopped.
 func (p *Pool) Do(ctx context.Context, name, what string, fn func(*sftp.Client) error) error {
-	return p.DoAt(ctx, name, "", what, fn)
+	l, err := p.acquire(ctx, name, what)
+	if err != nil {
+		return err
+	}
+	defer l.release()
+	return fn(l.c)
 }
+
+// LogText is an error's text for the log (Iwato sets its English one).
+var LogText = func(err error) string { return err.Error() }
 
 // ErrRootChanged: the sandbox's transport was dialed again with another
 // root (WithRoot) than the one a path was made for.
 var ErrRootChanged = errors.New("the sandbox's files root changed")
 
-// DoAt is Do on a channel of a transport whose root is root (any, for "").
+// DoAt is Do on a channel of a transport whose root is root, exactly ("":
+// one that tells none).
 func (p *Pool) DoAt(ctx context.Context, name, root, what string, fn func(*sftp.Client) error) error {
 	l, err := p.acquireAt(ctx, name, root, what)
 	if err != nil {
@@ -567,11 +576,10 @@ func (p *Pool) DoAt(ctx context.Context, name, root, what string, fn func(*sftp.
 	return fn(l.c)
 }
 
-// acquireAt is acquire on a transport whose root is root (any, for "";
-// a transport that tells none passes).
+// acquireAt is acquire on a transport whose root is root, exactly.
 func (p *Pool) acquireAt(ctx context.Context, name, root, what string) (*lease, error) {
 	l, err := p.acquire(ctx, name, what)
-	if err == nil && root != "" && rootOf(l.cn.t) != "" && rootOf(l.cn.t) != root {
+	if err == nil && rootOf(l.cn.t) != root {
 		l.release()
 		return nil, ErrRootChanged
 	}

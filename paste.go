@@ -184,7 +184,7 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 		if errors.Is(err, dav.ErrRootChanged) {
-			failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
+			failCode(w, 409, "paste_root_changed", nil, "サンドボックスのファイルの場所が変わりました。もう一度貼り付けてください")
 			return
 		}
 		log.Printf("paste %s: %v", sb.Name, english(err))

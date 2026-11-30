@@ -26,8 +26,10 @@ type Options struct {
 	Area    string
 	Limited bool
 	// Root is the root's absolute path in the sandbox, for links with an
-	// absolute target.
-	Root string
+	// absolute target; with CheckRoot, the request runs only on a
+	// transport whose root it is (ErrRootChanged otherwise).
+	Root      string
+	CheckRoot bool
 }
 
 // StoppedFile is the only file a stopped sandbox's folder shows.
@@ -99,7 +101,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 		return
 	}
 	fsys := newFS(p, name)
-	fsys.area, fsys.limited, fsys.root = o.Area, o.Limited, o.Root
+	fsys.area, fsys.limited, fsys.root, fsys.check = o.Area, o.Limited, o.Root, o.CheckRoot
 	if fsys.limited {
 		// Refused here with 403 (webdav answers a PUT or a LOCK it cannot
 		// open with 404 or 500), and a MOVE's source before webdav removes
@@ -115,7 +117,7 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 			http.Error(w, "サンドボックスのファイルの場所が変わりました。もう一度試してください", http.StatusServiceUnavailable)
 			return
 		case err != nil:
-			log.Printf("files: %s: %s %s: %v", name, r.Method, RedactPath(r.URL.Path), err)
+			log.Printf("files: %s: %s %s: %v", name, r.Method, RedactPath(r.URL.Path), LogText(err))
 			http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)
 			return
 		case !ok:
