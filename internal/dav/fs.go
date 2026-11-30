@@ -79,7 +79,7 @@ func (f *sftpFS) writes(c *sftp.Client, p string) bool {
 // setting its time).
 func (f *sftpFS) writesTo(c *sftp.Client, p string, last bool) bool {
 	if p == "." {
-		return false
+		return !f.limited
 	}
 	return !f.limited || InArea(c, p, f.area, f.root, last)
 }
@@ -122,7 +122,7 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 			paths = append(paths, u.Path)
 		}
 	}
-	if len(paths) == 0 {
+	if len(paths) == 0 && r.Method != "LOCK" {
 		return true, nil
 	}
 	l, err := f.pool.acquireAt(r.Context(), f.name, f.root, "check "+r.Method+" "+r.URL.Path)
@@ -130,6 +130,15 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 		return false, err
 	}
 	defer l.release()
+	if r.Method == "LOCK" {
+		// A LOCK of a name not there creates a file (webdav answers 500
+		// when it may not).
+		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			if _, err := l.c.Lstat(rel(rest)); errors.Is(err, os.ErrNotExist) {
+				paths = append(paths, r.URL.Path)
+			}
+		}
+	}
 	for _, p := range paths {
 		rest, ok := strings.CutPrefix(p, prefix)
 		if !ok || !f.writes(l.c, rel(rest)) {

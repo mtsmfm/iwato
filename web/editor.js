@@ -957,7 +957,8 @@
         // workspace's.
         const typed = String(value || '').trim();
         const root = this.rootPath;
-        const dir = root && root !== '/' && root !== home && typed && !/^[/~]/.test(typed) ? folderOf(root + '/' + typed) : folderOf(value);
+        let dir = root && root !== '/' && root !== home && typed && !/^[/~]/.test(typed) ? folderOf(root + '/' + typed) : folderOf(value);
+        if (root && root !== '/' && dir !== root && !dir.startsWith(root + '/')) dir = root; // outside what is served
         this.dirInput.value = tilde(dir);
         if (dir === this.dir) return;
         this.dir = dir;

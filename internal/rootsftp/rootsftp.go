@@ -130,21 +130,22 @@ func rel(p string) string {
 }
 
 func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
-	if err := h.openable(rel(r.Filepath)); err != nil {
-		return nil, err
-	}
-	return h.root.OpenFile(rel(r.Filepath), os.O_RDONLY, 0)
+	return h.openFile(rel(r.Filepath), os.O_RDONLY, 0)
 }
 
-// openable refuses to open what is neither a file nor a folder (a named
-// pipe or a device would block the request, or never end): with / served,
-// /tmp has such files. A name not there may be created.
-func (h *handler) openable(p string) error {
-	fi, err := h.root.Stat(p)
-	if err != nil || fi.Mode().IsRegular() || fi.IsDir() {
-		return nil
+// openFile opens only files and folders: a named pipe or a device would
+// block the request, or never end (with / served, /tmp has such files).
+// Opened without blocking, it is refused before it is used.
+func (h *handler) openFile(p string, flag int, perm os.FileMode) (*os.File, error) {
+	f, err := h.root.OpenFile(p, flag|syscall.O_NONBLOCK, perm)
+	if err != nil {
+		return nil, err
 	}
-	return os.ErrPermission
+	if fi, err := f.Stat(); err != nil || !(fi.Mode().IsRegular() || fi.IsDir()) {
+		f.Close()
+		return nil, os.ErrPermission
+	}
+	return f, nil
 }
 
 func (h *handler) Filewrite(r *sftp.Request) (io.WriterAt, error) { return h.open(r) }
@@ -175,12 +176,9 @@ func (h *handler) open(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	if r.AttrFlags().Permissions {
 		perm = r.Attributes().FileMode().Perm()
 	}
-	if err := h.openable(rel(r.Filepath)); err != nil {
-		return nil, err
-	}
 	// Not O_APPEND: WriteAt refuses such a file; appendFile writes at the
 	// end instead.
-	f, err := h.root.OpenFile(rel(r.Filepath), flag, perm)
+	f, err := h.openFile(rel(r.Filepath), flag, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -261,10 +259,7 @@ func (h *handler) PosixRename(r *sftp.Request) error {
 func (h *handler) setstat(r *sftp.Request, p string) error {
 	flags, attrs := r.AttrFlags(), r.Attributes()
 	if flags.Size {
-		if err := h.openable(p); err != nil {
-			return err
-		}
-		f, err := h.root.OpenFile(p, os.O_WRONLY, 0)
+		f, err := h.openFile(p, os.O_WRONLY, 0)
 		if err != nil {
 			return err
 		}

@@ -110,6 +110,10 @@ func (p *Pool) ServeSandbox(w http.ResponseWriter, r *http.Request, name string,
 			w.Header().Set("Retry-After", "10")
 			http.Error(w, "サンドボックスは停止しています", http.StatusServiceUnavailable)
 			return
+		case errors.Is(err, ErrRootChanged):
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "サンドボックスのファイルの場所が変わりました。もう一度試してください", http.StatusServiceUnavailable)
+			return
 		case err != nil:
 			log.Printf("files: %s: %s %s: %v", name, r.Method, RedactPath(r.URL.Path), err)
 			http.Error(w, "サンドボックスに接続できません", http.StatusBadGateway)

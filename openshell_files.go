@@ -40,6 +40,11 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		workdir, err := o.Workdir(ctx, w, ".")
 		if err != nil {
 			log.Printf("files: %s: the workspace: %v", w.Name, english(err))
+			image := w.Image
+			if image == "" {
+				image = sandboxImage
+			}
+			workdir = o.e.imageWorkdir(ctx, image)
 		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/"), nil
 	}
@@ -205,8 +210,9 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 			return nil, false, errNoRipgrep
 		case code == 3:
 			return nil, false, errEditorNoDir
-		case code == 4:
-			// The SFTP walk lists what the server shows there.
+		case code == 4, code == 2 && len(out) == 0:
+			// The folder cannot be listed (4; without ls, rg's 2 and
+			// nothing): the SFTP walk lists what the server shows there.
 			return nil, false, errNoRipgrep
 		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
 			return nil, false, fmt.Errorf("rg exited %d", code)
