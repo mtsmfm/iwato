@@ -143,8 +143,13 @@ func moveAcross(from, to string) error {
 		return err
 	}
 	// A hard link takes to only when nothing is there (made meanwhile by
-	// another: EEXIST).
+	// another: EEXIST). Where links are refused, a rename after looking.
 	err = os.Link(tmp, to)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		if _, lerr := os.Lstat(to); errors.Is(lerr, os.ErrNotExist) {
+			err = os.Rename(tmp, to)
+		}
+	}
 	os.Remove(tmp)
 	if err != nil {
 		return err
@@ -185,6 +190,9 @@ func copyFile(from, to string, fi os.FileInfo) error {
 	if err == nil {
 		err = dst.Chmod(fi.Mode().Perm())
 	}
+	if err == nil {
+		err = dst.Sync() // before the source goes
+	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
@@ -213,7 +221,21 @@ func rel(p string) string {
 }
 
 func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	if err := h.openable(rel(r.Filepath)); err != nil {
+		return nil, err
+	}
 	return h.root.OpenFile(rel(r.Filepath), os.O_RDONLY, 0)
+}
+
+// openable refuses to open what is neither a file nor a folder (a named
+// pipe or a device would block the request, or never end): with / served,
+// /tmp has such files. A name not there may be created.
+func (h *handler) openable(p string) error {
+	fi, err := h.root.Stat(p)
+	if err != nil || fi.Mode().IsRegular() || fi.IsDir() {
+		return nil
+	}
+	return os.ErrPermission
 }
 
 func (h *handler) Filewrite(r *sftp.Request) (io.WriterAt, error) { return h.open(r) }
@@ -243,6 +265,9 @@ func (h *handler) open(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	perm := os.FileMode(0o644)
 	if r.AttrFlags().Permissions {
 		perm = r.Attributes().FileMode().Perm()
+	}
+	if err := h.openable(rel(r.Filepath)); err != nil {
+		return nil, err
 	}
 	// Not O_APPEND: WriteAt refuses such a file; appendFile writes at the
 	// end instead.

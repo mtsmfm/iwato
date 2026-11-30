@@ -4,7 +4,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 )
@@ -250,5 +252,30 @@ func TestMoveAcrossFilesystems(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(shm, "c.txt")); string(b) != "three" {
 		t.Errorf("the source: %q", b)
+	}
+}
+
+// A named pipe is not opened (it would block the request).
+func TestNamedPipeRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	c := client(t, dir)
+	done := make(chan error, 1)
+	go func() {
+		f, err := c.Open("/pipe")
+		if err == nil {
+			f.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("opened a named pipe")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a named pipe blocked")
 	}
 }

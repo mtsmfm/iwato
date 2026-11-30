@@ -35,7 +35,13 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 	if d.has(termd.CapSFTPWhole) {
 		// Show is fixed for the connection (until the sandbox starts or
 		// stops again).
-		workdir := o.workdirOr(ctx, w)
+		// The workspace goes with the connection (listed in /, kept by
+		// WebDAV): without it the dial fails, and the next request tries
+		// again.
+		workdir, err := o.Workdir(ctx, w, ".")
+		if err != nil {
+			return nil, err
+		}
 		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w, workdir)}, "/", workdir), nil
 	}
 	if d.has(termd.CapSFTP) {
@@ -50,10 +56,12 @@ func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, er
 		}
 		return nil, err
 	}
-	if dir, err := o.Workdir(ctx, w, "."); err == nil {
-		return dav.WithRoot(client.SFTP{Client: c}, dir, dir), nil
+	dir, err := o.Workdir(ctx, w, ".")
+	if err != nil {
+		c.Close()
+		return nil, err
 	}
-	return client.SFTP{Client: c}, nil
+	return dav.WithRoot(client.SFTP{Client: c}, dir, dir), nil
 }
 
 // workdirScript prints the workspace's absolute path once the workload can
@@ -77,15 +85,6 @@ func filesShown(w Sandbox, workdir string) []string {
 		out = append(out, p)
 	}
 	return out
-}
-
-// workdirOr is the sandbox's workspace, or "" when it cannot tell.
-func (o *OpenShell) workdirOr(ctx context.Context, w Sandbox) string {
-	dir, err := o.Workdir(ctx, w, ".")
-	if err != nil {
-		return ""
-	}
-	return dir
 }
 
 // FilesRoot is where DialFiles's files are in the sandbox: / with the

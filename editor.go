@@ -528,6 +528,10 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		// which passes while the root is looked up.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
 	}
+	if parts[2] == "raw" || parts[2] == "media" {
+		// Errors too: the sandbox's bytes never make this origin's page.
+		editorRawHeaders(w)
+	}
 	rctx, rcancel := timeout(r.Context(), time.Minute)
 	root, err := s.filesRoot(rctx, sb)
 	rcancel()
@@ -585,6 +589,15 @@ func (s *Server) editorRoot(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		}
 	}
 	jsonResponse(w, 200, v)
+}
+
+// editorRawHeaders are the raw and media routes' headers: no sniffing, a
+// CSP that sandboxes what they serve, no caching.
+func editorRawHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	h.Set("Cache-Control", "no-store")
 }
 
 // termDirRuntime tells a terminal's working directory ("" when unknown).
@@ -767,9 +780,6 @@ func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 // the CSP sandboxes it: an SVG runs no script and loads nothing.
 func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	h.Set("Cache-Control", "no-store")
 	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)
@@ -800,9 +810,6 @@ func (s *Server) editorRaw(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 // WebDAV GET does, with no time limit (playback may pause).
 func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	h.Set("Cache-Control", "no-store")
 	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
 		failErr(w, 400, err)

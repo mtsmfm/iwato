@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -295,72 +294,87 @@ func removeAll(c *sftp.Client, p string) error {
 	return c.RemoveDirectory(p)
 }
 
-func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) (err error) {
+func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	from, to := rel(oldName), rel(newName)
 	// webdav removes an existing destination first (Overwrite: T), so a
 	// rename that does not replace (OpenShell's) is enough. That removal
 	// only set it aside (moving): it goes once the rename is done, and
 	// comes back on any failure (a folder across filesystems, a kept
-	// source).
+	// source), on the rename's own channel.
 	f.mu.Lock()
 	old, set := f.aside[to]
 	delete(f.aside, to)
 	f.mu.Unlock()
-	if set {
-		defer func() {
-			if rerr := f.settle(ctx, old, to, err == nil); rerr != nil && err == nil {
-				err = rerr
-			}
-		}()
-	}
-	if f.kept(from) || to == "." || f.held(to) {
-		return os.ErrPermission
-	}
 	l, err := f.pool.acquire(ctx, f.name, "rename "+from+" -> "+to)
 	if err != nil {
+		if set {
+			f.putBack(ctx, old, to)
+		}
 		return err
 	}
 	defer l.release()
-	if f.keeps(l.c, from) || f.holds(l.c, to) {
+	err = f.rename(l.c, from, to)
+	if set {
+		f.settle(l.c, old, to, err == nil)
+	}
+	return err
+}
+
+func (f *sftpFS) rename(c *sftp.Client, from, to string) error {
+	if f.kept(from) || to == "." || f.held(to) || f.keeps(c, from) || f.holds(c, to) {
 		return os.ErrPermission
 	}
 	f.changed()
-	return l.c.Rename(from, to)
+	return c.Rename(from, to)
+}
+
+// putBack puts a destination set aside back when no channel came for the
+// rename, trying for a while on one of its own.
+func (f *sftpFS) putBack(ctx context.Context, old, to string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for {
+		l, err := f.pool.acquire(ctx, f.name, "put back "+to)
+		if err == nil {
+			f.settle(l.c, old, to, false)
+			l.release()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			log.Printf("files: %s: %s is left as %s: %v", f.name, to, old, err)
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // settle removes a destination set aside once the rename is done, else
-// puts it back, on a channel of its own. When something took its place
-// meanwhile, it comes back visible as NAME.restored-TIME next to it; what
-// cannot be done goes to the log, with where the destination is.
-func (f *sftpFS) settle(ctx context.Context, old, to string, done bool) error {
-	l, err := f.pool.acquire(context.WithoutCancel(ctx), f.name, "settle "+to)
-	if err != nil {
-		log.Printf("files: %s: %s is left as %s: %v", f.name, to, old, err)
-		return err
-	}
-	defer l.release()
+// puts it back. When something took its place meanwhile, it comes back
+// visible as NAME.restored-TIME next to it, and what cannot be removed is
+// left as NAME.replaced-TIME (hidden names are listed nowhere); the log
+// says where.
+func (f *sftpFS) settle(c *sftp.Client, old, to string, done bool) {
+	stamp := time.Now().UTC().Format("20060102T150405Z")
 	if done {
-		if err := removeAll(l.c, old); err != nil {
-			// What is left would be hidden (tempPattern): give it a name.
-			alt := to + ".replaced-" + time.Now().UTC().Format("20060102T150405Z")
-			if l.c.Rename(old, alt) == nil {
+		if err := removeAll(c, old); err != nil {
+			alt := to + ".replaced-" + stamp
+			if c.Rename(old, alt) == nil {
 				old = alt
 			}
 			log.Printf("files: %s: what is left of the replaced %s is %s: %v", f.name, to, old, err)
 		}
-		return nil
+		return
 	}
-	if err := l.c.Rename(old, to); err == nil {
-		return nil
+	if c.Rename(old, to) == nil {
+		return
 	}
-	alt := to + ".restored-" + time.Now().UTC().Format("20060102T150405Z")
-	err = l.c.Rename(old, alt)
-	if err == nil {
-		log.Printf("files: %s: %s was taken meanwhile; the one a MOVE replaced is %s", f.name, to, alt)
-		return fmt.Errorf("%s was taken meanwhile; the one replaced is %s", to, alt)
+	alt := to + ".restored-" + stamp
+	if err := c.Rename(old, alt); err != nil {
+		log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
+		return
 	}
-	log.Printf("files: %s: could not put %s back from %s: %v", f.name, to, old, err)
-	return err
+	log.Printf("files: %s: %s was taken meanwhile; the one a MOVE replaced is %s", f.name, to, alt)
 }
 
 func (f *sftpFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
