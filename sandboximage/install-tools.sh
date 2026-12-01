@@ -12,13 +12,23 @@ case "$(uname -m)" in
           st=aarch64; ss=341f5cbf24699fa0b27ec88965ad25f862ea09e15d35a543fd6ffdff1d2aa00d ;;
   *) echo "unsupported architecture" >&2; exit 1 ;;
 esac
+# fetch FILE URL. On failure it prints the responses' headers: GitHub's
+# release assets have answered with an unknown status (618).
+fetch() {
+  curl -fsSL --retry 5 --retry-all-errors -D /tmp/fetch-headers -o "$1" "$2" || {
+    echo "cannot download $2; the last responses:" >&2
+    cat /tmp/fetch-headers >&2
+    exit 1
+  }
+  rm -f /tmp/fetch-headers
+}
 install -d -o dev -g dev /usr/local/lib/mise
-curl -fsSL --retry 5 --retry-all-errors -o /usr/local/lib/mise/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mt}-musl"
+fetch /usr/local/lib/mise/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mt}-musl"
 echo "${ms}  /usr/local/lib/mise/mise" | sha256sum -c -
 chown dev:dev /usr/local/lib/mise/mise
 chmod 755 /usr/local/lib/mise/mise
 ln -s /usr/local/lib/mise/mise /usr/local/bin/mise
-curl -fsSL --retry 5 --retry-all-errors -o /tmp/starship.tgz "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/starship-${st}-unknown-linux-musl.tar.gz"
+fetch /tmp/starship.tgz "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/starship-${st}-unknown-linux-musl.tar.gz"
 echo "${ss}  /tmp/starship.tgz" | sha256sum -c -
 tar -xzf /tmp/starship.tgz -C /usr/local/bin starship
 chmod 755 /usr/local/bin/starship
