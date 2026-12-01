@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,11 +32,14 @@ type model struct {
 	modes               uint64 // the mode flags
 	title               string
 	frames, pages       int
+	places              map[uint64]bool
+	histImg             map[uint64][]screen.Frag // OpHistImg for lines not there yet
 }
 
 type mrow struct {
 	cells []screen.Cell
 	cont  bool
+	img   []screen.Frag
 }
 
 type reader struct {
@@ -138,6 +142,7 @@ func (m *model) apply(p []byte, page bool) error {
 			m.hist = map[uint64]*mrow{}
 			m.styles = map[uint16]bool{}
 			m.links, m.styleLinks = map[uint64]string{}, map[uint16]string{}
+			m.places, m.histImg = map[uint64]bool{}, map[uint64][]screen.Frag{}
 			m.blankGrid()
 		case OpStyle:
 			id := uint16(r.u())
@@ -176,8 +181,14 @@ func (m *model) apply(p []byte, page bool) error {
 			}
 			for j := uint64(0); j < k; j++ {
 				i, cont, data := r.u(), r.byte1() == 1, r.bytes()
-				m.hist[m.histNext+i] = &mrow{cells: cells(data), cont: cont}
+				m.hist[m.histNext+i] = &mrow{cells: cells(data), cont: cont, img: m.hist[m.histNext+i].img}
 			}
+			for i := uint64(0); i < known; i++ {
+				if fs, ok := m.histImg[m.histNext+i]; ok {
+					m.hist[m.histNext+i].img = fs
+				}
+			}
+			clear(m.histImg)
 			if !m.alt {
 				copy(m.grid, m.grid[known:])
 				for i := m.rows - int(known); i < m.rows; i++ {
@@ -192,6 +203,25 @@ func (m *model) apply(p []byte, page bool) error {
 					delete(m.hist, id)
 				}
 			}
+		case OpPlace:
+			m.places[r.u()] = true
+			for i := 0; i < 13; i++ {
+				r.u()
+			}
+		case OpImgRow:
+			y := r.u()
+			fs, err := m.frags(r)
+			if err != nil {
+				return err
+			}
+			m.grid[y].img = fs
+		case OpHistImg:
+			id := r.u()
+			fs, err := m.frags(r)
+			if err != nil {
+				return err
+			}
+			m.histImg[id] = fs
 		case OpRow:
 			y, cont, data := r.u(), r.byte1() == 1, r.bytes()
 			m.need(data)
@@ -220,13 +250,27 @@ func (m *model) apply(p []byte, page bool) error {
 			for id := first; id < first+count; id++ {
 				cont, data := r.byte1() == 1, r.bytes()
 				m.need(data)
-				m.hist[id] = &mrow{cells: cells(data), cont: cont}
+				m.hist[id] = &mrow{cells: cells(data), cont: cont, img: m.histImg[id]}
 			}
+			clear(m.histImg)
 		default:
 			return fmt.Errorf("unknown op %d", op)
 		}
 	}
 	return r.err
+}
+
+// frags reads fragments, checking that their placements were defined.
+func (m *model) frags(r *reader) ([]screen.Frag, error) {
+	var fs []screen.Frag
+	for n := r.u(); n > 0 && r.err == nil; n-- {
+		f := screen.Frag{P: uint32(r.u()), Y: int(r.u())}
+		if !m.places[uint64(f.P)] {
+			return nil, fmt.Errorf("placement %d used before it was defined", f.P)
+		}
+		fs = append(fs, f)
+	}
+	return fs, r.err
 }
 
 func (m *model) need(data []byte) {
@@ -252,6 +296,9 @@ func compare(t *testing.T, m *model, term *screen.Term) {
 		if !bytes.Equal(got, want) || m.grid[y].cont != term.Row(y).Cont {
 			t.Fatalf("row %d: %q cont %v, want %q cont %v", y, screen.Text(got), m.grid[y].cont, screen.Text(want), term.Row(y).Cont)
 		}
+		if !slices.Equal(m.grid[y].img, term.Row(y).Img) {
+			t.Fatalf("row %d: images %v, want %v", y, m.grid[y].img, term.Row(y).Img)
+		}
 	}
 	if x, y := term.Cursor(); x != m.cx || y != m.cy {
 		t.Fatalf("cursor %d,%d want %d,%d", m.cx, m.cy, x, y)
@@ -268,6 +315,9 @@ func compare(t *testing.T, m *model, term *screen.Term) {
 		}
 		if !bytes.Equal(screen.AppendRow(nil, got.cells, true), screen.TrimRow(l.Data)) || got.cont != l.Cont {
 			t.Fatalf("history line %d: %q cont %v, want %q cont %v", id, screen.Text(screen.AppendRow(nil, got.cells, true)), got.cont, screen.Text(l.Data), l.Cont)
+		}
+		if !slices.Equal(got.img, l.Img) {
+			t.Fatalf("history line %d: images %v, want %v", id, got.img, l.Img)
 		}
 	}
 }
@@ -295,6 +345,9 @@ func startClient(t *testing.T, h *Hub, cols, rows int, ack bool) *testClient {
 			kind, p, err := ReadMessage(a)
 			if err != nil {
 				return
+			}
+			if kind == KindImgData {
+				continue
 			}
 			c.mu.Lock()
 			if e := c.m.apply(p, kind == KindPage); e != nil && c.err == nil {
@@ -346,7 +399,7 @@ func (c *testClient) settle(t *testing.T) {
 func newHub(cols, rows int) (*Hub, *bytes.Buffer, *sync.Mutex) {
 	var in bytes.Buffer
 	var mu sync.Mutex
-	h := NewHub(cols, rows, func(b []byte) error { mu.Lock(); in.Write(b); mu.Unlock(); return nil }, func(int, int) error { return nil })
+	h := NewHub(cols, rows, func(b []byte) error { mu.Lock(); in.Write(b); mu.Unlock(); return nil }, func(Size) error { return nil })
 	return h, &in, &mu
 }
 
@@ -449,7 +502,7 @@ func TestInputDoesNotHoldAcks(t *testing.T) {
 		in = append(in, b...)
 		mu.Unlock()
 		return nil
-	}, func(int, int) error { return nil })
+	}, func(Size) error { return nil })
 	defer h.Close()
 	c := startClient(t, h, 20, 5, true)
 	c.settle(t)
@@ -541,9 +594,17 @@ func TestRandomOutput(t *testing.T) {
 			defer h.Close()
 			c := startClient(t, h, 30, 8, true)
 			words := []string{"hello", "日本語", "x", "  ", "é", "🙂", "tab\t", "\x1b[31m", "\x1b[0m", "\x1b[1;44m", "\x1b[38;2;10;20;30m"}
+			// A 1×1 image, placed over a few rows and columns.
+			h.Feed([]byte("\x1b_Ga=t,i=1,f=32,s=1,v=1,q=2;AAAAAA==\x1b\\"))
 			for step := 0; step < 400; step++ {
 				var b strings.Builder
-				switch rng.Intn(14) {
+				switch rng.Intn(16) {
+				case 14:
+					fmt.Fprintf(&b, "\x1b_Ga=p,i=1,c=%d,r=%d,C=%d,q=2\x1b\\", rng.Intn(4)+1, rng.Intn(4)+1, rng.Intn(2))
+				case 15:
+					if rng.Intn(3) == 0 {
+						b.WriteString([]string{"\x1b_Ga=d,q=2\x1b\\", "\x1b_Ga=d,d=c,q=2\x1b\\"}[rng.Intn(2)])
+					}
 				case 0:
 					fmt.Fprintf(&b, "\x1b[%d;%dH", rng.Intn(10)+1, rng.Intn(35)+1)
 				case 1:

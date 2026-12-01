@@ -55,10 +55,12 @@ type Cell struct {
 }
 
 // Row is one row of the screen. Cont marks a row that continues the one
-// above (the text reached the right margin and wrapped).
+// above (the text reached the right margin and wrapped). Img are the
+// images placed over it (kitty.go).
 type Row struct {
 	C    []Cell
 	Cont bool
+	Img  []Frag
 }
 
 // Modes are what a client needs to encode input and draw the cursor.
@@ -111,6 +113,7 @@ type grid struct {
 type HistLine struct {
 	Cont bool
 	Data []byte
+	Img  []Frag
 }
 
 // Term holds the state. It is not safe for concurrent use.
@@ -150,6 +153,17 @@ type Term struct {
 	// undo is the screens before the last resize, until output comes.
 	undo *resizeUndo
 
+	images         map[uint32]*storedImage
+	imageKeys      map[uint32]uint32 // the program's image id → key
+	lastImage      uint32
+	imageBytes     int
+	places         map[uint32]*storedPlacement
+	lastPlace      uint32
+	imageUse       uint64 // counts uses, for the least recently used
+	autoID         uint32
+	upload         *upload
+	pixelW, pixelH int
+
 	// Reply receives answers to the program's queries (device attributes,
 	// cursor position, modes, colors). It is called during Write.
 	Reply func([]byte)
@@ -165,6 +179,7 @@ type Term struct {
 func New(cols, rows int) *Term {
 	cols, rows = max(cols, 1), max(rows, 1)
 	t := &Term{cols: cols, rows: rows, autowrap: true, styleIDs: map[Style]uint16{}, links: map[uint32]link{}, linkIDs: map[string]uint32{},
+		images: map[uint32]*storedImage{}, imageKeys: map[uint32]uint32{}, places: map[uint32]*storedPlacement{},
 		MaxHistLines: 50000, MaxHistBytes: 16 << 20,
 		FG: 0xd2dbe5, BG: 0x111419, CursorColor: 0xa1ddba,
 		Palette: [16]uint32{0x29343c, 0xf58b95, 0x9bdab1, 0xe6c28c, 0x8eb6e2, 0xc6a3df, 0x86c6cf, 0xd2dbe5,
@@ -630,7 +645,7 @@ func (t *Term) scrollDown(top, bot, n int) {
 // trailing blanks: they are part of the line.
 func (t *Term) pushHistory(r *Row, nextCont bool) {
 	data := AppendRow(nil, r.C, !nextCont)
-	t.hist = append(t.hist, HistLine{Cont: r.Cont, Data: data})
+	t.hist = append(t.hist, HistLine{Cont: r.Cont, Data: data, Img: r.Img})
 	t.histBytes += len(data)
 	drop := 0
 	for drop < len(t.hist) && (len(t.hist)-drop > t.MaxHistLines || t.histBytes > t.MaxHistBytes) {
@@ -740,12 +755,13 @@ func (t *Term) eraseDisplay(mode int) {
 			s.rows[s.y].Cont = false
 		}
 		t.eraseCells(s.y, t.from(), t.cols)
+		// Images stay unless the whole screen is cleared, as in kitty.
 		for y := s.y + 1; y < t.rows; y++ {
-			s.rows[y] = &Row{C: blankCells(t.cols, b)}
+			s.rows[y] = &Row{C: blankCells(t.cols, b), Img: s.rows[y].Img}
 		}
 	case 1:
 		for y := 0; y < s.y; y++ {
-			s.rows[y] = &Row{C: blankCells(t.cols, b)}
+			s.rows[y] = &Row{C: blankCells(t.cols, b), Img: s.rows[y].Img}
 		}
 		t.eraseCells(s.y, 0, s.x+1)
 		s.rows[s.y].Cont = false
@@ -973,6 +989,7 @@ func (t *Term) fullReset() {
 	t.modes = Modes{}
 	t.title = ""
 	t.resetTabs()
+	t.clearImages()
 }
 
 // ---------------------------------------------------------------- resize
@@ -1059,7 +1076,7 @@ func cloneGrid(g grid) grid {
 	c := g
 	c.rows = make([]*Row, len(g.rows))
 	for i, r := range g.rows {
-		c.rows[i] = &Row{C: slices.Clone(r.C), Cont: r.Cont}
+		c.rows[i] = &Row{C: slices.Clone(r.C), Cont: r.Cont, Img: slices.Clone(r.Img)}
 	}
 	if g.saved != nil {
 		saved := *g.saved
@@ -1117,6 +1134,9 @@ func (t *Term) resizeRows(g *grid, rows int, main bool) (top int) {
 }
 
 func blankRow(r *Row) bool {
+	if len(r.Img) > 0 {
+		return false
+	}
 	for _, c := range r.C {
 		if c.R != 0 || c.S != 0 {
 			return false

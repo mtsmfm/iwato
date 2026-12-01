@@ -30,6 +30,15 @@ They use Ctrl on a Mac too, and the terminal of the sandbox they show gets the k
 - Programs in the sandbox can open a URL in a new tab of your browser: the standard image sets `BROWSER=iwato-browser` in terminals. It works only for http(s) URLs, only in the sandbox you are looking at, and only within a few seconds of your own input
 - Programs can also write your clipboard (OSC 52), only right after your own input
 
+## Images in the terminal
+
+Programs can show images in the terminal with kitty's graphics protocol, for example `kitten icat photo.png`, `timg -pk photo.png` or `chafa -f kitty photo.png`. Images scroll with the text and stay in the history.
+
+- The image data must be sent in the terminal's output (kitty's "direct" transmission); programs that check fall back to it by themselves, as Iwato cannot read files in the sandbox
+- `kitten icat` needs the terminal's size in pixels, which only sandboxes created after this feature report (recreate an older one)
+- Not supported: Unicode placeholders (`icat --unicode-placeholder`, used inside tmux), animations, Sixel and iTerm2's image protocol
+- Each terminal keeps up to 32 MB of images; past that the oldest ones no longer show
+
 ## Pasting images
 
 Paste an image into a terminal (a screenshot, any paste without text) or drop one onto it. Iwato saves it in the sandbox's home under `.cache/iwato/paste/` and pastes its path. Claude Code reads a pasted image path as the image, as when you drop a file onto a local terminal. On a phone, choose it with the key row's Image.

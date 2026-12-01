@@ -41,6 +41,11 @@ const (
 	maxEventBytes = 1 << 20
 	// maxAlerts bounds the alerts a hub keeps.
 	maxAlerts = 4
+	// Images go out in pieces of imageChunk bytes, between frames, for up
+	// to maxImageSends requests at a time (more are dropped: a page asks
+	// for each image it draws once).
+	imageChunk    = 256 << 10
+	maxImageSends = 1024
 )
 
 // Alert is a bell or a desktop notification from the program.
@@ -73,7 +78,7 @@ type Hub struct {
 
 	input   func([]byte) error
 	inputMu sync.Mutex
-	resize  func(cols, rows int) error
+	resize  func(Size) error
 	replies chan []byte
 	done    chan struct{}
 }
@@ -81,7 +86,7 @@ type Hub struct {
 // NewHub returns a hub for a program on a terminal of cols×rows. input
 // writes to the program (client input and answers to its queries); resize
 // sizes the program's terminal. resize is called without the hub's lock.
-func NewHub(cols, rows int, input func([]byte) error, resize func(cols, rows int) error) *Hub {
+func NewHub(cols, rows int, input func([]byte) error, resize func(Size) error) *Hub {
 	h := &Hub{term: screen.New(cols, rows), clients: map[*client]struct{}{}, input: input, resize: resize,
 		replies: make(chan []byte, 64), done: make(chan struct{})}
 	h.term.Reply = func(b []byte) {
@@ -202,13 +207,14 @@ func (h *Hub) Screen() (cols, rows int, lines []string) {
 }
 
 // setSize sizes the program's terminal and the screen for a client.
-func (h *Hub) setSize(cols, rows int) error {
-	if err := h.resize(cols, rows); err != nil {
+func (h *Hub) setSize(sz Size) error {
+	if err := h.resize(sz); err != nil {
 		return err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.term.Resize(cols, rows)
+	h.term.Resize(sz.Cols, sz.Rows)
+	h.term.SetPixels(sz.Width, sz.Height)
 	for c := range h.clients {
 		c.wakeUp()
 	}
@@ -254,16 +260,16 @@ func (h *Hub) Serve(rw io.ReadWriteCloser) error {
 // ServeHello is Serve after the hello has been read.
 func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 	defer rw.Close()
-	cols, rows, err := ParseHello(hello)
+	sz, err := ParseHello(hello)
 	if err != nil {
 		return err
 	}
-	if cols != 0 {
-		if err = h.setSize(cols, rows); err != nil {
+	if sz.Cols != 0 {
+		if err = h.setSize(sz); err != nil {
 			return err
 		}
 	}
-	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
+	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, 64), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
 	c.inCond = sync.NewCond(&c.inMu)
 	h.mu.Lock()
 	if h.closed {
@@ -300,6 +306,7 @@ type client struct {
 	rw      io.ReadWriteCloser
 	wake    chan struct{}
 	reqs    chan [2]uint64
+	imgReqs chan uint32
 	done    chan struct{}
 	ending  chan struct{} // the hub closed: send what is left, then end
 	sent    chan struct{} // closed when send returns
@@ -336,6 +343,7 @@ type client struct {
 	histFirst, histNext uint64
 	styles              []bool
 	links               map[uint32]bool
+	places              map[uint32]bool
 }
 
 // queue adds events for the client, within the queue's bounds. A clipboard
@@ -391,9 +399,9 @@ func (c *client) finish() {
 
 // inputItem is input for the program, or a resize.
 type inputItem struct {
-	input      []byte
-	resize     bool
-	cols, rows int
+	input  []byte
+	resize bool
+	size   Size
 }
 
 // enqueue queues an item for writeInput, waiting while the queue is full.
@@ -439,7 +447,7 @@ func (c *client) writeInput() {
 		c.inMu.Unlock()
 		var err error
 		if it.resize {
-			err = c.h.setSize(it.cols, it.rows)
+			err = c.h.setSize(it.size)
 		} else {
 			err = c.h.write(it.input)
 		}
@@ -470,12 +478,12 @@ func (c *client) read() error {
 				return err
 			}
 		case KindResize:
-			v, ok := readUvarints(p, 2)
-			if !ok || !validSize(int(v[0]), int(v[1])) {
+			sz, ok := ParseResize(p)
+			if !ok {
 				return errors.New("invalid resize")
 			}
 			c.h.touched()
-			if err = c.enqueue(inputItem{resize: true, cols: int(v[0]), rows: int(v[1])}); err != nil {
+			if err = c.enqueue(inputItem{resize: true, size: sz}); err != nil {
 				return err
 			}
 		case KindAck:
@@ -493,6 +501,16 @@ func (c *client) read() error {
 			select {
 			case c.reqs <- [2]uint64{v[0], v[1]}:
 			default:
+			}
+		case KindImage:
+			v, ok := readUvarints(p, 1)
+			if !ok || v[0] > 1<<32-1 {
+				return errors.New("invalid image request")
+			}
+			select {
+			case c.imgReqs <- uint32(v[0]):
+			case <-c.done:
+				return net.ErrClosed
 			}
 		case KindHello:
 		default:
@@ -513,7 +531,13 @@ func (c *client) send() {
 	var unacked []int
 	var unackedSeq uint64 // the seq of unacked[0]
 	unackedBytes := 0
+	// Images being sent, a piece per turn of the loop.
+	var images []*imageSend
 	for {
+		var more <-chan struct{}
+		if len(images) > 0 {
+			more = closed
+		}
 		select {
 		case <-c.done:
 			return
@@ -526,6 +550,20 @@ func (c *client) send() {
 		case r := <-c.reqs:
 			if WriteMessage(c.rw, KindPage, c.page(r[0], r[1])) != nil {
 				return
+			}
+			continue
+		case key := <-c.imgReqs:
+			if len(images) < maxImageSends && !slices.ContainsFunc(images, func(i *imageSend) bool { return i.key == key }) {
+				images = append(images, c.image(key))
+			}
+			continue
+		case <-more:
+			im := images[0]
+			if WriteMessage(c.rw, KindImgData, im.next()) != nil {
+				return
+			}
+			if im.done() {
+				images = images[1:]
 			}
 			continue
 		case <-c.wake:
@@ -579,6 +617,34 @@ func (c *client) send() {
 		}
 	}
 }
+
+var closed = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
+
+// imageSend is an image going out to a client.
+type imageSend struct {
+	key  uint32
+	data []byte
+	off  int
+	sent bool
+}
+
+func (c *client) image(key uint32) *imageSend {
+	c.h.mu.Lock()
+	defer c.h.mu.Unlock()
+	img, _ := c.h.term.Image(key)
+	return &imageSend{key: key, data: img.PNG}
+}
+
+// next is the message with the image's next piece.
+func (s *imageSend) next() []byte {
+	end := min(s.off+imageChunk, len(s.data))
+	b := uvarints(uint64(s.key), uint64(len(s.data)), uint64(s.off))
+	b = append(b, s.data[s.off:end]...)
+	s.off, s.sent = end, true
+	return b
+}
+
+func (s *imageSend) done() bool { return s.sent && s.off >= len(s.data) }
 
 // frame builds the next frame, or nil when nothing changed.
 func (c *client) frame() []byte {
@@ -687,6 +753,9 @@ func (c *client) scroll(body []byte, defs *[]byte, n uint64) []byte {
 		if !ok {
 			continue
 		}
+		if !slices.Equal(line.Img, c.grid[i].Img) {
+			body = c.histImg(body, defs, c.histNext+i, line.Img)
+		}
 		if line.Cont == c.grid[i].Cont && bytes.Equal(screen.TrimRow(line.Data), screen.AppendRow(nil, c.grid[i].C, true)) {
 			continue
 		}
@@ -720,7 +789,8 @@ func blank(n int) []screen.Cell {
 }
 
 // rowsDiff sends the rows that differ from what the client has: whole
-// rows, or the changed parts of them when those are small.
+// rows, or the changed parts of them when those are small, and the images
+// over them.
 func (c *client) rowsDiff(body []byte, defs *[]byte) []byte {
 	t := c.h.term
 	full := c.grid == nil
@@ -729,51 +799,101 @@ func (c *client) rowsDiff(body []byte, defs *[]byte) []byte {
 	}
 	for y := 0; y < c.rows; y++ {
 		cur := t.Row(y)
-		prev := &c.grid[y]
-		if full || prev.Cont != cur.Cont || len(prev.C) != len(cur.C) {
-			body = c.row(body, defs, y, cur)
-			continue
+		body = c.cellsDiff(body, defs, y, cur, full)
+		if prev := &c.grid[y]; !slices.Equal(prev.Img, cur.Img) {
+			c.needPlaces(defs, cur.Img)
+			body = append(body, OpImgRow)
+			body = binary.AppendUvarint(body, uint64(y))
+			body = appendFrags(body, cur.Img)
+			prev.Img = slices.Clone(cur.Img)
 		}
-		var parts [][2]int
-		total := 0
-		for i := 0; i < len(cur.C); {
-			if cur.C[i] == prev.C[i] {
-				i++
-				continue
-			}
-			a, b := i, i
-			for j := i + 1; j < len(cur.C) && j <= b+6; j++ {
-				if cur.C[j] != prev.C[j] {
-					b = j
-				}
-			}
-			for a > 0 && (cur.C[a].W == 0 || prev.C[a].W == 0) {
-				a--
-			}
-			if b+1 < len(cur.C) && (cur.C[b].W == 2 || prev.C[b].W == 2) {
-				b++
-			}
-			parts = append(parts, [2]int{a, b})
-			total += b - a + 1
-			i = b + 1
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		if total > len(cur.C)/2 {
-			body = c.row(body, defs, y, cur)
-			continue
-		}
-		for _, p := range parts {
-			cells := cur.C[p[0] : p[1]+1]
-			c.needCells(defs, cells)
-			body = append(body, OpPatch)
-			body = append(body, uvarints(uint64(y), uint64(p[0]))...)
-			body = appendBytes(body, screen.AppendRow(nil, cells, false))
-		}
-		copy(prev.C, cur.C)
 	}
 	return body
+}
+
+// cellsDiff sends row y's cells where they differ (OpRow also drops the
+// client's images over the row).
+func (c *client) cellsDiff(body []byte, defs *[]byte, y int, cur *screen.Row, full bool) []byte {
+	prev := &c.grid[y]
+	if full || prev.Cont != cur.Cont || len(prev.C) != len(cur.C) {
+		return c.row(body, defs, y, cur)
+	}
+	var parts [][2]int
+	total := 0
+	for i := 0; i < len(cur.C); {
+		if cur.C[i] == prev.C[i] {
+			i++
+			continue
+		}
+		a, b := i, i
+		for j := i + 1; j < len(cur.C) && j <= b+6; j++ {
+			if cur.C[j] != prev.C[j] {
+				b = j
+			}
+		}
+		for a > 0 && (cur.C[a].W == 0 || prev.C[a].W == 0) {
+			a--
+		}
+		if b+1 < len(cur.C) && (cur.C[b].W == 2 || prev.C[b].W == 2) {
+			b++
+		}
+		parts = append(parts, [2]int{a, b})
+		total += b - a + 1
+		i = b + 1
+	}
+	if len(parts) == 0 {
+		return body
+	}
+	if total > len(cur.C)/2 {
+		return c.row(body, defs, y, cur)
+	}
+	for _, p := range parts {
+		cells := cur.C[p[0] : p[1]+1]
+		c.needCells(defs, cells)
+		body = append(body, OpPatch)
+		body = append(body, uvarints(uint64(y), uint64(p[0]))...)
+		body = appendBytes(body, screen.AppendRow(nil, cells, false))
+	}
+	copy(prev.C, cur.C)
+	return body
+}
+
+// histImg tells the client the images over history line id.
+func (c *client) histImg(body []byte, defs *[]byte, id uint64, fs []screen.Frag) []byte {
+	c.needPlaces(defs, fs)
+	body = append(body, OpHistImg)
+	body = binary.AppendUvarint(body, id)
+	return appendFrags(body, fs)
+}
+
+func appendFrags(b []byte, fs []screen.Frag) []byte {
+	b = binary.AppendUvarint(b, uint64(len(fs)))
+	for _, f := range fs {
+		b = append(b, uvarints(uint64(f.P), uint64(f.Y))...)
+	}
+	return b
+}
+
+// needPlaces defines the placements of fs for the client once (an
+// evicted one is left out: the client draws nothing for it).
+func (c *client) needPlaces(defs *[]byte, fs []screen.Frag) {
+	for _, f := range fs {
+		if c.places[f.P] {
+			continue
+		}
+		p, ok := c.h.term.Placement(f.P)
+		if !ok {
+			continue
+		}
+		if c.places == nil {
+			c.places = map[uint32]bool{}
+		}
+		c.places[f.P] = true
+		*defs = append(*defs, OpPlace)
+		*defs = append(*defs, uvarints(uint64(f.P), uint64(p.Image), uint64(p.ImageW), uint64(p.ImageH), uint64(p.X),
+			uint64(p.OffX), uint64(p.OffY), uint64(p.W), uint64(p.H), uint64(p.SrcX), uint64(p.SrcY), uint64(p.SrcW), uint64(p.SrcH),
+			uint64(uint32(p.Z<<1)^uint32(p.Z>>31)))...)
+	}
 }
 
 func (c *client) row(body []byte, defs *[]byte, y int, r *screen.Row) []byte {
@@ -846,13 +966,17 @@ func (c *client) page(before, count uint64) []byte {
 	var defs, body []byte
 	body = append(body, OpLines)
 	body = append(body, uvarints(start, end-start)...)
+	var imgs []byte
 	for id := start; id < end; id++ {
 		line, _ := h.term.HistLine(id)
 		c.needRow(&defs, line.Data)
+		if len(line.Img) > 0 {
+			imgs = c.histImg(imgs, &defs, id, line.Img)
+		}
 		body = append(body, byte(boolv(line.Cont)))
 		body = appendBytes(body, line.Data)
 	}
-	return append(defs, body...)
+	return append(append(defs, imgs...), body...)
 }
 
 func modeFields(m screen.Modes) []uint64 {

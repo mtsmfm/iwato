@@ -24,7 +24,8 @@
 // On an open connection, from Iwato:
 //
 //	'i' input: bytes for the terminal
-//	'r' resize: uint16 cols, rows
+//	'r' resize: uint16 cols, rows [, width, height] (the pixels: daemons
+//	    with CapPixels)
 //	'x' kill: end the terminal (its exit follows)
 //	'w' cwd: ask for the working directory (daemons with CapCwd)
 //
@@ -68,10 +69,12 @@ const (
 	// CapSFTPWhole: `iwato-entrypoint sftp -root / -show PATHS`, the whole
 	// filesystem.
 	CapSFTPWhole = "sftp-whole"
+	// CapPixels: a resize can carry the size in pixels.
+	CapPixels = "pixels"
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole}
+var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels}
 
 // Has tells whether a daemon of version with caps (as its list or hello
 // said them) serves capability c. Version 1 said none: it has terminals.
@@ -261,12 +264,21 @@ func ResizePayload(cols, rows int) []byte {
 	return binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, uint16(cols)), uint16(rows))
 }
 
-// ParseResize decodes a resize.
-func ParseResize(p []byte) (cols, rows int, ok bool) {
-	if len(p) != 4 {
-		return 0, 0, false
+// ResizePixelsPayload encodes a resize with the size in pixels.
+func ResizePixelsPayload(cols, rows, width, height int) []byte {
+	return binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(ResizePayload(cols, rows), uint16(width)), uint16(height))
+}
+
+// ParseResize decodes a resize; width and height are 0 when it has none.
+func ParseResize(p []byte) (cols, rows, width, height int, ok bool) {
+	if len(p) != 4 && len(p) != 8 {
+		return 0, 0, 0, 0, false
 	}
-	return int(binary.BigEndian.Uint16(p)), int(binary.BigEndian.Uint16(p[2:])), true
+	cols, rows = int(binary.BigEndian.Uint16(p)), int(binary.BigEndian.Uint16(p[2:]))
+	if len(p) == 8 {
+		width, height = int(binary.BigEndian.Uint16(p[4:])), int(binary.BigEndian.Uint16(p[6:]))
+	}
+	return cols, rows, width, height, true
 }
 
 // Ring keeps the last RingSize bytes of a terminal's output.

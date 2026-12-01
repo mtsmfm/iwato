@@ -82,6 +82,10 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 
 .iw-alt :is(.iw-hist,.iw-more){display:none}
 .iw-screen{position:relative}
+.iw-screen,.iw-hist{isolation:isolate}
+.iw-imgs{display:inline-block;position:relative;width:0;height:var(--iw-ch);vertical-align:top;pointer-events:none}
+.iw-img{position:absolute;top:0;height:var(--iw-ch);overflow:hidden;z-index:1}.iw-img.iw-under{z-index:-1}
+.iw-pic{position:absolute;background-repeat:no-repeat}
 .iw-row{height:var(--iw-ch);white-space:pre;overflow:hidden;overflow:clip;overflow-clip-margin:1px}
 .iw-c1,.iw-c2{display:inline-block;width:var(--iw-cw);height:var(--iw-ch);text-align:center;vertical-align:top;overflow:visible;white-space:pre}
 .iw-c2{width:calc(var(--iw-cw)*2)}

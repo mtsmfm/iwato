@@ -9,6 +9,8 @@ import (
 // that a terminal recording can start a new part where the last one ended
 // (internal/hostterm) and cmd/term-replay can go on from there. Only the
 // newest stateHist history lines are kept: a part is for what comes next.
+// Images are left out (the rows keep their fragments, which then show
+// nothing).
 
 const stateHist = 2000
 
@@ -48,6 +50,8 @@ type parserState struct {
 	Priv   byte
 	Inter  []byte
 	OSC    []byte
+	APC    []byte
+	APCBig bool
 	UTF8   [4]byte
 	Un     int
 	Need   int
@@ -114,7 +118,7 @@ func (t *Term) State() ([]byte, error) {
 		LastLink: t.lastLink, LinkBytes: t.linkBytes, LinkUse: t.linkUse, HistFirst: t.histFirst,
 		MaxHistLines: t.MaxHistLines, MaxHistBytes: t.MaxHistBytes, Title: t.title, Dir: t.dir, Bells: t.bells, Version: t.version,
 		FG: t.FG, BG: t.BG, CursorColor: t.CursorColor, Palette: t.Palette,
-		Parser: parserState{t.p.state, t.p.params, t.p.sub, t.p.cur, t.p.has, t.p.colon, t.p.priv, t.p.inter, t.p.osc, t.p.utf8, t.p.un, t.p.need}}
+		Parser: parserState{t.p.state, t.p.params, t.p.sub, t.p.cur, t.p.has, t.p.colon, t.p.priv, t.p.inter, t.p.osc, t.p.apc, t.p.apcBig, t.p.utf8, t.p.un, t.p.need}}
 	for id, l := range t.links {
 		s.Links[id], s.LinkUsed[id] = l.url, l.used
 	}
@@ -148,7 +152,8 @@ func FromState(data []byte) (*Term, error) {
 		lastLink: s.LastLink, linkBytes: s.LinkBytes, linkUse: s.LinkUse, hist: s.Hist, histFirst: s.HistFirst, histBytes: s.HistBytes,
 		MaxHistLines: s.MaxHistLines, MaxHistBytes: s.MaxHistBytes, title: s.Title, dir: s.Dir, bells: s.Bells, version: s.Version,
 		FG: s.FG, BG: s.BG, CursorColor: s.CursorColor, Palette: s.Palette,
-		p: parser{s.Parser.State, s.Parser.Params, s.Parser.Sub, s.Parser.Cur, s.Parser.Has, s.Parser.Colon, s.Parser.Priv, s.Parser.Inter, s.Parser.OSC, s.Parser.UTF8, s.Parser.Un, s.Parser.Need}}
+		p:      parser{s.Parser.State, s.Parser.Params, s.Parser.Sub, s.Parser.Cur, s.Parser.Has, s.Parser.Colon, s.Parser.Priv, s.Parser.Inter, s.Parser.OSC, s.Parser.APC, s.Parser.APCBig, s.Parser.UTF8, s.Parser.Un, s.Parser.Need},
+		images: map[uint32]*storedImage{}, imageKeys: map[uint32]uint32{}, places: map[uint32]*storedPlacement{}}
 	if len(t.styles) == 0 {
 		t.styles = []Style{{}}
 	}

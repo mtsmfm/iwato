@@ -25,6 +25,12 @@ type Backend interface {
 	Close() error
 }
 
+// PixelResizer is a backend that can also give its terminal's size in
+// pixels (TIOCGWINSZ's), which programs that draw images read.
+type PixelResizer interface {
+	ResizePixels(cols, rows, width, height int) error
+}
+
 // Cwder is a backend that can tell its process's working directory.
 type Cwder interface {
 	Cwd(ctx context.Context) string
@@ -41,8 +47,7 @@ type Session struct {
 	backend Backend
 	hub     *termsync.Hub
 	mu      sync.Mutex // the size and err
-	cols    int
-	rows    int
+	size    termsync.Size
 	err     error // why the output ended
 	input   sync.Mutex
 	done    chan struct{}
@@ -60,7 +65,7 @@ func New(backend Backend, cols, rows int) *Session { return NewRecorded(backend,
 // NewRecorded is New with a recording of the terminal's output and sizes
 // (nil for none); the session ends it.
 func NewRecorded(backend Backend, cols, rows int, rec *Recorder) *Session {
-	s := &Session{backend: backend, cols: cols, rows: rows, done: make(chan struct{}), rec: rec, started: time.Now()}
+	s := &Session{backend: backend, size: termsync.Size{Cols: cols, Rows: rows}, done: make(chan struct{}), rec: rec, started: time.Now()}
 	s.hub = termsync.NewHub(cols, rows, func(b []byte) error {
 		s.input.Lock()
 		defer s.input.Unlock()
@@ -159,25 +164,34 @@ func (s *Session) Attach() (*Client, error) {
 var ErrEnded = errors.New("the terminal session has ended")
 
 // resize sizes the process when a client asks for another size.
-func (s *Session) resize(cols, rows int) error {
+func (s *Session) resize(sz termsync.Size) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cols == s.cols && rows == s.rows {
+	if sz == s.size {
 		return nil
 	}
-	if err := s.backend.Resize(cols, rows); err != nil {
+	if err := s.setSize(sz); err != nil {
 		return err
 	}
-	s.cols, s.rows = cols, rows
-	s.rec.Resize(cols, rows)
+	if sz.Cols != s.size.Cols || sz.Rows != s.size.Rows {
+		s.rec.Resize(sz.Cols, sz.Rows)
+	}
+	s.size = sz
 	if wait := time.Until(s.started.Add(attachSettle)); wait > 0 && s.again == nil {
 		s.again = time.AfterFunc(wait, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			_ = s.backend.Resize(s.cols, s.rows)
+			_ = s.setSize(s.size)
 		})
 	}
 	return nil
+}
+
+func (s *Session) setSize(sz termsync.Size) error {
+	if p, ok := s.backend.(PixelResizer); ok {
+		return p.ResizePixels(sz.Cols, sz.Rows, sz.Width, sz.Height)
+	}
+	return s.backend.Resize(sz.Cols, sz.Rows)
 }
 
 // attachSettle is how long after its start a session's backend may still

@@ -691,7 +691,8 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 		closeWith(websocket.ClosePolicyViolation, "hello expected")
 		return
 	}
-	cols, rows, e := termsync.ParseHello(hello[1:])
+	sz, e := termsync.ParseHello(hello[1:])
+	cols, rows := sz.Cols, sz.Rows
 	if e != nil {
 		closeWith(websocket.ClosePolicyViolation, "unsupported hello")
 		return
@@ -772,7 +773,7 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 				return
 			}
 			switch p[0] {
-			case termsync.KindInput, termsync.KindResize, termsync.KindAck, termsync.KindHistory:
+			case termsync.KindInput, termsync.KindResize, termsync.KindAck, termsync.KindHistory, termsync.KindImage:
 			case termsync.KindPing:
 				if len(p) > 9 {
 					readErr <- errBadMessage

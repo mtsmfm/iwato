@@ -173,6 +173,15 @@ func (h *Held) Resize(cols, rows int) error {
 	return h.send(termd.KindResize, termd.ResizePayload(cols, rows))
 }
 
+// ResizePixels is Resize with the size in pixels, which only daemons with
+// CapPixels take (older ones drop such a resize).
+func (h *Held) ResizePixels(cols, rows, width, height int) error {
+	if !termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapPixels) || width <= 0 || height <= 0 {
+		return h.Resize(cols, rows)
+	}
+	return h.send(termd.KindResize, termd.ResizePixelsPayload(cols, rows, width, height))
+}
+
 // Cwd asks the daemon for the terminal's working directory ("" when it
 // does not know or cannot tell). The answer comes through Read.
 func (h *Held) Cwd(ctx context.Context) string {

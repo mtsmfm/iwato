@@ -11,19 +11,23 @@
 //
 // Client to server:
 //
-//	'v' hello: uvarint version, cols, rows (must be first; 0×0 keeps the size)
+//	'v' hello: uvarint version, cols, rows [, width, height] (must be first;
+//	    0×0 keeps the size; width and height are the screen's pixels)
 //	'd' input: bytes for the program (keys, mouse and paste already encoded)
-//	'r' resize: uvarint cols, rows
+//	'r' resize: uvarint cols, rows [, width, height]
 //	'a' ack: uvarint frame number, once the client has applied it
 //	'g' history: uvarint before, count: up to count lines older than id before
 //	'p' ping: up to 8 bytes, answered at once by a pong with the same bytes
 //	    (iwato answers it, not the session; it finds a connection that died)
+//	'i' image: uvarint key: send image key (a placement's)
 //
 // Server to client:
 //
 //	'F' frame: uvarint number, then operations
-//	'P' page: operations (styles, links and one OpLines)
+//	'P' page: operations (styles, links, placements, OpHistImg and one OpLines)
 //	'Q' pong: the ping's bytes
+//	'I' image: uvarint key, total, offset, then bytes offset... of the
+//	    image's PNG, in pieces; total 0: the image is gone
 //
 // Operations are a code byte and uvarint fields; rows are AppendRow's
 // encoding, preceded by its uvarint byte length:
@@ -48,6 +52,11 @@
 //	OpClipboard text: OSC 52 wrote it
 //	OpOpen      url: OSC 6464 asked to open it
 //	OpLines     first count {cont row}×count: history lines first...
+//	OpPlace     id image imageW imageH x offX offY w h srcX srcY srcW srcH
+//	            zigzag(z): a placement (screen.Placement)
+//	OpImgRow    y n {placement y}×n: the images over screen row y
+//	OpHistImg   id n {placement y}×n: the images over history line id (in
+//	            a page before its OpLines, in a frame before its OpScroll)
 package termsync
 
 import (
@@ -70,9 +79,11 @@ const (
 	KindAck     byte = 'a'
 	KindHistory byte = 'g'
 	KindPing    byte = 'p'
+	KindImage   byte = 'i'
 	KindFrame   byte = 'F'
 	KindPage    byte = 'P'
 	KindPong    byte = 'Q'
+	KindImgData byte = 'I'
 )
 
 // Operation codes.
@@ -93,6 +104,9 @@ const (
 	OpClipboard
 	OpOpen
 	OpLines
+	OpPlace
+	OpImgRow
+	OpHistImg
 )
 
 // WriteMessage writes one message.
@@ -129,14 +143,49 @@ func Hello(cols, rows int) []byte {
 	return uvarints(Version, uint64(cols), uint64(rows))
 }
 
+// Size is a terminal's size: its cells, and its pixels as the client draws
+// it (0 when unknown).
+type Size struct {
+	Cols, Rows, Width, Height int
+}
+
 // ParseHello reads a hello payload. 0×0 is a client without a size (its
 // terminal is not laid out): it attaches at the terminal's size.
-func ParseHello(p []byte) (cols, rows int, err error) {
+func ParseHello(p []byte) (Size, error) {
 	v, ok := readUvarints(p, 3)
-	if !ok || v[0] != Version || !validSize(int(v[1]), int(v[2])) && (v[1] != 0 || v[2] != 0) {
-		return 0, 0, errors.New("unsupported hello")
+	if !ok {
+		v, ok = readUvarints(p, 5)
 	}
-	return int(v[1]), int(v[2]), nil
+	if !ok || v[0] != Version {
+		return Size{}, errors.New("unsupported hello")
+	}
+	sz, ok := parseSize(v[1:])
+	if !ok && (v[1] != 0 || v[2] != 0) {
+		return Size{}, errors.New("unsupported hello")
+	}
+	return sz, nil
+}
+
+// ParseResize reads a resize payload.
+func ParseResize(p []byte) (Size, bool) {
+	v, ok := readUvarints(p, 2)
+	if !ok {
+		v, ok = readUvarints(p, 4)
+	}
+	if !ok {
+		return Size{}, false
+	}
+	return parseSize(v)
+}
+
+// parseSize reads cols, rows and optionally the pixels; pixels out of
+// bounds count as unknown.
+func parseSize(v []uint64) (Size, bool) {
+	sz := Size{Cols: int(min(v[0], 1<<20)), Rows: int(min(v[1], 1<<20))}
+	if len(v) == 4 && v[2] < 1<<16 && v[3] < 1<<16 {
+		sz.Width, sz.Height = int(v[2]), int(v[3])
+	}
+	return sz, validSize(sz.Cols, sz.Rows)
 }
 
 func validSize(cols, rows int) bool { return cols >= 2 && cols <= 1000 && rows >= 2 && rows <= 1000 }

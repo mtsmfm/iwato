@@ -86,6 +86,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
     fit() { this.rows = win.fitRows?.(this.host) || 24; return {cols: this.cols, rows: this.rows}; }
     hello() { const {cols, rows} = this.fit(); return JSON.stringify({type: 'hello', cols, rows}); }
     resizeMessage(cols, rows) { return JSON.stringify({type: 'resize', cols, rows}); }
+    pixels(cols, rows) { return [cols * 8, rows * 16]; }
     // The server's frames; here the text the screen shows.
     receive(bytes) { this.received.push(bytes); this.output += Buffer.from(bytes).toString(); }
     textLines() { const lines = this.output.split(/\r?\n/); while (lines.length && lines.at(-1) === '') lines.pop(); return lines; }
