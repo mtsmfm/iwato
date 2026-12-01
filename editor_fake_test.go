@@ -302,3 +302,69 @@ func TestEditorSavesLargeFiles(t *testing.T) {
 		t.Fatalf("read back: %d %.200s", res.StatusCode, b)
 	}
 }
+
+// The file search: the index (here the SFTP walk) lists folders and files
+// of the home, /tmp and the workspace (not /etc), enters no heavy folder,
+// and ranks a word in the name over one in the path, the home's first.
+func TestEditorSearch(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	err := s.files.Do(context.Background(), "dev", "test", func(sc *sftp.Client) error {
+		for _, p := range []string{"home/dev/work/kumo/web/kumo.js", "home/dev/work/kumo/kumori.js", "home/dev/work/kumo/node_modules/kumo/index.js", "tmp/kumo.log", "home/dev/.config/kumo.json", "home/dev/Docs/KUMOREADME.md", "etc/kumo.conf"} {
+			if err := sc.MkdirAll(path.Dir(p)); err != nil {
+				return err
+			}
+			f, err := sc.Create(p)
+			if err != nil {
+				return err
+			}
+			f.Close()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		Results []searchHit
+		Total   int
+		Via     string
+	}
+	get := func(q string) answer {
+		t.Helper()
+		res, b := request(t, s, "/api/sandboxes/dev/editor/search?q="+url.QueryEscape(q), "GET", "", c, "")
+		var a answer
+		if res.StatusCode != 200 || json.Unmarshal(b, &a) != nil {
+			t.Fatalf("%q: %d %s", q, res.StatusCode, b)
+		}
+		return a
+	}
+	paths := func(a answer) (out []string) {
+		for _, h := range a.Results {
+			p := h.Path
+			if h.Dir {
+				p += "/"
+			}
+			out = append(out, p)
+		}
+		return out
+	}
+	if a := get(""); a.Total != 0 || len(a.Results) != 0 || a.Via != "sftp" {
+		t.Fatalf("empty query: %+v", a)
+	}
+	want := []string{"/home/dev/work/kumo/", "/home/dev/work/kumo/web/kumo.js", "/tmp/kumo.log", "/home/dev/Docs/KUMOREADME.md", "/home/dev/work/kumo/kumori.js", "/home/dev/work/kumo/web/", "/home/dev/work/kumo/node_modules/", "/home/dev/.config/kumo.json"}
+	if got := paths(get("kumo")); !slices.Equal(got, want) {
+		t.Errorf("kumo:\n got %q\nwant %q", got, want)
+	}
+	if got := paths(get("KUMO WEB js")); !slices.Equal(got, []string{"/home/dev/work/kumo/web/kumo.js"}) {
+		t.Errorf("every word, any case: %q", got)
+	}
+	if got := paths(get(".config kumo")); !slices.Equal(got, []string{"/home/dev/.config/kumo.json"}) {
+		t.Errorf("a dotted word finds hidden paths: %q", got)
+	}
+	if res, b := request(t, s, "/api/sandboxes/dev/stop", "POST", "", c, csrf); res.StatusCode != 200 {
+		t.Fatal(res.StatusCode, string(b))
+	}
+	if res, b := request(t, s, "/api/sandboxes/dev/editor/search?q=app", "GET", "", c, ""); res.StatusCode != 409 {
+		t.Fatalf("stopped: %d %s", res.StatusCode, b)
+	}
+}

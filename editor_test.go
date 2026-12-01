@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"iwato/internal/dav"
 )
@@ -83,4 +86,56 @@ func TestEditorSaveConflict(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("entries after the saves: %d", len(entries))
 	}
+}
+
+func TestParseIndex(t *testing.T) {
+	out := []byte("dd/w\x00ff/w/a b.txt\x00lf/w/link\x00ld/w/dlink\x00lN/w/broken\x00ss/w/sock\x00ff/w/\nnl\x00ffcut")
+	got, truncated, _ := parseIndex(out, true)
+	want := []indexEntry{{"/w", 'd'}, {"/w/a b.txt", 'f'}, {"/w/link", 'f'}, {"/w/dlink", 'd'}, {"/w/\nnl", 'f'}}
+	if !slices.Equal(got, want) || !truncated {
+		t.Fatalf("got %q %v", got, truncated)
+	}
+}
+
+func TestHiddenUnasked(t *testing.T) {
+	for _, c := range []struct {
+		path   string
+		dotted []string
+		want   bool
+	}{
+		{"web/app.js", nil, false},
+		{".vscode/app.js", nil, true},
+		{".vscode/app.js", []string{".js"}, true},
+		{"a/.env", []string{".env"}, false},
+		{".git/config", []string{".git/c"}, false},
+	} {
+		if got := hiddenUnasked(c.path, c.dotted); got != c.want {
+			t.Errorf("%s %q: %v", c.path, c.dotted, got)
+		}
+	}
+}
+
+// An old index answers while the next read runs; a failed read leaves it in
+// use, and only a fresh read reports the failure.
+func TestFileIndexesKeepTheOld(t *testing.T) {
+	var f fileIndexes
+	ctx := context.Background()
+	old := newFileIndex([]indexEntry{{"a", 'f'}}, false, "find")
+	if x, err := f.get(ctx, "dev", false, func(context.Context) (*fileIndex, error) { return old, nil }); x != old || err != nil {
+		t.Fatal(x, err)
+	}
+	old.at = time.Now().Add(-time.Hour)
+	release := make(chan struct{})
+	slow := func(context.Context) (*fileIndex, error) { <-release; return nil, errors.New("relay") }
+	if x, err := f.get(ctx, "dev", false, slow); x != old || err != nil {
+		t.Fatalf("stale: %v %v", x, err)
+	}
+	close(release)
+	if _, err := f.get(ctx, "dev", true, func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }); err == nil {
+		t.Fatal("a failed fresh read is reported")
+	}
+	if x, err := f.get(ctx, "dev", false, func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }); x != old || err != nil {
+		t.Fatalf("after a failure: %v %v", x, err)
+	}
+	f.drop("dev")
 }

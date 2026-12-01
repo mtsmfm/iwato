@@ -1,12 +1,13 @@
 // The editor tab (エディタ): open a text file of the sandbox (the SFTP root:
 // / with the standard image; paths are absolute), edit it, save it
-// (editor.go). Files open as tabs; Ctrl+P (⌘P) opens one by a fuzzy match
-// on the files under the chosen folder (remembered per sandbox), Ctrl+S
-// (⌘S) saves; phones get the same as buttons. A tree of the folder (on the
-// left on a PC, a drawer on a phone) reads one directory at a time as it is
-// expanded, and shows the open file. A save names the version it
-// was edited from: when the file changed meanwhile the server refuses it,
-// and the page offers to reload or to overwrite. The text is CodeMirror 6
+// (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
+// the home, /tmp and the workspace by words in its path, searched by the
+// server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
+// buttons. A tree of the chosen folder (remembered per sandbox; on the
+// left on a PC, a drawer on a phone) reads one directory at a time as it
+// is expanded, and shows the open file. A save names the version it was
+// edited from: when the file changed meanwhile the server refuses it, and
+// the page offers to reload or to overwrite. The text is CodeMirror 6
 // (web/vendor/codemirror.js, built by scripts/build-codemirror.sh, loaded
 // when the tab first shows): highlighting by the file's name, search,
 // bracket matching, an undo history per open file. Without it (the bundle
@@ -22,94 +23,22 @@
   // The UI's strings (web/i18n.js), looked up when used.
   const t = (key, params) => window.IwatoI18n.t(key, params);
 
-  // fuzzy matches query against a path as VS Code's quick open does, loosely:
-  // the query's characters in order (spaces ignored, any case), scored
-  // higher when they are consecutive, start a name or a word, or fall in the
-  // file's name. null when they are not all there. positions are target's
-  // indexes matched (to mark them).
-  function fuzzy(query, target) {
-    const q = String(query).replace(/\s+/g, '').toLowerCase();
-    if (!q) return { score: 0, positions: [] };
-    const t = target.toLowerCase();
-    const base = target.lastIndexOf('/') + 1;
-    const boundary = (j) => j === 0 || '/._- '.includes(target[j - 1]) || (target[j] !== t[j] && target[j - 1] === t[j - 1]);
-    const from = (start) => {
-      const positions = [];
-      let score = 0;
-      let last = -2;
-      let i = start;
-      for (let k = 0; k < q.length; k++) {
-        const j = t.indexOf(q[k], i);
-        if (j < 0) return null;
-        score += 1 + (j === last + 1 ? 5 : 0) + (boundary(j) ? 4 : 0) + (j >= base ? 2 : 0);
-        positions.push(j);
-        last = j;
-        i = j + 1;
-      }
-      return { score, positions };
-    };
-    let best = from(0);
-    if (!best) return null;
-    // Greedy from the start can take a poor first character: try a few
-    // starts where a name or a word begins with it, the file's name first.
-    const starts = [base];
-    for (let j = t.indexOf(q[0]); j >= 0 && starts.length < 8; j = t.indexOf(q[0], j + 1)) if (j !== base && boundary(j)) starts.push(j);
-    for (const s of starts) {
-      if (t[s] !== q[0]) continue;
-      const m = from(s);
-      if (m && m.score > best.score) best = m;
+  // marks gives the indexes of path that the search's words matched (A-Z in
+  // any case, as the server folds them): each word's last occurrence, which
+  // is most often in the name.
+  function marks(query, path) {
+    const fold = (v) => String(v).replace(/[A-Z]/g, (c) => c.toLowerCase());
+    const low = fold(path);
+    const out = new Set();
+    for (const w of fold(query).split(/\s+/)) {
+      if (!w) continue;
+      const at = low.lastIndexOf(w);
+      if (at >= 0) for (let k = 0; k < w.length; k++) out.add(at + k);
     }
-    best.score -= target.length / 1000;
-    return best;
+    return out;
   }
 
-  // hidden tells a path with a component that starts with a dot (.config/x,
-  // a/.env): rg --files --hidden lists the home's many dotfiles, so they
-  // rank below the rest.
-  const hidden = (path) => path[0] === '.' || path.includes('/.');
-
-  // asksHidden tells whether the query asks for one of path's hidden
-  // components: a dot in the query followed by the start of one of them
-  // (.env, .git/c, cfg .zsh, or a lone dot), not an extension like .js.
-  function asksHidden(query, path) {
-    const names = path.toLowerCase().split('/').filter((c) => c[0] === '.');
-    if (!names.length) return false;
-    for (const m of String(query).toLowerCase().matchAll(/\.([^./\s]*)/g)) if (names.some((c) => c.startsWith('.' + m[1]))) return true;
-    return false;
-  }
-
-  // A hidden path's score loses this much unless the query asks for it:
-  // more than a comparable match differs by, so the other file wins, while
-  // hidden files still come up when nothing else matches.
-  const hiddenPenalty = 10;
   const maxTabs = 5; // open tabs; the saved ones used longest ago close first
-
-  // rank returns the best matches of query among paths (at most limit);
-  // with no query, recent first, then the others in order with hidden
-  // paths last.
-  function rank(query, paths, recent = [], limit = 50) {
-    if (!String(query).trim()) {
-      const set = new Set(paths);
-      const out = recent.filter((p) => set.has(p)).slice(0, limit);
-      const seen = new Set(out);
-      for (const later of [false, true]) {
-        for (const p of paths) {
-          if (out.length >= limit) break;
-          if (hidden(p) === later && !seen.has(p)) { seen.add(p); out.push(p); }
-        }
-      }
-      return out.map((path) => ({ path, positions: [] }));
-    }
-    const found = [];
-    for (const path of paths) {
-      const m = fuzzy(query, path);
-      if (!m) continue;
-      const score = hidden(path) && !asksHidden(query, path) ? m.score - hiddenPenalty : m.score;
-      found.push({ path, score, positions: m.positions });
-    }
-    found.sort((a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : 1));
-    return found.slice(0, limit);
-  }
 
   // The sandbox user's home (homeDir in config.go; editor/root says it).
   // Paths are absolute; the page shows the home as ~.
@@ -631,7 +560,7 @@
         this.docs = []; // {path, content (as saved), version, value, start, end, scroll}; an image: {path, image, img, width, height, size, fit}; audio or video adds media, url, duration, unplayable (img is the player)
         this.current = null;
         this.recent = [];
-        this.lists = {}; // folder -> {files, truncated, via, at}
+        this.found = null; // the last search's answer: {query, results, total, entries, truncated, via}
         this.matches = [];
         this.active = 0;
         this.seq = 0;
@@ -676,7 +605,7 @@
         this.dirInput.spellcheck = false;
         this.dirInput.setAttribute('autocapitalize', 'off');
         this.dirInput.value = tilde(this.dir);
-        this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.loadList(true));
+        this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(true));
         this.reloadList.title = t('editor.reloadList.title');
         folder.append(this.dirInput, this.reloadList);
         folder.addEventListener('submit', (event) => { event.preventDefault(); this.setDir(this.dirInput.value); });
@@ -769,7 +698,7 @@
         const quickHead = element('div', 'editor-quick-head');
         quickHead.append(this.quickInput, quickClose);
         this.quick.append(quickHead, this.quickMeta, this.quickList);
-        this.quickInput.addEventListener('input', () => { this.active = 0; this.renderQuick(); });
+        this.quickInput.addEventListener('input', () => { this.active = 0; this.queueSearch(); });
         this.quickInput.addEventListener('keydown', (event) => this.quickKey(event));
 
         const body = this.body = element('div', 'editor-body');
@@ -960,7 +889,6 @@
         this.dir = dir;
         try { localStorage.setItem(dirKey(this.sandbox.name), dir); } catch (_) { /* storage unavailable */ }
         this.status.textContent = t('editor.folder.status', { dir: tilde(dir) });
-        if (!this.quick.hidden) this.loadList(false);
         this.renderTree();
       }
 
@@ -1132,26 +1060,42 @@
         return li;
       }
 
-      full(rel) { return join(this.dir, rel); }
-
-      // loadList reads the folder's files (the server keeps them briefly;
-      // fresh asks it to read them again).
-      async loadList(fresh) {
-        const dir = this.dir;
+      // search asks the server for the query's matches (an empty query only
+      // has it read the index, so that typing finds it ready); fresh has it
+      // read the index again.
+      async search(fresh) {
+        const query = this.quickInput.value.trim();
         const seq = ++this.seq;
-        this.quickMeta.textContent = t('editor.list.loading');
         if (fresh) this.status.textContent = t('editor.list.loading');
+        if (!this.found) this.quickMeta.textContent = t('editor.list.loading');
         try {
-          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/files?dir=' + encodeURIComponent(dir) + (fresh ? '&refresh=1' : ''), { timeoutMs: 70000 });
-          const files = (Array.isArray(data.files) ? data.files : []).filter((f) => typeof f === 'string').slice(0, 50000);
-          this.lists[dir] = { files, truncated: data.truncated === true, via: data.via === 'sftp' ? 'sftp' : 'rg', at: Date.now() };
-          if (fresh) this.status.textContent = t('editor.list.count', { count: files.length });
+          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (fresh ? '&refresh=1' : ''), { timeoutMs: 70000 });
+          if (seq !== this.seq) return;
+          const results = (Array.isArray(data.results) ? data.results : []).filter((r) => r && typeof r.path === 'string').map((r) => ({ path: r.path, dir: r.dir === true }));
+          const count = (n) => Number.isFinite(n) ? n : 0;
+          this.found = { query, results, total: count(data.total), entries: count(data.entries), truncated: data.truncated === true, via: data.via === 'sftp' ? 'sftp' : 'find' };
+          if (fresh) this.status.textContent = t('editor.list.count', { count: this.found.entries });
         } catch (error) {
-          if (seq === this.seq) this.quickMeta.textContent = error.message;
+          if (seq !== this.seq) return;
+          this.pickWhenFound = false;
+          this.quickMeta.textContent = error.message;
           if (fresh) this.status.textContent = error.message;
           return;
         }
-        if (seq === this.seq && dir === this.dir) this.renderQuick();
+        if (this.quick.hidden) return;
+        this.renderQuick();
+        if (this.pickWhenFound && query === this.quickInput.value.trim()) {
+          this.pickWhenFound = false;
+          if (this.matches.length) this.pick(this.active);
+        }
+      }
+
+      // queueSearch searches once typing pauses.
+      queueSearch() {
+        this.pickWhenFound = false;
+        clearTimeout(this.searchTimer);
+        if (!this.quickInput.value.trim()) { this.renderQuick(); return; }
+        this.searchTimer = setTimeout(() => this.search(false), 80);
       }
 
       openQuick() {
@@ -1160,11 +1104,10 @@
         this.quick.hidden = false;
         this.quickInput.value = '';
         this.active = 0;
+        this.pickWhenFound = false;
         this.quickInput.focus();
-        const list = this.lists[this.dir];
-        if (list) this.renderQuick();
-        else this.quickList.replaceChildren();
-        if (!list || Date.now() - list.at > 30000) this.loadList(false);
+        this.renderQuick();
+        this.search(false);
       }
 
       closeQuick(focus = true) {
@@ -1173,27 +1116,35 @@
         if (focus) this.current && !coarse() ? this.focusTarget().focus() : this.openButton.focus();
       }
 
+      // renderQuick lists the matches of what is typed, or with nothing
+      // typed the files opened lately.
       renderQuick() {
-        const list = this.lists[this.dir];
-        if (!list) return;
-        const prefix = join(this.dir, '');
-        const recent = this.recent.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length));
-        this.matches = rank(this.quickInput.value, list.files, recent, 50);
+        const query = this.quickInput.value.trim();
+        const found = this.found;
+        if (!query) this.matches = this.recent.slice(0, 50).map((path) => ({ path, dir: false }));
+        else if (found && found.query === query) this.matches = found.results;
+        else return;
         if (this.active >= this.matches.length) this.active = Math.max(0, this.matches.length - 1);
-        const where = tilde(this.dir) + ' · ' + t(list.truncated ? 'editor.list.truncated' : 'editor.list.files', { count: list.files.length }) + (list.via === 'sftp' ? t('editor.list.sftp') : '');
-        this.quickMeta.textContent = this.matches.length ? where : t('editor.list.none', { where });
+        let where = '';
+        if (found) {
+          where = t(found.truncated ? 'editor.list.truncated' : 'editor.list.files', { count: found.entries }) + (found.via === 'sftp' ? t('editor.list.sftp') : '');
+          if (query && found.total > this.matches.length) where = t('editor.list.more', { shown: this.matches.length, total: found.total }) + ' · ' + where;
+        }
+        this.quickMeta.textContent = query && !this.matches.length ? t('editor.list.none', { where }) : [!query && this.matches.length ? t('editor.list.recent') : '', where].filter(Boolean).join(' · ');
         this.quickList.replaceChildren(...this.matches.map((m, i) => {
           const li = element('li', 'editor-quick-item');
           li.setAttribute('role', 'option');
           li.setAttribute('aria-selected', String(i === this.active));
           li.id = this.quickList.id + '-' + i;
-          const marks = new Set(m.positions);
+          if (m.dir) li.dataset.dir = 'true';
+          const text = tilde(m.path) + (m.dir ? '/' : '');
+          const marked = marks(query, text);
           let run = '';
-          let marked = false;
-          const flush = () => { if (run) li.append(marked ? element('mark', '', run) : element('span', '', run)); run = ''; };
-          for (let j = 0; j < m.path.length; j++) {
-            if (marks.has(j) !== marked) { flush(); marked = !marked; }
-            run += m.path[j];
+          let on = false;
+          const flush = () => { if (run) li.append(on ? element('mark', '', run) : element('span', '', run)); run = ''; };
+          for (let j = 0; j < text.length; j++) {
+            if (marked.has(j) !== on) { flush(); on = !on; }
+            run += text[j];
           }
           flush();
           li.addEventListener('click', () => this.pick(i));
@@ -1217,7 +1168,10 @@
           this.quickList.children[this.active]?.scrollIntoView?.({ block: 'nearest' });
         } else if (event.key === 'Enter' && !event.isComposing) {
           event.preventDefault();
-          if (n) this.pick(this.active);
+          // Typed faster than the answer: pick from the answer to come.
+          const query = this.quickInput.value.trim();
+          if (query && this.found?.query !== query) this.pickWhenFound = true;
+          else if (n) this.pick(this.active);
         }
       }
 
@@ -1225,7 +1179,10 @@
         const m = this.matches[i];
         if (!m) return;
         this.closeQuick(false);
-        this.open(this.full(m.path));
+        if (!m.dir) { this.open(m.path); return; }
+        // A folder becomes the tree's, shown.
+        this.setDir(m.path);
+        this.toggleTree(true);
       }
 
       // open opens path as a tab: an image by its name, else as text, and
@@ -1262,6 +1219,8 @@
           this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
         } catch (error) {
           this.status.textContent = tilde(path) + ': ' + error.message;
+          // A file gone since: no longer among the recent ones.
+          if (error.status === 404) this.recent = this.recent.filter((p) => p !== path);
           if (!coarse()) this.focusTarget().focus();
         }
       }
@@ -1561,7 +1520,6 @@
           if (!this.dirSaved && this.dir === home && data.work === true) {
             this.dir = home + '/work';
             this.dirInput.value = tilde(this.dir);
-            if (!this.quick.hidden) this.loadList(false);
             this.renderTree();
           }
         } catch (error) {
@@ -1618,6 +1576,6 @@
     };
   }
 
-  window.IwatoEditor = { fuzzy, rank, folderOf, lines, treeEntries, ancestors, imageName, languageOf, relativeTo, panel };
+  window.IwatoEditor = { marks, folderOf, lines, treeEntries, ancestors, imageName, languageOf, relativeTo, panel };
   window.IwatoCode = { mount };
 })();

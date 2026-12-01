@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -73,46 +75,55 @@ func filesShown(w Sandbox) []string {
 	return out
 }
 
-// listFilesScript lists the files under $1 (absolute) with ripgrep,
-// NUL-separated: what .gitignore leaves, hidden files too, not the globs
-// after $1 (-g). Exit 127: no rg; 3: no such folder; 4: one the user may
-// not enter or list (Landlock keeps / and /home from being listed).
-const listFilesScript = `test -d "$1" || exit 3
-cd -- "$1" 2>/dev/null || exit 4
-if command -v ls >/dev/null 2>&1 && ! ls . >/dev/null 2>&1; then exit 4; fi
+// indexFilesScript lists every entry under the folders of $1 (absolute,
+// colon-separated; those missing are skipped), NUL-separated, each prefixed
+// with find's %y and %Y (its type and, for a link, its target's: f, d, l,
+// N, …), without entering the folders that match the arguments after $1
+// (listed themselves). Exit 127: no find, or one without -printf (BusyBox).
+const indexFilesScript = `command -v find >/dev/null 2>&1 || exit 127
+find / -maxdepth 0 -printf '' >/dev/null 2>&1 || exit 127
+roots=$1
 shift
-command -v rg >/dev/null 2>&1 || exit 127
-exec rg --files --hidden --no-messages --no-config -0 "$@" 2>/dev/null`
+IFS=:
+for r in $roots; do
+  [ -d "$r" ] && find "$r" -mindepth 1 \( "$@" \) -prune -printf '%y%Y%p\0' -o -printf '%y%Y%p\0' 2>/dev/null
+done
+exit 0`
 
-// ListFiles lists the files under dir (absolute) with ripgrep as the
-// sandbox user, at most maxEditorFiles of them (and maxEditorList bytes of
+// indexPrunes are find's tests for the folders heavyDir names.
+func indexPrunes() []string {
+	var args []string
+	for _, d := range slices.Sorted(maps.Keys(editorSkipDirs)) {
+		args = append(args, "-name", d, "-o")
+	}
+	return append(args, "-path", "*/go/pkg")
+}
+
+// IndexFiles lists the entries under roots (absolute) with find as the
+// sandbox user, at most maxIndexEntries of them (and maxIndexBytes of
 // output).
-func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]string, bool, error) {
+func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, roots []string) ([]indexEntry, bool, error) {
 	_, conn, err := o.clients(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	if conn == nil { // a test's fake sandbox API
-		return nil, false, errNoRipgrep
+		return nil, false, errNoFind
 	}
-	args := append([]string{"/bin/sh", "-c", listFilesScript, "iwato-list-files", dir}, editorSkipGlobs()...)
-	if dir == "/" { // as the SFTP server leaves them out of /
-		args = append(args, "-g", "!/proc", "-g", "!/sys", "-g", "!/dev")
-	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, args, client.Options{})
+	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, append([]string{"/bin/sh", "-c", indexFilesScript, "iwato-index-files", strings.Join(roots, ":")}, indexPrunes()...), client.Options{})
 	if err != nil {
 		return nil, false, err
 	}
 	defer p.Close()
 	p.CloseWrite()
-	out, err := io.ReadAll(io.LimitReader(p, maxEditorList))
+	out, err := io.ReadAll(io.LimitReader(p, maxIndexBytes))
 	if err != nil && ctx.Err() != nil {
 		return nil, false, ctx.Err()
 	}
-	truncated := len(out) >= maxEditorList
+	truncated := len(out) >= maxIndexBytes
 	if truncated {
-		// The last name may be cut: drop it, and stop rg.
-		if i := strings.LastIndexByte(string(out), 0); i >= 0 {
+		// The last name may be cut: drop it, and stop find.
+		if i := bytes.LastIndexByte(out, 0); i >= 0 {
 			out = out[:i+1]
 		}
 		p.Close()
@@ -122,26 +133,33 @@ func (o *OpenShell) ListFiles(ctx context.Context, w Sandbox, dir string) ([]str
 		case err != nil:
 			return nil, false, err
 		case code == 127:
-			return nil, false, errNoRipgrep
-		case code == 3:
-			return nil, false, errEditorNoDir
-		case code == 4:
-			// The SFTP walk lists what the server shows there.
-			return nil, false, errNoRipgrep
-		case code != 0 && code != 1 && code != 2: // 1: no files, 2: some unreadable
-			return nil, false, fmt.Errorf("rg exited %d", code)
+			return nil, false, errNoFind
+		case code != 0:
+			return nil, false, fmt.Errorf("find exited %d", code)
 		}
 	}
-	var files []string
-	for _, f := range strings.Split(string(out), "\x00") {
-		if f == "" {
-			continue
-		}
-		if len(files) >= maxEditorFiles {
-			truncated = true
+	return parseIndex(out, truncated)
+}
+
+// parseIndex reads indexFilesScript's output: files and folders, a link as
+// what it leads to; broken links and other kinds (sockets, devices) are
+// left out.
+func parseIndex(out []byte, truncated bool) ([]indexEntry, bool, error) {
+	var entries []indexEntry
+	for len(out) > 0 {
+		i := bytes.IndexByte(out, 0)
+		if i < 0 {
 			break
 		}
-		files = append(files, strings.TrimPrefix(f, "./"))
+		rec := out[:i]
+		out = out[i+1:]
+		if len(rec) < 3 || (rec[0] != 'f' && rec[0] != 'd' && rec[0] != 'l') || (rec[1] != 'f' && rec[1] != 'd') {
+			continue
+		}
+		if len(entries) >= maxIndexEntries {
+			return entries, true, nil
+		}
+		entries = append(entries, indexEntry{Path: string(rec[2:]), Kind: rec[1]})
 	}
-	return files, truncated, nil
+	return entries, truncated, nil
 }
