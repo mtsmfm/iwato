@@ -164,7 +164,7 @@ func (f *logsRunner) Run(ctx context.Context, _ []byte, args ...string) ([]byte,
 }
 
 // waitGateway serves mutual TLS on a loopback port after delay (never when
-// negative) and returns the Gateway that reaches it.
+// negative: the port is closed) and returns the Gateway that reaches it.
 func waitGateway(t *testing.T, delay time.Duration) Gateway {
 	dir := t.TempDir()
 	if err := wslc.WriteCerts(dir); err != nil {
@@ -175,8 +175,9 @@ func waitGateway(t *testing.T, delay time.Duration) Gateway {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
-	if delay >= 0 {
+	if delay < 0 {
+		ln.Close()
+	} else {
 		cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key"))
 		if err != nil {
 			t.Fatal(err)
@@ -185,13 +186,13 @@ func waitGateway(t *testing.T, delay time.Duration) Gateway {
 		pool := x509.NewCertPool()
 		pool.AppendCertsFromPEM(ca)
 		cfg := &tls.Config{Certificates: []tls.Certificate{cert}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}
+		// The port stays held (listening again later could find it taken):
+		// until delay, connections wait unanswered and their handshakes
+		// time out.
+		ln := tls.NewListener(ln, cfg)
+		t.Cleanup(func() { ln.Close() })
 		go func() {
 			time.Sleep(delay)
-			ln, err := tls.Listen("tcp", addr, cfg)
-			if err != nil {
-				return
-			}
-			t.Cleanup(func() { ln.Close() })
 			for {
 				c, err := ln.Accept()
 				if err != nil {

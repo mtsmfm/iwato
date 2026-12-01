@@ -122,9 +122,12 @@ jobs:
           else
             gh release create "$tag" --prerelease --latest=false --verify-tag --title "PR #$PR: $PR_TITLE" --notes "$notes"
           fi
-          gh release upload "$tag" iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 --clobber
+          # GitHub answers an upload with a 500 now and then; --clobber makes
+          # it safe to send again.
+          upload() { for i in 1 2 3; do gh release upload "$@" --clobber && return; sleep 15; done; return 1; }
+          upload "$tag" iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64
           # Last: until it is replaced, the old metadata's hashes refuse the new binaries.
-          gh release upload "$tag" dist/iwato-build.json --clobber
+          upload "$tag" dist/iwato-build.json
           scripts/pr-build-comment.sh published "$HEAD_SHA"
   # The images' pr-<N> tags stay: in ghcr.io a tag goes only with its
   # version, which src-<hash> (and maybe edge) share.

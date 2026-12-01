@@ -44,13 +44,13 @@ RUN set -e; base=https://github.com/ai-openshell/openshell/releases/download/${O
         'ff524d9f2c2ee770523a5c8d021c5de4a14fdc39d265ec550fc72d7ff78ab584  openshell-supervisor-aarch64-unknown-linux-gnu.tar.gz' \
         > pinned.sha256 ;; \
       dev) echo "WARNING: OpenShell dev is not pinned; checking it against the checksums published with it"; \
-        for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do curl -fsSL "$base/$p-checksums-sha256.txt"; done > pinned.sha256 ;; \
+        for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do curl -fsSL --retry 5 --retry-all-errors "$base/$p-checksums-sha256.txt"; done > pinned.sha256 ;; \
       *) echo "no SHA-256 pinned for OpenShell $OPENSHELL_TAG: add them to internal/openshell/gateway/Dockerfile" >&2; exit 1 ;; \
     esac; \
     for f in $files; do \
       want=$(awk -v f="$f.tar.gz" '$2 == f || $2 == "*" f { print $1; exit }' pinned.sha256); \
       [ -n "$want" ] || { echo "no SHA-256 for $f.tar.gz ($OPENSHELL_TAG)" >&2; exit 1; }; \
-      curl -fsSL -o "$f.tar.gz" "$base/$f.tar.gz"; \
+      curl -fsSL --retry 5 --retry-all-errors -o "$f.tar.gz" "$base/$f.tar.gz"; \
       echo "$want  $f.tar.gz" | sha256sum --check --strict - || { echo "$f.tar.gz does not match the pinned SHA-256 $want" >&2; exit 1; }; \
       tar xzf "$f.tar.gz" -C /out; done; \
     cd /; rm -rf /dl; /out/openshell-gateway --version; /out/openshell --version
@@ -77,7 +77,7 @@ RUN set -e; [ "$OPENSHELL_TAG" = v0.1.10 ] || { echo "openshell.patch is for Ope
       aarch64) want=a9c168dbea81a84671c6b7a5c1795cb0eb699020110d107ddfca427bd797e697 ;; \
       *) echo "unsupported architecture $a" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.2/$a-unknown-linux-gnu/rustup-init"; \
+    curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.2/$a-unknown-linux-gnu/rustup-init"; \
     echo "$want  /tmp/rustup-init" | sha256sum --check --strict -; \
     chmod +x /tmp/rustup-init; /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.95.0; rm /tmp/rustup-init
 ENV PATH=/root/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.95.0

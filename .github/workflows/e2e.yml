@@ -42,8 +42,8 @@ jobs:
       - name: Install ssh and socat
         run: |
           if ! command -v ssh >/dev/null || ! command -v socat >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y openssh-client socat
+            sudo apt-get -o Acquire::Retries=5 update
+            sudo apt-get -o Acquire::Retries=5 install -y openssh-client socat
           fi
       # The fake wslc reads the image's /etc/passwd from this machine and
       # the sandbox image's user is dev: the workload runs as dev, uid 1000
@@ -158,6 +158,7 @@ jobs:
         id: images
         env:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
         run: |
           digests=""
           for name in iwato-gateway iwato-sandbox; do
@@ -165,6 +166,13 @@ jobs:
             for i in $(seq 40); do
               d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest) || true
               echo "$d" | grep -Eqx 'sha256:[0-9a-f]{64}' && break
+              # image.yml does not publish Dependabot's pull requests (their
+              # token cannot write packages): main's run tests the new image.
+              if [ "$ACTOR" = "dependabot[bot]" ]; then
+                echo "::notice::$ref is not published for Dependabot: TestDockerE2E runs once it is merged"
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               [ "$i" = 40 ] && { echo "::error::$ref is not published (image.yml publishes a pull request's images)"; exit 1; }
               echo "waiting for $ref (image.yml)"
               sleep 60
@@ -172,4 +180,5 @@ jobs:
             digests="$digests${digests:+,}$name=$d"
           done
           echo "ldflags=-X main.imageRegistry=$REGISTRY -X main.imageDigests=$digests" >> "$GITHUB_OUTPUT"
-      - run: IWATO_E2E_DOCKER=1 go test -ldflags "${{ steps.images.outputs.ldflags }}" -run '^TestDockerE2E$' -v -timeout 28m .
+      - if: steps.images.outputs.skip != 'true'
+        run: IWATO_E2E_DOCKER=1 go test -ldflags "${{ steps.images.outputs.ldflags }}" -run '^TestDockerE2E$' -v -timeout 28m .

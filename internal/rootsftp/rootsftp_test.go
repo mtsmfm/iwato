@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -155,6 +156,11 @@ func TestConfinedToTheRoot(t *testing.T) {
 // / serves absolute paths; a folder that cannot be read lists the shown
 // paths' next components under it, and / leaves out /proc, /sys and /dev.
 func TestWholeFilesystem(t *testing.T) {
+	// It serves Linux sandboxes: the test expects /proc, and a temporary
+	// folder reached without links (macOS's /var is one).
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
 	base := t.TempDir()
 	locked := filepath.Join(base, "locked")
 	for _, d := range []string{filepath.Join(locked, "dev", "work"), filepath.Join(locked, "other")} {
