@@ -46,21 +46,30 @@ type indexEntry struct {
 	Kind byte
 }
 
-// fileIndexRuntime lists every entry under roots (absolute) in the
-// sandbox, as the sandbox user: errNoFind when it cannot.
+// fileIndexRuntime lists at most limit entries under root (absolute) in
+// the sandbox, as the sandbox user: errNoFind when it cannot, errNotIndexed
+// when root cannot be read.
 type fileIndexRuntime interface {
-	IndexFiles(ctx context.Context, w Sandbox, roots []string) (entries []indexEntry, truncated bool, err error)
+	IndexFiles(ctx context.Context, w Sandbox, root string, limit int) (entries []indexEntry, truncated bool, err error)
 }
 
-// indexRoots are the folders the search covers: with the files from /,
-// /tmp (where agents leave files), the workspace and the home, the large
-// one last so that the cap (maxIndexEntries) never leaves the others out;
-// otherwise the files' root (an older daemon's home).
-func indexRoots(root FilesRoot) []string {
+var errNotIndexed = errors.New("the folder cannot be read")
+
+// indexRoot is a folder the search covers, with its share of the cap.
+type indexRoot struct {
+	path  string
+	limit int
+}
+
+// indexRoots are the folders the search covers, each with its own cap so
+// that none crowds another out: with the files from /, the home, /tmp
+// (where agents leave files) and the workspace; otherwise the files' root
+// (an older daemon's home).
+func indexRoots(root FilesRoot) []indexRoot {
 	if root.Path == "/" {
-		return []string{"/tmp", conventionWorkspace, homeDir}
+		return []indexRoot{{homeDir, maxIndexEntries * 8 / 10}, {"/tmp", maxIndexEntries / 10}, {conventionWorkspace, maxIndexEntries / 10}}
 	}
-	return []string{root.Path}
+	return []indexRoot{{root.Path, maxIndexEntries}}
 }
 
 type fileIndex struct {
@@ -75,6 +84,9 @@ func newFileIndex(entries []indexEntry, truncated bool, via string) *fileIndex {
 	x := &fileIndex{entries: entries, low: make([]string, len(entries)), truncated: truncated, via: via, at: time.Now()}
 	for i, e := range entries {
 		x.low[i] = asciiLower(tildePath(e.Path))
+		if e.Kind == 'd' { // as the page shows a folder: dir/ finds it
+			x.low[i] += "/"
+		}
 	}
 	return x
 }
@@ -146,7 +158,8 @@ func (x *fileIndex) search(q string, limit int) ([]searchHit, int) {
 		if !ok {
 			continue
 		}
-		base := low[strings.LastIndexByte(low, '/')+1:]
+		base := strings.TrimSuffix(low, "/")
+		base = base[strings.LastIndexByte(base, '/')+1:]
 		score := 0
 		for _, w := range words {
 			switch {
@@ -216,6 +229,7 @@ type fileIndexSlot struct {
 	idx   *fileIndex
 	build chan struct{} // open while a read runs
 	err   error         // the last read's
+	tried time.Time     // when the last read began (none again for fileIndexTTL)
 	idle  *time.Timer   // drops the slot fileIndexIdle after its last use
 }
 
@@ -255,9 +269,9 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 	} else {
 		s.idle.Reset(fileIndexIdle)
 	}
-	if s.build == nil && (fresh || s.idx == nil || time.Since(s.idx.at) > fileIndexTTL) {
+	if s.build == nil && (fresh || s.idx == nil && time.Since(s.tried) > fileIndexTTL/10 || time.Since(s.idx.at) > fileIndexTTL && time.Since(s.tried) > fileIndexTTL) {
 		done := make(chan struct{})
-		s.build = done
+		s.build, s.tried = done, time.Now()
 		go func() {
 			// Not the request's context: a closed page must not leave the
 			// others waiting on a cancelled read.
@@ -333,28 +347,36 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 	jsonResponse(w, 200, map[string]any{"results": hits, "total": total, "entries": len(x.entries), "truncated": x.truncated, "via": x.via})
 }
 
+// readFileIndex reads every root with find in the sandbox: a root that
+// cannot be read leaves the index cut short, not failed. A runtime
+// without find (the fake) walks SFTP instead.
 func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) (*fileIndex, error) {
-	roots := indexRoots(root)
-	if rt, ok := s.rt.(fileIndexRuntime); ok {
-		entries, truncated, err := rt.IndexFiles(ctx, sb, roots)
-		if err == nil {
-			return newFileIndex(entries, truncated, "find"), nil
-		}
-		if !errors.Is(err, errNoFind) {
-			return nil, err
-		}
-	}
 	var entries []indexEntry
 	truncated := false
-	err := s.files.DoAt(ctx, sb.Name, root.Path, "editor index", func(c *sftp.Client) error {
-		var e error
-		entries, truncated, e = walkIndex(ctx, c, root, roots)
-		return e
-	})
-	if err != nil {
-		return nil, err
+	rt, ok := s.rt.(fileIndexRuntime)
+	if !ok {
+		err := s.files.DoAt(ctx, sb.Name, root.Path, "editor index", func(c *sftp.Client) error {
+			var e error
+			entries, truncated, e = walkIndex(ctx, c, root, indexRoots(root))
+			return e
+		})
+		if err != nil {
+			return nil, err
+		}
+		return newFileIndex(entries, truncated, "sftp"), nil
 	}
-	return newFileIndex(entries, truncated, "sftp"), nil
+	for _, r := range indexRoots(root) {
+		list, cut, err := rt.IndexFiles(ctx, sb, r.path, r.limit)
+		if errors.Is(err, errNotIndexed) {
+			cut, err = true, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, list...)
+		truncated = truncated || cut
+	}
+	return newFileIndex(entries, truncated, "find"), nil
 }
 
 // heavyDir tells a folder the index lists but does not enter.
@@ -363,18 +385,30 @@ func heavyDir(p string) bool {
 }
 
 // walkIndex lists roots over SFTP, as IndexFiles does with find, without
-// following links. It reads at most maxEditorDirs folders.
-func walkIndex(ctx context.Context, c *sftp.Client, root FilesRoot, roots []string) ([]indexEntry, bool, error) {
-	var entries []indexEntry
-	var queue []string // SFTP's paths
+// following links, each within its cap. It reads at most maxEditorDirs
+// folders.
+func walkIndex(ctx context.Context, c *sftp.Client, root FilesRoot, roots []indexRoot) ([]indexEntry, bool, error) {
+	var all []indexEntry
+	cut := false
+	read := 0
 	for _, r := range roots {
-		if rel, err := root.sftpPath(r, true); err == nil {
-			queue = append(queue, rel)
+		rel, err := root.sftpPath(r.path, true)
+		if err != nil {
+			continue
 		}
+		entries, rootCut := walkRoot(ctx, c, root, rel, r.limit, &read)
+		all = append(all, entries...)
+		cut = cut || rootCut
 	}
-	for read := 0; len(queue) > 0; read++ {
-		if read >= maxEditorDirs || ctx.Err() != nil {
-			return entries, true, nil
+	return all, cut, nil
+}
+
+func walkRoot(ctx context.Context, c *sftp.Client, root FilesRoot, top string, limit int, read *int) ([]indexEntry, bool) {
+	var entries []indexEntry
+	queue := []string{top} // SFTP's paths
+	for ; len(queue) > 0; *read++ {
+		if *read >= maxEditorDirs || ctx.Err() != nil {
+			return entries, true
 		}
 		dir := queue[0]
 		queue = queue[1:]
@@ -383,8 +417,8 @@ func walkIndex(ctx context.Context, c *sftp.Client, root FilesRoot, roots []stri
 			continue // a root not there, a folder not readable
 		}
 		for _, e := range list {
-			if len(entries) >= maxIndexEntries {
-				return entries, true, nil
+			if len(entries) >= limit {
+				return entries, true
 			}
 			name := path.Join(dir, e.Name())
 			full := root.abs(name)
@@ -405,5 +439,5 @@ func walkIndex(ctx context.Context, c *sftp.Client, root FilesRoot, roots []stri
 			}
 		}
 	}
-	return entries, false, nil
+	return entries, false
 }

@@ -1064,10 +1064,11 @@
       // has it read the index, so that typing finds it ready); fresh has it
       // read the index again.
       async search(fresh) {
-        const query = this.quickInput.value.trim();
-        const seq = ++this.seq;
         clearTimeout(this.searchTimer);
         this.searchTimer = null;
+        if (this.searching) { this.searchAgain = this.searchAgain || 1 + !!fresh; return; } // one at a time: the latest query follows
+        const query = this.quickInput.value.trim();
+        const seq = ++this.seq;
         this.searching = seq;
         if (fresh) this.status.textContent = t('editor.list.loading');
         if (!this.found) this.quickMeta.textContent = t('editor.list.loading');
@@ -1083,17 +1084,29 @@
         } catch (error) {
           if (seq !== this.seq) return;
           this.searching = 0;
+          if (this.searchFollow()) return;
           this.pickWhenFound = false;
           this.quickMeta.textContent = error.message;
           if (fresh) this.status.textContent = error.message;
           return;
         }
+        this.searchFollow();
         if (this.quick.hidden) return;
         this.renderQuick();
         if (this.pickWhenFound && query === this.quickInput.value.trim()) {
           this.pickWhenFound = false;
           if (this.matches.length) this.pick(this.active);
         }
+      }
+
+      // searchFollow sends the search asked while one was on its way, and
+      // tells whether it did.
+      searchFollow() {
+        const again = this.searchAgain;
+        this.searchAgain = 0;
+        if (!again || this.quick.hidden) return false;
+        this.search(again === 2);
+        return true;
       }
 
       // queueSearch searches once typing pauses.
@@ -1168,7 +1181,8 @@
           this.closeQuick();
         } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
-          if (!n) return;
+          const query = this.quickInput.value.trim();
+          if (!n || (query && this.found?.query !== query)) return; // the list shown is an older query's
           this.active = (this.active + (event.key === 'ArrowDown' ? 1 : n - 1)) % n;
           this.renderQuick();
           this.quickList.children[this.active]?.scrollIntoView?.({ block: 'nearest' });
@@ -1189,9 +1203,10 @@
         if (!m) return;
         this.closeQuick(false);
         if (!m.dir) { this.open(m.path); return; }
-        // A folder becomes the tree's, shown.
+        // A folder becomes the tree's, shown, the keyboard on the folder box.
         this.setDir(m.path);
         this.toggleTree(true);
+        if (!narrow() && !coarse()) this.dirInput.focus();
       }
 
       // open opens path as a tab: an image by its name, else as text, and

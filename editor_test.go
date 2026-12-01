@@ -90,7 +90,7 @@ func TestEditorSaveConflict(t *testing.T) {
 
 func TestParseIndex(t *testing.T) {
 	out := []byte("dd/w\x00ff/w/a b.txt\x00lf/w/link\x00ld/w/dlink\x00lN/w/broken\x00ss/w/sock\x00ff/w/\nnl\x00ffcut")
-	got, truncated, _ := parseIndex(out, true)
+	got, truncated, _ := parseIndex(out, true, maxIndexEntries)
 	want := []indexEntry{{"/w", 'd'}, {"/w/a b.txt", 'f'}, {"/w/link", 'f'}, {"/w/dlink", 'd'}, {"/w/\nnl", 'f'}}
 	if !slices.Equal(got, want) || !truncated {
 		t.Fatalf("got %q %v", got, truncated)

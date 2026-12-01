@@ -75,20 +75,17 @@ func filesShown(w Sandbox) []string {
 	return out
 }
 
-// indexFilesScript lists every entry under the folders of $1 (absolute,
-// colon-separated; those missing are skipped), NUL-separated, each prefixed
-// with find's %y and %Y (its type and, for a link, its target's: f, d, l,
-// N, …), without entering the folders that match the arguments after $1
-// (listed themselves). Exit 127: no find, or one without -printf (BusyBox).
+// indexFilesScript lists every entry under $1 (absolute; nothing when it is
+// not there), NUL-separated, each prefixed with find's %y and %Y (its type
+// and, for a link, its target's: f, d, l, N, …), without entering the
+// folders that match the arguments after $1 (listed themselves). Exit 127:
+// no find, or one without -printf (BusyBox); 1: something not readable.
 const indexFilesScript = `command -v find >/dev/null 2>&1 || exit 127
 find / -maxdepth 0 -printf '' >/dev/null 2>&1 || exit 127
-roots=$1
+[ -d "$1" ] || exit 0
+r=$1
 shift
-IFS=:
-for r in $roots; do
-  [ -d "$r" ] && find -H "$r" -mindepth 1 \( "$@" \) -prune -printf '%y%Y%p\0' -o -printf '%y%Y%p\0' 2>/dev/null
-done
-exit 0`
+exec find -H "$r" -mindepth 1 \( "$@" \) -prune -printf '%y%Y%p\0' -o -printf '%y%Y%p\0' 2>/dev/null`
 
 // indexPrunes are find's tests for the folders heavyDir names.
 func indexPrunes() []string {
@@ -99,10 +96,9 @@ func indexPrunes() []string {
 	return append(args, "-path", "*/go/pkg")
 }
 
-// IndexFiles lists the entries under roots (absolute) with find as the
-// sandbox user, at most maxIndexEntries of them (and maxIndexBytes of
-// output).
-func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, roots []string) ([]indexEntry, bool, error) {
+// IndexFiles lists the entries under root (absolute) with find as the
+// sandbox user, at most limit of them (and maxIndexBytes of output).
+func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, root string, limit int) ([]indexEntry, bool, error) {
 	_, conn, err := o.clients(ctx)
 	if err != nil {
 		return nil, false, err
@@ -110,7 +106,7 @@ func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, roots []string) (
 	if conn == nil { // a test's fake sandbox API
 		return nil, false, errNoFind
 	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, append([]string{"/bin/sh", "-c", indexFilesScript, "iwato-index-files", strings.Join(roots, ":")}, indexPrunes()...), client.Options{})
+	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, append([]string{"/bin/sh", "-c", indexFilesScript, "iwato-index-files", root}, indexPrunes()...), client.Options{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -134,17 +130,19 @@ func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, roots []string) (
 			return nil, false, err
 		case code == 127:
 			return nil, false, errNoFind
-		case code != 0:
+		case code == 1 && len(out) == 0:
+			return nil, false, errNotIndexed
+		case code != 0 && code != 1: // 1: some folders not readable
 			return nil, false, fmt.Errorf("find exited %d", code)
 		}
 	}
-	return parseIndex(out, truncated)
+	return parseIndex(out, truncated, limit)
 }
 
 // parseIndex reads indexFilesScript's output: files and folders, a link as
 // what it leads to; broken links and other kinds (sockets, devices) are
 // left out.
-func parseIndex(out []byte, truncated bool) ([]indexEntry, bool, error) {
+func parseIndex(out []byte, truncated bool, limit int) ([]indexEntry, bool, error) {
 	var entries []indexEntry
 	for len(out) > 0 {
 		i := bytes.IndexByte(out, 0)
@@ -156,7 +154,7 @@ func parseIndex(out []byte, truncated bool) ([]indexEntry, bool, error) {
 		if len(rec) < 3 || (rec[0] != 'f' && rec[0] != 'd' && rec[0] != 'l') || (rec[1] != 'f' && rec[1] != 'd') {
 			continue
 		}
-		if len(entries) >= maxIndexEntries {
+		if len(entries) >= limit {
 			return entries, true, nil
 		}
 		entries = append(entries, indexEntry{Path: string(rec[2:]), Kind: rec[1]})
