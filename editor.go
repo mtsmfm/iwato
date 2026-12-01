@@ -11,14 +11,12 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"maps"
 	"net/http"
 	"os"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -33,7 +31,7 @@ import (
 // has full access, as with the terminal. Routes:
 //
 //	GET  /api/sandboxes/NAME/editor/root                        where the files are (FilesRoot) and whether ~/work is there
-//	GET  /api/sandboxes/NAME/editor/files?dir=DIR[&refresh=1]  the files under DIR (quick open)
+//	GET  /api/sandboxes/NAME/editor/search?q=Q[&refresh=1]     the files and folders whose path has Q's words (file_index.go)
 //	GET  /api/sandboxes/NAME/editor/dir?path=DIR                 one directory's entries (the tree)
 //	GET  /api/sandboxes/NAME/editor/file?path=PATH              a file's text and version
 //	GET  /api/sandboxes/NAME/editor/raw?path=PATH               an image's bytes (the preview)
@@ -56,12 +54,8 @@ import (
 
 const (
 	maxEditorBytes = 5 << 20
-	// The quick open list: at most maxEditorFiles entries, maxEditorList
-	// bytes of ripgrep's output, kept editorListTTL per folder.
-	maxEditorFiles = 50000
-	maxEditorList  = 16 << 20
-	editorListTTL  = 30 * time.Second
-	// The SFTP walk (without ripgrep) reads at most this many directories.
+	// The search's SFTP walk (without find) reads at most this many
+	// directories.
 	maxEditorDirs = 20000
 	// The tree shows at most this many entries of a directory.
 	maxEditorDirEntries = 2000
@@ -79,9 +73,6 @@ var (
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
 	errEditorMedia      = errCode("editor_not_media", nil, "音声・動画として開ける種類のファイルではありません")
 	errEditorImageLarge = errCode("editor_image_too_large", map[string]any{"max": maxEditorImageBytes >> 20}, fmt.Sprintf("画像が大きすぎます (%d MB まで)", maxEditorImageBytes>>20))
-	// errNoRipgrep: the sandbox has no rg, or rg could not read the folder;
-	// the listing walks SFTP instead.
-	errNoRipgrep = errors.New("no ripgrep in the sandbox")
 	// errEditorOutside: a path is not under the root (FilesRoot.sftpPath
 	// wraps it with the root).
 	errEditorOutside = errors.New("outside the editor's root")
@@ -89,19 +80,10 @@ var (
 	errEditorNoDir = errCode("editor_no_dir", nil, "フォルダーがありません")
 )
 
-// editorSkipDirs are the directories the SFTP walk does not enter: heavy
-// trees nobody edits by hand (ripgrep skips most through .gitignore).
-var editorSkipDirs = map[string]bool{".git": true, "node_modules": true, ".cache": true, ".rustup": true, ".cargo": true, ".npm": true, "target": true, ".local": true}
-
-// editorSkipGlobs are ripgrep's arguments that skip the same directories
-// (the home has no .gitignore for its caches).
-func editorSkipGlobs() []string {
-	globs := []string{"-g", "!**/go/pkg"}
-	for _, d := range slices.Sorted(maps.Keys(editorSkipDirs)) {
-		globs = append(globs, "-g", "!"+d)
-	}
-	return globs
-}
+// editorSkipDirs are heavy trees nobody edits by hand: the search does not
+// enter them (find lists them, rg leaves them out), the tree does not
+// expand them by itself.
+var editorSkipDirs = map[string]bool{".git": true, "node_modules": true, ".cache": true, ".rustup": true, ".cargo": true, ".npm": true, "target": true, ".local": true, ".venv": true, "__pycache__": true}
 
 // editorVersion is a content's version: its SHA-256.
 func editorVersion(data []byte) string {
@@ -194,87 +176,6 @@ func saveEditorFile(c *sftp.Client, p string, data []byte, base string, force bo
 		return "", err
 	}
 	return editorVersion(data), nil
-}
-
-// fileListRuntime lists the files under dir (absolute) in the sandbox, as
-// the sandbox user, with ripgrep: errNoRipgrep when the image has none.
-type fileListRuntime interface {
-	ListFiles(ctx context.Context, w Sandbox, dir string) (files []string, truncated bool, err error)
-}
-
-// editorList is a folder's listing, kept a while (editorListTTL).
-type editorList struct {
-	Files     []string `json:"files"`
-	Truncated bool     `json:"truncated"`
-	Via       string   `json:"via"` // "rg" or "sftp"
-	at        time.Time
-}
-
-type editorLists struct {
-	mu sync.Mutex
-	m  map[string]*editorList
-}
-
-func (l *editorLists) get(key string) *editorList {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	v := l.m[key]
-	if v == nil || time.Since(v.at) > editorListTTL {
-		return nil
-	}
-	return v
-}
-
-func (l *editorLists) put(key string, v *editorList) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.m == nil || len(l.m) >= 16 {
-		l.m = map[string]*editorList{}
-	}
-	l.m[key] = v
-}
-
-// walkEditorFiles lists the regular files under dir over SFTP, relative to
-// dir, without entering editorSkipDirs (or go/pkg) or following links.
-func walkEditorFiles(ctx context.Context, c *sftp.Client, dir string) ([]string, bool, error) {
-	fi, err := c.Stat(dir)
-	if err != nil || !fi.IsDir() {
-		return nil, false, errEditorNoDir
-	}
-	var files []string
-	queue := []string{""}
-	for read := 0; len(queue) > 0; read++ {
-		if read >= maxEditorDirs {
-			return files, true, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return files, true, nil
-		}
-		sub := queue[0]
-		queue = queue[1:]
-		entries, err := c.ReadDir(path.Join(dir, sub))
-		if err != nil && sub == "" {
-			return nil, false, err // the folder itself cannot be read
-		}
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			name := path.Join(sub, e.Name())
-			switch {
-			case e.IsDir():
-				if !editorSkipDirs[e.Name()] && name != "go/pkg" && !strings.HasSuffix(name, "/go/pkg") {
-					queue = append(queue, name)
-				}
-			case e.Mode().IsRegular():
-				if len(files) >= maxEditorFiles {
-					return files, true, nil
-				}
-				files = append(files, name)
-			}
-		}
-	}
-	return files, false, nil
 }
 
 // editorEntry is a directory's entry in the tree. A link's To is what it
@@ -488,7 +389,7 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 	switch {
 	case errors.Is(err, dav.ErrStopped):
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
-	case errors.Is(err, errFilesUnavailable):
+	case errors.Is(err, errFilesUnavailable), errors.Is(err, errNoFind):
 		failErr(w, 501, err)
 	case errors.Is(err, errFilesRecreate):
 		failErr(w, 422, err) // not 409: the page keeps it as "not openable"
@@ -516,7 +417,7 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 
 // handleEditor serves the editor's routes (parts: NAME, "editor", what).
 func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) != 3 || (parts[2] != "files" && parts[2] != "file" && parts[2] != "dir" && parts[2] != "raw" && parts[2] != "stat" && parts[2] != "media" && parts[2] != "root" && parts[2] != "resolve") {
+	if len(parts) != 3 || (parts[2] != "search" && parts[2] != "file" && parts[2] != "dir" && parts[2] != "raw" && parts[2] != "stat" && parts[2] != "media" && parts[2] != "root" && parts[2] != "resolve") {
 		fail(w, 404, "unknown sandbox route")
 		return
 	}
@@ -554,8 +455,8 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		s.editorRoot(w, r, sb, root)
 	case parts[2] == "resolve":
 		s.editorResolve(w, r, sb, root)
-	case parts[2] == "files":
-		s.editorFiles(w, r, sb, root)
+	case parts[2] == "search":
+		s.editorSearch(w, r, sb, root)
 	case parts[2] == "dir":
 		s.editorDir(w, r, sb, root)
 	case parts[2] == "raw":
@@ -676,51 +577,6 @@ func (s *Server) editorResolve(w http.ResponseWriter, r *http.Request, sb Sandbo
 		return
 	}
 	jsonResponse(w, 200, map[string]any{"path": full})
-}
-
-func (s *Server) editorFiles(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
-	dir, err := root.sftpPath(r.URL.Query().Get("dir"), true)
-	if err != nil {
-		failErr(w, 400, err)
-		return
-	}
-	key := sb.Name + "\x00" + root.abs(dir)
-	if r.URL.Query().Get("refresh") == "" {
-		if v := s.editorLists.get(key); v != nil {
-			jsonResponse(w, 200, v)
-			return
-		}
-	}
-	ctx, cancel := timeout(r.Context(), time.Minute)
-	defer cancel()
-	v := &editorList{Via: "rg", at: time.Now()}
-	rt, hasRT := s.rt.(fileListRuntime)
-	err = errNoRipgrep
-	if hasRT {
-		if s.rt.Status(ctx, sb).State != "running" {
-			editorFail(w, sb.Name, "list "+dir, dav.ErrStopped)
-			return
-		}
-		v.Files, v.Truncated, err = rt.ListFiles(ctx, sb, root.abs(dir))
-	}
-	if errors.Is(err, errNoRipgrep) {
-		v.Via = "sftp"
-		err = s.files.DoAt(ctx, sb.Name, root.Path, "editor list "+dir, func(c *sftp.Client) error {
-			var e error
-			v.Files, v.Truncated, e = walkEditorFiles(ctx, c, dir)
-			return e
-		})
-	}
-	if err != nil {
-		editorFail(w, sb.Name, "list "+dir, err)
-		return
-	}
-	slices.Sort(v.Files)
-	if v.Files == nil {
-		v.Files = []string{}
-	}
-	s.editorLists.put(key, v)
-	jsonResponse(w, 200, v)
 }
 
 func (s *Server) editorDir(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {

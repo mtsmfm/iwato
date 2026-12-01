@@ -560,4 +560,5 @@ func (s *Server) filesChanged(name string) {
 	if s.files != nil {
 		s.files.Close(name)
 	}
+	s.fileIndexes.drop(name)
 }

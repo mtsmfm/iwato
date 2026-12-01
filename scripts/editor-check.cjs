@@ -1,6 +1,6 @@
 'use strict';
 // The editor tab (エディタ) in a real browser against `serve -fake`: a folder
-// (remembered), quick open with a fuzzy match (Ctrl+P, arrows, Enter, Esc;
+// (remembered), quick open by words in the path (Ctrl+P, arrows, Enter, Esc;
 // the 「ファイルを開く」 button on phones), editing with the unsaved mark,
 // saving (Ctrl+S or 「保存」), a save refused because the file changed
 // meanwhile (overwrite, reload), the folder's tree (beside the text, a
@@ -102,18 +102,23 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     if (phone) await click(page, panelSel, 'ファイルを開く');
     else await page.keyboard.press(mod + '+P');
     await page.waitForSelector(quickSel, { state: 'visible' });
-    await page.waitForSelector(quickSel + ' .editor-quick-item');
-    const all = await page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent), quickSel + ' .editor-quick-item');
-    check(all.includes('main.go') && all.includes('web/app.js') && !all.some((f) => f.includes('node_modules')), 'the list has the folder\'s files, without node_modules (' + all.join(', ') + ')');
     check(await page.evaluate((sel) => document.activeElement === document.querySelector(sel), quickSel + ' input'), 'the quick open input has the keyboard');
-    await page.keyboard.type('wapjs');
-    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'web/app.js', quickSel + ' .editor-quick-item');
-    check(true, 'a fuzzy query (wapjs) puts web/app.js first');
-    await page.fill(quickSel + ' input', 'mngo');
-    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'main.go', quickSel + ' .editor-quick-item');
+    await page.waitForFunction((sel) => /件/.test(document.querySelector(sel)?.textContent), quickSel + ' .editor-quick-meta');
+    check(await page.evaluate((sel) => document.querySelectorAll(sel).length === 0, quickSel + ' .editor-quick-item'), 'nothing typed and nothing opened yet: an empty list');
+    await page.keyboard.type('WEB app.js');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/web/app.js', quickSel + ' .editor-quick-item');
+    check(await page.evaluate((sel) => [...document.querySelectorAll(sel + ' mark')].map((m) => m.textContent).join(' '), quickSel + ' .editor-quick-item') === 'web app.js', 'every word matches, in any case, and is marked');
+    await page.fill(quickSel + ' input', 'x.js');
+    await page.waitForFunction((sel) => /見つかりません/.test(document.querySelector(sel)?.textContent), quickSel + ' .editor-quick-meta');
+    check(true, 'node_modules is not entered');
+    await page.fill(quickSel + ' input', 'agent-notes');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '/tmp/agent-notes.md', quickSel + ' .editor-quick-item');
+    check(true, '/tmp is searched too');
+    await page.fill(quickSel + ' input', 'iwato main.go');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/main.go', quickSel + ' .editor-quick-item');
     await shot('editor-quick.png');
     if (phone) {
-      await click(page, quickSel, 'main.go', 'li');
+      await click(page, quickSel, '~/work/iwato/main.go', 'li');
     } else {
       await page.keyboard.press('ArrowDown');
       const second = await page.evaluate((sel) => document.querySelector(sel)?.getAttribute('aria-selected'), quickSel + ' .editor-quick-item:nth-child(2)');
@@ -124,8 +129,8 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(true, 'Escape closes the quick open');
       await page.keyboard.press(mod + '+P');
       await page.waitForSelector(quickSel, { state: 'visible' });
-      await page.keyboard.type('mngo');
-      await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'main.go', quickSel + ' .editor-quick-item');
+      // Enter before the answer opens the answer's first.
+      await page.keyboard.type('iwato main.go');
       await page.keyboard.press('Enter');
     }
     await page.waitForSelector(textSel, { state: 'visible' });
@@ -256,6 +261,25 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForFunction((sel) => __editorText(sel) === 'package main // third\n', textSel);
     check(await page.evaluate((sel) => !document.querySelector(sel), panelSel + ' .editor-tab[data-dirty=true]'), '読み込み直す takes the file as it is, not unsaved');
 
+    // With nothing typed, the files opened lately; a folder found becomes
+    // the tree's.
+    if (phone) await click(page, panelSel, 'ファイルを開く');
+    else await page.keyboard.press(mod + '+P');
+    await page.waitForSelector(quickSel, { state: 'visible' });
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/main.go', quickSel + ' .editor-quick-item');
+    check(true, 'with nothing typed, the files opened lately are listed');
+    await page.keyboard.type('docs tree');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/docs/tree/', quickSel + ' .editor-quick-item');
+    if (phone) await click(page, quickSel, '~/work/iwato/docs/tree/', 'li');
+    else await page.keyboard.press('Enter');
+    await page.waitForFunction((sel) => document.querySelector(sel).value === '~/work/iwato/docs/tree', panelSel + ' .editor-dir');
+    await page.waitForSelector(panelSel + ' .editor-tree .editor-tree-item[data-path="/home/dev/work/iwato/docs/tree/a"]', { state: 'visible' });
+    check(true, 'a folder found becomes the tree\'s folder, shown');
+    if (phone) {
+      await click(page, panelSel + ' .editor-tree', '閉じる');
+      await page.waitForSelector(panelSel + ' .editor-tree', { state: 'hidden' });
+    }
+
     // Outside the home: /tmp as the folder, a file there opened from the
     // tree.
     await page.fill(panelSel + ' .editor-dir', '/tmp/');
@@ -272,16 +296,16 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await page.evaluate((sel) => __editorText(sel).startsWith('# /tmp') && !/zz|\t|  $/.test(__editorText(sel)), textSel), 'its text takes no typing, nor a Tab');
     await click(page, panelSel + ' .editor-tabs', '/tmp/agent-notes.md を閉じる');
 
-    // A binary file, from the home (no rg in the fake: the SFTP walk).
+    // A binary file, from the home (no find in the fake: the SFTP walk).
     await page.fill(panelSel + ' .editor-dir', '');
     await page.keyboard.press('Enter');
     if (phone) await click(page, panelSel, 'ファイルを開く');
     else await page.keyboard.press(mod + '+P');
     await page.waitForSelector(quickSel, { state: 'visible' });
-    await page.fill(quickSel + ' input', 'bintool');
-    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'bin/tool', quickSel + ' .editor-quick-item');
-    check(/rg がないか読めない/.test(await page.evaluate((sel) => document.querySelector(sel).textContent, quickSel + ' .editor-quick-meta')), 'without rg the list says it walked the files');
-    if (phone) await click(page, quickSel, 'bin/tool', 'li');
+    await page.fill(quickSel + ' input', 'bin/tool');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/bin/tool', quickSel + ' .editor-quick-item');
+    check(/find がない/.test(await page.evaluate((sel) => document.querySelector(sel).textContent, quickSel + ' .editor-quick-meta')), 'without find the list says it walked SFTP');
+    if (phone) await click(page, quickSel, '~/bin/tool', 'li');
     else await page.keyboard.press('Enter');
     await page.waitForFunction((sel) => /バイナリ/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
     check(true, 'a binary file is refused with a message');
@@ -291,9 +315,9 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     if (phone) await click(page, panelSel, 'ファイルを開く');
     else await page.keyboard.press(mod + '+P');
     await page.waitForSelector(quickSel, { state: 'visible' });
-    await page.fill(quickSel + ' input', 'windowstxt');
-    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === 'work/iwato/windows.txt', quickSel + ' .editor-quick-item');
-    if (phone) await click(page, quickSel, 'work/iwato/windows.txt', 'li');
+    await page.fill(quickSel + ' input', 'windows.txt');
+    await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/windows.txt', quickSel + ' .editor-quick-item');
+    if (phone) await click(page, quickSel, '~/work/iwato/windows.txt', 'li');
     else await page.keyboard.press('Enter');
     await page.waitForFunction((sel) => __editorText(sel).startsWith('CRLF'), textSel);
     check(await page.evaluate((sel) => !document.querySelector(sel), panelSel + ' .editor-tab[data-dirty=true]'), 'a CRLF file opens without the unsaved mark');
@@ -331,7 +355,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       if (phone) await click(page, quickSel, want, 'li');
       else await page.keyboard.press('Enter');
     };
-    await openQuick('iconpng', 'work/iwato/web/icon.png');
+    await openQuick('icon.png', '~/work/iwato/web/icon.png');
     await page.waitForSelector(imageSel + ' img', { state: 'visible' });
     const icon = await page.evaluate(([p, t]) => ({ w: document.querySelector(p + ' img').naturalWidth, meta: document.querySelector(p + ' .editor-image-meta').textContent, text: document.querySelector(t).offsetParent === null }), [imageSel, textSel]);
     check(icon.w === 48 && /48 × 32 px/.test(icon.meta) && icon.text, 'a PNG opens as an image (' + JSON.stringify(icon) + ')');
@@ -353,28 +377,28 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForFunction((sel) => document.querySelector(sel + ' img')?.alt === 'dot.webp' && document.querySelector(sel + ' img').naturalWidth === 1, imageSel);
     check(true, 'a WebP opens');
     const tabsBefore = await page.evaluate((sel) => document.querySelectorAll(sel).length, panelSel + ' .editor-tab');
-    await openQuick('fakepng', 'work/iwato/web/fake.png');
+    await openQuick('fake.png', '~/work/iwato/web/fake.png');
     await page.waitForFunction((sel) => /fake\.png: .*バイナリ/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
     check(await page.evaluate((sel) => document.querySelectorAll(sel).length, panelSel + ' .editor-tab') === tabsBefore, 'HTML named .png is refused, no tab');
     check(await page.evaluate((sel) => { const row = document.querySelector(sel + ' .editor-tabs').getBoundingClientRect(); const tab = document.querySelector(sel + ' .editor-tab[aria-selected="true"]')?.getBoundingClientRect(); return !!tab && tab.left >= row.left - 1 && tab.right <= row.right + 1; }, panelSel), 'the current tab is in view');
     for (const name of ['icon.png', 'logo.svg', 'dot.webp']) await click(page, panelSel + ' .editor-tabs', '~/work/iwato/web/' + name + ' を閉じる');
     // Audio and video: a player of the media route (Range), play only, a
     // download link; one the browser cannot play says so.
-    await openQuick('tonewav', 'work/iwato/media/tone.wav');
+    await openQuick('tone.wav', '~/work/iwato/media/tone.wav');
     await page.waitForFunction((sel) => document.querySelector(sel + ' audio')?.readyState >= 1, imageSel);
     const tone = await page.evaluate((sel) => { const d = document.querySelector(sel + ' a.button'); const a = document.querySelector(sel + ' audio'); return { controls: a.controls, duration: a.duration, download: d.offsetParent !== null && d.download === 'tone.wav', save: [...document.querySelectorAll('.terminal-card.selected .editor-panel button')].find((b) => b.textContent.trim() === '保存').disabled }; }, imageSel);
     check(tone.controls && Math.abs(tone.duration - 0.5) < 0.05 && tone.download && tone.save, 'a WAV opens in an audio player, play only, with a download link (' + JSON.stringify(tone) + ')');
-    await openQuick('clipmp4', 'work/iwato/media/clip.mp4');
+    await openQuick('clip.mp4', '~/work/iwato/media/clip.mp4');
     await page.waitForFunction((sel) => document.querySelector(sel + ' video')?.readyState >= 1, imageSel);
     const clip = await page.evaluate((sel) => { const box = document.querySelector(sel + ' .editor-image-box').getBoundingClientRect(); const v = document.querySelector(sel + ' video'); const r = v.getBoundingClientRect(); return { w: v.videoWidth, meta: document.querySelector(sel + ' .editor-image-meta').textContent, fits: r.width <= box.width + 1 && r.height <= box.height + 1, note: document.querySelector(sel + ' .editor-media-note').offsetParent !== null }; }, imageSel);
     check(clip.w === 64 && /64 × 36 px/.test(clip.meta) && clip.fits && !clip.note, 'an MP4 opens in a video player that fits the view (' + JSON.stringify(clip) + ')');
     await shot('editor-video.png');
-    await openQuick('brokenmp4', 'work/iwato/media/broken.mp4');
+    await openQuick('broken.mp4', '~/work/iwato/media/broken.mp4');
     await page.waitForFunction((sel) => document.querySelector(sel + ' video')?.getAttribute('aria-label') === 'broken.mp4' && document.querySelector(sel + ' .editor-media-note').offsetParent !== null, imageSel);
     check(true, 'a file the browser cannot play opens with a note');
     for (const name of ['tone.wav', 'clip.mp4', 'broken.mp4']) await click(page, panelSel + ' .editor-tabs', '~/work/iwato/media/' + name + ' を閉じる');
     // JavaScript is highlighted too (a string).
-    await openQuick('wapjs', 'work/iwato/web/app.js');
+    await openQuick('web/app.js', '~/work/iwato/web/app.js');
     await page.waitForFunction((sel) => __editorText(sel).startsWith("'use strict'"), textSel);
     const js = await page.evaluate((sel) => {
       const content = document.querySelector(sel + ' .cm-content');
@@ -389,7 +413,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     // Markdown: a preview in a sandboxed iframe (instead of the text, or
     // beside it on a PC), GFM rendered, the file's raw HTML inert, a
     // relative image through the raw route, http(s) links in a new tab.
-    await openQuick('docspreview', 'work/iwato/docs/preview.md');
+    await openQuick('preview.md', '~/work/iwato/docs/preview.md');
     await page.waitForFunction((sel) => __editorText(sel).startsWith('# プレビュー'), textSel);
     const viewSel = panelSel + ' .editor-view';
     const previewSel = panelSel + ' iframe.editor-preview';

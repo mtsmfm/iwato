@@ -133,7 +133,7 @@ function resizeCols(m) {
     await page.keyboard.press('Control+p');
     await page.waitForTimeout(300);
     check(await editor.locator('.editor-quick').isVisible(), 'Ctrl+P in the editor pane opens quick open');
-    await page.keyboard.type('mngo');
+    await page.keyboard.type('iwato main.go');
     await page.waitForFunction(() => /main\.go$/.test(document.querySelector('.terminal-card.selected .editor-quick-item')?.textContent || ''));
     await page.keyboard.press('Enter');
     await editor.locator('.cm-content').waitFor();

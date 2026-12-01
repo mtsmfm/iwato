@@ -2055,26 +2055,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
 
 
   {
-  // The editor's quick open: a fuzzy match that prefers the file's name and
-  // consecutive characters, recent files first without a query.
+  // The editor's search marks each word's last occurrence, in any case.
   const box = {window: {}, navigator: {languages: ['ja']}}; vm.runInNewContext(i18nSource, box); vm.runInNewContext(editorSource, box); const E = box.window.IwatoEditor;
-  const paths = ['work/iwato/web/app.js', 'work/iwato/approve_test.go', 'apps/main.go', 'work/iwato/web/approve.js', 'README.md'];
-  assert.equal(E.rank('appjs', paths)[0].path, 'work/iwato/web/app.js');
-  assert.equal(E.rank('appr', paths)[0].path, 'work/iwato/web/approve.js');
-  assert.deepEqual([...E.rank('wwa', paths).map((m) => m.path).slice(0, 2)], ['work/iwato/web/app.js', 'work/iwato/web/approve.js']);
-  assert.equal(E.fuzzy('zzz', 'README.md'), null);
-  assert.deepEqual([...E.fuzzy('rd', 'README.md').positions], [0, 3]);
-  assert.deepEqual([...E.rank('', paths, ['README.md'], 2).map((m) => m.path)], ['README.md', 'work/iwato/web/app.js']);
-  // Hidden paths (any component starting with a dot) rank below a comparable
-  // match, unless the query's dot starts one of them; and last without a query.
-  const dots = ['.vscode/settings.json', 'work/iwato/settings.json', 'a/.env', 'env.go', '.vscode/app.js', '.git/config', 'config.go', '.bashrc'];
-  assert.equal(E.rank('settings', dots)[0].path, 'work/iwato/settings.json');
-  assert.equal(E.rank('env', dots)[0].path, 'env.go');
-  assert.equal(E.rank('.env', dots)[0].path, 'a/.env');
-  assert.equal(E.rank('.git/c', dots)[0].path, '.git/config');
-  assert.equal(E.rank('appjs', dots)[0].path, '.vscode/app.js');
-  assert.equal(E.rank('.js', [...dots, 'web/app.js'])[0].path, 'web/app.js');
-  assert.deepEqual([...E.rank('', dots, ['.bashrc'], 4).map((m) => m.path)], ['.bashrc', 'work/iwato/settings.json', 'env.go', 'config.go']);
+  assert.deepEqual([...E.marks('App web', 'work/app/web/App.js')].sort((a, b) => a - b), [9, 10, 11, 13, 14, 15]);
+  assert.deepEqual([...E.marks('  ', 'a')], []);
   for (const [typed, want] of [['./work/iwato/', '/home/dev/work/iwato'], ['~/work', '/home/dev/work'], ['~', '/home/dev'], ['.', '/home/dev'], ['  src ', '/home/dev/src'], ['/tmp/x/../y/', '/tmp/y'], ['/', '/']]) assert.equal(E.folderOf(typed), want);
   assert.deepEqual({...E.lines('a\r\nb\r\n')}, {eol: '\r\n', text: 'a\nb\n'});
   assert.deepEqual({...E.lines('a\nb')}, {eol: '\n', text: 'a\nb'});
@@ -2082,7 +2066,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('the editor keeps a CRLF file\'s endings and refuses mixed ones');
   for (const [file, want] of [['a/main.go', 'go'], ['x.TSX', 'tsx'], ['web/app.js', 'javascript'], ['Dockerfile', 'dockerfile'], ['build.Dockerfile', 'dockerfile'], ['.bashrc', 'shell'], ['Gemfile', 'ruby'], ['Cargo.lock', 'toml'], ['go.mod', ''], ['notes.txt', ''], ['Makefile', ''], ['icon.svg', 'html']]) assert.equal(E.languageOf(file), want, file);
   ok('the editor picks the highlighting by the file name');
-  ok('the editor quick open ranks a fuzzy match by the file name, hidden paths lower, and keeps recent files first');
+  ok('the editor search marks the words it matched');
   }
 
   {
@@ -2103,10 +2087,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work/iwato/node_modules': {entries: [{name: 'x.js', kind: 'file'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = []; let failDir = null;
+  const calls = [], searches = []; let failDir = null;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
+    if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2127,6 +2112,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const row = (path, panel = p) => rows(panel).find((r) => r.dataset?.path === path);
   const label = (r) => r.dataset?.path ? r.children[0].textContent + r.children[1].textContent : r.textContent;
   assert.deepEqual(calls, ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato']);
+  assert.deepEqual(searches, ['/api/sandboxes/dev/editor/search?q=&refresh=1'], 'showing the editor reads the search\'s index');
   {
     // Without a saved folder, ~/work when the sandbox has it; a root other
     // than / gets a note.
