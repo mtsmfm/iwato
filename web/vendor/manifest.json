@@ -3,7 +3,7 @@
   "assets": {
     "fonts/moralerspace-neon-hw-2.0.0-regular.ttf": "c172cc549b62e68c08c3ada5ba5df929b166fc3c572f51830e761a1f7236afa8",
     "fonts/moralerspace-neon-hw-2.0.0-bold.ttf": "010af6b6be2908f0ae571c27a2cf80d985644a3404cc580c0dd4ce978e108586",
-    "codemirror.js": "8078b213b30d91fd9cdf0ed632a3ee33158c53499712dbb0642d73dd6577966d",
+    "codemirror.js": "5910af15e8c3ddf83fefd174e731c0e0b1cdae3195ecf03655ebbd9a97b610bd",
     "markdown.js": "ee33a8ed9b558f5850c67a546ce1cf4200af1fd5878edb9e4de750e61197c61b"
   },
   "fonts": [

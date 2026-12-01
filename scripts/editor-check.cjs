@@ -237,10 +237,24 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check((await read('/home/dev/work/iwato/main.go')).endsWith('}\n// 編集しました\n'), 'the sandbox has the saved text');
     await shot('editor-saved.png');
 
-    // Changed meanwhile: the save is refused; overwrite.
-    check(await external('/home/dev/work/iwato/main.go', 'package main // other\n') === 200, 'another editor saves the file');
+    // Changed elsewhere without unsaved changes: the text follows, the
+    // cursor stays at the end.
+    check(await external('/home/dev/work/iwato/main.go', '// top\n' + await read('/home/dev/work/iwato/main.go')) === 200, 'an agent changes the open file');
+    await page.waitForFunction((sel) => __editorText(sel).startsWith('// top\n'), textSel, { timeout: 10000 });
+    check(await page.evaluate((sel) => !document.querySelector(sel), panelSel + ' .editor-tab[data-dirty=true]'), 'a followed change is not unsaved');
+    await page.evaluate((sel) => __editorFocus(sel), textSel);
+    await page.keyboard.press(mod + '+Z');
+    check((await page.evaluate((sel) => __editorText(sel), textSel)).startsWith('// top\n'), 'undo leaves the followed change');
+    await page.keyboard.press(mod + '+Shift+Z');
+    await page.keyboard.type('!');
+    check((await page.evaluate((sel) => __editorText(sel), textSel)).endsWith('// 編集しました\n!'), 'the cursor kept its place');
+    await page.keyboard.press('Backspace');
+
+    // Changed meanwhile: the save is refused; overwrite. (Typed first, so
+    // the change elsewhere is not followed.)
     await page.evaluate((sel) => __editorFocus(sel), textSel);
     await page.keyboard.type('x');
+    check(await external('/home/dev/work/iwato/main.go', 'package main // other\n') === 200, 'another editor saves the file');
     if (phone) await click(page, panelSel, '保存');
     else await page.keyboard.press(mod + '+S');
     await page.waitForSelector(panelSel + ' .editor-conflict', { state: 'visible' });
@@ -251,9 +265,9 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check((await read('/home/dev/work/iwato/main.go')).endsWith('// 編集しました\nx'), '上書き保存 writes this page\'s text');
 
     // Changed again: reload takes the other text.
-    await external('/home/dev/work/iwato/main.go', 'package main // third\n');
     await page.evaluate((sel) => __editorFocus(sel), textSel);
     await page.keyboard.type('y');
+    await external('/home/dev/work/iwato/main.go', 'package main // third\n');
     if (phone) await click(page, panelSel, '保存');
     else await page.keyboard.press(mod + '+S');
     await page.waitForSelector(panelSel + ' .editor-conflict', { state: 'visible' });

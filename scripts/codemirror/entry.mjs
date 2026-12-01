@@ -4,7 +4,7 @@
 // (no autocompletion, no linting), the highlighting with the page's
 // colours, and the languages by the names editor.js's languageOf gives.
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
-import { EditorState, EditorSelection } from '@codemirror/state';
+import { EditorState, EditorSelection, Transaction } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentMore, indentLess } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, foldKeymap, StreamLanguage } from '@codemirror/language';
@@ -94,4 +94,4 @@ export function language(name) {
 }
 export const languageNames = Object.keys(languages);
 
-export { EditorView, EditorState, EditorSelection, keymap, indentUnit, indentMore, indentLess };
+export { EditorView, EditorState, EditorSelection, Transaction, keymap, indentUnit, indentMore, indentLess };
