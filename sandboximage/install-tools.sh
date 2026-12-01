@@ -13,12 +13,12 @@ case "$(uname -m)" in
   *) echo "unsupported architecture" >&2; exit 1 ;;
 esac
 install -d -o dev -g dev /usr/local/lib/mise
-curl -fsSL -o /usr/local/lib/mise/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mt}-musl"
+curl -fsSL --retry 5 --retry-all-errors -o /usr/local/lib/mise/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mt}-musl"
 echo "${ms}  /usr/local/lib/mise/mise" | sha256sum -c -
 chown dev:dev /usr/local/lib/mise/mise
 chmod 755 /usr/local/lib/mise/mise
 ln -s /usr/local/lib/mise/mise /usr/local/bin/mise
-curl -fsSL -o /tmp/starship.tgz "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/starship-${st}-unknown-linux-musl.tar.gz"
+curl -fsSL --retry 5 --retry-all-errors -o /tmp/starship.tgz "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/starship-${st}-unknown-linux-musl.tar.gz"
 echo "${ss}  /tmp/starship.tgz" | sha256sum -c -
 tar -xzf /tmp/starship.tgz -C /usr/local/bin starship
 chmod 755 /usr/local/bin/starship

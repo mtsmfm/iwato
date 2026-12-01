@@ -71,7 +71,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # stub). The key's fingerprint is checked against the one Mozilla publishes
 # (a mismatch stops the build and prints the fingerprint it found).
 RUN install -d -m 755 /etc/apt/keyrings \
-    && curl -fsSL --retry 3 -o /etc/apt/keyrings/packages.mozilla.org.asc https://packages.mozilla.org/apt/repo-signing-key.gpg \
+    && curl -fsSL --retry 5 --retry-all-errors -o /etc/apt/keyrings/packages.mozilla.org.asc https://packages.mozilla.org/apt/repo-signing-key.gpg \
         || { echo "desktop: cannot download Mozilla's apt signing key" >&2; exit 1; }; \
     fpr="$(gpg --quiet --show-keys --with-colons /etc/apt/keyrings/packages.mozilla.org.asc | awk -F: '/^fpr:/ {print $10; exit}')"; \
     [ "$fpr" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 ] \
@@ -109,7 +109,7 @@ RUN set -e; \
     chmod 644 /etc/xdg/xfce4/helpers.rc /etc/xdg/mimeapps.list
 RUN arch="$(dpkg --print-architecture)"; \
     url="https://github.com/selkies-project/selkies/releases/download/${SELKIES_VERSION}/selkies-${SELKIES_VERSION}-ubuntu24.04-${arch}.deb"; \
-    curl -fsSL --retry 3 -o /tmp/selkies.deb "$url" \
+    curl -fsSL --retry 5 --retry-all-errors -o /tmp/selkies.deb "$url" \
         || { echo "desktop: cannot download the Selkies package $url (check the release's assets, then SELKIES_VERSION and this URL)" >&2; exit 1; }; \
     want="$SELKIES_DEB_SHA256"; \
     [ -n "$want" ] || case "$SELKIES_VERSION-$arch" in \
