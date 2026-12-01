@@ -78,14 +78,15 @@ func filesShown(w Sandbox) []string {
 
 // rgFilesScript lists the files under $1 (absolute; nothing when it is not
 // there) as VS Code's quick open does: rg --files, hidden files too,
-// following .gitignore, NUL-separated, not the globs after $1. Not links
+// following .gitignore in git repositories (not the global or parent ones,
+// as VS Code's defaults), NUL-separated, not the globs after $1. Not links
 // (VS Code follows them; a link in the home to / would list the system).
 // Exit 127: no rg; 2: something not readable.
 const rgFilesScript = `[ -d "$1" ] || exit 0
 command -v rg >/dev/null 2>&1 || exit 127
 r=$1
 shift
-exec rg --files --hidden --no-require-git --no-config --no-messages -0 "$@" -- "$r"`
+exec rg --files --hidden --no-ignore-global --no-ignore-parent --no-config --no-messages -0 "$@" -- "$r" 2>/dev/null`
 
 // indexFilesScript lists every entry under $1 like rgFilesScript, with
 // find where there is no rg: each prefixed with find's %y and %Y (its type

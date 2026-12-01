@@ -1064,8 +1064,7 @@
 
       // search asks the server for the query's matches. refresh 1 has it
       // read the index again (the search opens; the previous index answers
-      // meanwhile), 2 also waits for that (Refresh the list), 3 only waits
-      // for a read running.
+      // meanwhile, as in VS Code), 2 also waits for that (Refresh the list).
       async search(refresh = 0) {
         clearTimeout(this.searchTimer);
         this.searchTimer = null;
@@ -1078,7 +1077,7 @@
         if (fresh) this.status.textContent = t('editor.list.loading');
         if (!this.found) this.quickMeta.textContent = t('editor.list.loading');
         try {
-          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (refresh === 3 ? '&wait=1' : refresh ? '&refresh=' + (fresh ? 'wait' : '1') : ''), { timeoutMs: 70000 });
+          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (refresh ? '&refresh=' + (fresh ? 'wait' : '1') : ''), { timeoutMs: 70000 });
           if (seq !== this.seq) return;
           this.searching = 0;
           const results = (Array.isArray(data.results) ? data.results : []).filter((r) => r && typeof r.path === 'string').map((r) => ({ path: r.path, dir: r.dir === true }));
@@ -1086,8 +1085,6 @@
           if (this.found?.query !== query) this.active = 0; // the choice was in another list
           this.found = { query, results, total: count(data.total), entries: count(data.entries), truncated: data.truncated === true, via: data.via === 'sftp' ? 'sftp' : 'find' };
           if (fresh) this.status.textContent = t('editor.list.count', { count: this.found.entries });
-          // The previous index answered: once the read is done, again.
-          if (data.reading === true && refresh !== 3) this.followWith(3);
         } catch (error) {
           if (seq !== this.seq) return;
           this.searching = 0;
@@ -1110,8 +1107,8 @@
       // done, with what both ask (read again, wait): refresh as search's.
       followWith(refresh) {
         const a = this.searchAgain;
-        const reads = refresh === 1 || refresh === 2 || a?.reads;
-        const waits = refresh >= 2 || a?.waits;
+        const reads = refresh >= 1 || a?.reads;
+        const waits = refresh === 2 || a?.waits;
         this.searchAgain = { reads, waits };
       }
 
@@ -1121,7 +1118,7 @@
         const again = this.searchAgain;
         this.searchAgain = null;
         if (!again || this.quick.hidden && !(again.reads && again.waits)) return false; // Refresh goes on without the box
-        this.search(again.reads ? (again.waits ? 2 : 1) : again.waits ? 3 : 0);
+        this.search(again.reads ? (again.waits ? 2 : 1) : 0);
         return true;
       }
 
@@ -1138,6 +1135,7 @@
         this.stash();
         this.quick.hidden = false;
         this.quickInput.value = '';
+        this.found = null; // the last session's answers are not this one's
         this.active = 0;
         this.pickWhenFound = false;
         this.quickInput.focus();

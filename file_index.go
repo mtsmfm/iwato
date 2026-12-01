@@ -258,7 +258,8 @@ func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, 
 		f.m[name] = s
 	}
 	s.used = time.Now()
-	if s.build == nil && (refresh || s.idx == nil) {
+	// A sandbox without rg and find stays so until the page asks to read.
+	if s.build == nil && (refresh || s.idx == nil && !errors.Is(s.err, errNoFind)) {
 		done := make(chan struct{})
 		s.build = done
 		go func() {
@@ -310,13 +311,6 @@ func (f *fileIndexes) evict() {
 	}
 }
 
-// reading tells whether name's index is being read again.
-func (f *fileIndexes) reading(name string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.m[name] != nil && f.m[name].build != nil
-}
-
 // drop forgets name's index (the sandbox started, stopped or went away).
 // A read running finishes for those waiting on it, and is not kept.
 func (f *fileIndexes) drop(name string) {
@@ -325,10 +319,10 @@ func (f *fileIndexes) drop(name string) {
 	delete(f.m, name)
 }
 
-// editorSearch answers GET .../editor/search?q=Q[&refresh=1|wait][&wait=1]:
-// the best matches and how many there are. refresh reads the index again
-// (the page asks when the search or the editor opens), refresh=wait waits
-// for that read, wait=1 for one running.
+// editorSearch answers GET .../editor/search?q=Q[&refresh=1|wait]: the
+// best matches and how many there are. refresh reads the index again (the
+// page asks when the search or the editor opens), refresh=wait waits for
+// that read.
 func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	q := r.URL.Query().Get("q")
 	limit := 100
@@ -338,8 +332,7 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	refresh := r.URL.Query().Get("refresh")
-	wait := refresh == "wait" || r.URL.Query().Get("wait") != ""
-	x, err := s.fileIndexes.get(ctx, sb.Name, refresh != "", wait, func(ctx context.Context) (*fileIndex, error) {
+	x, err := s.fileIndexes.get(ctx, sb.Name, refresh != "", refresh == "wait", func(ctx context.Context) (*fileIndex, error) {
 		if s.rt.Status(ctx, sb).State != "running" {
 			return nil, dav.ErrStopped
 		}
@@ -353,13 +346,11 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 		return
 	}
 	hits, total := x.search(q, limit)
-	// reading: the answer is the previous index's; the page asks again
-	// once the read is done.
-	jsonResponse(w, 200, map[string]any{"results": hits, "total": total, "entries": len(x.entries), "truncated": x.truncated, "via": x.via, "reading": s.fileIndexes.reading(sb.Name)})
+	jsonResponse(w, 200, map[string]any{"results": hits, "total": total, "entries": len(x.entries), "truncated": x.truncated, "via": x.via})
 }
 
-// readFileIndex reads every root with find in the sandbox: a root that
-// cannot be read leaves the index cut short, not failed. A runtime
+// readFileIndex reads every root in the sandbox (rg, else find): a root
+// that cannot be read is left out, not failed. A runtime
 // without find (the fake) walks SFTP instead.
 func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) (*fileIndex, error) {
 	var entries []indexEntry
