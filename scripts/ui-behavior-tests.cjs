@@ -2087,10 +2087,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work/iwato/node_modules': {entries: [{name: 'x.js', kind: 'file'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = []; let failDir = null;
+  const calls = [], searches = []; let failDir = null;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
+    if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2111,6 +2112,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const row = (path, panel = p) => rows(panel).find((r) => r.dataset?.path === path);
   const label = (r) => r.dataset?.path ? r.children[0].textContent + r.children[1].textContent : r.textContent;
   assert.deepEqual(calls, ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato']);
+  assert.deepEqual(searches, ['/api/sandboxes/dev/editor/search?q=&refresh=1'], 'showing the editor reads the search\'s index');
   {
     // Without a saved folder, ~/work when the sandbox has it; a root other
     // than / gets a note.

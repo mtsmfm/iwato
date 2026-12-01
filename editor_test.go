@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"iwato/internal/dav"
 )
@@ -115,44 +114,53 @@ func TestHiddenUnasked(t *testing.T) {
 	}
 }
 
-// An old index answers while the next read runs; a failed read leaves it in
-// use, and only a fresh read reports the failure.
-func TestFileIndexesKeepTheOld(t *testing.T) {
+// The index is read when there is none and when refresh asks (the search
+// opens); meanwhile the previous one answers, and only wait waits. A failed
+// read leaves the previous index in use and its error to those that
+// waited.
+func TestFileIndexes(t *testing.T) {
 	var f fileIndexes
 	ctx := context.Background()
-	old := newFileIndex([]indexEntry{{"a", 'f'}}, false, "find")
-	if x, err := f.get(ctx, "dev", false, func(context.Context) (*fileIndex, error) { return old, nil }); x != old || err != nil {
-		t.Fatal(x, err)
+	first := newFileIndex([]indexEntry{{"/a", 'f'}}, false, "find")
+	if x, err := f.get(ctx, "dev", false, false, func(context.Context) (*fileIndex, error) { return first, nil }); x != first || err != nil {
+		t.Fatal("the first read is waited for:", x, err)
 	}
-	old.at = time.Now().Add(-time.Hour)
 	release := make(chan struct{})
-	slow := func(context.Context) (*fileIndex, error) { <-release; return nil, errors.New("relay") }
-	if x, err := f.get(ctx, "dev", false, slow); x != old || err != nil {
-		t.Fatalf("stale: %v %v", x, err)
+	second := newFileIndex([]indexEntry{{"/b", 'f'}}, false, "find")
+	slow := func(context.Context) (*fileIndex, error) { <-release; return second, nil }
+	if x, err := f.get(ctx, "dev", true, false, slow); x != first || err != nil {
+		t.Fatal("refresh: the previous answers meanwhile:", x, err)
+	}
+	if x, err := f.get(ctx, "dev", false, false, slow); x != first || err != nil {
+		t.Fatal("typing during the read:", x, err)
 	}
 	close(release)
-	if _, err := f.get(ctx, "dev", true, func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }); err == nil {
-		t.Fatal("a failed fresh read is reported")
+	if x, err := f.get(ctx, "dev", false, true, slow); x != second || err != nil {
+		t.Fatal("wait: the new one:", x, err)
 	}
-	if x, err := f.get(ctx, "dev", false, func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }); x != old || err != nil {
-		t.Fatalf("after a failure: %v %v", x, err)
+	fail := func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }
+	if _, err := f.get(ctx, "dev", true, true, fail); err == nil {
+		t.Fatal("a failed read is told to those that waited")
+	}
+	if x, err := f.get(ctx, "dev", false, false, fail); x != second || err != nil {
+		t.Fatal("after a failure, the previous answers:", x, err)
 	}
 	f.drop("dev")
+	if _, err := f.get(ctx, "dev", false, false, fail); err == nil {
+		t.Fatal("dropped, with no index: the read's error")
+	}
 }
 
-// A search right after a failed first read (no index, tried just now)
-// answers that read's error, without reading again or panicking.
-func TestFileIndexesAfterAFailedFirstRead(t *testing.T) {
-	var f fileIndexes
-	ctx := context.Background()
-	fail := func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }
-	if _, err := f.get(ctx, "dev", false, fail); err == nil {
-		t.Fatal("the failed read")
+// rg lists files only: the folders on their way under the root are added
+// once, within the cap.
+func TestFilesAndFolders(t *testing.T) {
+	out := []byte("/r/a/b.txt\x00/r/a/c.txt\x00/r/d.txt\x00")
+	got, cut := filesAndFolders("/r", out, 10)
+	want := []indexEntry{{"/r/a", 'd'}, {"/r/a/b.txt", 'f'}, {"/r/a/c.txt", 'f'}, {"/r/d.txt", 'f'}}
+	if !slices.Equal(got, want) || cut {
+		t.Fatalf("got %q %v", got, cut)
 	}
-	read := 0
-	count := func(context.Context) (*fileIndex, error) { read++; return nil, errors.New("again") }
-	if _, err := f.get(ctx, "dev", false, count); err == nil || read != 0 {
-		t.Fatalf("right after: %v, read %d times", err, read)
+	if got, cut := filesAndFolders("/r", out, 3); len(got) != 3 || !cut {
+		t.Fatalf("capped: %q %v", got, cut)
 	}
-	f.drop("dev") // the lock is free
 }

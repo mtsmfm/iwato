@@ -605,7 +605,7 @@
         this.dirInput.spellcheck = false;
         this.dirInput.setAttribute('autocapitalize', 'off');
         this.dirInput.value = tilde(this.dir);
-        this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(true));
+        this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
         folder.append(this.dirInput, this.reloadList);
         folder.addEventListener('submit', (event) => { event.preventDefault(); this.setDir(this.dirInput.value); });
@@ -745,6 +745,8 @@
 
       show() {
         this.root.hidden = false;
+        // The search's index is read now, ready for Ctrl+P (as when it opens).
+        api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=&refresh=1', { timeoutMs: 70000 }).catch(() => {});
         if (!this.watchTimer) this.watchTimer = setInterval(() => this.watchImage(), 3000);
         this.text.ready();
         this.text.refresh();
@@ -1060,20 +1062,22 @@
         return li;
       }
 
-      // search asks the server for the query's matches (an empty query only
-      // has it read the index, so that typing finds it ready); fresh has it
-      // read the index again.
-      async search(fresh) {
+      // search asks the server for the query's matches. refresh 1 has it
+      // read the index again (the search opens; the previous index answers
+      // meanwhile), 2 also waits for that (Refresh the list).
+      async search(refresh = 0) {
         clearTimeout(this.searchTimer);
         this.searchTimer = null;
-        if (this.searching) { this.searchAgain = this.searchAgain || 1 + !!fresh; return; } // one at a time: the latest query follows
+        // One at a time: the latest query follows, with the most asked of it.
+        if (this.searching) { this.searchAgain = Math.max(this.searchAgain || 0, refresh + 1); return; }
+        const fresh = refresh === 2;
         const query = this.quickInput.value.trim();
         const seq = ++this.seq;
         this.searching = seq;
         if (fresh) this.status.textContent = t('editor.list.loading');
         if (!this.found) this.quickMeta.textContent = t('editor.list.loading');
         try {
-          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (fresh ? '&refresh=1' : ''), { timeoutMs: 70000 });
+          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (refresh ? '&refresh=' + (fresh ? 'wait' : '1') : ''), { timeoutMs: 70000 });
           if (seq !== this.seq) return;
           this.searching = 0;
           const results = (Array.isArray(data.results) ? data.results : []).filter((r) => r && typeof r.path === 'string').map((r) => ({ path: r.path, dir: r.dir === true }));
@@ -1104,8 +1108,8 @@
       searchFollow() {
         const again = this.searchAgain;
         this.searchAgain = 0;
-        if (!again || this.quick.hidden) return false;
-        this.search(again === 2);
+        if (!again || this.quick.hidden && again < 3) return false; // Refresh (3) goes on without the box
+        this.search(again - 1);
         return true;
       }
 
@@ -1114,7 +1118,7 @@
         this.pickWhenFound = false;
         clearTimeout(this.searchTimer);
         if (!this.quickInput.value.trim()) { this.renderQuick(); return; }
-        this.searchTimer = setTimeout(() => this.search(false), 80);
+        this.searchTimer = setTimeout(() => this.search(0), 80);
       }
 
       openQuick() {
@@ -1126,7 +1130,7 @@
         this.pickWhenFound = false;
         this.quickInput.focus();
         this.renderQuick();
-        this.search(false);
+        this.search(1);
       }
 
       closeQuick(focus = true) {
@@ -1192,7 +1196,7 @@
           const query = this.quickInput.value.trim();
           if (query && this.found?.query !== query) {
             this.pickWhenFound = true;
-            if (!this.searchTimer && !this.searching) this.search(false); // none on the way (one failed)
+            if (!this.searchTimer && !this.searching) this.search(0); // none on the way (one failed)
           }
           else if (n) this.pick(this.active);
         }

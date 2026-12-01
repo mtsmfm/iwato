@@ -20,24 +20,23 @@ import (
 // The editor's file search (quick open): one index per sandbox of every
 // file and folder under the home, /tmp and the workspace (indexRoots),
 // with absolute paths, kept in Iwato and searched here, so the page sends
-// only the query. It is read again when older than
-// fileIndexTTL (in the background: the search answers from the older one
-// meanwhile), and dropped when unused for fileIndexIdle.
+// only the query. Like VS Code's quick open it is read when the search (or
+// the editor) opens, rg --files following .gitignore, and dropped when the
+// sandbox starts or stops.
 //
 // The heavy folders (editorSkipDirs, go/pkg) are listed but not entered:
 // the whole home is ten to thirty times more entries, almost all caches.
 // The rest of / (the system) is left to the tree.
 
 const (
-	fileIndexTTL     = 30 * time.Second
-	fileIndexIdle    = 10 * time.Minute
 	maxIndexEntries  = 200000
 	maxIndexBytes    = 32 << 20
 	maxSearchResults = 200
 )
 
-// errNoFind: the sandbox has no find with -printf; the index walks SFTP.
-var errNoFind = errors.New("no find with -printf in the sandbox")
+// errNoFind: the sandbox has neither rg nor a find with -printf (BusyBox's
+// has none): no search there.
+var errNoFind = errCode("editor_no_list", nil, "ファイルの一覧を作れません (サンドボックスに rg も GNU の find もありません)")
 
 // indexEntry is one absolute path, with its kind: 'f' (a file) or
 // 'd' (a folder); a link has its target's.
@@ -228,8 +227,6 @@ type fileIndexSlot struct {
 	idx   *fileIndex
 	build chan struct{} // open while a read runs
 	err   error         // the last read's
-	tried time.Time     // when the last read began (none again for fileIndexTTL)
-	idle  *time.Timer   // drops the slot fileIndexIdle after its last use
 }
 
 type fileIndexes struct {
@@ -237,12 +234,13 @@ type fileIndexes struct {
 	m  map[string]*fileIndexSlot
 }
 
-// get returns name's index. Without one, or when fresh asks, it waits for
-// a read (one for every caller waiting); an index older than fileIndexTTL
-// is answered while a read runs for the next search. A failed read leaves
-// the previous index in use: its error is returned only to a fresh read
-// and when there is no index.
-func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read func(context.Context) (*fileIndex, error)) (*fileIndex, error) {
+// get returns name's index, read as VS Code's quick open does: when the
+// search opens (refresh), not on a timer. A read answers every caller
+// waiting for it; meanwhile the previous index answers, and only a search
+// without one (or one that asks to wait: the page's Refresh) waits for the
+// read. A failed read leaves the previous index in use; its error goes to
+// those that waited.
+func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, read func(context.Context) (*fileIndex, error)) (*fileIndex, error) {
 	f.mu.Lock()
 	if f.m == nil {
 		f.m = map[string]*fileIndexSlot{}
@@ -251,27 +249,10 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 	if s == nil {
 		s = &fileIndexSlot{}
 		f.m[name] = s
-		var drop func()
-		drop = func() {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.m[name] != s {
-				return
-			}
-			if s.build != nil {
-				s.idle.Reset(fileIndexIdle)
-				return
-			}
-			delete(f.m, name)
-		}
-		s.idle = time.AfterFunc(fileIndexIdle, func() { drop() })
-	} else {
-		s.idle.Reset(fileIndexIdle)
 	}
-	stale := s.idx == nil && time.Since(s.tried) > fileIndexTTL/10 || s.idx != nil && time.Since(s.idx.at) > fileIndexTTL && time.Since(s.tried) > fileIndexTTL
-	if s.build == nil && (fresh || stale) {
+	if s.build == nil && (refresh || s.idx == nil) {
 		done := make(chan struct{})
-		s.build, s.tried = done, time.Now()
+		s.build = done
 		go func() {
 			// Not the request's context: a closed page must not leave the
 			// others waiting on a cancelled read.
@@ -288,9 +269,9 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 		}()
 	}
 	build := s.build
-	wait := build != nil && (fresh || s.idx == nil)
+	waits := build != nil && (wait || s.idx == nil)
 	f.mu.Unlock()
-	if wait {
+	if waits {
 		select {
 		case <-build:
 		case <-ctx.Done():
@@ -299,13 +280,13 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if s.idx != nil && (!fresh || s.err == nil) {
-		return s.idx, nil
-	}
-	if s.err != nil {
+	if waits && s.err != nil || s.idx == nil {
+		if s.err == nil {
+			return nil, errors.New("no file index")
+		}
 		return nil, s.err
 	}
-	return nil, errors.New("no file index")
+	return s.idx, nil
 }
 
 // drop forgets name's index (the sandbox started, stopped or went away).
@@ -313,15 +294,13 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 func (f *fileIndexes) drop(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if s := f.m[name]; s != nil {
-		s.idle.Stop()
-		delete(f.m, name)
-	}
+	delete(f.m, name)
 }
 
-// editorSearch answers GET .../editor/search?q=Q[&refresh=1]: the best
-// matches and how many there are. An empty q only reads the index (the
-// page asks when the search opens, so typing finds it ready).
+// editorSearch answers GET .../editor/search?q=Q[&refresh=1|wait]: the
+// best matches and how many there are. refresh reads the index again (the
+// page asks when the search or the editor opens, with an empty q), wait
+// waits for that read.
 func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	q := r.URL.Query().Get("q")
 	limit := 100
@@ -330,7 +309,8 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 	}
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
-	x, err := s.fileIndexes.get(ctx, sb.Name, r.URL.Query().Get("refresh") != "", func(ctx context.Context) (*fileIndex, error) {
+	refresh := r.URL.Query().Get("refresh")
+	x, err := s.fileIndexes.get(ctx, sb.Name, refresh != "", refresh == "wait", func(ctx context.Context) (*fileIndex, error) {
 		if s.rt.Status(ctx, sb).State != "running" {
 			return nil, dav.ErrStopped
 		}

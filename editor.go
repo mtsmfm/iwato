@@ -388,7 +388,7 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 	switch {
 	case errors.Is(err, dav.ErrStopped):
 		failCode(w, 409, "editor_stopped", nil, "サンドボックスは停止しています。起動すると開けます")
-	case errors.Is(err, errFilesUnavailable):
+	case errors.Is(err, errFilesUnavailable), errors.Is(err, errNoFind):
 		failErr(w, 501, err)
 	case errors.Is(err, errFilesRecreate):
 		failErr(w, 422, err) // not 409: the page keeps it as "not openable"
