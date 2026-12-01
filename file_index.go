@@ -231,6 +231,7 @@ func hiddenUnasked(low string, dotted []string) bool {
 type fileIndexSlot struct {
 	idx   *fileIndex
 	build chan struct{} // open while a read runs
+	again bool          // a refresh came while it ran: another read follows
 	err   error         // the last read's
 	used  time.Time
 }
@@ -262,36 +263,27 @@ func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, 
 		f.m[name] = s
 	}
 	s.used = time.Now()
+	if refresh && s.build != nil {
+		s.again = true // the running read may have passed what changed
+	}
 	// A sandbox without rg and find stays so until the page asks to read.
 	if s.build == nil && (refresh || s.idx == nil && !errors.Is(s.err, errNoFind)) {
-		done := make(chan struct{})
-		s.build = done
-		go func() {
-			// Not the request's context: a closed page must not leave the
-			// others waiting on a cancelled read.
-			rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			idx, err := read(rctx)
-			cancel()
-			f.mu.Lock()
-			if err == nil {
-				s.idx = idx
-			}
-			s.err, s.build = err, nil
-			f.mu.Unlock()
-			close(done)
-		}()
+		f.start(s, read)
 	}
-	build := s.build
-	waits := build != nil && (wait || s.idx == nil)
-	f.mu.Unlock()
-	if waits {
+	waits := s.build != nil && (wait || s.idx == nil)
+	for waits && s.build != nil {
+		build := s.build
+		f.mu.Unlock()
 		select {
 		case <-build:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		f.mu.Lock()
+		if !wait { // the first read that ends will do
+			break
+		}
 	}
-	f.mu.Lock()
 	defer f.mu.Unlock()
 	if waits && s.err != nil || s.idx == nil {
 		if s.err == nil {
@@ -300,6 +292,30 @@ func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, 
 		return nil, s.err
 	}
 	return s.idx, nil
+}
+
+// start reads s's index in the background, again when a refresh came
+// meanwhile (s.again), with f.mu held.
+func (f *fileIndexes) start(s *fileIndexSlot, read func(context.Context) (*fileIndex, error)) {
+	done := make(chan struct{})
+	s.build, s.again = done, false
+	go func() {
+		// Not the request's context: a closed page must not leave the
+		// others waiting on a cancelled read.
+		rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		idx, err := read(rctx)
+		cancel()
+		f.mu.Lock()
+		if err == nil {
+			s.idx = idx
+		}
+		s.err, s.build = err, nil
+		if s.again {
+			f.start(s, read)
+		}
+		f.mu.Unlock()
+		close(done)
+	}()
 }
 
 // evict makes room for one more index (the least recently used goes).

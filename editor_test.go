@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"iwato/internal/dav"
 )
@@ -179,5 +180,38 @@ func TestFileIndexesKeepFew(t *testing.T) {
 	}
 	if len(f.m) != maxIndexes || f.m["sb0"] != nil {
 		t.Fatalf("kept %d, sb0 there: %v", len(f.m), f.m["sb0"] != nil)
+	}
+}
+
+// A refresh during a read has one more read follow, and waiting for it
+// (Refresh the list) gets that one.
+func TestFileIndexesRefreshDuringARead(t *testing.T) {
+	var f fileIndexes
+	ctx := context.Background()
+	release := make(chan struct{})
+	reads := 0
+	read := func(context.Context) (*fileIndex, error) {
+		reads++
+		if reads == 1 {
+			<-release
+		}
+		return newFileIndex([]indexEntry{{fmt.Sprint("/r", reads), 'f'}}, false, "find"), nil
+	}
+	go func() { time.Sleep(50 * time.Millisecond); close(release) }()
+	if _, err := f.get(ctx, "dev", true, false, read); err != nil { // the first, waited for (no index)
+		t.Fatal(err)
+	}
+	release2 := make(chan struct{})
+	read2 := func(c context.Context) (*fileIndex, error) {
+		if reads == 1 {
+			<-release2
+		}
+		return read(c)
+	}
+	_, _ = f.get(ctx, "dev", true, false, read2) // starts read 2 (slow), answers read 1's
+	go func() { time.Sleep(50 * time.Millisecond); close(release2) }()
+	x, err := f.get(ctx, "dev", true, true, read2) // during read 2: read 3 follows, waited for
+	if err != nil || x.entries[0].Path != "/r3" {
+		t.Fatalf("got %v %v (reads %d)", x, err, reads)
 	}
 }

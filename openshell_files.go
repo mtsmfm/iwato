@@ -81,9 +81,11 @@ func filesShown(w Sandbox) []string {
 // following .gitignore in git repositories (not the global or parent ones,
 // as VS Code's defaults), NUL-separated, not the globs after $1. Not links
 // (VS Code follows them; a link in the home to / would list the system).
-// Exit 127: no rg; 2: something not readable.
+// Exit 127: no rg; 4: $1 cannot be listed; 2: something not readable (or
+// rg refused its arguments).
 const rgFilesScript = `[ -d "$1" ] || exit 0
 command -v rg >/dev/null 2>&1 || exit 127
+if command -v ls >/dev/null 2>&1 && ! ls -- "$1" >/dev/null 2>&1; then exit 4; fi
 r=$1
 shift
 exec rg --files --hidden --no-ignore-global --no-ignore-parent --no-config --no-messages -0 "$@" -- "$r" 2>/dev/null`
@@ -127,10 +129,12 @@ func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, root string, limi
 	if err != nil {
 		return nil, false, err
 	}
-	if code != 127 {
-		if code == 2 && len(out) == 0 {
-			return nil, false, errNotIndexed
-		}
+	if code == 4 {
+		return nil, false, errNotIndexed
+	}
+	// rg refusing its arguments (an older one) says nothing and exits 2:
+	// find lists the folder then.
+	if code != 127 && !(code == 2 && len(out) == 0) {
 		if code != 0 && code != 1 && code != 2 { // 1: no files, 2: some not readable
 			return nil, false, fmt.Errorf("rg exited %d", code)
 		}

@@ -30,7 +30,7 @@
     const fold = (v) => String(v).replace(/[A-Z]/g, (c) => c.toLowerCase());
     const low = fold(path);
     const out = new Set();
-    for (const w of fold(query).split(/\s+/)) {
+    for (const w of fold(query).split(/\s+/).map((v) => fold(tilde(v)))) { // a pasted /home/dev/… as shown
       if (!w) continue;
       const at = low.lastIndexOf(w);
       if (at >= 0) for (let k = 0; k < w.length; k++) out.add(at + k);

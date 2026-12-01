@@ -80,8 +80,9 @@ var (
 	errEditorNoDir = errCode("editor_no_dir", nil, "フォルダーがありません")
 )
 
-// editorSkipDirs are heavy trees nobody edits by hand: the search lists
-// them without entering, the tree does not expand them by itself.
+// editorSkipDirs are heavy trees nobody edits by hand: the search does not
+// enter them (find lists them, rg leaves them out), the tree does not
+// expand them by itself.
 var editorSkipDirs = map[string]bool{".git": true, "node_modules": true, ".cache": true, ".rustup": true, ".cargo": true, ".npm": true, "target": true, ".local": true, ".venv": true, "__pycache__": true}
 
 // editorVersion is a content's version: its SHA-256.
