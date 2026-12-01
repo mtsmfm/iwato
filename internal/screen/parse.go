@@ -202,8 +202,8 @@ func (p *parser) feed(t *Term, c byte) {
 }
 
 func (p *parser) endAPC(t *Term) {
-	if !p.apcBig && len(p.apc) > 0 && p.apc[0] == 'G' {
-		t.graphics(p.apc[1:])
+	if len(p.apc) > 0 && p.apc[0] == 'G' {
+		t.graphics(p.apc[1:], p.apcBig)
 	}
 	p.apc = p.apc[:0]
 	if cap(p.apc) > 64<<10 {

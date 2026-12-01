@@ -41,11 +41,14 @@ const (
 	maxEventBytes = 1 << 20
 	// maxAlerts bounds the alerts a hub keeps.
 	maxAlerts = 4
-	// Images go out in pieces of imageChunk bytes, between frames, for up
-	// to maxImageSends requests at a time (more are dropped: a page asks
-	// for each image it draws once).
-	imageChunk    = 256 << 10
+	// Images go out in pieces of imageChunk bytes, between frames while
+	// few await their ack, for up to maxImageSends requests at a time (the
+	// page keeps fewer outstanding).
+	imageChunk    = 64 << 10
 	maxImageSends = 1024
+	// A client's placements are forgotten, those the hub evicted, once it
+	// has been sent this many.
+	maxClientPlaces = 8192
 )
 
 // Alert is a bell or a desktop notification from the program.
@@ -269,7 +272,7 @@ func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 			return err
 		}
 	}
-	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, 64), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
+	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, maxImageSends), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
 	c.inCond = sync.NewCond(&c.inMu)
 	h.mu.Lock()
 	if h.closed {
@@ -509,8 +512,8 @@ func (c *client) read() error {
 			}
 			select {
 			case c.imgReqs <- uint32(v[0]):
-			case <-c.done:
-				return net.ErrClosed
+			default:
+				return errors.New("too many image requests")
 			}
 		case KindHello:
 		default:
@@ -534,8 +537,12 @@ func (c *client) send() {
 	// Images being sent, a piece per turn of the loop.
 	var images []*imageSend
 	for {
+		for acked := c.acked.Load(); len(unacked) > 0 && unackedSeq <= acked; unackedSeq++ {
+			unackedBytes -= unacked[0]
+			unacked = unacked[1:]
+		}
 		var more <-chan struct{}
-		if len(images) > 0 {
+		if len(images) > 0 && len(unacked) < maxUnacked/2 {
 			more = closed
 		}
 		select {
@@ -553,7 +560,7 @@ func (c *client) send() {
 			}
 			continue
 		case key := <-c.imgReqs:
-			if len(images) < maxImageSends && !slices.ContainsFunc(images, func(i *imageSend) bool { return i.key == key }) {
+			if !slices.ContainsFunc(images, func(i *imageSend) bool { return i.key == key }) {
 				images = append(images, c.image(key))
 			}
 			continue
@@ -711,6 +718,18 @@ func (c *client) frame() []byte {
 		body = append(body, OpTitle)
 		body = appendString(body, t.Title())
 		c.title = t.Title()
+	}
+	if len(c.places) > maxClientPlaces {
+		var gone []uint64
+		for key := range c.places {
+			if _, ok := t.Placement(key); !ok {
+				delete(c.places, key)
+				gone = append(gone, uint64(key))
+			}
+		}
+		body = append(body, OpUnplace)
+		body = binary.AppendUvarint(body, uint64(len(gone)))
+		body = append(body, uvarints(gone...)...)
 	}
 	if t.Bells() != c.bells {
 		body = append(body, OpBell)

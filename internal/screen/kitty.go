@@ -159,15 +159,20 @@ type upload struct {
 	failed string // the error, once it failed: later chunks are dropped
 }
 
-func (t *Term) graphics(b []byte) {
+// graphics handles a command; big marks one cut short at maxAPC, whose
+// data is lost.
+func (t *Term) graphics(b []byte, big bool) {
 	ctrl, payload, _ := bytes.Cut(b, []byte{';'})
+	if big {
+		payload = nil
+	}
 	c := parseGcmd(ctrl)
 	// Chunks after the first carry only m (and q).
 	if u := t.upload; u != nil && c['a'] == "" && c['i'] == "" && c['I'] == "" {
 		if c['q'] != "" {
 			u.cmd['q'] = c['q']
 		}
-		t.chunk(u, payload)
+		t.chunk(u, payload, big)
 		if c.num('m') != 1 {
 			t.upload = nil
 			t.transmitted(u)
@@ -178,7 +183,7 @@ func (t *Term) graphics(b []byte) {
 	switch c.char('a', 't') {
 	case 't', 'T', 'q':
 		u := &upload{cmd: c}
-		t.chunk(u, payload)
+		t.chunk(u, payload, big)
 		if c.num('m') == 1 {
 			t.upload = u
 			return
@@ -198,8 +203,12 @@ func (t *Term) graphics(b []byte) {
 	}
 }
 
-func (t *Term) chunk(u *upload, payload []byte) {
+func (t *Term) chunk(u *upload, payload []byte, big bool) {
 	if u.failed != "" {
+		return
+	}
+	if big {
+		u.failed, u.data = "EFBIG:chunk too large", nil
 		return
 	}
 	if m := u.cmd.char('t', 'd'); m != 'd' {
@@ -287,7 +296,7 @@ func decodeImage(c gcmd, data []byte) (Image, string) {
 		if err != nil {
 			return Image{}, "EBADPNG:not a PNG"
 		}
-		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageSide || cfg.Height > maxImageSide || cfg.Width*cfg.Height > maxPixels || len(data) > limit {
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageSide || cfg.Height > maxImageSide || cfg.Width*cfg.Height > maxPixels || len(data) > min(limit, maxImageBytes/2) {
 			return Image{}, "EFBIG:image too large"
 		}
 		return Image{PNG: data, W: cfg.Width, H: cfg.Height}, ""
@@ -295,6 +304,14 @@ func decodeImage(c gcmd, data []byte) (Image, string) {
 	if len(data) < limit {
 		return Image{}, "ENODATA:insufficient image data"
 	}
+	img, msg := encodeRaw(data, w, h, f)
+	if msg == "" && len(img.PNG) > maxImageBytes/2 {
+		return Image{}, "EFBIG:image too large"
+	}
+	return img, msg
+}
+
+func encodeRaw(data []byte, w, h, f int) (Image, string) {
 	m := image.NewNRGBA(image.Rect(0, 0, w, h))
 	if f == 32 {
 		copy(m.Pix, data)
@@ -487,6 +504,7 @@ func (t *Term) addPlacement(p Placement) uint32 {
 	}
 	if len(t.places) >= maxPlacements {
 		t.evictPlacements()
+		t.pruneFrags()
 	}
 	t.lastPlace++
 	t.imageUse++
@@ -516,6 +534,14 @@ func (t *Term) evictPlacements() {
 	}
 }
 
+// pruneFrags drops the screens' fragments of evicted placements, which
+// would otherwise pile up on rows a program keeps placing images over.
+func (t *Term) pruneFrags() {
+	none := func(uint32, *storedPlacement) bool { return false }
+	t.removeFrags(&t.main, none)
+	t.removeFrags(&t.alt, none)
+}
+
 // placesInUse is the set of placements a row of the screens, the history
 // or a resize's undo shows.
 func (t *Term) placesInUse() map[uint32]bool {
@@ -540,12 +566,20 @@ func (t *Term) placesInUse() map[uint32]bool {
 	return inUse
 }
 
-// removePlacements takes the placements that match off the screen shown.
+// removePlacements takes the placements that match off the screen shown,
+// and fragments whose placement was evicted.
 func (t *Term) removePlacements(match func(key uint32, p *storedPlacement) bool) {
-	for _, r := range t.scr().rows {
+	t.removeFrags(t.scr(), match)
+}
+
+func (t *Term) removeFrags(g *grid, match func(key uint32, p *storedPlacement) bool) {
+	for _, r := range g.rows {
+		if !slices.ContainsFunc(r.Img, func(f Frag) bool { p, ok := t.places[f.P]; return !ok || match(f.P, p) }) {
+			continue
+		}
 		r.Img = slices.DeleteFunc(slices.Clone(r.Img), func(f Frag) bool {
 			p, ok := t.places[f.P]
-			return ok && match(f.P, p)
+			return !ok || match(f.P, p)
 		})
 		if len(r.Img) == 0 {
 			r.Img = nil
@@ -554,7 +588,8 @@ func (t *Term) removePlacements(match func(key uint32, p *storedPlacement) bool)
 }
 
 // deleteImages handles a=d: lowercase d= removes the placements, uppercase
-// also frees the images they show unless the other screen shows them.
+// also frees the images they show unless a row still shows them (the
+// other screen, the history).
 func (t *Term) deleteImages(c gcmd) {
 	d := c.char('d', 'a')
 	free := d >= 'A' && d <= 'Z'
@@ -617,13 +652,9 @@ func (t *Term) deleteImages(c gcmd) {
 		return
 	}
 	shown := map[uint32]bool{}
-	for _, g := range []*grid{&t.main, &t.alt} {
-		for _, r := range g.rows {
-			for _, f := range r.Img {
-				if p, ok := t.places[f.P]; ok {
-					shown[p.Image] = true
-				}
-			}
+	for key := range t.placesInUse() {
+		if p, ok := t.places[key]; ok {
+			shown[p.Image] = true
 		}
 	}
 	for key := range images {

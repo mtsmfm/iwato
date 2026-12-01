@@ -208,6 +208,10 @@ func (m *model) apply(p []byte, page bool) error {
 			for i := 0; i < 13; i++ {
 				r.u()
 			}
+		case OpUnplace:
+			for n := r.u(); n > 0 && r.err == nil; n-- {
+				delete(m.places, r.u())
+			}
 		case OpImgRow:
 			y := r.u()
 			fs, err := m.frags(r)

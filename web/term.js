@@ -7,9 +7,10 @@
   // The UI's strings (web/i18n.js); the key itself where it is not loaded.
   const t = (key, params) => window.IwatoI18n ? window.IwatoI18n.t(key, params) : key;
 
-  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19 };
+  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20 };
   const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, image: 0x69, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51, imageData: 0x49 };
   const MAX_IMAGE = 64 << 20; // bytes of one image the page takes
+  const MAX_ASKED = 256; // images asked for and not come yet (the server takes 1024)
   const PAGE = 200; // history lines per request
   const MAX_LINES = 5000; // history lines kept in the page; older ones are fetched again
   const decoder = new TextDecoder('utf-8');
@@ -189,6 +190,8 @@
       this.places = new Map();
       this.images = new Map();
       this.histImg = new Map();
+      this.asked = 0; // images asked for and not come yet
+      this.toAsk = []; // and those waiting to be asked for
       this.grid = [];
       this.dirty = new Set();
       this.urlLines = new Set(); // history segments drawn since the last render
@@ -379,6 +382,7 @@
             this.places.clear(); this.histImg.clear();
             for (const im of this.images.values()) if (im.url) URL.revokeObjectURL(im.url);
             this.images.clear();
+            this.asked = 0; this.toAsk = [];
             this.styleSheet.textContent = '';
             this.hist.first = r.u(); this.hist.next = r.u();
             this.clearHistory();
@@ -446,6 +450,7 @@
             break;
           }
           case OP.HISTIMG: { const id = r.u(); this.histImg.set(id, readFrags(r)); break; }
+          case OP.UNPLACE: for (let n = r.u(); n > 0; n--) this.places.delete(r.u()); break;
           default: throw new Error('unknown operation ' + op);
         }
       }
@@ -958,9 +963,17 @@
       if (!im) {
         im = { url: null, buf: null, got: 0 };
         this.images.set(key, im);
-        this.options.send(message(KIND.image, uvarints(key)));
+        this.toAsk.push(key);
+        this.askImages();
       }
       return im.url;
+    }
+
+    askImages() {
+      while (this.asked < MAX_ASKED && this.toAsk.length) {
+        this.asked++;
+        this.options.send(message(KIND.image, uvarints(this.toAsk.shift())));
+      }
     }
 
     // A piece of an image (it comes in pieces after frames); once whole it
@@ -970,12 +983,13 @@
       const data = r.b.subarray(r.i);
       const im = this.images.get(key);
       if (!im || im.url !== null) return;
-      if (total === 0 || total > MAX_IMAGE) { im.url = ''; return; }
+      const done = () => { this.asked = Math.max(0, this.asked - 1); this.askImages(); };
+      if (total === 0 || total > MAX_IMAGE || off + data.length > total) { im.url = ''; im.buf = null; done(); return; }
       if (!im.buf || im.buf.length !== total) { im.buf = new Uint8Array(total); im.got = 0; }
-      if (off + data.length > total) return;
       im.buf.set(data, off);
       im.got += data.length;
       if (im.got < total) return;
+      done();
       im.url = URL.createObjectURL(new Blob([im.buf], { type: 'image/png' }));
       im.buf = null;
       for (const el of this.root.querySelectorAll('.iw-pic[data-img="' + key + '"]')) el.style.backgroundImage = 'url("' + im.url + '")';

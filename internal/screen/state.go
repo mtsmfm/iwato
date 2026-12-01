@@ -9,8 +9,8 @@ import (
 // that a terminal recording can start a new part where the last one ended
 // (internal/hostterm) and cmd/term-replay can go on from there. Only the
 // newest stateHist history lines are kept: a part is for what comes next.
-// Images are left out (the rows keep their fragments, which then show
-// nothing).
+// Images and placements are left out: the rows keep their fragments, which
+// then show nothing (ids go on from where they were).
 
 const stateHist = 2000
 
@@ -73,6 +73,7 @@ type termState struct {
 	Links                      map[uint32]string
 	LinkUsed                   map[uint32]uint64
 	LastLink                   uint32
+	LastImage, LastPlace       uint32
 	LinkBytes                  int
 	LinkUse                    uint64
 	Hist                       []HistLine
@@ -115,7 +116,7 @@ func (t *Term) State() ([]byte, error) {
 	s := termState{Cols: t.cols, Rows: t.rows, Main: gridOut(t.main), Alt: gridOut(t.alt), AltActive: t.altActive,
 		Pen: t.pen, PenID: t.penID, PenOK: t.penOK, G: t.g, GL: t.gl, Autowrap: t.autowrap, Origin: t.origin, Insert: t.insert,
 		Modes: t.modes, Tabs: t.tabs, Styles: t.styles, Links: map[uint32]string{}, LinkUsed: map[uint32]uint64{},
-		LastLink: t.lastLink, LinkBytes: t.linkBytes, LinkUse: t.linkUse, HistFirst: t.histFirst,
+		LastLink: t.lastLink, LastImage: t.lastImage, LastPlace: t.lastPlace, LinkBytes: t.linkBytes, LinkUse: t.linkUse, HistFirst: t.histFirst,
 		MaxHistLines: t.MaxHistLines, MaxHistBytes: t.MaxHistBytes, Title: t.title, Dir: t.dir, Bells: t.bells, Version: t.version,
 		FG: t.FG, BG: t.BG, CursorColor: t.CursorColor, Palette: t.Palette,
 		Parser: parserState{t.p.state, t.p.params, t.p.sub, t.p.cur, t.p.has, t.p.colon, t.p.priv, t.p.inter, t.p.osc, t.p.apc, t.p.apcBig, t.p.utf8, t.p.un, t.p.need}}
@@ -149,7 +150,7 @@ func FromState(data []byte) (*Term, error) {
 	t := &Term{cols: s.Cols, rows: s.Rows, main: gridIn(s.Main), alt: gridIn(s.Alt), altActive: s.AltActive,
 		pen: s.Pen, penID: s.PenID, penOK: s.PenOK, g: s.G, gl: s.GL, autowrap: s.Autowrap, origin: s.Origin, insert: s.Insert,
 		modes: s.Modes, tabs: s.Tabs, styles: s.Styles, styleIDs: map[Style]uint16{}, links: map[uint32]link{}, linkIDs: map[string]uint32{},
-		lastLink: s.LastLink, linkBytes: s.LinkBytes, linkUse: s.LinkUse, hist: s.Hist, histFirst: s.HistFirst, histBytes: s.HistBytes,
+		lastLink: s.LastLink, lastImage: s.LastImage, lastPlace: s.LastPlace, linkBytes: s.LinkBytes, linkUse: s.LinkUse, hist: s.Hist, histFirst: s.HistFirst, histBytes: s.HistBytes,
 		MaxHistLines: s.MaxHistLines, MaxHistBytes: s.MaxHistBytes, title: s.Title, dir: s.Dir, bells: s.Bells, version: s.Version,
 		FG: s.FG, BG: s.BG, CursorColor: s.CursorColor, Palette: s.Palette,
 		p:      parser{s.Parser.State, s.Parser.Params, s.Parser.Sub, s.Parser.Cur, s.Parser.Has, s.Parser.Colon, s.Parser.Priv, s.Parser.Inter, s.Parser.OSC, s.Parser.APC, s.Parser.APCBig, s.Parser.UTF8, s.Parser.Un, s.Parser.Need},

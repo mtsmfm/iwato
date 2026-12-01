@@ -19,7 +19,8 @@
 //	'g' history: uvarint before, count: up to count lines older than id before
 //	'p' ping: up to 8 bytes, answered at once by a pong with the same bytes
 //	    (iwato answers it, not the session; it finds a connection that died)
-//	'i' image: uvarint key: send image key (a placement's)
+//	'i' image: uvarint key: send image key (a placement's); at most 1024
+//	    may await their answer
 //
 // Server to client:
 //
@@ -57,6 +58,7 @@
 //	OpImgRow    y n {placement y}×n: the images over screen row y
 //	OpHistImg   id n {placement y}×n: the images over history line id (in
 //	            a page before its OpLines, in a frame before its OpScroll)
+//	OpUnplace   n {id}×n: forget these placements (evicted: never used again)
 package termsync
 
 import (
@@ -107,6 +109,7 @@ const (
 	OpPlace
 	OpImgRow
 	OpHistImg
+	OpUnplace
 )
 
 // WriteMessage writes one message.

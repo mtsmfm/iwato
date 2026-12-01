@@ -93,6 +93,25 @@ func TestKittyChunkedRawAndQueries(t *testing.T) {
 	}
 }
 
+func TestKittyBounds(t *testing.T) {
+	tm := New(20, 4)
+	png := base64.StdEncoding.EncodeToString(pngData(t, 10, 20))
+	tm.Write([]byte("\x1b_Ga=t,f=100,i=1,q=2;" + png + "\x1b\\"))
+	// Placing over the same cell again and again: evicted placements
+	// leave no fragments behind.
+	for range maxPlacements + 10 {
+		tm.Write([]byte("\x1b_Ga=p,i=1,C=1,q=2\x1b\\"))
+	}
+	if n := len(tm.Row(0).Img); n > maxPlacements {
+		t.Fatalf("%d fragments on the row", n)
+	}
+	// An image the history still shows outlives d=A.
+	tm.Write([]byte("\x1b[2J\x1b[H\x1b_Ga=p,i=1,q=2\x1b\\\r\n\r\n\r\n\r\n\r\n\x1b_Ga=d,d=A\x1b\\"))
+	if _, ok := tm.imageKeys[1]; !ok {
+		t.Fatal("image shown by the history was freed")
+	}
+}
+
 func TestKittyDeleteAndClear(t *testing.T) {
 	tm := New(20, 6)
 	tm.SetPixels(200, 120)
