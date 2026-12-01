@@ -157,6 +157,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && locale -a | grep -qix 'ja_JP.utf8' && locale -a | grep -qix 'en_US.utf8' \
     && for c in gcc g++ make cmake pkg-config autoconf sqlite3 psql mysql convert ffmpeg zstd rsync ssh unzip ps; do \
         command -v "$c" >/dev/null || { echo "development packages: no $c on PATH" >&2; exit 1; }; done
+# GNU Make 4.4.1 replaces Ubuntu's 4.3 as /usr/bin/make (and gmake, its
+# link: cmake runs it by that path); dpkg-divert keeps an update of the make
+# package from putting 4.3 back. Make 4.3 starts recipes with
+# posix_spawn(POSIX_SPAWN_RESETIDS), whose setegid and seteuid OpenShell's
+# seccomp refuses even when the id does not change, so every recipe fails
+# with "Operation not permitted" (native gems and wheels too). 4.4 does not
+# reset the ids. Drop it once ai-openshell/openshell#4102 is fixed.
+ARG MAKE_VERSION=4.4.1
+ARG MAKE_SHA256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
+RUN curl -fsSL --retry 5 --retry-all-errors -o /tmp/make.tgz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz" \
+    && echo "${MAKE_SHA256}  /tmp/make.tgz" | sha256sum -c - \
+    && mkdir /tmp/make && tar -xzf /tmp/make.tgz -C /tmp/make --strip-components=1 \
+    && cd /tmp/make && ./configure --prefix=/usr --disable-nls --disable-dependency-tracking >/dev/null && ./build.sh >/dev/null \
+    && dpkg-divert --local --rename --divert /usr/bin/make.ubuntu --add /usr/bin/make \
+    && install -m 755 make /usr/bin/make && cd / && rm -rf /tmp/make /tmp/make.tgz \
+    && make --version | head -1 | grep -qx "GNU Make ${MAKE_VERSION}" \
+    && gmake --version | head -1 | grep -qx "GNU Make ${MAKE_VERSION}" \
+    || { echo "development packages: cannot build GNU Make ${MAKE_VERSION}" >&2; exit 1; }
 COPY install-tools.sh /tmp/install-tools.sh
 RUN sh /tmp/install-tools.sh && rm /tmp/install-tools.sh
 COPY etc/ /etc/iwato/
