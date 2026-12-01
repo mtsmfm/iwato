@@ -61,6 +61,9 @@ func (c *Client) Resize(cols, rows int) error {
 func (c *Client) run() {
 	for {
 		kind, p, err := termsync.ReadMessage(c.rw)
+		if err == nil && kind == termsync.KindImgData {
+			continue
+		}
 		if err == nil && kind != termsync.KindFrame && kind != termsync.KindPage {
 			err = errors.New("unknown message")
 		}
@@ -328,6 +331,20 @@ func (c *Client) apply(p []byte, page bool) (uint64, error) {
 		case termsync.OpTitle, termsync.OpClipboard, termsync.OpOpen:
 			r.bytes()
 		case termsync.OpBell:
+		case termsync.OpPlace:
+			for i := 0; i < 14; i++ {
+				r.u()
+			}
+		case termsync.OpUnplace:
+			for n := r.u(); n > 0 && r.err == nil; n-- {
+				r.u()
+			}
+		case termsync.OpImgRow, termsync.OpHistImg:
+			r.u()
+			for n := r.u(); n > 0 && r.err == nil; n-- {
+				r.u()
+				r.u()
+			}
 		case termsync.OpLines:
 			first, count := r.u(), r.u()
 			for id := first; id < first+count && r.err == nil; id++ {

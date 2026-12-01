@@ -172,6 +172,8 @@ type term struct {
 	ring    *Ring
 	cols    int // the size asked for: the PTY's, but for a repaint's row
 	rows    int
+	width   int // the size in pixels, 0 when unknown
+	height  int
 	shorter int // repaints holding the PTY a row shorter
 	clients map[*client]struct{}
 	ended   bool
@@ -347,8 +349,8 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 			_, err = t.ptm.Write(p)
 			t.inMu.Unlock()
 		case KindResize:
-			if cols, rows, ok := ParseResize(p); ok {
-				t.resize(cols, rows)
+			if cols, rows, width, height, ok := ParseResize(p); ok {
+				t.resize(cols, rows, width, height)
 			}
 		case KindEnd:
 			go t.kill()
@@ -404,14 +406,17 @@ const repaintDelay = 200 * time.Millisecond
 func (t *term) repaint(cols, rows int) {
 	t.mu.Lock()
 	same := cols == t.cols && rows == t.rows && rows >= 2 && !t.ended
-	if same && setSize(t.ptm, cols, rows-1) == nil {
+	if same && setSize(t.ptm, cols, rows-1, t.width, t.height) == nil {
 		t.shorter++
 	} else {
 		same = false
 	}
 	t.mu.Unlock()
 	if !same {
-		t.resize(cols, rows)
+		t.mu.Lock()
+		width, height := t.width, t.height
+		t.mu.Unlock()
+		t.resize(cols, rows, width, height)
 		return
 	}
 	go func() {
@@ -420,23 +425,27 @@ func (t *term) repaint(cols, rows int) {
 		defer t.mu.Unlock()
 		t.shorter--
 		if !t.ended {
-			_ = setSize(t.ptm, t.cols, t.rows)
+			_ = setSize(t.ptm, t.cols, t.rows, t.width, t.height)
 		}
 	}()
 }
 
-func (t *term) resize(cols, rows int) {
+func (t *term) resize(cols, rows, width, height int) {
 	if cols < 1 || rows < 1 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// The same size during a repaint: the repaint gives it back, in time.
-	if t.ended || t.shorter > 0 && cols == t.cols && rows == t.rows {
+	if t.ended {
 		return
 	}
-	if setSize(t.ptm, cols, rows) == nil {
-		t.cols, t.rows = cols, rows
+	// The same size during a repaint: the repaint gives it back, in time.
+	if t.shorter > 0 && cols == t.cols && rows == t.rows {
+		t.width, t.height = width, height
+		return
+	}
+	if setSize(t.ptm, cols, rows, width, height) == nil {
+		t.cols, t.rows, t.width, t.height = cols, rows, width, height
 	}
 }
 
@@ -630,13 +639,13 @@ func openPTY(cols, rows int) (ptm, pts *os.File, err error) {
 }
 
 // setSize sizes the PTY.
-func setSize(ptm *os.File, cols, rows int) error {
+func setSize(ptm *os.File, cols, rows, width, height int) error {
 	raw, err := ptm.SyscallConn()
 	if err != nil {
 		return err
 	}
 	cerr := raw.Control(func(fd uintptr) {
-		err = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(rows), Col: uint16(cols)})
+		err = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(rows), Col: uint16(cols), Xpixel: uint16(width), Ypixel: uint16(height)})
 	})
 	if cerr != nil {
 		return cerr

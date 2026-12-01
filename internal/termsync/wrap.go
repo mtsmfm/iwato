@@ -9,7 +9,7 @@ import (
 // input and size; the fake's) to one client: the returned
 // connection carries termsync messages, the client's hello first. The
 // terminal is closed when the client disconnects or its output ends.
-func Wrap(t io.ReadWriteCloser, resize func(cols, rows int) error, cols, rows int) net.Conn {
+func Wrap(t io.ReadWriteCloser, resize func(Size) error, cols, rows int) net.Conn {
 	h := NewHub(cols, rows, func(b []byte) error {
 		_, err := t.Write(b)
 		return err

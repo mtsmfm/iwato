@@ -466,6 +466,21 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // Rows line up on the grid: every row is one cell high.
     const rows = await page.evaluate(() => [...document.querySelectorAll('.terminal-card.selected .iw-row')].map((r) => r.getBoundingClientRect().height));
     check(rows.length > 5 && rows.every((h) => Math.abs(h - rows[0]) < 0.01), 'rows are of one height (' + rows[0] + 'px × ' + rows.length + ')');
+    // An image in kitty's graphics protocol (96×64 pixels) shows at its own
+    // resolution, the cursor below it.
+    await page.keyboard.type('kitty');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(800);
+    const pic = await card.locator('.iw-screen .iw-pic').evaluateAll((els) => els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { w: r.width, h: r.height, bottom: r.bottom, bg: getComputedStyle(e).backgroundImage, ratio: devicePixelRatio };
+    }));
+    const below = await card.locator('.iw-row', { hasText: 'kitty image above' }).evaluate((e) => e.getBoundingClientRect().top);
+    const p0 = pic[0] || {};
+    check(pic.length >= 3 && pic.every((p) => p.bg.startsWith('url("blob:')) && Math.abs(p0.w - 96 / p0.ratio) < 1 && Math.abs(p0.h - 64 / p0.ratio) < 1,
+      'an image shows over its rows at its own resolution (' + JSON.stringify(p0) + ', ' + pic.length + ' rows)');
+    check(below >= p0.bottom - 1, 'the text after the image is below it');
+    await page.screenshot({ path: path.join(dir, 'kitty.png') });
     await page.keyboard.type('lines');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(800);
@@ -481,6 +496,8 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const hist = await card.locator('.iw-hist').innerText();
     check(hist.includes('001 履歴の行です'), 'the first history line was fetched by scrolling up');
     check(traffic.pages > before.pages, 'history came in pages (' + (traffic.pages - before.pages) + ' more)');
+    const histPics = await card.locator('.iw-hist .iw-pic').evaluateAll((els) => els.filter((e) => getComputedStyle(e).backgroundImage.startsWith('url("blob:')).length);
+    check(histPics >= 3, 'the image scrolled into the history with its rows (' + histPics + ' rows)');
     await page.screenshot({ path: path.join(dir, 'history-top.png') });
     // Typing while scrolled up goes back to the very bottom, not only to
     // the cursor's row (Claude Code has status rows below its input box):

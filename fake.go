@@ -3,9 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"iwato/internal/dav"
 	"iwato/internal/termsync"
@@ -166,7 +171,7 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 	go func() {
 		t.output("\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n" + history + "\r\n" + w.Name + " $ ")
 	}()
-	conn := termsync.Wrap(t, t.Resize, cols, rows)
+	conn := termsync.Wrap(t, func(sz termsync.Size) error { return t.Resize(sz.Cols, sz.Rows) }, cols, rows)
 	if d.latency > 0 {
 		conn = delayed(conn, d.latency)
 	}
@@ -233,7 +238,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
 			case line == "lines":
 				// History to scroll through (and fetch).
 				var b strings.Builder
@@ -405,6 +410,10 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				response = "\x1b]8;;" + (&url.URL{Scheme: "file", Path: p}).String() + "\x1b\\" + cmp.Or(label, p) + "\x1b]8;;\x1b\\"
 			case strings.HasPrefix(line, "echo "):
 				response = strings.TrimPrefix(line, "echo ")
+			case line == "kitty":
+				// An image as kitten icat sends it: kitty's graphics
+				// protocol, PNG in 4096-byte chunks, after a line feed.
+				response = "\r\n" + fakeKittyImage() + "\r\nkitty image above"
 			case line == "clear":
 				t.output("\x1b[2J\x1b[H")
 			case line != "":
@@ -790,4 +799,29 @@ func fakeTables(cols int, which string) string {
 		}
 	}
 	return strings.TrimSuffix(b.String(), "\r\n")
+}
+
+// fakeKittyImage is a 96×64 gradient as kitty's graphics protocol sends it.
+func fakeKittyImage() string {
+	m := image.NewNRGBA(image.Rect(0, 0, 96, 64))
+	for y := range 64 {
+		for x := range 96 {
+			m.SetNRGBA(x, y, color.NRGBA{uint8(x * 255 / 95), uint8(y * 255 / 63), 160, 255})
+		}
+	}
+	var b bytes.Buffer
+	_ = png.Encode(&b, m)
+	data := base64.StdEncoding.EncodeToString(b.Bytes())
+	var out strings.Builder
+	for i := 0; i < len(data); i += 4096 {
+		more, keys := 0, ""
+		if i+4096 < len(data) {
+			more = 1
+		}
+		if i == 0 {
+			keys = "a=T,f=100,q=2,"
+		}
+		fmt.Fprintf(&out, "\x1b_G%sm=%d;%s\x1b\\", keys, more, data[i:min(i+4096, len(data))])
+	}
+	return out.String()
 }

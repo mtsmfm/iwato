@@ -6224,7 +6224,7 @@
       if (!this.terminal || this.connection !== 'connected') return;
       const { cols, rows } = this.termSize();
       if (!cols || !rows) return;
-      const size = cols + ':' + rows;
+      const size = this.sizeKey({ cols, rows });
       clearTimeout(this.shrinkTimer);
       if (size === this.lastSize) return;
       const [lastCols, lastRows] = this.lastSize.split(':').map(Number);
@@ -6235,6 +6235,10 @@
       this.lastSize = size;
       this.send({ type: 'resize', cols, rows });
     }
+
+    // A size as sent, the pixels too: programs that draw images size them
+    // by those.
+    sizeKey({ cols, rows }) { return [cols, rows, ...this.terminal.pixels(cols, rows)].join(':'); }
 
     stopSocket() {
       this.stopProbe();
@@ -6347,7 +6351,7 @@
         // session's: it sends its own once shown (fit).
         this.size = this.host.clientWidth < 20 || this.host.clientHeight < 20 ? null : this.terminal.fit();
         socket.send(this.terminal.hello(this.size));
-        this.lastSize = this.size ? this.size.cols + ':' + this.size.rows : '';
+        this.lastSize = this.size ? this.sizeKey(this.size) : '';
         this.listOnData = true;
         this.fit();
         this.focusUnlessTouch();

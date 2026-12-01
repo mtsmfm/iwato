@@ -7,8 +7,10 @@
   // The UI's strings (web/i18n.js); the key itself where it is not loaded.
   const t = (key, params) => window.IwatoI18n ? window.IwatoI18n.t(key, params) : key;
 
-  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16 };
-  const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51 };
+  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20 };
+  const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, image: 0x69, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51, imageData: 0x49 };
+  const MAX_IMAGE = 64 << 20; // bytes of one image the page takes
+  const MAX_ASKED = 256; // images asked for and not come yet (the server takes 1024)
   const PAGE = 200; // history lines per request
   const MAX_LINES = 5000; // history lines kept in the page; older ones are fetched again
   const decoder = new TextDecoder('utf-8');
@@ -78,6 +80,13 @@
       else for (const ch of text) push(ch);
     }
     return cells;
+  }
+
+  // The fragments of images over a row: {p: placement, y: its row}.
+  function readFrags(r) {
+    const out = [];
+    for (let n = r.u(); n > 0; n--) out.push({ p: r.u(), y: r.u() });
+    return out;
   }
 
   const blankCell = () => ({ t: ' ', w: 1, s: 0 });
@@ -175,6 +184,14 @@
       this.cursor = { x: 0, y: 0, hidden: false, blink: true, shape: 0 };
       this.styles = new Map();
       this.links = new Map();
+      // Images (kitty's graphics protocol): placements by id, images by
+      // key ({url} once fetched), and OpHistImg's fragments until the lines
+      // they are for come.
+      this.places = new Map();
+      this.images = new Map();
+      this.histImg = new Map();
+      this.asked = 0; // images asked for and not come yet
+      this.toAsk = []; // and those waiting to be asked for
       this.grid = [];
       this.dirty = new Set();
       this.urlLines = new Set(); // history segments drawn since the last render
@@ -308,10 +325,17 @@
     // session keeps its size.
     hello(size) {
       const { cols, rows } = size || { cols: 0, rows: 0 };
-      return message(KIND.hello, uvarints(1, cols, rows));
+      return message(KIND.hello, uvarints(1, cols, rows, ...(cols ? this.pixels(cols, rows) : [])));
     }
 
-    resizeMessage(cols, rows) { return message(KIND.resize, uvarints(cols, rows)); }
+    resizeMessage(cols, rows) { return message(KIND.resize, uvarints(cols, rows, ...this.pixels(cols, rows))); }
+
+    // The screen's size in device pixels, which programs that draw images
+    // size them by (an image then shows at its own resolution).
+    pixels(cols, rows) {
+      const ratio = window.devicePixelRatio || 1;
+      return [Math.min(65535, Math.round(cols * this.cellW * ratio)), Math.min(65535, Math.round(rows * this.cellH * ratio))];
+    }
 
     // Takes one message from the server (its kind byte and payload).
     receive(bytes) {
@@ -323,6 +347,9 @@
         this.ackDue = seq;
       } else if (kind === KIND.page) {
         this.apply(r);
+      } else if (kind === KIND.imageData) {
+        this.imagePiece(r);
+        return;
       }
       if (this.drawn()) this.schedule();
       else this.ack();
@@ -352,6 +379,10 @@
             this.cols = r.u(); this.rows = r.u();
             this.setAlt(r.u() === 1);
             this.styles.clear(); this.links.clear();
+            this.places.clear(); this.histImg.clear();
+            for (const im of this.images.values()) if (im.url) URL.revokeObjectURL(im.url);
+            this.images.clear();
+            this.asked = 0; this.toAsk = [];
             this.styleSheet.textContent = '';
             this.hist.first = r.u(); this.hist.next = r.u();
             this.clearHistory();
@@ -405,6 +436,21 @@
           case OP.CLIPBOARD: this.options.onClipboard?.(r.str()); break;
           case OP.OPEN: this.options.onOpen?.(r.str()); break;
           case OP.LINES: this.lines(r); break;
+          case OP.PLACE: {
+            const id = r.u();
+            const p = { image: r.u(), imageW: r.u(), imageH: r.u(), x: r.u(), offX: r.u(), offY: r.u(), w: r.u(), h: r.u(), srcX: r.u(), srcY: r.u(), srcW: r.u(), srcH: r.u() };
+            const z = r.u();
+            p.z = z % 2 ? -(z + 1) / 2 : z / 2;
+            this.places.set(id, p);
+            break;
+          }
+          case OP.IMGROW: {
+            const y = r.u(); const img = readFrags(r);
+            if (this.grid[y]) { this.grid[y].img = img; this.dirty.add(y); }
+            break;
+          }
+          case OP.HISTIMG: { const id = r.u(); this.histImg.set(id, readFrags(r)); break; }
+          case OP.UNPLACE: for (let n = r.u(); n > 0; n--) this.places.delete(r.u()); break;
           default: throw new Error('unknown operation ' + op);
         }
       }
@@ -448,7 +494,11 @@
       const m = r.u();
       const h = this.hist;
       const known = this.alt ? 0 : Math.min(n, this.rows);
-      for (let i = 0; i < known; i++) this.appendLine(h.next + i, this.grid[i].cont, this.grid[i].cells);
+      for (let i = 0; i < known; i++) {
+        const img = this.histImg.has(h.next + i) ? this.histImg.get(h.next + i) : this.grid[i].img;
+        this.appendLine(h.next + i, this.grid[i].cont, this.grid[i].cells, img);
+      }
+      this.histImg.clear();
       if (n > known) this.appendGap(h.next + known, h.next + n);
       for (let j = 0; j < m; j++) {
         const i = r.u(); const cont = r.byte() === 1; const cells = decodeCells(r.bytes());
@@ -464,20 +514,22 @@
       this.trimHistory();
     }
 
-    seg(id, cont, cells) {
+    seg(id, cont, cells, img) {
       const el = document.createElement('span');
       el.className = 'iw-seg';
       el.dataset.id = String(id);
       el.dataset.cont = cont ? '1' : '';
+      el.img = img;
       this.renderCells(trimCells(cells), el, false);
+      this.renderImages(img, el);
       this.hist.segs.set(id, el);
       this.urlLines.add(el); // replaced by its line once placed
       return el;
     }
 
     // Adds history line id at the bottom (after the lines shown).
-    appendLine(id, cont, cells) {
-      const el = this.seg(id, cont, cells);
+    appendLine(id, cont, cells, img) {
+      const el = this.seg(id, cont, cells, img);
       const last = this.histEl.lastElementChild;
       if (cont && last && last.classList.contains('iw-line')) last.append(el);
       else {
@@ -515,6 +567,7 @@
       old.replaceChildren();
       old.dataset.cont = cont ? '1' : '';
       this.renderCells(trimCells(cells), old, false);
+      this.renderImages(old.img, old);
       this.urlLines.add(old);
     }
 
@@ -524,7 +577,8 @@
       const count = r.u();
       const h = this.hist;
       const items = [];
-      for (let i = 0; i < count; i++) items.push({ id: first + i, cont: r.byte() === 1, cells: decodeCells(r.bytes()) });
+      for (let i = 0; i < count; i++) items.push({ id: first + i, cont: r.byte() === 1, cells: decodeCells(r.bytes()), img: this.histImg.get(first + i) });
+      this.histImg.clear();
       h.requested = -1;
       const before = this.root.scrollHeight;
       const anchor = this.stick ? null : this.anchor();
@@ -544,7 +598,11 @@
         if (after) last.after(after);
         if (a > from) this.setGap(gap, from, a); else gap.remove();
       }
-      for (const it of items) if (h.segs.has(it.id) && !above.includes(it)) this.fillLine(it.id, it.cont, it.cells);
+      for (const it of items) {
+        if (!h.segs.has(it.id) || above.includes(it)) continue;
+        h.segs.get(it.id).img = it.img;
+        this.fillLine(it.id, it.cont, it.cells);
+      }
       this.recomputeFrom();
       if (anchor) this.restoreAnchor(anchor);
       else if (!this.stick) this.root.scrollTop += this.root.scrollHeight - before;
@@ -557,7 +615,7 @@
       const frag = document.createDocumentFragment();
       let line = null;
       for (const it of items) {
-        const el = this.seg(it.id, it.cont, it.cells);
+        const el = this.seg(it.id, it.cont, it.cells, it.img);
         if (!(it.cont && line)) {
           line = document.createElement('div');
           line.className = 'iw-line';
@@ -685,6 +743,7 @@
         if (!el || !row) continue;
         el.replaceChildren();
         this.renderCells(row.cells, el, true);
+        this.renderImages(row.img, el);
       }
       if (drawn) { this.decorateScreenLinks(this.dirty); if (this.hotGroup) this.lightLink(); if (this.hint) this.drawHint(); }
       const histLines = new Set();
@@ -860,6 +919,89 @@
         span.append(box);
       }
       flush();
+    }
+
+    // Draws the images over a row or a history line: each fragment is the
+    // placement's part on this row, in a box a row high at its column.
+    // They hang from an empty box at the start, which takes no text, so
+    // the text's offsets stay as they are.
+    renderImages(frags, parent) {
+      if (!frags?.length) return;
+      const hold = document.createElement('span');
+      hold.className = 'iw-imgs';
+      const cells = (v, unit) => 'calc(' + v + ' * var(' + unit + '))';
+      for (const f of frags) {
+        const p = this.places.get(f.p);
+        if (!p) continue;
+        const box = document.createElement('span');
+        box.className = 'iw-img' + (p.z < 0 ? ' iw-under' : '');
+        box.style.left = cells(p.x, '--iw-cw');
+        box.style.width = cells((p.offX + p.w) / 1000, '--iw-cw');
+        const pic = document.createElement('span');
+        pic.className = 'iw-pic';
+        pic.dataset.img = String(p.image);
+        // Cells per pixel of the image.
+        const sx = p.w / p.srcW / 1000;
+        const sy = p.h / p.srcH / 1000;
+        Object.assign(pic.style, {
+          left: cells(p.offX / 1000, '--iw-cw'), top: cells(p.offY / 1000 - f.y, '--iw-ch'),
+          width: cells(p.w / 1000, '--iw-cw'), height: cells(p.h / 1000, '--iw-ch'),
+          backgroundSize: cells(p.imageW * sx, '--iw-cw') + ' ' + cells(p.imageH * sy, '--iw-ch'),
+          backgroundPosition: cells(-p.srcX * sx, '--iw-cw') + ' ' + cells(-p.srcY * sy, '--iw-ch'),
+        });
+        const url = this.imageURL(p.image);
+        if (url) pic.style.backgroundImage = 'url("' + url + '")';
+        box.append(pic);
+        hold.append(box);
+      }
+      parent.prepend(hold);
+    }
+
+    // The image's URL once it came; asks for it the first time.
+    imageURL(key) {
+      let im = this.images.get(key);
+      if (!im) {
+        im = { url: null, buf: null, got: 0 };
+        this.images.set(key, im);
+        this.toAsk.push(key);
+        this.askImages();
+      }
+      return im.url;
+    }
+
+    askImages() {
+      while (this.asked < MAX_ASKED && this.toAsk.length) {
+        this.asked++;
+        this.options.send(message(KIND.image, uvarints(this.toAsk.shift())));
+      }
+    }
+
+    // A piece of an image (it comes in pieces after frames); once whole it
+    // is shown where it is placed.
+    imagePiece(r) {
+      const key = r.u(); const total = r.u(); const off = r.u();
+      const data = r.b.subarray(r.i);
+      const im = this.images.get(key);
+      if (!im || im.url !== null) return;
+      const done = () => { this.asked = Math.max(0, this.asked - 1); this.askImages(); };
+      if (total === 0 || total > MAX_IMAGE || off + data.length > total) { im.url = ''; im.buf = null; done(); return; }
+      if (!im.buf || im.buf.length !== total) { im.buf = new Uint8Array(total); im.got = 0; }
+      im.buf.set(data, off);
+      im.got += data.length;
+      if (im.got < total) return;
+      done();
+      im.url = URL.createObjectURL(new Blob([im.buf], { type: 'image/png' }));
+      im.buf = null;
+      for (const el of this.root.querySelectorAll('.iw-pic[data-img="' + key + '"]')) el.style.backgroundImage = 'url("' + im.url + '")';
+      // Images no longer shown go; they are asked for again if they come back.
+      if (this.images.size > 64) {
+        const shown = new Set([...this.root.querySelectorAll('.iw-pic')].map((el) => Number(el.dataset.img)));
+        for (const [k, other] of this.images) {
+          if (shown.has(k) || other.url === null) continue;
+          if (other.url) URL.revokeObjectURL(other.url);
+          this.images.delete(k);
+        }
+      }
     }
 
     // Draws the composing text from the cursor, wrapping at the row's end.
@@ -1383,6 +1525,7 @@
       if (this.frame !== null) cancelAnimationFrame(this.frame);
       document.removeEventListener('selectionchange', this.onSelection);
       document.removeEventListener('visibilitychange', this.onVisibility);
+      for (const im of this.images.values()) if (im.url) URL.revokeObjectURL(im.url);
       clearTimeout(this.hintTimer);
       window.removeEventListener('keydown', this.onModifier);
       window.removeEventListener('keyup', this.onModifier);

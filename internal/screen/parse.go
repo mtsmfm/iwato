@@ -16,8 +16,10 @@ const (
 	stCSI
 	stOSC
 	stOSCEsc
-	stString // DCS, SOS, PM, APC: ignored until ST
+	stString // DCS, SOS, PM: ignored until ST
 	stStringEsc
+	stAPC
+	stAPCEsc
 )
 
 const maxOSC = 1 << 20 // OSC 52 carries clipboard contents
@@ -32,6 +34,8 @@ type parser struct {
 	priv   byte // '?', '>', '=', '<' prefix
 	inter  []byte
 	osc    []byte
+	apc    []byte
+	apcBig bool // the APC string passed maxAPC: dropped
 	utf8   [4]byte
 	un     int
 	need   int
@@ -84,7 +88,9 @@ func (p *parser) feed(t *Term, c byte) {
 			p.state = stCSI
 		case c == ']':
 			p.state, p.osc = stOSC, p.osc[:0]
-		case c == 'P' || c == 'X' || c == '^' || c == '_':
+		case c == '_':
+			p.state, p.apc, p.apcBig = stAPC, p.apc[:0], false
+		case c == 'P' || c == 'X' || c == '^':
 			p.state = stString
 		case c >= 0x20 && c <= 0x2f:
 			p.inter = append(p.inter, c)
@@ -170,6 +176,38 @@ func (p *parser) feed(t *Term, c byte) {
 		} else if c != 0x1b {
 			p.state = stString
 		}
+	case stAPC:
+		switch {
+		case c == 0x1b:
+			p.state = stAPCEsc
+		case c == 0x07:
+			p.state = stGround
+			p.endAPC(t)
+		case len(p.apc) < maxAPC:
+			p.apc = append(p.apc, c)
+		default:
+			p.apcBig = true
+		}
+	case stAPCEsc:
+		p.state = stGround
+		if c == '\\' {
+			p.endAPC(t)
+			return
+		}
+		// Another escape sequence cuts the string short: it is dropped.
+		p.apc = p.apc[:0]
+		p.feed(t, 0x1b)
+		p.feed(t, c)
+	}
+}
+
+func (p *parser) endAPC(t *Term) {
+	if len(p.apc) > 0 && p.apc[0] == 'G' {
+		t.graphics(p.apc[1:], p.apcBig)
+	}
+	p.apc = p.apc[:0]
+	if cap(p.apc) > 64<<10 {
+		p.apc = nil
 	}
 }
 
@@ -425,8 +463,18 @@ func (t *Term) csi(p *parser, c byte) {
 			t.saveCursor()
 		}
 	case 't':
-		if p.param(0, 0) == 18 {
+		switch p.param(0, 0) {
+		case 18:
 			t.reply(fmt.Sprintf("\x1b[8;%d;%dt", t.rows, t.cols))
+		case 14:
+			if t.pixelW > 0 {
+				t.reply(fmt.Sprintf("\x1b[4;%d;%dt", t.pixelH, t.pixelW))
+			}
+		case 16:
+			if t.pixelW > 0 {
+				cw, ch := t.cellPixels()
+				t.reply(fmt.Sprintf("\x1b[6;%d;%dt", int(ch), int(cw)))
+			}
 		}
 	case 'u':
 		t.restoreCursor()
