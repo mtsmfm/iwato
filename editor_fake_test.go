@@ -358,6 +358,14 @@ func TestEditorSearch(t *testing.T) {
 	if got := paths(get("KUMO WEB js")); !slices.Equal(got, []string{"/home/dev/work/kumo/web/kumo.js"}) {
 		t.Errorf("every word, any case: %q", got)
 	}
+	// The words match the path as shown: ~ for the home, so dev (in
+	// /home/dev) narrows nothing and ~/work is a word.
+	if a := get("kumo dev"); a.Total != 0 {
+		t.Errorf("dev matched the home: %q", paths(a))
+	}
+	if got := paths(get("~/work/kumo/web/")); !slices.Equal(got, []string{"/home/dev/work/kumo/web/kumo.js"}) {
+		t.Errorf("~/work: %q", got)
+	}
 	if got := paths(get(".config kumo")); !slices.Equal(got, []string{"/home/dev/.config/kumo.json"}) {
 		t.Errorf("a dotted word finds hidden paths: %q", got)
 	}

@@ -86,7 +86,7 @@ roots=$1
 shift
 IFS=:
 for r in $roots; do
-  [ -d "$r" ] && find "$r" -mindepth 1 \( "$@" \) -prune -printf '%y%Y%p\0' -o -printf '%y%Y%p\0' 2>/dev/null
+  [ -d "$r" ] && find -H "$r" -mindepth 1 \( "$@" \) -prune -printf '%y%Y%p\0' -o -printf '%y%Y%p\0' 2>/dev/null
 done
 exit 0`
 

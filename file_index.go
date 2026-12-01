@@ -52,19 +52,20 @@ type fileIndexRuntime interface {
 	IndexFiles(ctx context.Context, w Sandbox, roots []string) (entries []indexEntry, truncated bool, err error)
 }
 
-// indexRoots are the folders the search covers: with the files from /, the
-// home, /tmp (where agents leave files) and the workspace; otherwise the
-// files' root (an older daemon's home).
+// indexRoots are the folders the search covers: with the files from /,
+// /tmp (where agents leave files), the workspace and the home, the large
+// one last so that the cap (maxIndexEntries) never leaves the others out;
+// otherwise the files' root (an older daemon's home).
 func indexRoots(root FilesRoot) []string {
 	if root.Path == "/" {
-		return []string{homeDir, "/tmp", conventionWorkspace}
+		return []string{"/tmp", conventionWorkspace, homeDir}
 	}
 	return []string{root.Path}
 }
 
 type fileIndex struct {
 	entries   []indexEntry
-	low       []string // entries' paths, ASCII lowercased
+	low       []string // entries' paths as the page shows them (~ for the home), ASCII lowercased
 	truncated bool
 	via       string // "find" or "sftp"
 	at        time.Time
@@ -73,9 +74,18 @@ type fileIndex struct {
 func newFileIndex(entries []indexEntry, truncated bool, via string) *fileIndex {
 	x := &fileIndex{entries: entries, low: make([]string, len(entries)), truncated: truncated, via: via, at: time.Now()}
 	for i, e := range entries {
-		x.low[i] = asciiLower(e.Path)
+		x.low[i] = asciiLower(tildePath(e.Path))
 	}
 	return x
+}
+
+// tildePath is p as the page shows it, the home as ~: the words match
+// that (dev in /home/dev narrows nothing; ~/work is a word).
+func tildePath(p string) string {
+	if p == homeDir || strings.HasPrefix(p, homeDir+"/") {
+		return "~" + p[len(homeDir):]
+	}
+	return p
 }
 
 // asciiLower lowercases A-Z only, so that offsets stay the page's (which
@@ -110,10 +120,14 @@ func (x *fileIndex) search(q string, limit int) ([]searchHit, int) {
 	if len(words) == 0 {
 		return []searchHit{}, 0
 	}
+	// A dot starting a word or a part of one asks for hidden names (.env,
+	// work/.git).
 	var dotted []string
 	for _, w := range words {
-		if w[0] == '.' {
-			dotted = append(dotted, w)
+		for _, part := range strings.Split(w, "/") {
+			if part != "" && part[0] == '.' {
+				dotted = append(dotted, part)
+			}
 		}
 	}
 	type match struct {
@@ -179,6 +193,9 @@ func (x *fileIndex) search(q string, limit int) ([]searchHit, int) {
 // dot) that none of the dotted words starts: `.env` asks for a/.env, an
 // extension like `.js` asks for no hidden path.
 func hiddenUnasked(low string, dotted []string) bool {
+	if low[0] != '.' && !strings.Contains(low, "/.") {
+		return false
+	}
 	hidden := false
 	for _, c := range strings.Split(low, "/") {
 		if c == "" || c[0] != '.' {

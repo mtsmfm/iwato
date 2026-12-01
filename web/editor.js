@@ -1066,17 +1066,23 @@
       async search(fresh) {
         const query = this.quickInput.value.trim();
         const seq = ++this.seq;
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        this.searching = seq;
         if (fresh) this.status.textContent = t('editor.list.loading');
         if (!this.found) this.quickMeta.textContent = t('editor.list.loading');
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=' + encodeURIComponent(query) + (fresh ? '&refresh=1' : ''), { timeoutMs: 70000 });
           if (seq !== this.seq) return;
+          this.searching = 0;
           const results = (Array.isArray(data.results) ? data.results : []).filter((r) => r && typeof r.path === 'string').map((r) => ({ path: r.path, dir: r.dir === true }));
           const count = (n) => Number.isFinite(n) ? n : 0;
+          if (this.found?.query !== query) this.active = 0; // the choice was in another list
           this.found = { query, results, total: count(data.total), entries: count(data.entries), truncated: data.truncated === true, via: data.via === 'sftp' ? 'sftp' : 'find' };
           if (fresh) this.status.textContent = t('editor.list.count', { count: this.found.entries });
         } catch (error) {
           if (seq !== this.seq) return;
+          this.searching = 0;
           this.pickWhenFound = false;
           this.quickMeta.textContent = error.message;
           if (fresh) this.status.textContent = error.message;
@@ -1170,7 +1176,10 @@
           event.preventDefault();
           // Typed faster than the answer: pick from the answer to come.
           const query = this.quickInput.value.trim();
-          if (query && this.found?.query !== query) this.pickWhenFound = true;
+          if (query && this.found?.query !== query) {
+            this.pickWhenFound = true;
+            if (!this.searchTimer && !this.searching) this.search(false); // none on the way (one failed)
+          }
           else if (n) this.pick(this.active);
         }
       }
