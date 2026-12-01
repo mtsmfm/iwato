@@ -216,8 +216,7 @@ func hiddenUnasked(low string, dotted []string) bool {
 		}
 		hidden = true
 		for _, w := range dotted {
-			// The word may run on into the next components (.git/c).
-			if strings.HasPrefix(c, w) || strings.HasPrefix(w, c+"/") {
+			if strings.HasPrefix(c, w) {
 				return false
 			}
 		}
@@ -269,7 +268,8 @@ func (f *fileIndexes) get(ctx context.Context, name string, fresh bool, read fun
 	} else {
 		s.idle.Reset(fileIndexIdle)
 	}
-	if s.build == nil && (fresh || s.idx == nil && time.Since(s.tried) > fileIndexTTL/10 || time.Since(s.idx.at) > fileIndexTTL && time.Since(s.tried) > fileIndexTTL) {
+	stale := s.idx == nil && time.Since(s.tried) > fileIndexTTL/10 || s.idx != nil && time.Since(s.idx.at) > fileIndexTTL && time.Since(s.tried) > fileIndexTTL
+	if s.build == nil && (fresh || stale) {
 		done := make(chan struct{})
 		s.build, s.tried = done, time.Now()
 		go func() {

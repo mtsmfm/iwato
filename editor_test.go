@@ -107,7 +107,7 @@ func TestHiddenUnasked(t *testing.T) {
 		{".vscode/app.js", nil, true},
 		{".vscode/app.js", []string{".js"}, true},
 		{"a/.env", []string{".env"}, false},
-		{".git/config", []string{".git/c"}, false},
+		{".git/config", []string{".git"}, false},
 	} {
 		if got := hiddenUnasked(c.path, c.dotted); got != c.want {
 			t.Errorf("%s %q: %v", c.path, c.dotted, got)
@@ -138,4 +138,21 @@ func TestFileIndexesKeepTheOld(t *testing.T) {
 		t.Fatalf("after a failure: %v %v", x, err)
 	}
 	f.drop("dev")
+}
+
+// A search right after a failed first read (no index, tried just now)
+// answers that read's error, without reading again or panicking.
+func TestFileIndexesAfterAFailedFirstRead(t *testing.T) {
+	var f fileIndexes
+	ctx := context.Background()
+	fail := func(context.Context) (*fileIndex, error) { return nil, errors.New("relay") }
+	if _, err := f.get(ctx, "dev", false, fail); err == nil {
+		t.Fatal("the failed read")
+	}
+	read := 0
+	count := func(context.Context) (*fileIndex, error) { read++; return nil, errors.New("again") }
+	if _, err := f.get(ctx, "dev", false, count); err == nil || read != 0 {
+		t.Fatalf("right after: %v, read %d times", err, read)
+	}
+	f.drop("dev") // the lock is free
 }

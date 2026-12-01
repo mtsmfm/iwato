@@ -296,7 +296,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await page.evaluate((sel) => __editorText(sel).startsWith('# /tmp') && !/zz|\t|  $/.test(__editorText(sel)), textSel), 'its text takes no typing, nor a Tab');
     await click(page, panelSel + ' .editor-tabs', '/tmp/agent-notes.md を閉じる');
 
-    // A binary file, from the home (no rg in the fake: the SFTP walk).
+    // A binary file, from the home (no find in the fake: the SFTP walk).
     await page.fill(panelSel + ' .editor-dir', '');
     await page.keyboard.press('Enter');
     if (phone) await click(page, panelSel, 'ファイルを開く');
