@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"compress/zlib"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -137,11 +138,12 @@ func (c gcmd) char(k, def byte) byte {
 }
 
 func (c gcmd) num(k byte) int {
-	n, err := strconv.ParseInt(c[k], 10, 64)
-	if err != nil {
+	// Out of range, n is the nearest int32.
+	n, err := strconv.ParseInt(c[k], 10, 32)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0
 	}
-	return int(max(min(n, math.MaxInt32), math.MinInt32))
+	return int(n)
 }
 
 func (c gcmd) uint(k byte) uint32 {
