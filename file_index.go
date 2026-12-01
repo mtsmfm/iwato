@@ -198,9 +198,8 @@ func (x *fileIndex) search(q string, limit int) ([]searchHit, int) {
 		}
 		return strings.Compare(pa, pb)
 	})
-	limit = min(limit, maxSearchResults, len(found))
-	hits := make([]searchHit, 0, limit)
-	for _, m := range found[:limit] {
+	hits := []searchHit{} // not sized by limit, which comes from the request
+	for _, m := range found[:min(limit, maxSearchResults, len(found))] {
 		e := x.entries[m.i]
 		hits = append(hits, searchHit{Path: e.Path, Dir: e.Kind == 'd'})
 	}
