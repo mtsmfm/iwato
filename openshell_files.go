@@ -200,7 +200,7 @@ func filesAndFolders(root string, out []byte, limit int) ([]indexEntry, bool) {
 		if len(entries)+len(dirs)+1 > limit {
 			return entries, true
 		}
-		entries = append(append(entries, dirs...), indexEntry{f, 'f'})
+		entries = append(append(entries, dirs...), indexEntry{strings.Clone(f), 'f'}) // not a view of the whole output
 	}
 	return entries, false
 }

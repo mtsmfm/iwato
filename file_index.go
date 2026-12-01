@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"path"
 	"slices"
@@ -129,6 +130,9 @@ type searchHit struct {
 // the rest unless a word starts with a dot. total counts every match.
 func (x *fileIndex) search(q string, limit int) ([]searchHit, int) {
 	words := strings.Fields(asciiLower(q))
+	for i, w := range words { // a path pasted from a terminal
+		words[i] = asciiLower(tildePath(w))
+	}
 	if len(words) == 0 {
 		return []searchHit{}, 0
 	}
@@ -367,13 +371,17 @@ func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) 
 		}
 		return newFileIndex(entries, truncated, "sftp"), nil
 	}
-	for _, r := range indexRoots(root) {
+	for i, r := range indexRoots(root) {
 		list, cut, err := rt.IndexFiles(ctx, sb, r.path, r.limit)
 		if errors.Is(err, errNotIndexed) { // left out, not too many
 			continue
 		}
-		if err != nil {
+		if err != nil && (i == 0 || errors.Is(err, errNoFind) || ctx.Err() != nil) {
 			return nil, err
+		}
+		if err != nil { // another root than the first (the home): left out
+			log.Printf("files: %s: search: %s: %v", sb.Name, r.path, english(err))
+			continue
 		}
 		entries = append(entries, list...)
 		truncated = truncated || cut

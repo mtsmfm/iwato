@@ -745,8 +745,12 @@
 
       show() {
         this.root.hidden = false;
-        // The search's index is read now, ready for Ctrl+P (as when it opens).
-        api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=&refresh=1', { timeoutMs: 70000 }).catch(() => {});
+        // The search's index is read now, ready for Ctrl+P (as when it opens),
+        // once a minute at most: the tab shows again on every switch.
+        if (!(Date.now() - this.indexAsked < 60000)) {
+          this.indexAsked = Date.now();
+          api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=&refresh=1', { timeoutMs: 70000 }).catch(() => {});
+        }
         if (!this.watchTimer) this.watchTimer = setInterval(() => this.watchImage(), 3000);
         this.text.ready();
         this.text.refresh();

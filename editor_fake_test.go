@@ -363,6 +363,9 @@ func TestEditorSearch(t *testing.T) {
 	if a := get("kumo dev"); a.Total != 0 {
 		t.Errorf("dev matched the home: %q", paths(a))
 	}
+	if got := paths(get("/home/dev/work/kumo/web/kumo.js")); !slices.Equal(got, []string{"/home/dev/work/kumo/web/kumo.js"}) {
+		t.Errorf("a path pasted from a terminal: %q", got)
+	}
 	if got := paths(get("~/work/kumo/web/")); !slices.Equal(got, []string{"/home/dev/work/kumo/web/", "/home/dev/work/kumo/web/kumo.js"}) {
 		t.Errorf("~/work, a folder written as shown (dir/): %q", got)
 	}
