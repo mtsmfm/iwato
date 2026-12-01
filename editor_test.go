@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -162,5 +163,21 @@ func TestFilesAndFolders(t *testing.T) {
 	}
 	if got, cut := filesAndFolders("/r", out, 3); len(got) != 3 || !cut {
 		t.Fatalf("capped: %q %v", got, cut)
+	}
+}
+
+// At most maxIndexes sandboxes' indexes are kept: the least recently used
+// goes.
+func TestFileIndexesKeepFew(t *testing.T) {
+	var f fileIndexes
+	ctx := context.Background()
+	read := func(context.Context) (*fileIndex, error) { return newFileIndex(nil, false, "find"), nil }
+	for i := range maxIndexes + 1 {
+		if _, err := f.get(ctx, fmt.Sprint("sb", i), false, false, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.m) != maxIndexes || f.m["sb0"] != nil {
+		t.Fatalf("kept %d, sb0 there: %v", len(f.m), f.m["sb0"] != nil)
 	}
 }

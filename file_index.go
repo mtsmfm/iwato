@@ -24,8 +24,9 @@ import (
 // the editor) opens, rg --files following .gitignore, and dropped when the
 // sandbox starts or stops.
 //
-// The heavy folders (editorSkipDirs, go/pkg) are listed but not entered:
-// the whole home is ten to thirty times more entries, almost all caches.
+// The heavy folders (editorSkipDirs, go/pkg) are not entered (rg leaves
+// them out, find lists them themselves): the whole home is ten to thirty
+// times more entries, almost all caches.
 // The rest of / (the system) is left to the tree.
 
 const (
@@ -227,7 +228,12 @@ type fileIndexSlot struct {
 	idx   *fileIndex
 	build chan struct{} // open while a read runs
 	err   error         // the last read's
+	used  time.Time
 }
+
+// maxIndexes is how many sandboxes' indexes are kept (the least recently
+// used goes).
+const maxIndexes = 4
 
 type fileIndexes struct {
 	mu sync.Mutex
@@ -247,9 +253,11 @@ func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, 
 	}
 	s := f.m[name]
 	if s == nil {
+		f.evict()
 		s = &fileIndexSlot{}
 		f.m[name] = s
 	}
+	s.used = time.Now()
 	if s.build == nil && (refresh || s.idx == nil) {
 		done := make(chan struct{})
 		s.build = done
@@ -289,6 +297,26 @@ func (f *fileIndexes) get(ctx context.Context, name string, refresh, wait bool, 
 	return s.idx, nil
 }
 
+// evict makes room for one more index (the least recently used goes).
+func (f *fileIndexes) evict() {
+	for len(f.m) >= maxIndexes {
+		oldest := ""
+		for k, s := range f.m {
+			if oldest == "" || s.used.Before(f.m[oldest].used) {
+				oldest = k
+			}
+		}
+		delete(f.m, oldest)
+	}
+}
+
+// reading tells whether name's index is being read again.
+func (f *fileIndexes) reading(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.m[name] != nil && f.m[name].build != nil
+}
+
 // drop forgets name's index (the sandbox started, stopped or went away).
 // A read running finishes for those waiting on it, and is not kept.
 func (f *fileIndexes) drop(name string) {
@@ -297,10 +325,10 @@ func (f *fileIndexes) drop(name string) {
 	delete(f.m, name)
 }
 
-// editorSearch answers GET .../editor/search?q=Q[&refresh=1|wait]: the
-// best matches and how many there are. refresh reads the index again (the
-// page asks when the search or the editor opens, with an empty q), wait
-// waits for that read.
+// editorSearch answers GET .../editor/search?q=Q[&refresh=1|wait][&wait=1]:
+// the best matches and how many there are. refresh reads the index again
+// (the page asks when the search or the editor opens), refresh=wait waits
+// for that read, wait=1 for one running.
 func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	q := r.URL.Query().Get("q")
 	limit := 100
@@ -310,7 +338,8 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	refresh := r.URL.Query().Get("refresh")
-	x, err := s.fileIndexes.get(ctx, sb.Name, refresh != "", refresh == "wait", func(ctx context.Context) (*fileIndex, error) {
+	wait := refresh == "wait" || r.URL.Query().Get("wait") != ""
+	x, err := s.fileIndexes.get(ctx, sb.Name, refresh != "", wait, func(ctx context.Context) (*fileIndex, error) {
 		if s.rt.Status(ctx, sb).State != "running" {
 			return nil, dav.ErrStopped
 		}
@@ -324,7 +353,9 @@ func (s *Server) editorSearch(w http.ResponseWriter, r *http.Request, sb Sandbox
 		return
 	}
 	hits, total := x.search(q, limit)
-	jsonResponse(w, 200, map[string]any{"results": hits, "total": total, "entries": len(x.entries), "truncated": x.truncated, "via": x.via})
+	// reading: the answer is the previous index's; the page asks again
+	// once the read is done.
+	jsonResponse(w, 200, map[string]any{"results": hits, "total": total, "entries": len(x.entries), "truncated": x.truncated, "via": x.via, "reading": s.fileIndexes.reading(sb.Name)})
 }
 
 // readFileIndex reads every root with find in the sandbox: a root that
@@ -347,8 +378,8 @@ func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) 
 	}
 	for _, r := range indexRoots(root) {
 		list, cut, err := rt.IndexFiles(ctx, sb, r.path, r.limit)
-		if errors.Is(err, errNotIndexed) {
-			cut, err = true, nil
+		if errors.Is(err, errNotIndexed) { // left out, not too many
+			continue
 		}
 		if err != nil {
 			return nil, err
