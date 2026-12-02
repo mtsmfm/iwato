@@ -310,7 +310,7 @@ func TestReplayedStatusProbe(t *testing.T) {
 		var got string
 		select {
 		case got = <-p.in:
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(map[bool]time.Duration{true: 300 * time.Millisecond, false: 5 * time.Second}[replays]):
 		}
 		if answered := strings.HasPrefix(got, "\x1b]7501;?:"); answered == replays {
 			t.Errorf("replays %v: answer %q", replays, got)

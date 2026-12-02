@@ -63,12 +63,8 @@ func (t *Term) programStatus(body string) {
 	default:
 		return
 	}
-	if r.State == "done" || r.State == "blocked" || r.State == "error" {
-		// A repeat (a redraw, a state sent unasked, a new line) is no new end.
-		if r.State != t.status.State || r.Kind != t.status.Kind {
-			t.ends++
-		}
-		t.ended = r
+	if r != t.status && (r.State == "done" || r.State == "blocked" || r.State == "error") {
+		t.ended, t.ends = r, t.ends+1 // a repeat (a redraw, a state sent unasked) is no new end
 	}
 	t.status = r
 }
