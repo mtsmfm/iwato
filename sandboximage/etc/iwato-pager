@@ -1,9 +1,0 @@
-#!/bin/sh
-# PAGER in Iwato's terminal (term_env.go). git gives its pager LESS=FRX when
-# LESS is unset, and X keeps less out of the alternate screen: its pages pile
-# up in the scrollback. -+X takes X back (less 530+ still leaves a page that
-# fits on the screen); any other LESS, and a plain less, are left alone.
-if [ "${LESS-}" = FRX ]; then
-  exec less -+X "$@"
-fi
-exec less "$@"

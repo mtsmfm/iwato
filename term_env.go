@@ -39,8 +39,7 @@ const termEnvPath = ".config/iwato/env"
 // xAI subscription provider gives XAI_OAUTH_TOKEN, Codex's auth.json with
 // the Codex sign-in provider (codexAuthLines), with a Claude sign-in
 // provider (claudeSignIn) its scopes, as both Claude providers give
-// CLAUDE_CODE_OAUTH_TOKEN, TZ for a zone other than UTC, and defaults for
-// Iwato's terminal.
+// CLAUDE_CODE_OAUTH_TOKEN, and TZ for a zone other than UTC.
 func termEnvContent(claudeSignIn bool, zone string) string {
 	s := "# Written by Iwato; edits here are lost.\n" +
 		"# Set your own values in ~/.bashrc (read later).\n" +
@@ -48,9 +47,7 @@ func termEnvContent(claudeSignIn bool, zone string) string {
 		codexAuthLines +
 		// Claude Code scrolls 3 lines per wheel report only in the terminals it
 		// knows (VS Code, Windows Terminal); 1 elsewhere.
-		termEnvDefault("CLAUDE_CODE_SCROLL_SPEED", "3") +
-		// The image's pager opens git's full screen (sandboximage/etc/iwato-pager).
-		`if [ -z "${PAGER-}" ] && [ -x /usr/local/bin/iwato-pager ]; then export PAGER=/usr/local/bin/iwato-pager; fi` + "\n"
+		termEnvDefault("CLAUDE_CODE_SCROLL_SPEED", "3")
 	if zone != "" && zone != utcZone {
 		s += termEnvDefault("TZ", zone)
 	}
