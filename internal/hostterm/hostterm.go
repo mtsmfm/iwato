@@ -41,6 +41,16 @@ type Killer interface {
 	Kill() error
 }
 
+// Replayer is a Backend whose output may start with the terminal's earlier
+// output.
+type Replayer interface {
+	Replays() bool
+}
+
+// replayWindow is how long after the start output counts as replayed, for
+// the probes a program sent long ago (screen.Term.NoStatusProbe).
+const replayWindow = 2 * time.Second
+
 // Session feeds a backend's output to the hub its clients attach to. It
 // ends when the backend's output ends.
 type Session struct {
@@ -73,6 +83,9 @@ func NewRecorded(backend Backend, cols, rows int, rec *Recorder) *Session {
 		return err
 	}, s.resize)
 	rec.SetState(s.hub.State)
+	if r, ok := backend.(Replayer); ok && r.Replays() {
+		s.hub.HoldProbes(time.Now().Add(replayWindow))
+	}
 	go s.pump()
 	return s
 }

@@ -293,7 +293,8 @@ func TestProgramStatus(t *testing.T) {
 		{"id=a1:state=blocked", "{working  }"}, // a subagent's
 		{"state=blocked:kind=permission:msg=" + msg, "{blocked permission approve Bash: make}"},
 		{"state=bogus", "{blocked permission approve Bash: make}"},
-		{"state= done :kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{done  }"},
+		{"state= done :kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{done  a b}"},
+		{"state=error:msg=" + base64.StdEncoding.EncodeToString([]byte("a\x07")), "{error  }"},
 		{"state=clear", "{  }"},
 		{"state=idle", "{idle  }"},
 	} {

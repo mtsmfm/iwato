@@ -170,6 +170,8 @@ type Term struct {
 	upload         *upload
 	pixelW, pixelH int
 
+	// NoStatusProbe leaves OSC 7501 probes unanswered.
+	NoStatusProbe bool
 	// Reply receives answers to the program's queries (device attributes,
 	// cursor position, modes, colors). It is called during Write.
 	Reply func([]byte)

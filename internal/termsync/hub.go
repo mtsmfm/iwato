@@ -83,6 +83,7 @@ type Hub struct {
 	closed    bool
 	activity  Activity
 	bells     int
+	probesAt  time.Time // OSC 7501 probes are answered from then on
 
 	input   func([]byte) error
 	inputMu sync.Mutex
@@ -135,6 +136,7 @@ func (h *Hub) Feed(b []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	was := h.term.Modes().Sync
+	h.term.NoStatusProbe = time.Now().Before(h.probesAt)
 	h.term.Write(b)
 	if m := h.term.Modes(); m.Sync && !was {
 		h.syncSince = time.Now()
@@ -173,6 +175,15 @@ func (h *Hub) alert(text string) {
 func (h *Hub) touched() {
 	h.mu.Lock()
 	h.activity.Input = time.Now()
+	h.mu.Unlock()
+}
+
+// HoldProbes leaves OSC 7501 probes in output fed before t unanswered:
+// replayed output asked them long ago, and the answer would go to whatever
+// runs now (a shell, as text on its command line).
+func (h *Hub) HoldProbes(t time.Time) {
+	h.mu.Lock()
+	h.probesAt = t
 	h.mu.Unlock()
 }
 

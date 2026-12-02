@@ -36,6 +36,10 @@ type Held struct {
 	cwd     chan string // its answer
 }
 
+// Replays tells whether the output starts with the terminal's earlier
+// output (an attach to a terminal that already ran).
+func (h *Held) Replays() bool { return !h.Hello.Created }
+
 // termCommand runs bin with args, or exits quietly when the sandbox has no
 // bin (the exec would fail as one that cannot start). bin may be several
 // paths separated by ':', the first one there running (the daemon's path

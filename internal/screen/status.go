@@ -28,7 +28,9 @@ type Status struct {
 
 func (t *Term) programStatus(body string) {
 	if strings.TrimSpace(body) == "?" {
-		t.reply(statusReply)
+		if !t.NoStatusProbe {
+			t.reply(statusReply)
+		}
 		return
 	}
 	var r Status
@@ -67,8 +69,8 @@ func (t *Term) programStatus(body string) {
 	}
 }
 
-// statusText decodes a report's base64 text, "" when it is not single-line
-// UTF-8 text.
+// statusText decodes a report's base64 text, its line breaks and tabs as
+// spaces; "" when it is not UTF-8 text.
 func statusText(v string) string {
 	if len(v) > maxStatusMsg*4/3+4 {
 		return ""
@@ -77,10 +79,16 @@ func statusText(v string) string {
 	if err != nil || len(b) > maxStatusMsg {
 		return ""
 	}
-	if !utf8.Valid(b) || strings.IndexFunc(string(b), unicode.IsControl) >= 0 {
+	text := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, string(b))
+	if !utf8.Valid(b) || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return ""
 	}
-	return string(b)
+	return text
 }
 
 // Status is what the program last reported of itself (OSC 7501).

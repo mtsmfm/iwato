@@ -133,6 +133,7 @@ func (d *Fake) Stop(_ context.Context, w Sandbox) error {
 			if name != mainTerm {
 				delete(d.history, w.Name+"/"+name)
 			}
+			d.unwatch(w.Name + "/" + name)
 		}
 		delete(d.terms, w.Name)
 	}
@@ -227,10 +228,21 @@ func (d *Fake) unwatch(key string) {
 
 // typed records the owner's input on a terminal's held screen.
 func (d *Fake) typed(key string) {
-	d.watch(key)
 	d.watchMu.Lock()
-	d.watches[key].input = time.Now()
+	if w := d.watches[key]; w != nil {
+		w.input = time.Now()
+	}
 	d.watchMu.Unlock()
+}
+
+// watching is the terminal's held screen, nil when it has none.
+func (d *Fake) watching(key string) *termsync.Hub {
+	d.watchMu.Lock()
+	defer d.watchMu.Unlock()
+	if w := d.watches[key]; w != nil {
+		return w.hub
+	}
+	return nil
 }
 
 func (d *Fake) watch(key string) *termsync.Hub {
@@ -275,7 +287,9 @@ func (t *fakeTerm) output(s string) {
 	_, _ = io.WriteString(t.p, s)
 }
 func (t *fakeTerm) Write(b []byte) (int, error) {
-	t.d.typed(t.key)
+	if len(b) > 0 && b[0] != 0x1b { // not the emulator's answers
+		t.d.typed(t.key)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	select {
@@ -321,7 +335,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				t.d.addHistory(t.key, t.id+" $ "+line)
 				t.d.mu.Unlock()
 				go t.fakeAgent(t.d.watch(t.key))
-				return len(b), nil
+				continue
 			case line == "lines":
 				// History to scroll through (and fetch).
 				var b strings.Builder
@@ -582,6 +596,7 @@ func (d *Fake) endTerminal(sandbox, name string) {
 	attached, ran := d.terms[sandbox][name]
 	delete(d.terms[sandbox], name)
 	delete(d.history, sandbox+"/"+name)
+	d.unwatch(sandbox + "/" + name)
 	ended := d.termEnded
 	d.mu.Unlock()
 	for _, t := range attached {
@@ -717,6 +732,9 @@ func (d *Fake) markStarted(sandbox, name string) {
 // Reset forgets every fake sandbox, volume and provider.
 func (d *Fake) Reset(_ context.Context, sandboxes []Sandbox, step func(code string, params map[string]any, text string)) []resetWarn {
 	step("sandboxes", nil, "deleting the sandboxes")
+	d.watchMu.Lock()
+	d.watches = nil
+	d.watchMu.Unlock()
 	d.mu.Lock()
 	var open []*fakeTerm
 	for _, byName := range d.terms {
@@ -907,23 +925,22 @@ func fakeKittyImage() string {
 }
 
 // fakeAgent goes on across attachments, as a program in a real terminal:
-// it writes to the newest one and to the history a new one replays.
+// it writes to them, its held screen and the history a new one replays.
 // It stops when its terminal ended (a new one by the name has another
 // held screen than hub).
 func (t *fakeTerm) fakeAgent(hub *termsync.Hub) {
 	write := func(s string) bool {
 		d := t.d
-		if d.watch(t.key) != hub {
+		if d.watching(t.key) != hub {
 			return false
 		}
 		d.mu.Lock()
 		d.addHistory(t.key, s)
-		ts := d.terms[t.sandbox][t.name]
+		ts := slices.Clone(d.terms[t.sandbox][t.name])
 		d.mu.Unlock()
-		if len(ts) > 0 {
-			ts[len(ts)-1].output(s)
-		} else {
-			hub.Feed([]byte(s))
+		hub.Feed([]byte(s))
+		for _, a := range ts {
+			_, _ = io.WriteString(a.p, s)
 		}
 		return true
 	}
@@ -938,10 +955,11 @@ func (t *fakeTerm) fakeAgent(hub *termsync.Hub) {
 		if tell("state=clear", "") {
 			// Not into the history: the next command's line has it.
 			t.d.mu.Lock()
-			ts := t.d.terms[t.sandbox][t.name]
+			ts := slices.Clone(t.d.terms[t.sandbox][t.name])
 			t.d.mu.Unlock()
-			if len(ts) > 0 {
-				ts[len(ts)-1].output("\r\n" + t.id + " $ ")
+			hub.Feed([]byte("\r\n" + t.id + " $ "))
+			for _, a := range ts {
+				_, _ = io.WriteString(a.p, "\r\n"+t.id+" $ ")
 			}
 		}
 	}()

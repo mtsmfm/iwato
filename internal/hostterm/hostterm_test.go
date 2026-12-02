@@ -286,3 +286,35 @@ func TestRecorderStartsPartsOnlyOnOutput(t *testing.T) {
 		t.Errorf("last part %q", last)
 	}
 }
+
+// probeBackend outputs what out gets and keeps what is written to it.
+type probeBackend struct {
+	out     *io.PipeReader
+	feed    *io.PipeWriter
+	in      chan string
+	replays bool
+}
+
+func (p *probeBackend) Read(b []byte) (int, error)  { return p.out.Read(b) }
+func (p *probeBackend) Write(b []byte) (int, error) { p.in <- string(b); return len(b), nil }
+func (p *probeBackend) Resize(int, int) error       { return nil }
+func (p *probeBackend) Close() error                { return p.feed.Close() }
+func (p *probeBackend) Replays() bool               { return p.replays }
+
+func TestReplayedStatusProbe(t *testing.T) {
+	for _, replays := range []bool{true, false} {
+		r, w := io.Pipe()
+		p := &probeBackend{out: r, feed: w, in: make(chan string, 4), replays: replays}
+		s := New(p, 80, 24)
+		w.Write([]byte("\x1b]7501;?\x07"))
+		var got string
+		select {
+		case got = <-p.in:
+		case <-time.After(300 * time.Millisecond):
+		}
+		if answered := strings.HasPrefix(got, "\x1b]7501;?:"); answered == replays {
+			t.Errorf("replays %v: answer %q", replays, got)
+		}
+		s.Close()
+	}
+}

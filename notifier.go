@@ -300,7 +300,7 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 //
 // A program that reports its own state (OSC 7501: Claude Code, Codex) is
 // judged by that alone: done, blocked (waiting for the owner) and error
-// are pushed once they held statusSettle; its screen and bells are not.
+// are pushed (see reported); its screen and bells are not.
 //
 // While a page is in use (presence.go) nothing is pushed: the page marks
 // the terminal instead.
@@ -372,8 +372,8 @@ func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *ter
 		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: scr.activity.Ends}
 }
 
-// observe takes the terminal's screen at now and tells whether it is done
-// or rang (with the notification's text). present tells whether a page is
+// observe takes the terminal's screen at now and tells what is new: done,
+// rang, or the program's own report, with its text. present tells whether a page is
 // in use, uses is presence.used().
 func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses uint64) (termEvent, string) {
 	// A page used since the last poll and closed again (a look at a push
