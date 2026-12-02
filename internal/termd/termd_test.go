@@ -80,22 +80,6 @@ func TestDaemon(t *testing.T) {
 	if dir := a.waitCwd(t); dir != "/usr" {
 		t.Fatalf("cwd of the foreground job: %q", dir)
 	}
-	// A program's reported state ends with it: the output read after the
-	// foreground process group changed gets a clear.
-	a.seen.Reset()
-	a.send(KindInput, []byte("\x03"))
-	a.send(KindInput, []byte("echo READY-$((1+8))\n"))
-	a.waitFor(t, "READY-9")
-	a.seen.Reset()
-	a.send(KindInput, []byte("sh -c 'echo IN-$((3+3)); sleep 0.3'; echo AFTER-$((3+4))\n"))
-	a.waitUntil(t, "a clear after the shell took the terminal back", func(seen string) bool {
-		_, after, ok := strings.Cut(seen, "AFTER-7")
-		return ok && strings.Contains(after, StatusClear)
-	})
-	// The job took the foreground: its output comes after a clear.
-	if seen := a.seen.String(); !strings.Contains(seen, StatusClear+"IN-6") {
-		t.Fatalf("no clear before the job's output: %q", seen)
-	}
 	a.close()
 
 	// The shell is still there, with what it wrote.
@@ -104,9 +88,6 @@ func TestDaemon(t *testing.T) {
 		t.Fatalf("hello of a reattach: %+v", b.hello)
 	}
 	b.waitFor(t, "MARK-42")
-	if !Has(b.hello.Version, b.hello.Capabilities, CapReplay) || b.hello.Replay == 0 || b.hello.Replay > uint64(RingSize) {
-		t.Fatalf("hello's replay: %+v", b.hello)
-	}
 	// A resize during the reattach's repaint stays.
 	b.send(KindResize, ResizePayload(80, 30))
 	time.Sleep(2 * repaintDelay)
@@ -184,14 +165,9 @@ func (a *attached) close() { a.in.Close(); a.cmd.Process.Kill(); a.cmd.Wait() }
 
 func (a *attached) waitFor(t *testing.T, want string) {
 	t.Helper()
-	a.waitUntil(t, fmt.Sprintf("%q", want), func(seen string) bool { return strings.Contains(seen, want) })
-}
-
-func (a *attached) waitUntil(t *testing.T, what string, ok func(seen string) bool) {
-	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		for !ok(a.seen.String()) {
+		for !strings.Contains(a.seen.String(), want) {
 			k, p, err := ReadMessage(a.r)
 			if err != nil {
 				done <- err
@@ -206,10 +182,10 @@ func (a *attached) waitUntil(t *testing.T, what string, ok func(seen string) boo
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("waiting for %s: %v (%q)", what, err, a.seen.String())
+			t.Fatalf("waiting for %q: %v (%q)", want, err, a.seen.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("no %s in %q", what, a.seen.String())
+		t.Fatalf("no %q in %q", want, a.seen.String())
 	}
 }
 

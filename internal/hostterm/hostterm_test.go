@@ -287,55 +287,33 @@ func TestRecorderStartsPartsOnlyOnOutput(t *testing.T) {
 	}
 }
 
-// probeBackend outputs what feed gets and keeps what is written to it.
+// probeBackend outputs what out gets and keeps what is written to it.
 type probeBackend struct {
-	out    *io.PipeReader
-	feed   *io.PipeWriter
-	in     chan string
-	replay int64
-	exact  bool
+	out     *io.PipeReader
+	feed    *io.PipeWriter
+	in      chan string
+	replays bool
 }
 
-func (p *probeBackend) Read(b []byte) (int, error)      { return p.out.Read(b) }
-func (p *probeBackend) Write(b []byte) (int, error)     { p.in <- string(b); return len(b), nil }
-func (p *probeBackend) Resize(int, int) error           { return nil }
-func (p *probeBackend) Close() error                    { return p.feed.Close() }
-func (p *probeBackend) Replayed() (n int64, exact bool) { return p.replay, p.exact }
+func (p *probeBackend) Read(b []byte) (int, error)  { return p.out.Read(b) }
+func (p *probeBackend) Write(b []byte) (int, error) { p.in <- string(b); return len(b), nil }
+func (p *probeBackend) Resize(int, int) error       { return nil }
+func (p *probeBackend) Close() error                { return p.feed.Close() }
+func (p *probeBackend) Replays() bool               { return p.replays }
 
-// Queries in replayed output are not answered: all of them in the bytes the
-// daemon said it replays, OSC 7501 probes only when it did not say.
-func TestReplayedQueries(t *testing.T) {
-	const old = "\x1b]7501;?\x07\x1b[c" // replayed: Claude Code's probe and DA1
-	for _, c := range []struct {
-		name   string
-		replay int64
-		exact  bool
-		want   string
-	}{
-		{"created", 0, true, "\x1b]7501;?|\x1b[?|\x1b[?"},
-		{"replay told", int64(len(old)), true, "\x1b[?"},
-		{"replay ends inside a query", int64(len(old) - 1), true, "\x1b[?"},
-		{"replay not told", 0, false, "\x1b[?|\x1b[?"},
-	} {
+func TestReplayedStatusProbe(t *testing.T) {
+	for _, replays := range []bool{true, false} {
 		r, w := io.Pipe()
-		p := &probeBackend{out: r, feed: w, in: make(chan string, 8), replay: c.replay, exact: c.exact}
+		p := &probeBackend{out: r, feed: w, in: make(chan string, 4), replays: replays}
 		s := New(p, 80, 24)
-		w.Write([]byte(old + "\x1b[c")) // and a live DA1
-		var got []string
-		for done := false; !done; {
-			select {
-			case a := <-p.in:
-				got = append(got, a)
-			case <-time.After(300 * time.Millisecond):
-				done = true
-			}
+		w.Write([]byte("\x1b]7501;?\x07"))
+		var got string
+		select {
+		case got = <-p.in:
+		case <-time.After(300 * time.Millisecond):
 		}
-		var prefixes []string
-		for _, a := range got {
-			prefixes = append(prefixes, a[:min(len(a), strings.IndexAny(a[1:], "?")+2)])
-		}
-		if g := strings.Join(prefixes, "|"); g != c.want {
-			t.Errorf("%s: answers %q (%q), want %q", c.name, g, got, c.want)
+		if answered := strings.HasPrefix(got, "\x1b]7501;?:"); answered == replays {
+			t.Errorf("replays %v: answer %q", replays, got)
 		}
 		s.Close()
 	}

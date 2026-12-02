@@ -36,18 +36,9 @@ type Held struct {
 	cwd     chan string // its answer
 }
 
-// Replayed is how many bytes the output starts with of the terminal's
-// earlier output; exact is false when the daemon does not tell
-// (termd.CapReplay) and the terminal already ran.
-func (h *Held) Replayed() (n int64, exact bool) {
-	switch {
-	case termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapReplay):
-		return int64(h.Hello.Replay), true
-	case h.Hello.Created:
-		return 0, true
-	}
-	return 0, false
-}
+// Replays tells whether the output starts with the terminal's earlier
+// output (an attach to a terminal that already ran).
+func (h *Held) Replays() bool { return !h.Hello.Created }
 
 // termCommand runs bin with args, or exits quietly when the sandbox has no
 // bin (the exec would fail as one that cannot start). bin may be several

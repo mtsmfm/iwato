@@ -312,7 +312,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: uint64(len(replay))})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -380,7 +380,11 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 // cwd is the working directory of the PTY's foreground process group
 // leader, or of the terminal's first process when that has gone.
 func (t *term) cwd() string {
-	for _, pid := range []int{t.foreground(), t.cmd.Process.Pid} {
+	pgrp := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
+	}
+	for _, pid := range []int{pgrp, t.cmd.Process.Pid} {
 		if pid <= 0 {
 			continue
 		}
@@ -389,15 +393,6 @@ func (t *term) cwd() string {
 		}
 	}
 	return ""
-}
-
-// foreground is the PTY's foreground process group, 0 when unknown.
-func (t *term) foreground() int {
-	pgrp := 0
-	if raw, err := t.ptm.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
-	}
-	return pgrp
 }
 
 // repaintDelay is how long the terminal stays a row shorter: long enough
@@ -503,24 +498,12 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
-		fg, shell := t.foreground(), t.cmd.Process.Pid
-		var c clearer
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
-				// A program that took the foreground wrote this chunk: the
-				// clear goes in front. When the shell took it back, after:
-				// what the program wrote last (its last state) is read
-				// only now.
-				now := t.foreground()
-				changed := now != fg && now > 0
-				if changed {
-					fg = now
-				}
-				out := c.add(append([]byte(nil), buf[:n]...), changed && now != shell, changed && now == shell)
 				t.mu.Lock()
-				t.ring.Write(out)
-				t.send(Message(KindOutput, out))
+				t.ring.Write(buf[:n])
+				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
 				t.mu.Unlock()
 			}
 			if err != nil {

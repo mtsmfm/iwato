@@ -170,9 +170,8 @@ type Term struct {
 	upload         *upload
 	pixelW, pixelH int
 
-	// NoReplies leaves every query unanswered; NoStatusProbe OSC 7501
-	// probes.
-	NoReplies, NoStatusProbe bool
+	// NoStatusProbe leaves OSC 7501 probes unanswered.
+	NoStatusProbe bool
 	// Reply receives answers to the program's queries (device attributes,
 	// cursor position, modes, colors). It is called during Write.
 	Reply func([]byte)
@@ -260,9 +259,6 @@ func (t *Term) Dir() string { return t.dir }
 
 // Bells counts the bells rung so far.
 func (t *Term) Bells() int { return t.bells }
-
-// Between tells whether the output so far ends outside an escape sequence.
-func (t *Term) Between() bool { return t.p.state == stGround }
 
 // Version changes whenever the state may have changed.
 func (t *Term) Version() uint64 { return t.version }
@@ -479,7 +475,7 @@ func (t *Term) Write(b []byte) (int, error) {
 }
 
 func (t *Term) reply(s string) {
-	if t.Reply != nil && !t.NoReplies {
+	if t.Reply != nil {
 		t.Reply([]byte(s))
 	}
 }
