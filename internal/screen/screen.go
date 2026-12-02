@@ -70,6 +70,9 @@ type Modes struct {
 	MouseEncoding                                                  int // 0, 1005, 1006, 1015 or 1016
 	CursorHidden, CursorBlink                                      bool
 	CursorShape                                                    int // DECSCUSR: 0 default, 1-6
+	// NoAltScroll is ?1007 reset: the wheel on the alternate screen is not
+	// arrow keys (on by default, as in VTE and iTerm2).
+	NoAltScroll bool
 }
 
 // Event is something output asked of the client.
@@ -929,6 +932,8 @@ func (t *Term) setPrivate(mode int, on bool) {
 		m.Sync = on
 	case 2031:
 		m.ColorScheme = on
+	case 1007:
+		m.NoAltScroll = !on
 	}
 }
 
@@ -967,6 +972,8 @@ func (t *Term) privateMode(mode int) int {
 		return b(m.Sync)
 	case 2031:
 		return b(m.ColorScheme)
+	case 1007:
+		return b(!m.NoAltScroll)
 	}
 	return 0
 }

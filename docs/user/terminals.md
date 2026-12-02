@@ -14,7 +14,7 @@ Iwato itself keeps each terminal's screen and scrollback, so you can close the b
 
 On a phone, the on-screen keyboard does not change the terminal's rows (so lines are not duplicated in the history). The key row adds Esc, Tab, ⇧Tab, Ctrl, the arrow keys, ^C, ^B, **Paste**, **Image**, `|`, `/`, `~` and `-`.
 
-In a full-screen program that does not use the mouse (less, man), the wheel and swipes scroll it as the arrow keys. Iwato sets `LESS=FR` unless you set `LESS` yourself: git's pager (`git log`, `git diff`) then opens full screen instead of writing its pages into the history.
+In a full-screen program that does not use the mouse (less, man), the wheel and swipes scroll it as the arrow keys. Unless you set `PAGER` or `LESS` yourself, Iwato sets `PAGER='less -+X'`: git's pager (`git log`, `git diff`) then opens full screen instead of writing its pages into the history (`core.pager` in your git config still wins).
 
 ## Keyboard shortcuts
 

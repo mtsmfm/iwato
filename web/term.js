@@ -180,7 +180,7 @@
       this.id = ++instances;
       this.cols = 0;
       this.rows = 0;
-      this.modes = { appCursor: false, appKeypad: false, bracketedPaste: false, focus: false, colorScheme: false, mouse: 0, encoding: 0 };
+      this.modes = { appCursor: false, appKeypad: false, bracketedPaste: false, focus: false, colorScheme: false, noAltScroll: false, mouse: 0, encoding: 0 };
       this.cursor = { x: 0, y: 0, hidden: false, blink: true, shape: 0 };
       this.styles = new Map();
       this.links = new Map();
@@ -429,7 +429,7 @@
           }
           case OP.MODES: {
             const f = r.u();
-            Object.assign(this.modes, { appCursor: !!(f & 1), appKeypad: !!(f & 2), bracketedPaste: !!(f & 4), focus: !!(f & 8), colorScheme: !!(f & 16) });
+            Object.assign(this.modes, { appCursor: !!(f & 1), appKeypad: !!(f & 2), bracketedPaste: !!(f & 4), focus: !!(f & 8), colorScheme: !!(f & 16), noAltScroll: !!(f & 32) });
             this.modes.mouse = r.u(); this.modes.encoding = r.u();
             this.root.classList.toggle('iw-mouse', this.modes.mouse !== 0);
             break;
@@ -1337,9 +1337,9 @@
       // The wheel scrolls the page's history, or goes to an app that reads
       // the mouse. The alternate screen has no history: there the wheel and
       // swipes of an app that does not read the mouse (less, man) are arrow
-      // keys, as other terminals do (xterm's alternate scroll).
-      const arrows = () => !tracking() && this.alt;
-      const toApp = () => tracking() || this.alt;
+      // keys, as other terminals do (xterm's alternate scroll, ?1007).
+      const arrows = () => !tracking() && this.alt && !this.modes.noAltScroll;
+      const toApp = () => tracking() || arrows();
       const scrollKeys = (n) => {
         const key = (this.modes.appCursor ? '\x1bO' : '\x1b[') + (n < 0 ? 'A' : 'B');
         this.sendInput(key.repeat(Math.abs(n)));
@@ -1388,6 +1388,8 @@
       }, { passive: true });
       this.root.addEventListener('touchmove', (event) => {
         if (!toApp() || lastY === null || event.touches.length !== 1) return;
+        // A long press drags the selection.
+        if (arrows() && !document.getSelection().isCollapsed) return;
         event.preventDefault();
         const y = event.touches[0].clientY;
         swipe += y - lastY;

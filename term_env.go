@@ -49,10 +49,11 @@ func termEnvContent(claudeSignIn bool, zone string) string {
 		// Claude Code scrolls 3 lines per wheel report only in the terminals it
 		// knows (VS Code, Windows Terminal); 1 elsewhere.
 		termEnvDefault("CLAUDE_CODE_SCROLL_SPEED", "3") +
-		// git gives less FRX when LESS is unset; X keeps its pages out of the
-		// alternate screen, in the scrollback. less 530+ leaves a page that
-		// fits on the screen without X.
-		termEnvDefault("LESS", "FR")
+		// git gives its pager LESS=FRX when LESS is unset; X keeps less out of
+		// the alternate screen, its pages in the scrollback. -+X takes X back
+		// (less 530+ still leaves a page that fits on the screen) and leaves
+		// a LESS of the owner's alone; a plain less is as without it.
+		`if [ -z "${PAGER-}" ] && [ -z "${LESS-}" ]; then export PAGER='less -+X'; fi` + "\n"
 	if zone != "" && zone != utcZone {
 		s += termEnvDefault("TZ", zone)
 	}
