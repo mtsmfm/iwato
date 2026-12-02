@@ -5689,7 +5689,9 @@
           if (sequence === 'paste') { this.pasteFromClipboard(); return; }
           if (sequence === 'image') { if (this.desired && this.connection === 'connected') picker.click(); return; }
           if (sequence === null) { this.ctrlArmed = !this.ctrlArmed; key.setAttribute('aria-pressed', String(this.ctrlArmed)); return; }
-          if (this.desired && this.connection === 'connected') this.send({ type: 'input', data: sequence });
+          // Arrows follow the application cursor mode, as typed ones (term.js).
+          const data = this.terminal?.modes?.appCursor ? sequence.replace(/^\x1b\[([A-D])$/, '\x1bO$1') : sequence;
+          if (this.desired && this.connection === 'connected') this.send({ type: 'input', data });
           if (this.terminal) { this.terminal.toBottom(); this.terminal.focus(); }
         });
         key.className = 'key';

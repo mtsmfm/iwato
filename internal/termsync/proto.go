@@ -47,7 +47,8 @@
 //	OpPatch     y x row: cells from column x
 //	OpCursor    x y flags(1 hidden, 2 blink) shape
 //	OpModes     flags(1 app cursor, 2 app keypad, 4 bracketed paste,
-//	            8 focus events, 16 color scheme reports) mouse encoding
+//	            8 focus events, 16 color scheme reports, 32 no alternate
+//	            scroll: ?1007 reset) mouse encoding
 //	OpTitle     text
 //	OpBell
 //	OpClipboard text: OSC 52 wrote it

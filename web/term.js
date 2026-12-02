@@ -180,7 +180,7 @@
       this.id = ++instances;
       this.cols = 0;
       this.rows = 0;
-      this.modes = { appCursor: false, appKeypad: false, bracketedPaste: false, focus: false, colorScheme: false, mouse: 0, encoding: 0 };
+      this.modes = { appCursor: false, appKeypad: false, bracketedPaste: false, focus: false, colorScheme: false, noAltScroll: false, mouse: 0, encoding: 0 };
       this.cursor = { x: 0, y: 0, hidden: false, blink: true, shape: 0 };
       this.styles = new Map();
       this.links = new Map();
@@ -315,6 +315,9 @@
       this.schedule();
       const width = this.root.clientWidth;
       const height = this.root.clientHeight;
+      // The pixels short of a row go below the screen, as other terminals
+      // leave them: above it, they would show a slice of the history.
+      this.screen.style.paddingBottom = height % this.cellH + 'px';
       return { cols: Math.max(2, Math.floor(width / this.cellW)), rows: Math.max(2, Math.floor(height / this.cellH)) };
     }
 
@@ -426,7 +429,7 @@
           }
           case OP.MODES: {
             const f = r.u();
-            Object.assign(this.modes, { appCursor: !!(f & 1), appKeypad: !!(f & 2), bracketedPaste: !!(f & 4), focus: !!(f & 8), colorScheme: !!(f & 16) });
+            Object.assign(this.modes, { appCursor: !!(f & 1), appKeypad: !!(f & 2), bracketedPaste: !!(f & 4), focus: !!(f & 8), colorScheme: !!(f & 16), noAltScroll: !!(f & 32) });
             this.modes.mouse = r.u(); this.modes.encoding = r.u();
             this.root.classList.toggle('iw-mouse', this.modes.mouse !== 0);
             break;
@@ -1331,13 +1334,22 @@
         lastCell = col + ',' + row;
         this.sendInput(this.mouseReport((down >= 0 ? down : 3) + 32, col, row, false, event));
       });
-      // The wheel scrolls the page's history, or goes to an app that reads the mouse.
+      // The wheel scrolls the page's history, or goes to an app that reads
+      // the mouse. The alternate screen has no history: there the wheel and
+      // swipes of an app that does not read the mouse (less, man) are arrow
+      // keys, as other terminals do (xterm's alternate scroll, ?1007).
+      const arrows = () => !tracking() && this.alt && !this.modes.noAltScroll;
+      const toApp = () => tracking() || arrows();
+      const scrollKeys = (n) => {
+        const key = (this.modes.appCursor ? '\x1bO' : '\x1b[') + (n < 0 ? 'A' : 'B');
+        this.sendInput(key.repeat(Math.abs(n)));
+      };
       let carry = 0;
       this.root.addEventListener('wheel', (event) => {
         if (event.ctrlKey) return;
-        if (!tracking()) return;
+        if (!toApp()) return;
         event.preventDefault();
-        if (event.shiftKey) {
+        if (event.shiftKey && !arrows()) {
           // The history, by hand: the root does not scroll on its own while
           // the app reads the mouse (see .iw-mouse), so that a wheel event
           // the browser stopped waiting for (a busy page) cannot scroll it.
@@ -1359,6 +1371,9 @@
           n = Math.trunc(carry / 50);
           carry -= n * 50;
         }
+        if (!n) return;
+        // Three lines a notch, as the browser scrolls.
+        if (arrows()) { scrollKeys(3 * n); return; }
         const { col, row } = this.cellAt(event.clientX, event.clientY);
         this.sendInput(this.mouseReport(n < 0 ? 64 : 65, col, row, false, event).repeat(Math.abs(n)));
       }, { passive: false });
@@ -1372,7 +1387,10 @@
         swipe = 0;
       }, { passive: true });
       this.root.addEventListener('touchmove', (event) => {
-        if (!tracking() || lastY === null || event.touches.length !== 1) return;
+        if (!toApp() || lastY === null || event.touches.length !== 1) return;
+        // A long press drags the selection.
+        const sel = document.getSelection();
+        if (arrows() && !sel.isCollapsed && this.root.contains(sel.anchorNode)) return;
         event.preventDefault();
         const y = event.touches[0].clientY;
         swipe += y - lastY;
@@ -1382,6 +1400,8 @@
         const n = Math.trunc(swipe / step);
         if (!n) return;
         swipe -= n * step;
+        // A finger moving up shows what is below, as a page scrolls.
+        if (arrows()) { scrollKeys(-n); return; }
         this.sendInput(this.mouseReport(n > 0 ? 64 : 65, cell.col, cell.row, false, null).repeat(Math.abs(n)));
       }, { passive: false });
       // A click without a selection types into the terminal; links open.

@@ -1000,7 +1000,7 @@ func (c *client) page(before, count uint64) []byte {
 
 func modeFields(m screen.Modes) []uint64 {
 	var flags uint64
-	for i, on := range []bool{m.AppCursor, m.AppKeypad, m.BracketedPaste, m.Focus, m.ColorScheme} {
+	for i, on := range []bool{m.AppCursor, m.AppKeypad, m.BracketedPaste, m.Focus, m.ColorScheme, m.NoAltScroll} {
 		if on {
 			flags |= 1 << i
 		}

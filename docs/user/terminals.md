@@ -14,6 +14,8 @@ Iwato itself keeps each terminal's screen and scrollback, so you can close the b
 
 On a phone, the on-screen keyboard does not change the terminal's rows (so lines are not duplicated in the history). The key row adds Esc, Tab, ⇧Tab, Ctrl, the arrow keys, ^C, ^B, **Paste**, **Image**, `|`, `/`, `~` and `-`.
 
+In a full-screen program that does not use the mouse (less, man), the wheel and swipes scroll it as the arrow keys.
+
 ## Keyboard shortcuts
 
 - Ctrl+1 … Ctrl+9: show the Nth sandbox of the sidebar

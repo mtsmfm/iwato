@@ -800,6 +800,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   label('Esc').click(); label('Ctrl').click(); assert.equal(label('Ctrl').getAttribute('aria-pressed'), 'true'); side.terminals.at(-1).input('c');
   const inputs = side.sockets.at(-1).sent.filter(m => m.type === 'input').map(m => m.data); assert.deepEqual(inputs, ['\x1b', '\x03']); assert.equal(label('Ctrl').getAttribute('aria-pressed'), 'false');
   ok('phone key bar sends escape sequences and applies Ctrl to the next key only');
+  label('↑').click(); side.terminals.at(-1).modes = { appCursor: true }; label('↑').click(); label('Tab').click();
+  assert.deepEqual(side.sockets.at(-1).sent.filter(m => m.type === 'input').map(m => m.data).slice(2), ['\x1b[A', '\x1bOA', '\t']);
+  ok('phone key bar arrows follow the application cursor mode (less, vim)');
   const pasteTerm = side.terminals.at(-1);
   const findClass = (node, name) => node.className?.split?.(' ').includes(name) ? node : (node.children || []).map(c => findClass(c, name)).find(Boolean);
   const copiedBefore = side.copied.length; pasteTerm.options.onClipboard('unasked'); await flush(); assert.equal(side.copied.length, copiedBefore, 'OSC 52 without the owner\'s input writes nothing');
