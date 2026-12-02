@@ -225,3 +225,19 @@ func TestReportedStopMark(t *testing.T) {
 		}
 	}
 }
+
+// A block reported after the attach but before the first poll is news; one
+// in the replayed output is not.
+func TestReportedBeforeFirstPoll(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for _, replayed := range []uint64{0, 1} {
+		scr := termScreen{cols: 80, rows: len(termBase), lines: termBase, attached: now.Add(-8 * time.Second)}
+		blocked := screen.Status{State: "blocked", Kind: "permission"}
+		scr.activity = termsync.Activity{Status: blocked, Ended: blocked, Ends: 1, Replayed: replayed, EndAt: now.Add(-4 * time.Second)}
+		w := newTermWatch(now, scr, false, 0)
+		ev, _ := w.observe(now.Add(termPoll), scr, false, 0)
+		if (ev == termBlocked) != (replayed == 0) {
+			t.Errorf("replayed %d: %v", replayed, ev)
+		}
+	}
+}

@@ -37,8 +37,9 @@
 //	'e' error: JSON Error, instead of hello (or of a list or kill answer)
 //	'l' list: JSON List
 //	'k' killed: the kill's answer
-//	'g' gone: the program that had the terminal's foreground ended or was
-//	    stopped (CapStatus); its output came before
+//	'g' gone: the program that had the terminal's foreground (its process
+//	    group's leader) ended or was stopped (CapStatus); its output came
+//	    before
 //	'w' cwd: the working directory of the terminal's foreground process
 //	    (else its first process), empty when unknown
 package termd

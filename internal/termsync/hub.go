@@ -68,10 +68,11 @@ type Activity struct {
 	Alerts uint64
 	Recent []Alert
 	// Status is what the program reports of itself (OSC 7501). Ended is
-	// its last done, blocked or error, the Ends-th, which came at EndAt.
-	Status, Ended screen.Status
-	Ends          uint64
-	EndAt         time.Time
+	// its last done, blocked or error, the Ends-th, which came at EndAt;
+	// Replayed of them were in the replayed output.
+	Status, Ended  screen.Status
+	Ends, Replayed uint64
+	EndAt          time.Time
 }
 
 // Hub holds a session's terminal and serves its clients.
@@ -150,6 +151,9 @@ func (h *Hub) Feed(b []byte) {
 		b, h.fed = b[n:], h.fed+int64(n)
 		if h.fed == h.goneAt {
 			h.term.ClearStatus()
+		}
+		if h.fed == h.replay {
+			_, h.activity.Replayed = h.term.Ended()
 		}
 	}
 	h.term.NoReplies = false

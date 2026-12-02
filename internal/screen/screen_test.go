@@ -306,8 +306,9 @@ func TestProgramStatus(t *testing.T) {
 	}
 	_, before := tm.Ended()
 	tm.Write([]byte("\x1b]7501;state=error\x07\x1b]7501;state=error\x07\x1b]7501;state=error:msg=YQ\x07"))
-	if _, n := tm.Ended(); n != before+2 {
-		t.Errorf("a repeated error and one with a new line counted %d times", n-before)
+	tm.Write([]byte("\x1b]7501;state=error\x07"))
+	if e, n := tm.Ended(); n != before+2 || e.Msg != "a" {
+		t.Errorf("a repeated error, one with a new line and one without: %d, %+v", n-before, e)
 	}
 	_, before = tm.Ended()
 	tm.Write([]byte("\x1b]7501;state=done\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x1b]7501;state=clear\x07"))

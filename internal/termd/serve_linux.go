@@ -401,30 +401,20 @@ func (t *term) foreground() int {
 	return pgrp
 }
 
-// groupGone tells whether a process group has no process left but
-// zombies and stopped ones (Ctrl-Z). Read from /proc: OpenShell's sandbox
+// groupGone tells whether the leader of a process group (the program a
+// shell started: the first of a pipeline) has ended or is stopped
+// (Ctrl-Z). What it left running in its group (a server, a child still
+// handling a SIGINT) does not count. Read from /proc: OpenShell's sandbox
 // refuses kill(-pgrp, 0).
 func groupGone(pgrp int) bool {
-	ents, _ := os.ReadDir("/proc")
-	for _, e := range ents {
-		if e.Name()[0] < '0' || e.Name()[0] > '9' {
-			continue
-		}
-		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
-		if err != nil {
-			continue
-		}
-		// pid (comm) state ppid pgrp ...; comm may hold anything.
-		i := strings.LastIndexByte(string(b), ')')
-		if i < 0 {
-			continue
-		}
-		f := strings.Fields(string(b[i+1:]))
-		if len(f) > 2 && f[2] == strconv.Itoa(pgrp) && f[0] != "Z" && f[0] != "T" && f[0] != "t" {
-			return false
-		}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pgrp) + "/stat")
+	if err != nil {
+		return true
 	}
-	return true
+	// pid (comm) state ...; comm may hold anything.
+	i := strings.LastIndexByte(string(b), ')')
+	f := strings.Fields(string(b[i+1:]))
+	return i < 0 || len(f) == 0 || f[0] == "Z" || f[0] == "T" || f[0] == "t" || f[0] == "X"
 }
 
 // repaintDelay is how long the terminal stays a row shorter: long enough

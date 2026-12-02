@@ -64,6 +64,9 @@ func (t *Term) programStatus(body string) {
 	default:
 		return
 	}
+	if r.Msg == "" && r.State == t.status.State && r.Kind == t.status.Kind {
+		r.Msg = t.status.Msg // a repeat without its line
+	}
 	if r != t.status && (r.State == "done" || r.State == "blocked" || r.State == "error") {
 		t.ended, t.ends = r, t.ends+1 // a repeat (a redraw, a state sent unasked) is no new end
 	}

@@ -368,8 +368,12 @@ const (
 
 func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
 	keys := screenKeys(scr.lines)
+	ends := scr.activity.Ends
+	if now.Sub(scr.attached) < time.Minute {
+		ends = scr.activity.Replayed // reported since the attach (the first poll skips termSettle) is news
+	}
 	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
-		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: scr.activity.Ends}
+		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: ends}
 }
 
 // observe takes the terminal's screen at now and tells what is new: done,
