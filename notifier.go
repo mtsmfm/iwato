@@ -299,9 +299,8 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 // alertEvery.
 //
 // A program that reports its own state (OSC 7501: Claude Code, Codex) is
-// judged by that: done (or idle after working), blocked (waiting for the
-// owner) and error are pushed once they held statusSettle, its screen and
-// bells are not until reportQuiet after it stopped working.
+// judged by that alone: done, blocked (waiting for the owner) and error
+// are pushed once they held statusSettle; its screen and bells are not.
 //
 // While a page is in use (presence.go) nothing is pushed: the page marks
 // the terminal instead.
@@ -313,10 +312,7 @@ const (
 	idleAfter   = time.Minute
 	// Some agents report done between steps and work on.
 	statusSettle = 3 * time.Second
-	// reportQuiet after an agent reported done, idle or error its terminal
-	// is judged from the screen and bells again: it may have quit.
-	reportQuiet = 10 * time.Second
-	alertEvery  = time.Minute
+	alertEvery   = time.Minute
 	// A clock that changes once a minute stays well below this.
 	alivePolls = 4
 	aliveTicks = 3
@@ -357,7 +353,6 @@ type termWatch struct {
 	alerts             uint64    // termsync.Activity.Alerts seen
 	alerted            time.Time // the last alert pushed
 	statuses           uint64    // termsync.Activity.StatusChanges seen
-	worked             bool      // the program reported working since its last end
 }
 
 type termEvent int
@@ -373,11 +368,7 @@ const (
 
 func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
 	keys := screenKeys(scr.lines)
-	var stopped time.Time
-	if st := scr.activity.Status.State; st == "done" || st == "blocked" || st == "error" {
-		stopped = now
-	}
-	return &termWatch{stopped: stopped, lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
+	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
 		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, statuses: scr.activity.StatusChanges}
 }
 
@@ -395,18 +386,12 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	alert, text := t.takeAlerts(scr.activity)
 	stopped := t.stopped
 	done := t.compare(now, scr, left, owner)
-	if a := scr.activity; a.Status.State != "" {
-		judged := t.stopped
-		t.stopped = stopped
-		ev, msg := t.reported(now, a)
-		if ev != termNone || a.Status.State == "working" || a.Status.State == "blocked" || now.Sub(a.StatusAt) < reportQuiet {
-			// The screen's work and the bells then are the agent's: once
-			// it ended (and maybe quit without a clear) the screen's
-			// judgement starts afresh.
-			t.runPolls = 0
-			return ev, msg
-		}
-		t.stopped = judged
+	if scr.activity.Status.State != "" {
+		// The program's report decides: its screen's work and its bells
+		// are not counted, and after a clear (it quit) the screen's
+		// judgement starts afresh.
+		t.stopped, t.runPolls = stopped, 0
+		return t.reported(now, scr.activity)
 	}
 	switch {
 	case alert:
@@ -422,37 +407,26 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	return termNone, ""
 }
 
-// reported tells what the program's own report brings that is new and has
-// held statusSettle.
+// reported tells what the program's own report brings that is new: done,
+// blocked and error once they held statusSettle.
 func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
 	state := a.Status.State
 	if a.StatusChanges == t.statuses || state != "working" && now.Sub(a.StatusAt) < statusSettle {
 		return termNone, ""
 	}
 	t.statuses = a.StatusChanges
-	ev := termNone
-	switch state {
-	case "working":
-		t.stopped, t.worked = time.Time{}, true
-		return termNone, ""
-	case "done":
-		ev = termFinished
-	case "idle":
-		if t.worked { // agents that end a turn with idle
-			ev = termFinished
-		}
-	case "blocked":
-		ev = termBlocked
-	case "error":
-		ev = termFailed
-	}
-	if state != "blocked" {
-		t.worked = false
-	}
-	if ev != termNone {
+	ev := map[string]termEvent{"done": termFinished, "blocked": termBlocked, "error": termFailed}[state]
+	switch {
+	case state == "working":
+		t.stopped = time.Time{}
+	case ev != termNone:
 		t.stopped = now
 	}
-	return ev, a.Status.Msg
+	msg := a.Status.Msg
+	if ev == termBlocked && msg == "" {
+		msg = map[string]string{"permission": "承認を待っています", "question": "質問への回答を待っています", "auth": "サインインを待っています"}[a.Status.Kind]
+	}
+	return ev, msg
 }
 
 func (t *termWatch) takeAlerts(a termsync.Activity) (bool, string) {
@@ -624,7 +598,7 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 			// replayed bells, are no news. A stop stays marked until the
 			// screen changes.
 			fresh := newTermWatch(now, scr, present, uses)
-			if t != nil && !t.stopped.IsZero() {
+			if t != nil {
 				fresh.stopped = t.stopped
 			}
 			t = fresh

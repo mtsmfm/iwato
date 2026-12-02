@@ -139,6 +139,7 @@ func run(args []string) (err error) {
 		*listen, opts.listenWait = restartAddr, 30*time.Second
 	}
 	opts.serving = func() { served = true }
+	opts.watchTerms = fake != nil
 	if fake == nil {
 		opts.serving = func() {
 			served = true
@@ -159,6 +160,7 @@ var failStart error
 
 type serveOptions struct {
 	publicOrigin, pushFile, configPath string
+	watchTerms                         bool // the notifier without Web Push: the fake's marks
 	// logFile is the debug log (none when empty); verbose also shows it on
 	// the console.
 	logFile    string
@@ -346,6 +348,8 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 		if s.push, e = OpenPushStore(opts.pushFile, subject); e != nil {
 			return fmt.Errorf("web push store: %w", e)
 		}
+	}
+	if s.push != nil || opts.watchTerms {
 		s.notifier = newNotifier(s)
 		go s.notifier.run(ctx)
 	}

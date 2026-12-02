@@ -15,13 +15,14 @@ Not chosen: the agents' hooks (ADR 0017's reasons stand: per tool, per sandbox),
 
 This amends ADR 0017 and 0018 for terminals whose program reports its state; for the others they stand.
 
-- Iwato's emulator answers the probe and keeps the records (64 at most). The state is blocked when the program or a subagent is blocked, working while any record works, else the program's own. A `clear` of the root (Claude Code sends it at exit) or a reset (RIS) drops them all, and the terminal is judged from its screen again
-- A change to done (or idle after working), blocked (with what it waits for: an approval, an answer, a sign-in) or error is pushed once it held 3 seconds, as are later blocks: some agents report done between steps and work on
-- While it works or is blocked, and for 10 seconds after it reported done, idle or error, its screen and its bells (BEL, OSC 9/777/99) push nothing; after that they are judged as before, from a fresh start, since the agent may have quit without a `clear`
+- Iwato's emulator answers the probe and keeps what the program reports of itself. Child records (subagents) are not kept: the program's own state decides, as in Orca, and a table of children that may never be cleared would hold a terminal at working. A `clear` (Claude Code sends it at exit) or a reset (RIS) drops it, and the terminal is judged from its screen again, from a fresh start
+- A change to done, blocked (with what it waits for: an approval, an answer, a sign-in) or error is pushed once it held 3 seconds, as are later blocks: some agents report done between steps and work on. Idle is not taken as an end
+- While a state is reported, its screen and its bells (BEL, OSC 9/777/99) push nothing: an agent at its prompt rings again later ("waiting for your input"), which the done push already said
 - The page's stopped marks follow it: set on done, blocked and error, gone on working
 
 ## Consequences
 
 - Waiting for background work, thinking without output and long tool runs are no longer pushed as done; an approval or a question is pushed as such, with the agent's own line
-- An agent killed while it works, without a `clear`, leaves that state: its terminal pushes nothing until it is reset or ends
+- An agent that quits without a `clear` (killed, crashed, or one that does not send it) leaves its last state: the terminal pushes nothing until it is reset or ends
+- An agent that ends its turns with idle instead of done is never pushed as done
 - A reattach answers probes in the replayed output again, as it already does DA1 and the other queries

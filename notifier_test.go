@@ -183,12 +183,12 @@ func TestTerminalDone(t *testing.T) {
 		{"reported: each block is pushed, an error too", steps(
 			report("working", ""), report("blocked", "approve Bash: make"), report("working", ""), report("blocked", "answer: which?"), quiet(time.Minute), report("error", "")),
 			[]string{"1:blocked approve Bash: make", "3:blocked answer: which?", "5:failed "}},
-		{"reported: idle after working is finished, idle at the start is not", steps(
-			report("idle", ""), quiet(time.Minute), report("working", ""), report("idle", ""), quiet(time.Minute)),
-			[]string{"3:finished "}},
-		{"reported done, then quit without a clear: bells and the screen count again", steps(
-			report("working", ""), report("done", ""), ring("same moment"), quiet(time.Minute), ring("later"), quiet(time.Minute), work(6, "make"), quiet(2*time.Minute)),
-			[]string{"1:finished ", "4:alert later", "12:done"}},
+		{"reported done: later bells are still the agent's", steps(
+			report("working", ""), report("done", ""), quiet(time.Minute), ring("waiting for your input"), quiet(time.Minute)),
+			[]string{"1:finished "}},
+		{"reported block without a line: what it waits for", steps(
+			termStep{status: &screen.Status{State: "blocked", Kind: "auth"}}),
+			[]string{"0:blocked サインインを待っています"}},
 		{"reported, then cleared: the screen's judgement starts afresh", steps(
 			report("working", ""), work(6, "build"), report("", ""), quiet(3*time.Minute)),
 			nil},
@@ -202,15 +202,13 @@ func TestTerminalDone(t *testing.T) {
 func TestReportedStopMark(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	scr := termScreen{cols: 80, rows: len(termBase), lines: termBase}
-	scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: "blocked"}, 1, now
 	w := newTermWatch(now, scr, false, 0)
-	if w.stopped.IsZero() {
-		t.Fatal("a terminal blocked when first seen is not marked")
-	}
-	now = now.Add(termPoll)
-	scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: "working"}, 2, now
-	w.observe(now, scr, false, 0)
-	if !w.stopped.IsZero() {
-		t.Fatal("the mark stays while it works")
+	for i, st := range []string{"done", "working"} {
+		now = now.Add(termPoll)
+		scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: st}, uint64(i+1), now.Add(-statusSettle)
+		w.observe(now, scr, false, 0)
+		if w.stopped.IsZero() != (st == "working") {
+			t.Fatalf("after %s: stopped %v", st, w.stopped)
+		}
 	}
 }

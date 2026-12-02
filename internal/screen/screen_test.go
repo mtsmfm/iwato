@@ -290,16 +290,12 @@ func TestProgramStatus(t *testing.T) {
 	msg := base64.StdEncoding.EncodeToString([]byte("approve Bash: make"))
 	for _, c := range []struct{ out, want string }{
 		{"state=working:app=claude-code", "{working  }"},
-		{"id=a1:state=working", "{working  }"},
-		{"state=done", "{working  }"}, // a subagent still works
-		{"id=a1:state=blocked:kind=question", "{blocked question }"},
-		{"id=a1:state=done", "{done  }"},
+		{"id=a1:state=blocked", "{working  }"}, // a subagent's
 		{"state=blocked:kind=permission:msg=" + msg, "{blocked permission approve Bash: make}"},
 		{"state=bogus", "{blocked permission approve Bash: make}"},
-		{"state=error:kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{error  }"},
-		{"id=a1:state=clear", "{error  }"},
+		{"state= done :kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{done  }"},
 		{"state=clear", "{  }"},
-		{"id=a1:state=working", "{working  }"},
+		{"state=idle", "{idle  }"},
 	} {
 		tm.Write([]byte("\x1b]7501;" + c.out + "\x07"))
 		if s := fmt.Sprint(tm.Status()); s != c.want {

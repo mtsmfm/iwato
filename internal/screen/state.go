@@ -81,7 +81,7 @@ type termState struct {
 	HistBytes                  int
 	MaxHistLines, MaxHistBytes int
 	Title, Dir                 string
-	Status                     map[string]Status
+	Status                     Status
 	Bells                      int
 	Version                    uint64
 	Undo                       *undoState
