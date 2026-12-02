@@ -503,16 +503,21 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
-		fg := t.foreground()
+		fg, shell := t.foreground(), t.cmd.Process.Pid
+		var c clearer
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
-				out := append([]byte(nil), buf[:n]...)
-				// After the output: what a program wrote before it ended
-				// (its last state) is read after the shell took over.
-				if now := t.foreground(); now != fg && now > 0 {
-					fg, out = now, append(out, StatusClear...)
+				// A program that took the foreground wrote this chunk: the
+				// clear goes in front. When the shell took it back, after:
+				// what the program wrote last (its last state) is read
+				// only now.
+				now := t.foreground()
+				changed := now != fg && now > 0
+				if changed {
+					fg = now
 				}
+				out := c.add(append([]byte(nil), buf[:n]...), changed && now != shell, changed && now == shell)
 				t.mu.Lock()
 				t.ring.Write(out)
 				t.send(Message(KindOutput, out))

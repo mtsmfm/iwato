@@ -85,6 +85,7 @@ type Hub struct {
 	bells     int
 	probesAt  time.Time // OSC 7501 probes are answered from then on
 	held      int64     // bytes of output still to come whose queries are not answered
+	tail      bool      // a sequence begun in them goes on
 
 	input   func([]byte) error
 	inputMu sync.Mutex
@@ -139,14 +140,20 @@ func (h *Hub) Feed(b []byte) {
 	was := h.term.Modes().Sync
 	h.term.NoStatusProbe = time.Now().Before(h.probesAt)
 	for len(b) > 0 {
-		n, quiet := len(b), h.held > 0
-		if quiet {
+		n, quiet := len(b), h.held > 0 || h.tail
+		switch {
+		case h.held > 0:
 			n = int(min(int64(n), h.held))
 			h.held -= int64(n)
+		case h.tail:
+			n = 1 // to the end of the query begun in the held bytes
 		}
 		h.term.NoReplies = quiet
 		h.term.Write(b[:n])
 		b = b[n:]
+		if quiet {
+			h.tail = h.held == 0 && !h.term.Between()
+		}
 	}
 	h.term.NoReplies = false
 	if m := h.term.Modes(); m.Sync && !was {

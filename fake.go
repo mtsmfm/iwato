@@ -173,7 +173,8 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 	terms[ref.Name] = append(terms[ref.Name], t)
 	history := d.history[t.key]
 	go func() {
-		// Not through output: the held screen (watch) has it already.
+		// Not through output: the held screen goes on from what it had, as
+		// Iwato's does across attachments, without the replay.
 		_, _ = io.WriteString(t.p, "\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n"+history+"\r\n"+w.Name+" $ ")
 	}()
 	conn := termsync.Wrap(t, func(sz termsync.Size) error { return t.Resize(sz.Cols, sz.Rows) }, cols, rows)

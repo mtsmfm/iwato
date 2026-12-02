@@ -82,13 +82,19 @@ func TestDaemon(t *testing.T) {
 	}
 	// A program's reported state ends with it: the output read after the
 	// foreground process group changed gets a clear.
+	a.seen.Reset()
 	a.send(KindInput, []byte("\x03"))
-	a.waitFor(t, "$ ")
+	a.send(KindInput, []byte("echo READY-$((1+8))\n"))
+	a.waitFor(t, "READY-9")
 	a.seen.Reset()
 	a.send(KindInput, []byte("sh -c 'echo IN-$((3+3)); sleep 0.3'; echo AFTER-$((3+4))\n"))
-	a.waitFor(t, "AFTER-7\r\n$ "+StatusClear)
-	if seen := a.seen.String(); !strings.Contains(seen, "IN-6\r\n"+StatusClear+"AFTER-7") {
-		t.Fatalf("no clear between the job's output and the shell's: %q", seen)
+	a.waitUntil(t, "a clear after the shell took the terminal back", func(seen string) bool {
+		_, after, ok := strings.Cut(seen, "AFTER-7")
+		return ok && strings.Contains(after, StatusClear)
+	})
+	// The job took the foreground: its output comes after a clear.
+	if seen := a.seen.String(); !strings.Contains(seen, StatusClear+"IN-6") {
+		t.Fatalf("no clear before the job's output: %q", seen)
 	}
 	a.close()
 
@@ -178,9 +184,14 @@ func (a *attached) close() { a.in.Close(); a.cmd.Process.Kill(); a.cmd.Wait() }
 
 func (a *attached) waitFor(t *testing.T, want string) {
 	t.Helper()
+	a.waitUntil(t, fmt.Sprintf("%q", want), func(seen string) bool { return strings.Contains(seen, want) })
+}
+
+func (a *attached) waitUntil(t *testing.T, what string, ok func(seen string) bool) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		for !strings.Contains(a.seen.String(), want) {
+		for !ok(a.seen.String()) {
 			k, p, err := ReadMessage(a.r)
 			if err != nil {
 				done <- err
@@ -195,10 +206,10 @@ func (a *attached) waitFor(t *testing.T, want string) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("waiting for %q: %v (%q)", want, err, a.seen.String())
+			t.Fatalf("waiting for %s: %v (%q)", what, err, a.seen.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("no %q in %q", want, a.seen.String())
+		t.Fatalf("no %s in %q", what, a.seen.String())
 	}
 }
 

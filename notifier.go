@@ -408,8 +408,9 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 }
 
 // reported tells what the program's own report brings that is new: its
-// last done, blocked or error once it held statusSettle or the program
-// went on to anything but work (idle, or a clear as it quit).
+// last done or error once it held statusSettle or the program went on to
+// anything but work (idle, or a clear as it quit); a block while it still
+// holds after statusSettle.
 func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
 	if a.Status.State == "working" {
 		t.ends, t.stopped = a.Ends, time.Time{}
@@ -418,7 +419,11 @@ func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, str
 	if a.Ends == t.ends || a.Status == a.Ended && now.Sub(a.EndAt) < statusSettle {
 		return termNone, ""
 	}
-	t.ends, t.stopped = a.Ends, now
+	t.ends = a.Ends
+	if a.Ended.State == "blocked" && a.Status != a.Ended {
+		return termNone, "" // answered (or given up) already
+	}
+	t.stopped = now
 	ev := map[string]termEvent{"done": termFinished, "blocked": termBlocked, "error": termFailed}[a.Ended.State]
 	msg := a.Ended.Msg
 	if ev == termBlocked && msg == "" {

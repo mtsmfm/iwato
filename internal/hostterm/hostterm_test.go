@@ -314,6 +314,7 @@ func TestReplayedQueries(t *testing.T) {
 	}{
 		{"created", 0, true, "\x1b]7501;?|\x1b[?|\x1b[?"},
 		{"replay told", int64(len(old)), true, "\x1b[?"},
+		{"replay ends inside a query", int64(len(old) - 1), true, "\x1b[?"},
 		{"replay not told", 0, false, "\x1b[?|\x1b[?"},
 	} {
 		r, w := io.Pipe()

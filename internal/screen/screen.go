@@ -261,6 +261,9 @@ func (t *Term) Dir() string { return t.dir }
 // Bells counts the bells rung so far.
 func (t *Term) Bells() int { return t.bells }
 
+// Between tells whether the output so far ends outside an escape sequence.
+func (t *Term) Between() bool { return t.p.state == stGround }
+
 // Version changes whenever the state may have changed.
 func (t *Term) Version() uint64 { return t.version }
 

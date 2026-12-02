@@ -196,6 +196,9 @@ func TestTerminalDone(t *testing.T) {
 			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "one-shot"}, wait: time.Second}, report("", ""),
 			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "turn"}, wait: time.Second}, report("idle", "")),
 			[]string{"2:finished one-shot", "5:finished turn"}},
+		{"reported block answered within the settle: not pushed", steps(
+			termStep{status: &screen.Status{State: "blocked", Kind: "permission"}, wait: time.Second}, report("idle", ""), quiet(time.Minute)),
+			nil},
 		{"reported, then cleared: the screen's judgement starts afresh", steps(
 			report("working", ""), work(6, "build"), report("", ""), quiet(3*time.Minute)),
 			nil},
