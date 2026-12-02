@@ -39,7 +39,8 @@ const termEnvPath = ".config/iwato/env"
 // xAI subscription provider gives XAI_OAUTH_TOKEN, Codex's auth.json with
 // the Codex sign-in provider (codexAuthLines), with a Claude sign-in
 // provider (claudeSignIn) its scopes, as both Claude providers give
-// CLAUDE_CODE_OAUTH_TOKEN, and TZ for a zone other than UTC.
+// CLAUDE_CODE_OAUTH_TOKEN, TZ for a zone other than UTC, and defaults for
+// Iwato's terminal.
 func termEnvContent(claudeSignIn bool, zone string) string {
 	s := "# Written by Iwato; edits here are lost.\n" +
 		"# Set your own values in ~/.bashrc (read later).\n" +
@@ -47,7 +48,11 @@ func termEnvContent(claudeSignIn bool, zone string) string {
 		codexAuthLines +
 		// Claude Code scrolls 3 lines per wheel report only in the terminals it
 		// knows (VS Code, Windows Terminal); 1 elsewhere.
-		termEnvDefault("CLAUDE_CODE_SCROLL_SPEED", "3")
+		termEnvDefault("CLAUDE_CODE_SCROLL_SPEED", "3") +
+		// git gives less FRX when LESS is unset; X keeps its pages out of the
+		// alternate screen, in the scrollback. less 530+ leaves a page that
+		// fits on the screen without X.
+		termEnvDefault("LESS", "FR")
 	if zone != "" && zone != utcZone {
 		s += termEnvDefault("TZ", zone)
 	}
