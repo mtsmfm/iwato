@@ -411,7 +411,13 @@
           };
           const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
           rows.push(row(s.name, five, week, false, five || week));
-          for (const m of s.windows.filter((w) => /^(5h|7d)-/.test(w.kind))) rows.push(row(label(m), m.kind.startsWith('5h') ? m : null, m.kind.startsWith('7d') ? m : null, true, m));
+          // A model's or group's windows share a row (Gemini's Claude and GPT models: 5 hours and the week).
+          const subs = s.windows.filter((w) => /^(5h|7d)-/.test(w.kind));
+          for (const key of new Set(subs.map((w) => w.model || w.kind))) {
+            const own = subs.filter((w) => (w.model || w.kind) === key);
+            const f = own.find((w) => w.kind.startsWith('5h')) || null, k = own.find((w) => w.kind.startsWith('7d')) || null;
+            rows.push(row(label(f || k), f, k, true, f || k));
+          }
         }
         this.root.replaceChildren(...rows);
       }

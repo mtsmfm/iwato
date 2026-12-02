@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -31,10 +32,19 @@ func TestParseUsage(t *testing.T) {
 	if err != nil || len(g) != 3 || g[0].Kind != "7d" || math.Round(g[0].Used) != 13 || g[0].ResetsAt.Day() != 8 || g[1].Kind != "5h" || g[2].Kind != "5h-model" || g[2].Model != "Claude" || g[2].Used != 25 {
 		t.Fatalf("gemini: %+v %v", g, err)
 	}
+	// A second Gemini group is a row of its own; a name whose lower case is
+	// longer in bytes does not panic.
+	g, err = parseGeminiUsage([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.6,"reset_time":"2026-12-02T04:00:00Z"}]},{"name":"Gemini Flash Models","buckets":[{"window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-02T04:00:00Z"}]},{"name":"İ","buckets":[{"window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}`), now)
+	if err != nil || len(g) != 2 || g[0].Kind != "5h" || g[1].Kind != "5h-model" || g[1].Model != "Gemini Flash" {
+		t.Fatalf("gemini groups: %+v %v", g, err)
+	}
+	if r, ran := readServiceOutput(usageService{id: "gemini"}, "dev", nil, errors.New("exec failed")); r.Code == "" || ran {
+		t.Fatalf("a failed exec did not run agy: %+v", r)
+	}
 	if _, err := parseGeminiUsage([]byte(`{"status":"ERROR","error":"not signed in"}`), now); err == nil {
 		t.Fatal("agy's failed report")
 	}
-	if r := readServiceOutput(usageService{id: "gemini"}, "dev", []byte(usageNoCLI+"\n"), nil); r.Code != "usage_no_sandbox" {
+	if r, ran := readServiceOutput(usageService{id: "gemini"}, "dev", []byte(usageNoCLI+"\n"), nil); r.Code != "usage_no_sandbox" || ran {
 		t.Fatalf("no agy: %+v", r)
 	}
 	if _, err := parseClaudeUsage([]byte(`{"error":"x"}`), now); err == nil {

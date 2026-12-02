@@ -233,6 +233,12 @@ func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageSer
 	if timeout == 0 {
 		timeout = 45 * time.Second
 	}
+	if svc.profile == "" {
+		// Trying sandbox after sandbox must not hold the others' readings.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout+30*time.Second)
+		defer cancel()
+	}
 	var first *usageReport
 	for _, sb := range list {
 		if svc.profile != "" && !slices.ContainsFunc(attached[sb.Name], func(p string) bool { return slices.Contains(names, p) }) {
@@ -247,11 +253,11 @@ func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageSer
 		rctx, cancel := context.WithTimeout(ctx, timeout)
 		out, err := run.RunScript(rctx, sb, svc.script)
 		cancel()
-		r := readServiceOutput(svc, sb.Name, out, err)
+		r, ran := readServiceOutput(svc, sb.Name, out, err)
 		switch {
 		case r.Code == "":
 			return r
-		case r.Code == "usage_no_sandbox":
+		case svc.profile != "" && r.Code == "usage_no_sandbox", svc.profile == "" && !ran:
 			continue
 		case svc.profile != "":
 			return r
@@ -273,35 +279,36 @@ func boolOrder(b bool) int {
 }
 
 // readServiceOutput makes a report of what the script printed in sandbox;
-// usage_no_sandbox when its program is not there.
-func readServiceOutput(svc usageService, sandbox string, out []byte, err error) usageReport {
+// ran is whether the script got as far as printing a status (agy ran: a
+// sandbox without it, or where the exec failed, does not show Gemini).
+func readServiceOutput(svc usageService, sandbox string, out []byte, err error) (r usageReport, ran bool) {
 	fail := func(code string, params map[string]any) usageReport {
 		return usageReport{Service: svc.id, Code: code, Params: params}
 	}
 	if err != nil {
 		log.Printf("usage %s in %s: %v", svc.id, sandbox, english(err))
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+		return fail("usage_failed", map[string]any{"sandbox": sandbox}), false
 	}
 	if string(bytes.TrimSpace(out)) == usageNoCLI {
-		return fail("usage_no_sandbox", nil)
+		return fail("usage_no_sandbox", nil), false
 	}
 	body, status, err := splitUsageOutput(out)
 	switch {
 	case err != nil:
 		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+		return fail("usage_failed", map[string]any{"sandbox": sandbox}), false
 	case status == 0:
-		return fail("usage_no_token", map[string]any{"sandbox": sandbox})
+		return fail("usage_no_token", map[string]any{"sandbox": sandbox}), true
 	case status != http.StatusOK:
 		log.Printf("usage %s in %s: HTTP %d", svc.id, sandbox, status)
-		return fail("usage_http", map[string]any{"sandbox": sandbox, "status": strconv.Itoa(status)})
+		return fail("usage_http", map[string]any{"sandbox": sandbox, "status": strconv.Itoa(status)}), true
 	}
 	windows, err := svc.parse(body, time.Now())
 	if err != nil {
 		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+		return fail("usage_failed", map[string]any{"sandbox": sandbox}), true
 	}
-	return usageReport{Service: svc.id, Windows: windows, At: time.Now().UTC(), Sandbox: sandbox}
+	return usageReport{Service: svc.id, Windows: windows, At: time.Now().UTC(), Sandbox: sandbox}, true
 }
 
 // splitUsageOutput takes the body and the status curl printed after it;
@@ -433,8 +440,8 @@ func parseCodexUsage(body []byte, now time.Time) ([]usageWindow, error) {
 // parseGeminiUsage reads agy's usage report (--output-format json):
 // command.data.groups[], each with buckets {window, remaining_fraction,
 // reset_time}. The Gemini group is the plan's 5-hour and weekly windows;
-// another group (Claude and GPT models) shows once used, an unused
-// window's reset being 1970.
+// another group (Claude and GPT models) shows once used: an unused
+// window's reset is 1970.
 func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 	type bucket struct {
 		ID        string   `json:"id"`
@@ -471,10 +478,16 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 	var plan, others []usageWindow
 	for _, g := range v.Command.Data.Groups {
 		lower := strings.ToLower(g.Name)
-		name := "Claude" // Claude and GPT models: the sidebar's column is narrow
-		if !strings.Contains(lower, "claude") {
-			name = strings.TrimSpace(g.Name[:len(strings.TrimSuffix(lower, " models"))])
+		name := g.Name
+		if n := len(" models"); len(name) > n && strings.EqualFold(name[len(name)-n:], " models") {
+			name = name[:len(name)-n]
 		}
+		name = strings.TrimSpace(name)
+		if strings.Contains(lower, "claude") {
+			name = "Claude" // Claude and GPT models: the sidebar's column is narrow
+		}
+		// The first Gemini group is the plan's; another is a row of its own.
+		isPlan := len(plan) == 0 && strings.Contains(lower, "gemini")
 		for _, b := range g.Buckets {
 			kind := ""
 			switch w, id := strings.ToLower(b.Window), strings.ToLower(b.ID); {
@@ -491,9 +504,9 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 				w.ResetsAt = at.UTC()
 			}
 			switch {
-			case strings.Contains(lower, "gemini"):
+			case isPlan:
 				plan = append(plan, w)
-			case w.Used > 0:
+			case w.Used > 0 || !w.ResetsAt.IsZero():
 				w.Kind, w.Model = kind+"-model", name
 				others = append(others, w)
 			}
@@ -549,6 +562,9 @@ func (s *Server) usageSummary() string {
 			if w.Kind == "5h" || w.Kind == "7d" {
 				parts = append(parts, fmt.Sprintf("%s %.0f%%", w.Kind, w.Used))
 			}
+		}
+		if len(parts) == 0 {
+			continue
 		}
 		name := map[string]string{"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}[r.Service]
 		lines = append(lines, name+" "+strings.Join(parts, " · "))
