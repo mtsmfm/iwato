@@ -39,6 +39,11 @@ func TestParseUsage(t *testing.T) {
 	if err != nil || len(g) != 2 || g[0].Kind != "5h" || g[1].Kind != "5h-model" || g[1].Model != "Gemini Flash" {
 		t.Fatalf("gemini groups: %+v %v", g, err)
 	}
+	// Text after the answer is ignored; a used-up window may have no fraction.
+	g, err = parseGeminiUsage([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","reset_time":"2026-12-02T04:00:00Z"},{"window":"weekly"}]}]}}}`+"\nUpdate available\n"), now)
+	if err != nil || len(g) != 1 || g[0].Used != 100 {
+		t.Fatalf("gemini used up: %+v %v", g, err)
+	}
 	// The plan's group is the first Gemini one, even without a window.
 	g, err = parseGeminiUsage([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","disabled":true}]},{"name":"Gemini Flash Models","buckets":[{"window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-02T04:00:00Z"}]}]}}}`), now)
 	if err != nil || len(g) != 1 || g[0].Kind != "5h-model" {

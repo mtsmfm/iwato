@@ -467,7 +467,8 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 	if i := bytes.IndexByte(body, '{'); i > 0 {
 		body = body[i:]
 	}
-	if err := json.Unmarshal(body, &v); err != nil {
+	// Only the first value: agy may print more after it.
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&v); err != nil {
 		return nil, err
 	}
 	if v.Status != "SUCCESS" {
@@ -504,12 +505,20 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 			case w == "weekly" || strings.Contains(id, "weekly"):
 				kind = "7d"
 			}
-			if b.Disabled || b.Remaining == nil || kind == "" {
+			if b.Disabled || kind == "" {
 				continue
 			}
-			w := usageWindow{Kind: kind, Used: clampPercent((1 - *b.Remaining) * 100)}
+			w := usageWindow{Kind: kind}
 			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil && at.Year() > 2000 {
 				w.ResetsAt = at.UTC()
+			}
+			switch {
+			case b.Remaining != nil:
+				w.Used = clampPercent((1 - *b.Remaining) * 100)
+			case w.ResetsAt.IsZero():
+				continue
+			default:
+				w.Used = 100 // a used-up window's zero fraction may be left out
 			}
 			if !isPlan {
 				if w.Used == 0 && w.ResetsAt.IsZero() {
