@@ -107,8 +107,11 @@ func runTermSteps(seq []termStep) []string {
 			scr.activity.Recent = append(scr.activity.Recent, termsync.Alert{At: now.Add(time.Second), Input: scr.activity.Input, Text: *s.ring})
 		}
 		if s.status != nil {
-			scr.activity.Status, scr.activity.StatusAt = *s.status, now.Add(time.Second)
-			scr.activity.StatusChanges++
+			scr.activity.Status = *s.status
+			if st := s.status.State; st == "done" || st == "blocked" || st == "error" {
+				scr.activity.Ended, scr.activity.EndAt = *s.status, now.Add(time.Second)
+				scr.activity.Ends++
+			}
 		}
 		if s.lines != nil {
 			scr.lines = s.lines
@@ -189,6 +192,10 @@ func TestTerminalDone(t *testing.T) {
 		{"reported block without a line: what it waits for", steps(
 			termStep{status: &screen.Status{State: "blocked", Kind: "auth"}}),
 			[]string{"0:blocked サインインを待っています"}},
+		{"reported done, then a clear or idle at once: still pushed", steps(
+			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "one-shot"}, wait: time.Second}, report("", ""),
+			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "turn"}, wait: time.Second}, report("idle", "")),
+			[]string{"2:finished one-shot", "5:finished turn"}},
 		{"reported, then cleared: the screen's judgement starts afresh", steps(
 			report("working", ""), work(6, "build"), report("", ""), quiet(3*time.Minute)),
 			nil},
@@ -203,9 +210,12 @@ func TestReportedStopMark(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	scr := termScreen{cols: 80, rows: len(termBase), lines: termBase}
 	w := newTermWatch(now, scr, false, 0)
-	for i, st := range []string{"done", "working"} {
+	for _, st := range []string{"done", "working"} {
 		now = now.Add(termPoll)
-		scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: st}, uint64(i+1), now.Add(-statusSettle)
+		scr.activity.Status = screen.Status{State: st}
+		if st == "done" {
+			scr.activity.Ended, scr.activity.Ends, scr.activity.EndAt = scr.activity.Status, 1, now.Add(-statusSettle)
+		}
 		w.observe(now, scr, false, 0)
 		if w.stopped.IsZero() != (st == "working") {
 			t.Fatalf("after %s: stopped %v", st, w.stopped)

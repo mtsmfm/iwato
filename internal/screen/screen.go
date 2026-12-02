@@ -151,6 +151,8 @@ type Term struct {
 	title   string
 	dir     string // OSC 7
 	status  Status // OSC 7501
+	ended   Status // its last done, blocked or error
+	ends    uint64
 	bells   int
 	events  []Event
 	version uint64

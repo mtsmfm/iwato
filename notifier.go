@@ -352,7 +352,7 @@ type termWatch struct {
 	attached           time.Time // the screen's attachment (termScreen.attached)
 	alerts             uint64    // termsync.Activity.Alerts seen
 	alerted            time.Time // the last alert pushed
-	statuses           uint64    // termsync.Activity.StatusChanges seen
+	ends               uint64    // termsync.Activity.Ends seen
 }
 
 type termEvent int
@@ -369,7 +369,7 @@ const (
 func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
 	keys := screenKeys(scr.lines)
 	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
-		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, statuses: scr.activity.StatusChanges}
+		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: scr.activity.Ends}
 }
 
 // observe takes the terminal's screen at now and tells whether it is done
@@ -386,7 +386,7 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	alert, text := t.takeAlerts(scr.activity)
 	stopped := t.stopped
 	done := t.compare(now, scr, left, owner)
-	if scr.activity.Status.State != "" {
+	if a := scr.activity; a.Status.State != "" || a.Ends != t.ends {
 		// The program's report decides: its screen's work and its bells
 		// are not counted, and after a clear (it quit) the screen's
 		// judgement starts afresh.
@@ -407,24 +407,22 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	return termNone, ""
 }
 
-// reported tells what the program's own report brings that is new: done,
-// blocked and error once they held statusSettle.
+// reported tells what the program's own report brings that is new: its
+// last done, blocked or error once it held statusSettle or the program
+// went on to anything but work (idle, or a clear as it quit).
 func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
-	state := a.Status.State
-	if a.StatusChanges == t.statuses || state != "working" && now.Sub(a.StatusAt) < statusSettle {
+	if a.Status.State == "working" {
+		t.ends, t.stopped = a.Ends, time.Time{}
 		return termNone, ""
 	}
-	t.statuses = a.StatusChanges
-	ev := map[string]termEvent{"done": termFinished, "blocked": termBlocked, "error": termFailed}[state]
-	switch {
-	case state == "working":
-		t.stopped = time.Time{}
-	case ev != termNone:
-		t.stopped = now
+	if a.Ends == t.ends || a.Status == a.Ended && now.Sub(a.EndAt) < statusSettle {
+		return termNone, ""
 	}
-	msg := a.Status.Msg
+	t.ends, t.stopped = a.Ends, now
+	ev := map[string]termEvent{"done": termFinished, "blocked": termBlocked, "error": termFailed}[a.Ended.State]
+	msg := a.Ended.Msg
 	if ev == termBlocked && msg == "" {
-		msg = map[string]string{"permission": "承認を待っています", "question": "質問への回答を待っています", "auth": "サインインを待っています"}[a.Status.Kind]
+		msg = map[string]string{"permission": "承認を待っています", "question": "質問への回答を待っています", "auth": "サインインを待っています"}[a.Ended.Kind]
 	}
 	return ev, msg
 }

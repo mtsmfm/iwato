@@ -62,6 +62,9 @@ func (t *Term) programStatus(body string) {
 		return
 	}
 	t.status = r
+	if r.State == "done" || r.State == "blocked" || r.State == "error" {
+		t.ended, t.ends = r, t.ends+1
+	}
 }
 
 // statusText decodes a report's base64 text, "" when it is not single-line
@@ -82,3 +85,8 @@ func statusText(v string) string {
 
 // Status is what the program last reported of itself (OSC 7501).
 func (t *Term) Status() Status { return t.status }
+
+// Ended is the program's last report of done, blocked or error, and how
+// many it made so far: one that a clear or more reports followed at once
+// is still counted.
+func (t *Term) Ended() (Status, uint64) { return t.ended, t.ends }

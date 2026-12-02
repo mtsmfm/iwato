@@ -16,7 +16,7 @@ Not chosen: the agents' hooks (ADR 0017's reasons stand: per tool, per sandbox),
 This amends ADR 0017 and 0018 for terminals whose program reports its state; for the others they stand.
 
 - Iwato's emulator answers the probe and keeps what the program reports of itself. Child records (subagents) are not kept: the program's own state decides, as in Orca, and a table of children that may never be cleared would hold a terminal at working. A `clear` (Claude Code sends it at exit) or a reset (RIS) drops it, and the terminal is judged from its screen again, from a fresh start
-- A change to done, blocked (with what it waits for: an approval, an answer, a sign-in) or error is pushed once it held 3 seconds, as are later blocks: some agents report done between steps and work on. Idle is not taken as an end
+- A change to done, blocked (with what it waits for: an approval, an answer, a sign-in) or error is pushed once it held 3 seconds or the agent went on to anything but work (idle, or a `clear` as a one-shot run quits), as are later blocks: some agents report done between steps and work on. Idle is not taken as an end
 - While a state is reported, its screen and its bells (BEL, OSC 9/777/99) push nothing: an agent at its prompt rings again later ("waiting for your input"), which the done push already said
 - The page's stopped marks follow it: set on done, blocked and error, gone on working
 

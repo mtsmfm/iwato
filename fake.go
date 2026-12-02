@@ -161,6 +161,7 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 		}
 		terms[ref.Name] = nil
 		d.markStarted(w.Name, ref.Name)
+		d.unwatch(w.Name + "/" + ref.Name)
 	}
 	r, p := io.Pipe()
 	prompt := w.Name
@@ -205,8 +206,31 @@ type fakeTerm struct {
 // fakeWatch is a terminal's screen as Iwato holds it, whatever the page
 // attached: what the notifier reads.
 type fakeWatch struct {
-	hub     *termsync.Hub
-	started time.Time
+	hub            *termsync.Hub
+	started, input time.Time
+}
+
+// addHistory adds to a terminal's history, which new attachments replay.
+// d.mu is held.
+func (d *Fake) addHistory(key, s string) {
+	h := d.history[key] + s
+	d.history[key] = h[max(0, len(h)-16384):]
+}
+
+// unwatch forgets a terminal's held screen: a new one by that name starts
+// afresh.
+func (d *Fake) unwatch(key string) {
+	d.watchMu.Lock()
+	delete(d.watches, key)
+	d.watchMu.Unlock()
+}
+
+// typed records the owner's input on a terminal's held screen.
+func (d *Fake) typed(key string) {
+	d.watch(key)
+	d.watchMu.Lock()
+	d.watches[key].input = time.Now()
+	d.watchMu.Unlock()
 }
 
 func (d *Fake) watch(key string) *termsync.Hub {
@@ -237,6 +261,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 	for _, name := range names {
 		if fw := d.watches[w.Name+"/"+name]; fw != nil {
 			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
+			s.activity.Input = fw.input
 			s.cols, s.rows, s.lines = fw.hub.Screen()
 			out[name] = s
 		}
@@ -250,6 +275,7 @@ func (t *fakeTerm) output(s string) {
 	_, _ = io.WriteString(t.p, s)
 }
 func (t *fakeTerm) Write(b []byte) (int, error) {
+	t.d.typed(t.key)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	select {
@@ -290,8 +316,11 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			case line == "agent":
 				// An agent that reports its state (OSC 7501): it works,
 				// waits quietly on background work, asks for an approval,
-				// works again and finishes.
-				go t.fakeAgent()
+				// works again, finishes and quits.
+				t.d.mu.Lock()
+				t.d.addHistory(t.key, t.id+" $ "+line)
+				t.d.mu.Unlock()
+				go t.fakeAgent(t.d.watch(t.key))
 				return len(b), nil
 			case line == "lines":
 				// History to scroll through (and fetch).
@@ -475,10 +504,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			}
 			chunk := "\r\n" + response + "\r\n"
 			t.d.mu.Lock()
-			t.d.history[t.key] += t.id + " $ " + line + chunk
-			if len(t.d.history[t.key]) > 16384 {
-				t.d.history[t.key] = t.d.history[t.key][len(t.d.history[t.key])-16384:]
-			}
+			t.d.addHistory(t.key, t.id+" $ "+line+chunk)
 			t.d.mu.Unlock()
 			t.output(chunk + t.id + " $ ")
 		case 3:
@@ -882,25 +908,43 @@ func fakeKittyImage() string {
 
 // fakeAgent goes on across attachments, as a program in a real terminal:
 // it writes to the newest one and to the history a new one replays.
-func (t *fakeTerm) fakeAgent() {
-	write := func(s string) {
+// It stops when its terminal ended (a new one by the name has another
+// held screen than hub).
+func (t *fakeTerm) fakeAgent(hub *termsync.Hub) {
+	write := func(s string) bool {
 		d := t.d
+		if d.watch(t.key) != hub {
+			return false
+		}
 		d.mu.Lock()
-		d.history[t.key] += s
+		d.addHistory(t.key, s)
 		ts := d.terms[t.sandbox][t.name]
 		d.mu.Unlock()
 		if len(ts) > 0 {
 			ts[len(ts)-1].output(s)
 		} else {
-			d.watch(t.key).Feed([]byte(s))
+			hub.Feed([]byte(s))
 		}
+		return true
 	}
-	report := func(s string, msg string) {
+	tell := func(s string, msg string) bool {
 		if msg != "" {
 			s += ":msg=" + base64.StdEncoding.EncodeToString([]byte(msg))
 		}
-		write("\x1b]7501;" + s + ":app=fake-agent\x1b\\")
+		return write("\x1b]7501;" + s + ":app=fake-agent\x1b\\")
 	}
+	defer func() {
+		time.Sleep(2 * time.Second)
+		if tell("state=clear", "") {
+			// Not into the history: the next command's line has it.
+			t.d.mu.Lock()
+			ts := t.d.terms[t.sandbox][t.name]
+			t.d.mu.Unlock()
+			if len(ts) > 0 {
+				ts[len(ts)-1].output("\r\n" + t.id + " $ ")
+			}
+		}
+	}()
 	steps := []struct {
 		wait      time.Duration
 		out, then string
@@ -916,10 +960,12 @@ func (t *fakeTerm) fakeAgent() {
 	write("\r\n")
 	for _, s := range steps {
 		time.Sleep(s.wait)
-		write(s.out)
+		if !write(s.out) {
+			return
+		}
 		if s.then != "" {
 			state, msg, _ := strings.Cut(s.then, "|")
-			report(state, msg)
+			tell(state, msg)
 		}
 	}
 }
