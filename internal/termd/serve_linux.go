@@ -312,7 +312,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: uint64(len(replay))})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -380,11 +380,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 // cwd is the working directory of the PTY's foreground process group
 // leader, or of the terminal's first process when that has gone.
 func (t *term) cwd() string {
-	pgrp := 0
-	if raw, err := t.ptm.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
-	}
-	for _, pid := range []int{pgrp, t.cmd.Process.Pid} {
+	for _, pid := range []int{t.foreground(), t.cmd.Process.Pid} {
 		if pid <= 0 {
 			continue
 		}
@@ -393,6 +389,15 @@ func (t *term) cwd() string {
 		}
 	}
 	return ""
+}
+
+// foreground is the PTY's foreground process group, 0 when unknown.
+func (t *term) foreground() int {
+	pgrp := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
+	}
+	return pgrp
 }
 
 // repaintDelay is how long the terminal stays a row shorter: long enough
@@ -498,12 +503,19 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
+		fg := t.foreground()
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
+				out := append([]byte(nil), buf[:n]...)
+				// After the output: what a program wrote before it ended
+				// (its last state) is read after the shell took over.
+				if now := t.foreground(); now != fg && now > 0 {
+					fg, out = now, append(out, StatusClear...)
+				}
 				t.mu.Lock()
-				t.ring.Write(buf[:n])
-				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
+				t.ring.Write(out)
+				t.send(Message(KindOutput, out))
 				t.mu.Unlock()
 			}
 			if err != nil {

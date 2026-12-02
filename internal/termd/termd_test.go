@@ -80,6 +80,16 @@ func TestDaemon(t *testing.T) {
 	if dir := a.waitCwd(t); dir != "/usr" {
 		t.Fatalf("cwd of the foreground job: %q", dir)
 	}
+	// A program's reported state ends with it: the output read after the
+	// foreground process group changed gets a clear.
+	a.send(KindInput, []byte("\x03"))
+	a.waitFor(t, "$ ")
+	a.seen.Reset()
+	a.send(KindInput, []byte("sh -c 'echo IN-$((3+3)); sleep 0.3'; echo AFTER-$((3+4))\n"))
+	a.waitFor(t, "AFTER-7\r\n$ "+StatusClear)
+	if seen := a.seen.String(); !strings.Contains(seen, "IN-6\r\n"+StatusClear+"AFTER-7") {
+		t.Fatalf("no clear between the job's output and the shell's: %q", seen)
+	}
 	a.close()
 
 	// The shell is still there, with what it wrote.
@@ -88,6 +98,9 @@ func TestDaemon(t *testing.T) {
 		t.Fatalf("hello of a reattach: %+v", b.hello)
 	}
 	b.waitFor(t, "MARK-42")
+	if !Has(b.hello.Version, b.hello.Capabilities, CapReplay) || b.hello.Replay == 0 || b.hello.Replay > uint64(RingSize) {
+		t.Fatalf("hello's replay: %+v", b.hello)
+	}
 	// A resize during the reattach's repaint stays.
 	b.send(KindResize, ResizePayload(80, 30))
 	time.Sleep(2 * repaintDelay)

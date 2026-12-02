@@ -42,13 +42,14 @@ type Killer interface {
 }
 
 // Replayer is a Backend whose output may start with the terminal's earlier
-// output.
+// output: n bytes of it, or, when not exact, what comes in replayWindow.
 type Replayer interface {
-	Replays() bool
+	Replayed() (n int64, exact bool)
 }
 
-// replayWindow is how long after the start output counts as replayed, for
-// the probes a program sent long ago (screen.Term.NoStatusProbe).
+// replayWindow is how long after the start output may be replayed when the
+// daemon does not tell its length. Only OSC 7501 probes are left
+// unanswered then: a program may query on the repaint a reattach asks for.
 const replayWindow = 2 * time.Second
 
 // Session feeds a backend's output to the hub its clients attach to. It
@@ -83,8 +84,15 @@ func NewRecorded(backend Backend, cols, rows int, rec *Recorder) *Session {
 		return err
 	}, s.resize)
 	rec.SetState(s.hub.State)
-	if r, ok := backend.(Replayer); ok && r.Replays() {
-		s.hub.HoldProbes(time.Now().Add(replayWindow))
+	if r, ok := backend.(Replayer); ok {
+		// Queries in replayed output were asked long ago; the answer would
+		// go to whatever runs now (a shell, as text on its command line).
+		switch n, exact := r.Replayed(); {
+		case !exact:
+			s.hub.HoldProbes(time.Now().Add(replayWindow))
+		case n > 0:
+			s.hub.HoldReplies(n)
+		}
 	}
 	go s.pump()
 	return s

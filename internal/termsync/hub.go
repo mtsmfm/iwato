@@ -84,6 +84,7 @@ type Hub struct {
 	activity  Activity
 	bells     int
 	probesAt  time.Time // OSC 7501 probes are answered from then on
+	held      int64     // bytes of output still to come whose queries are not answered
 
 	input   func([]byte) error
 	inputMu sync.Mutex
@@ -137,7 +138,17 @@ func (h *Hub) Feed(b []byte) {
 	defer h.mu.Unlock()
 	was := h.term.Modes().Sync
 	h.term.NoStatusProbe = time.Now().Before(h.probesAt)
-	h.term.Write(b)
+	for len(b) > 0 {
+		n, quiet := len(b), h.held > 0
+		if quiet {
+			n = int(min(int64(n), h.held))
+			h.held -= int64(n)
+		}
+		h.term.NoReplies = quiet
+		h.term.Write(b[:n])
+		b = b[n:]
+	}
+	h.term.NoReplies = false
 	if m := h.term.Modes(); m.Sync && !was {
 		h.syncSince = time.Now()
 	}
@@ -178,9 +189,14 @@ func (h *Hub) touched() {
 	h.mu.Unlock()
 }
 
-// HoldProbes leaves OSC 7501 probes in output fed before t unanswered:
-// replayed output asked them long ago, and the answer would go to whatever
-// runs now (a shell, as text on its command line).
+// HoldReplies leaves the queries in the next n bytes of output unanswered.
+func (h *Hub) HoldReplies(n int64) {
+	h.mu.Lock()
+	h.held = n
+	h.mu.Unlock()
+}
+
+// HoldProbes leaves OSC 7501 probes in output fed before t unanswered.
 func (h *Hub) HoldProbes(t time.Time) {
 	h.mu.Lock()
 	h.probesAt = t

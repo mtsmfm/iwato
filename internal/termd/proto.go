@@ -71,10 +71,18 @@ const (
 	CapSFTPWhole = "sftp-whole"
 	// CapPixels: a resize can carry the size in pixels.
 	CapPixels = "pixels"
+	// CapReplay: the hello's Replay is the replayed output's length.
+	CapReplay = "replay"
 )
 
+// StatusClear is what the daemon adds to a terminal's output when the
+// PTY's foreground process group changed (a program ended, was stopped or
+// started): a Program Status Protocol (OSC 7501) clear, so that the state
+// a program reported does not outlive it.
+const StatusClear = "\x1b]7501;state=clear\x1b\\"
+
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels}
+var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels, CapReplay}
 
 // Has tells whether a daemon of version with caps (as its list or hello
 // said them) serves capability c. Version 1 said none: it has terminals.
@@ -143,7 +151,8 @@ type Open struct {
 
 // Hello starts an attachment. Started and DaemonStarted are Unix
 // milliseconds; Offset is the position in the terminal's output where the
-// replayed output starts (bytes before it are gone).
+// replayed output starts (bytes before it are gone), Replay how many bytes
+// of output are replayed (CapReplay) before the live output.
 type Hello struct {
 	Version       int      `json:"version"`
 	Capabilities  []string `json:"capabilities,omitempty"`
@@ -153,6 +162,7 @@ type Hello struct {
 	Cols          int      `json:"cols"`
 	Rows          int      `json:"rows"`
 	Offset        uint64   `json:"offset"`
+	Replay        uint64   `json:"replay,omitempty"`
 }
 
 // Exit is a terminal's end: its process's exit status (128+signal when a
