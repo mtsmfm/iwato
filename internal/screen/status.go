@@ -63,10 +63,10 @@ func (t *Term) programStatus(body string) {
 	default:
 		return
 	}
-	t.status = r
-	if r.State == "done" || r.State == "blocked" || r.State == "error" {
-		t.ended, t.ends = r, t.ends+1
+	if r != t.status && (r.State == "done" || r.State == "blocked" || r.State == "error") {
+		t.ended, t.ends = r, t.ends+1 // a repeat (a redraw, a state sent unasked) is no new end
 	}
+	t.status = r
 }
 
 // statusText decodes a report's base64 text, its line breaks and tabs as

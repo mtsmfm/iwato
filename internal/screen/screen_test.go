@@ -304,6 +304,11 @@ func TestProgramStatus(t *testing.T) {
 		}
 	}
 	_, before := tm.Ended()
+	tm.Write([]byte("\x1b]7501;state=error\x07\x1b]7501;state=error\x07"))
+	if _, n := tm.Ended(); n != before+1 {
+		t.Errorf("a repeated error counted %d times", n-before)
+	}
+	_, before = tm.Ended()
 	tm.Write([]byte("\x1b]7501;state=done\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x1b]7501;state=clear\x07"))
 	if ended, n := tm.Ended(); n != before+2 || ended.State != "done" || tm.Status() != (Status{}) {
 		t.Errorf("two ends in one write: %+v %d (from %d), status %+v", ended, n, before, tm.Status())
