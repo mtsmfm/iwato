@@ -1294,12 +1294,11 @@
 
       async openText(path) {
         const ready = this.text.ready();
-        const seen = Date.now();
-        const [data, stamp] = await Promise.all([this.readFile(path), this.stamp(path).catch(() => null)]);
+        const data = await this.readFile(path);
         const split = lines(String(data.content ?? ''));
         if (!split) throw new Error(mixedEnding());
         await ready;
-        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false, stamp, seen, unsettled: true };
+        return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
       }
 
       readFile(path) {
@@ -1334,7 +1333,9 @@
           const stamp = await this.stamp(doc.path);
           if (doc !== this.current) return;
           if (!doc.image) {
-            if (doc.stamp !== stamp || doc.unsettled) await this.follow(doc, stamp);
+            if (stamp === doc.stamp) doc.pending = null;
+            else if (stamp !== doc.pending) doc.pending = stamp;
+            else await this.follow(doc, stamp);
           } else if (doc.stamp == null) doc.stamp = stamp;
           else if (doc.stamp !== stamp) await this.reload();
         } catch (_) {
@@ -1344,33 +1345,31 @@
         }
       }
 
-      // follow reads the text again and puts the difference in, keeping the
-      // cursor and the scroll. SFTP's modification time has whole seconds,
-      // so a write in the second of a stamp seen keeps the stamp: the text
-      // stays unsettled until a read starts 2 seconds after the stamp was
-      // first seen.
+      // follow reads the text again once its stamp has stayed the same for
+      // a round (doc.pending): not halfway through a write, and after the
+      // stamp's second (SFTP's modification time has whole seconds). The
+      // difference goes in outside the undo history, keeping the cursor and
+      // the scroll. doc.stamp is the stamp of the text last read (null:
+      // not known yet, so the first stable round reads and compares).
       async follow(doc, stamp) {
         if (this.dirty(doc) || this.saving) return;
-        const started = Date.now();
-        if (doc.stamp !== stamp) doc.seen = started;
         const base = doc.version;
         const saves = this.saves;
         let data;
         try {
           data = await this.readFile(doc.path);
         } catch (error) {
-          // Not text any more, too large, or gone: said once, not read
-          // every round. Network failures are tried again.
-          if (!error.status || error.status >= 500 || doc !== this.current) throw error;
-          if (doc.stamp !== stamp) this.status.textContent = t('editor.cannotFollow', { path: tilde(doc.path), message: error.message });
+          // Not text any more, or too large: said once for this stamp.
+          if (doc !== this.current || (error.status !== 413 && error.status !== 415)) throw error;
           doc.stamp = stamp;
-          doc.unsettled = false;
+          doc.pending = null;
+          this.status.textContent = t('editor.cannotFollow', { path: tilde(doc.path), message: error.message });
           return;
         }
         // A save or a reload meanwhile has the newer text.
         if (doc !== this.current || this.text.hidden || this.dirty(doc) || this.saving || this.saves !== saves || doc.version !== base) return;
         doc.stamp = stamp;
-        doc.unsettled = started - doc.seen < 2000;
+        doc.pending = null;
         const version = String(data.version || '');
         if (version === doc.version) return;
         const split = lines(String(data.content ?? ''));
@@ -1379,19 +1378,7 @@
         doc.version = version;
         doc.content = split.text;
         this.conflict.hidden = true;
-        this.previewImages = new Map();
-        this.previewShown = null;
-        if ((data.writable === false) !== !!doc.readOnly) {
-          this.text.stash(doc);
-          if (doc.state) { doc.start = doc.state.selection.main.anchor; doc.end = doc.state.selection.main.head; }
-          doc.readOnly = data.writable === false;
-          doc.value = split.text;
-          doc.state = null;
-          this.text.show(doc);
-          this.render();
-        } else {
-          this.text.replace(split.text);
-        }
+        this.text.replace(split.text);
         this.edited();
         this.status.textContent = t('editor.followed', { path: tilde(doc.path), time: clock() });
       }

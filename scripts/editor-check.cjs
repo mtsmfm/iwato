@@ -240,12 +240,15 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     // Changed elsewhere without unsaved changes: the text follows, the
     // cursor stays at the end.
     check(await external('/home/dev/work/iwato/main.go', '// top\n' + await read('/home/dev/work/iwato/main.go')) === 200, 'an agent changes the open file');
-    await page.waitForFunction((sel) => __editorText(sel).startsWith('// top\n'), textSel, { timeout: 10000 });
+    await page.waitForFunction((sel) => __editorText(sel).startsWith('// top\n'), textSel, { timeout: 15000 });
     check(await page.evaluate((sel) => !document.querySelector(sel), panelSel + ' .editor-tab[data-dirty=true]'), 'a followed change is not unsaved');
     await page.evaluate((sel) => __editorFocus(sel), textSel);
+    const followed = await page.evaluate((sel) => __editorText(sel), textSel);
     await page.keyboard.press(mod + '+Z');
-    check((await page.evaluate((sel) => __editorText(sel), textSel)).startsWith('// top\n'), 'undo leaves the followed change');
-    await page.keyboard.press(mod + '+Shift+Z');
+    const undone = await page.evaluate((sel) => __editorText(sel), textSel);
+    check(undone !== followed && undone.startsWith('// top\n'), 'undo takes back the typing, not the followed change');
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+Y');
+    check(await page.evaluate((sel) => __editorText(sel), textSel) === followed, 'redo puts it back');
     await page.keyboard.type('!');
     check((await page.evaluate((sel) => __editorText(sel), textSel)).endsWith('// 編集しました\n!'), 'the cursor kept its place');
     await page.keyboard.press('Backspace');
