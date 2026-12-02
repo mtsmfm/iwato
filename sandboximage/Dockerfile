@@ -207,6 +207,7 @@ RUN install -d -m 755 /usr/local/lib/iwato \
 RUN ln -s /home/dev/.iwato-agents.md /AGENTS.md \
     && ln -s /etc/iwato/gitconfig /etc/gitconfig && ln -s /etc/iwato/tmux.conf /etc/tmux.conf \
     && install -m 755 /etc/iwato/iwato-browser /usr/local/bin/iwato-browser \
+    && install -m 755 /etc/iwato/iwato-pager /usr/local/bin/iwato-pager \
     && chmod 755 /usr/local/bin/iwato-desktop /usr/local/bin/iwato-desktop-doctor && chmod -R a+rX /etc/iwato /etc/openshell \
     && ln -s /etc/iwato/desktop/gpu-env.sh /etc/profile.d/iwato-gpu.sh \
     && echo '[ -r /etc/iwato/desktop/gpu-env.sh ] && . /etc/iwato/desktop/gpu-env.sh' >> /etc/bash.bashrc \

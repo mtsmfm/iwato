@@ -1389,7 +1389,8 @@
       this.root.addEventListener('touchmove', (event) => {
         if (!toApp() || lastY === null || event.touches.length !== 1) return;
         // A long press drags the selection.
-        if (arrows() && !document.getSelection().isCollapsed) return;
+        const sel = document.getSelection();
+        if (arrows() && !sel.isCollapsed && this.root.contains(sel.anchorNode)) return;
         event.preventDefault();
         const y = event.touches[0].clientY;
         swipe += y - lastY;
