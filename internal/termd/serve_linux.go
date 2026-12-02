@@ -2,6 +2,7 @@ package termd
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -313,7 +314,11 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: uint64(len(replay)), Gone: t.gone})
+	replayed := uint64(len(replay))
+	if created {
+		replayed = 0 // its first output: queries in it are for this attachment
+	}
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -399,6 +404,19 @@ func (t *term) foreground() int {
 		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
 	}
 	return pgrp
+}
+
+// goneWait bounds how long a 'g' waits for the PTY to be read empty
+// (output that goes on: a chatty program started at once).
+const goneWait = 200 * time.Millisecond
+
+// unread is how many bytes of output the PTY holds, 0 when unknown.
+func (t *term) unread() int {
+	n := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.TIOCINQ) })
+	}
+	return n
 }
 
 // groupGone tells whether the leader of a process group (the program a
@@ -520,21 +538,33 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
-		fg := t.foreground()
+		// fg is the foreground group as of the last read; reporter the one
+		// that had it when a report (OSC 7501) was read, whose going away
+		// is told (not that of a job it started); pending since when that
+		// is told once what it wrote is read.
+		fg, reporter := t.foreground(), 0
+		var pending time.Time
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
 				// Checked after each read: what took the foreground back (a
 				// shell) writes once the program went away.
 				now := t.foreground()
-				gone := now > 0 && now != fg && fg > 0 && groupGone(fg)
+				left := now > 0 && now != fg && groupGone(fg) // and wrote its last in this read
+				if left && fg == reporter {
+					reporter, pending = 0, time.Now()
+				}
 				if now > 0 {
 					fg = now
+				}
+				if !left && pending.IsZero() && bytes.Contains(buf[:n], []byte("\x1b]7501;")) {
+					reporter = fg
 				}
 				t.mu.Lock()
 				t.ring.Write(buf[:n])
 				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
-				if gone {
+				if !pending.IsZero() && (t.unread() == 0 || time.Since(pending) > goneWait) {
+					pending = time.Time{}
 					t.gone = t.ring.Total()
 					t.send(Message(KindGone, nil))
 				}

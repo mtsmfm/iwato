@@ -119,17 +119,19 @@ func TestDaemon(t *testing.T) {
 		t.Fatal("exit status:", st, err)
 	}
 
-	// A program that leaves the foreground ending or stopped is told after
-	// its output; one taking it is not.
+	// A program that reported leaving the foreground, ended or stopped, is
+	// told after all its output; a job that did not report, or one taking
+	// the foreground, is not.
 	g := attach(t, bin, key, "3", "-cols", "80", "-rows", "24", "3", "--", "/bin/sh")
-	g.send(KindInput, []byte("echo READY-$((1+8))\n"))
-	g.waitFor(t, "READY-9")
-	g.send(KindInput, []byte("sh -c 'echo IN-$((3+3)); sleep 0.3'; echo AFTER-$((3+4))\n"))
+	g.send(KindInput, []byte("sh -c 'echo PLAIN-$((2+3)); sleep 0.2'; echo DONE-$((2+4))\n"))
+	g.waitFor(t, "DONE-6")
+	const report = `printf "\\033]7501;state=%s\\007"`
+	g.send(KindInput, []byte("sh -c '"+report+" working; echo IN-$((3+3)); sleep 0.3; seq 8000; "+report+" idle'; echo AFTER-$((3+4))\n"))
 	g.waitUntil(t, "the job's end", func(string) bool { return len(g.gone) == 1 })
-	if at := strings.Index(g.seen.String(), "IN-6"); at < 0 || g.gone[0] < at {
-		t.Fatalf("gone at %d in %q", g.gone[0], g.seen.String())
+	if seen := g.seen.String(); g.gone[0] < strings.LastIndex(seen, "state=idle") || !strings.Contains(seen, "IN-6") {
+		t.Fatalf("gone at %d in %q", g.gone[0], seen)
 	}
-	g.send(KindInput, []byte("sh -c 'echo Z-$((5+5)); sleep 20'\n"))
+	g.send(KindInput, []byte("sh -c '"+report+" working; echo Z-$((5+5)); sleep 20'\n"))
 	g.waitFor(t, "Z-10")
 	g.send(KindInput, []byte("\x1a"))
 	g.waitUntil(t, "the job's stop", func(string) bool { return len(g.gone) == 2 })

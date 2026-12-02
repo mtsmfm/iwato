@@ -599,6 +599,12 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 			place = strconv.Itoa(i + 1)
 		}
 		t := old[name]
+		if (t == nil || !t.attached.Equal(scr.attached)) && scr.activity.Replaying {
+			if t != nil {
+				current[name] = t
+			}
+			continue // the replay's ends are no news: counted once it is in
+		}
 		if t == nil || !t.attached.Equal(scr.attached) {
 			// First seen, or attached again (after an update of Iwato, a
 			// lost connection): what is on the screen already, and the
