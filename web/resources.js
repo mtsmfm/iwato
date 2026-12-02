@@ -118,7 +118,7 @@
 
   // subscriptionView keeps what the sidebar shows of GET /api/usage (usage.go).
   const usageServices = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
-  const usageCodes = ['usage_no_sandbox', 'usage_no_token', 'usage_http', 'usage_failed'];
+  const usageCodes = ['usage_no_sandbox', 'usage_no_cli', 'usage_no_token', 'usage_http', 'usage_failed'];
   function subscriptionView(d) {
     const time = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : '';
     return (Array.isArray(d?.services) ? d.services : []).filter((r) => usageServices[r?.service]).slice(0, 4).map((r) => ({
@@ -372,9 +372,11 @@
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
         const label = (w) => windowLabel(w);
         const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-        const line = (w) => {
+        // A group's 5-hour and weekly lines (Gemini's Claude) say which is which.
+        const line = (w, ws) => {
           const p = pace(w, now);
-          let text = label(w) + (w.kind === '5h-model' ? ' ' + t('usage.window.5h') : '') + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
+          const both = w.model && ws.some((x) => x !== w && x.model === w.model);
+          let text = label(w) + (both ? ' ' + t(w.hours >= 24 ? 'usage.window.7d' : 'usage.window.5h') : '') + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
           if (!passed(w) && p != null && w.hours >= 24) text += ' (' + t('usage.pace.even', { n: Math.round(p * 100) }) + ')';
           if (w.resetsAt) text += ' · ' + t('usage.reset.at', { time: time(w.resetsAt) });
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
@@ -398,7 +400,7 @@
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { status: s.status }) : '');
-          const title = [s.name, ...s.windows.map(line), why, t('usage.open')].filter(Boolean).join('\n');
+          const title = [s.name, ...s.windows.map((w) => line(w, s.windows)), why, t('usage.open')].filter(Boolean).join('\n');
           const row = (name, five, week, sub, w) => {
             const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
             r.type = 'button';
