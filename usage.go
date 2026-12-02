@@ -20,13 +20,14 @@ import (
 // (5 hours, the week), read inside a running sandbox the
 // provider is attached to, with one exec of curl. The token is the provider's
 // placeholder in that sandbox; the sandbox's proxy puts the gateway's
-// credential in on the way out, so Iwato never holds it.
+// credential in on the way out, so Iwato never holds it. Gemini's is agy's
+// own usage report, run where agy is installed (docs/adr/0033).
 
 // usageWindow is one limit window: how much of it is used and when it
 // resets.
 type usageWindow struct {
-	// Kind is 5h, 7d, 7d-opus, 7d-sonnet or 7d-model (Model names the
-	// model; others: the window's hours, 12h).
+	// Kind is 5h, 7d, 7d-opus, 7d-sonnet, 5h-model or 7d-model (Model
+	// names the model or group; others: the window's hours, 12h).
 	Kind     string    `json:"kind"`
 	Model    string    `json:"model,omitempty"`
 	Used     float64   `json:"used"` // percent, 0-100
@@ -50,22 +51,45 @@ type usageReport struct {
 
 // usageService reads one subscription.
 type usageService struct {
-	id      string
-	profile string // the provider profile whose placeholder the script uses
+	id string
+	// profile is the provider profile whose placeholder the script uses;
+	// without one the script runs in any running sandbox and prints
+	// usageNoCLI where its program is missing.
+	profile string
 	script  string
+	timeout time.Duration // 45s when zero
 	parse   func(body []byte, now time.Time) ([]usageWindow, error)
 }
 
 // The scripts print the body, then the HTTP status on a line of its own,
 // or usageNoToken when the provider's variable is missing.
-const usageNoToken = "iwato-no-token"
+const (
+	usageNoToken = "iwato-no-token"
+	usageNoCLI   = "iwato-no-cli"
+)
 
 var usageServices = []usageService{
 	{id: "claude", profile: claudeSubscriptionProfileID, parse: parseClaudeUsage, script: `[ -n "${` + claudeOAuthCredentialKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
 exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + claudeOAuthCredentialKey + `" -H 'anthropic-beta: oauth-2025-04-20' https://api.anthropic.com/api/oauth/usage`},
 	{id: "codex", profile: codexSubscriptionProfileID, parse: parseCodexUsage, script: `[ -n "${` + codexOAuthCredentialKey + `-}" ] && [ -n "${` + codexAccountKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
 exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + codexOAuthCredentialKey + `" -H "chatgpt-account-id: $` + codexAccountKey + `" https://chatgpt.com/backend-api/wham/usage`},
+	{id: "gemini", parse: parseGeminiUsage, script: geminiUsageScript, timeout: 2 * time.Minute},
 }
+
+// geminiUsageScript runs agy's usage report (`agy -p /usage`, which Google
+// allows: docs/adr/0033) with agy's own sign-in, from a temporary folder,
+// with its auto-update off and a browser that fails: a sign-in that needs
+// the owner must not open a page every 5 minutes (CodexBar #4441), and a
+// background run must not download updates (CodexBar #4739). It prints
+// agy's JSON and 200.
+const geminiUsageScript = `cd "$HOME" 2>/dev/null || exit 0
+PATH="$HOME/.local/bin:$PATH"
+a=$(mise which agy 2>/dev/null) || a=$(command -v agy) || { echo ` + usageNoCLI + `; exit 0; }
+d=$(mktemp -d) || exit 0
+trap 'rm -rf "$d"' EXIT
+printf '#!/bin/sh\nexit 1\n' >"$d/open" && chmod 700 "$d/open" && ln -s open "$d/xdg-open" && cd "$d" || exit 0
+PATH="$d:$PATH" BROWSER="$d/open" AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 100 "$a" -p /usage --output-format json --print-timeout 90s </dev/null 2>/dev/null
+printf '\n200\n'`
 
 // scriptRunner runs a shell script in a running sandbox as its user and
 // returns what it printed (OpenShell, Fake).
@@ -160,22 +184,28 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 	for _, svc := range due {
 		names := []string{}
 		for _, p := range providers {
-			if providerBase(p) == svc.profile {
+			if svc.profile != "" && providerBase(p) == svc.profile {
 				names = append(names, p.Name)
 			}
 		}
 		m.mu.Lock()
 		m.tried[svc.id] = time.Now()
-		if len(names) == 0 {
+		if svc.profile != "" && len(names) == 0 {
 			delete(m.reports, svc.id)
 			m.mu.Unlock()
 			continue
 		}
+		last := m.reports[svc.id].Sandbox
 		m.mu.Unlock()
-		r := s.readService(ctx, run, svc, names, attached)
+		r := s.readService(ctx, run, svc, names, attached, last)
 		m.mu.Lock()
+		old, seen := m.reports[svc.id]
+		if r.Code == "usage_no_sandbox" && svc.profile == "" && !seen {
+			// No running sandbox has its program: not shown.
+			m.mu.Unlock()
+			continue
+		}
 		if r.Code != "" {
-			old := m.reports[svc.id]
 			old.Service, old.Code, old.Params = svc.id, r.Code, r.Params
 			r = old
 		} else {
@@ -187,13 +217,25 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 }
 
 // readService runs the service's script in the first running sandbox with
-// one of its providers attached.
-func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageService, names []string, attached map[string][]string) usageReport {
+// one of its providers attached. A service without a profile tries every
+// running sandbox, the last one read first, until one answers.
+func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageService, names []string, attached map[string][]string, last string) usageReport {
 	fail := func(code string, params map[string]any) usageReport {
 		return usageReport{Service: svc.id, Code: code, Params: params}
 	}
-	for _, sb := range s.sandboxList() {
-		if !slices.ContainsFunc(attached[sb.Name], func(p string) bool { return slices.Contains(names, p) }) {
+	list := s.sandboxList()
+	if svc.profile == "" {
+		slices.SortStableFunc(list, func(a, b Sandbox) int {
+			return boolOrder(b.Name == last) - boolOrder(a.Name == last)
+		})
+	}
+	timeout := svc.timeout
+	if timeout == 0 {
+		timeout = 45 * time.Second
+	}
+	var first *usageReport
+	for _, sb := range list {
+		if svc.profile != "" && !slices.ContainsFunc(attached[sb.Name], func(p string) bool { return slices.Contains(names, p) }) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -202,32 +244,64 @@ func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageSer
 		if !running {
 			continue
 		}
-		rctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		rctx, cancel := context.WithTimeout(ctx, timeout)
 		out, err := run.RunScript(rctx, sb, svc.script)
 		cancel()
-		if err != nil {
-			log.Printf("usage %s in %s: %v", svc.id, sb.Name, english(err))
-			return fail("usage_failed", map[string]any{"sandbox": sb.Name})
-		}
-		body, status, err := splitUsageOutput(out)
+		r := readServiceOutput(svc, sb.Name, out, err)
 		switch {
-		case err != nil:
-			log.Printf("usage %s in %s: %v", svc.id, sb.Name, err)
-			return fail("usage_failed", map[string]any{"sandbox": sb.Name})
-		case status == 0:
-			return fail("usage_no_token", map[string]any{"sandbox": sb.Name})
-		case status != http.StatusOK:
-			log.Printf("usage %s in %s: HTTP %d", svc.id, sb.Name, status)
-			return fail("usage_http", map[string]any{"sandbox": sb.Name, "status": strconv.Itoa(status)})
+		case r.Code == "":
+			return r
+		case r.Code == "usage_no_sandbox":
+			continue
+		case svc.profile != "":
+			return r
+		case first == nil:
+			first = &r
 		}
-		windows, err := svc.parse(body, time.Now())
-		if err != nil {
-			log.Printf("usage %s in %s: %v", svc.id, sb.Name, err)
-			return fail("usage_failed", map[string]any{"sandbox": sb.Name})
-		}
-		return usageReport{Service: svc.id, Windows: windows, At: time.Now().UTC(), Sandbox: sb.Name}
+	}
+	if first != nil {
+		return *first
 	}
 	return fail("usage_no_sandbox", nil)
+}
+
+func boolOrder(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// readServiceOutput makes a report of what the script printed in sandbox;
+// usage_no_sandbox when its program is not there.
+func readServiceOutput(svc usageService, sandbox string, out []byte, err error) usageReport {
+	fail := func(code string, params map[string]any) usageReport {
+		return usageReport{Service: svc.id, Code: code, Params: params}
+	}
+	if err != nil {
+		log.Printf("usage %s in %s: %v", svc.id, sandbox, english(err))
+		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+	}
+	if string(bytes.TrimSpace(out)) == usageNoCLI {
+		return fail("usage_no_sandbox", nil)
+	}
+	body, status, err := splitUsageOutput(out)
+	switch {
+	case err != nil:
+		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
+		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+	case status == 0:
+		return fail("usage_no_token", map[string]any{"sandbox": sandbox})
+	case status != http.StatusOK:
+		log.Printf("usage %s in %s: HTTP %d", svc.id, sandbox, status)
+		return fail("usage_http", map[string]any{"sandbox": sandbox, "status": strconv.Itoa(status)})
+	}
+	windows, err := svc.parse(body, time.Now())
+	if err != nil {
+		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
+		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+	}
+	return usageReport{Service: svc.id, Windows: windows, At: time.Now().UTC(), Sandbox: sandbox}
 }
 
 // splitUsageOutput takes the body and the status curl printed after it;
@@ -356,6 +430,82 @@ func parseCodexUsage(body []byte, now time.Time) ([]usageWindow, error) {
 	return out, nil
 }
 
+// parseGeminiUsage reads agy's usage report (--output-format json):
+// command.data.groups[], each with buckets {window, remaining_fraction,
+// reset_time}. The Gemini group is the plan's 5-hour and weekly windows;
+// another group (Claude and GPT models) shows once used, an unused
+// window's reset being 1970.
+func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
+	type bucket struct {
+		ID        string   `json:"id"`
+		Window    string   `json:"window"`
+		Remaining *float64 `json:"remaining_fraction"`
+		ResetTime string   `json:"reset_time"`
+		Disabled  bool     `json:"disabled"`
+	}
+	var v struct {
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Name    string   `json:"name"`
+					Buckets []bucket `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if i := bytes.IndexByte(body, '{'); i > 0 {
+		body = body[i:]
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		return nil, err
+	}
+	if v.Status != "SUCCESS" {
+		msg := v.Error
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return nil, fmt.Errorf("agy's report: %s %s", v.Status, msg)
+	}
+	var plan, others []usageWindow
+	for _, g := range v.Command.Data.Groups {
+		lower := strings.ToLower(g.Name)
+		name := "Claude" // Claude and GPT models: the sidebar's column is narrow
+		if !strings.Contains(lower, "claude") {
+			name = strings.TrimSpace(g.Name[:len(strings.TrimSuffix(lower, " models"))])
+		}
+		for _, b := range g.Buckets {
+			kind := ""
+			switch w, id := strings.ToLower(b.Window), strings.ToLower(b.ID); {
+			case w == "5h" || strings.Contains(id, "5h"):
+				kind = "5h"
+			case w == "weekly" || strings.Contains(id, "weekly"):
+				kind = "7d"
+			}
+			if b.Disabled || b.Remaining == nil || kind == "" || name == "" || len(name) > 40 {
+				continue
+			}
+			w := usageWindow{Kind: kind, Used: clampPercent((1 - *b.Remaining) * 100)}
+			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil && at.Year() > 2000 {
+				w.ResetsAt = at.UTC()
+			}
+			switch {
+			case strings.Contains(lower, "gemini"):
+				plan = append(plan, w)
+			case w.Used > 0:
+				w.Kind, w.Model = kind+"-model", name
+				others = append(others, w)
+			}
+		}
+	}
+	out := append(plan, others...)
+	if len(out) == 0 {
+		return nil, errors.New("no usage windows in the answer")
+	}
+	return out, nil
+}
+
 func windowKind(seconds int64) string {
 	switch seconds {
 	case 5 * 3600:
@@ -400,7 +550,7 @@ func (s *Server) usageSummary() string {
 				parts = append(parts, fmt.Sprintf("%s %.0f%%", w.Kind, w.Used))
 			}
 		}
-		name := map[string]string{"claude": "Claude", "codex": "Codex"}[r.Service]
+		name := map[string]string{"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}[r.Service]
 		lines = append(lines, name+" "+strings.Join(parts, " · "))
 	}
 	return strings.Join(lines, "\n")

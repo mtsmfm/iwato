@@ -86,7 +86,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.click('#menu-button');
       const usage = page.locator('#menu-usage');
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
-      check(/Claude\s*Fable\s*Codex/.test(await usage.innerText()) && !/%|Gemini/.test(await usage.innerText()), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
+      check(/Claude\s*Fable\s*Codex\s*Gemini/.test(await usage.innerText()) && !(await usage.innerText()).includes('%'), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
       await usage.locator('.usage-service').first().click();
       const dialog = page.locator('.usage-dialog');
       await dialog.locator('.usage-chart-line').waitFor({ timeout: 10000 });
@@ -108,12 +108,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
       const usageText = await usage.innerText();
       const codexWeek = usage.locator('.usage-service', { hasText: 'Codex' }).locator('.usage-bar').nth(1);
-      check(/Claude\s*Fable\s*Codex/.test(usageText) && !usageText.includes('Gemini') && !usageText.includes('%') && await codexWeek.locator('i.warn').count() === 1, 'a row per service, bars only; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
+      check(/Claude\s*Fable\s*Codex\s*Gemini\s*Claude/.test(usageText) && !usageText.includes('%') && await codexWeek.locator('i.warn').count() === 1, 'a row per service, bars only; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
       check(await usage.locator('.usage-pace').count() === 3, "an even-pace mark on the weeks' bars");
       const codex = usage.locator('.usage-service', { hasText: 'Codex' });
       check(await codex.evaluate((el) => el.classList.contains('usage-stale')) && (await codex.getAttribute('title')).includes('40 分前の値'), 'an older reading is dimmed, with why in its title');
       const claudeTitle = await usage.locator('.usage-service').first().getAttribute('title');
-      check(await usage.locator('.usage-sub').count() === 1 && /Fable 41%/.test(claudeTitle), "the models' and groups' windows are rows of their own, in the column of their length");
+      check(await usage.locator('.usage-sub').count() === 2 && /Fable 41%/.test(claudeTitle), "the models' and groups' windows are rows of their own, in the column of their length");
       check(/5時間 62%/.test(claudeTitle) && /週 24% \(均等なら \d+%\)/.test(claudeTitle) && /このペースだと/.test(claudeTitle), 'the title has the numbers, the even pace and the forecast');
       await usage.scrollIntoViewIfNeeded();
       await shot('usage.png');

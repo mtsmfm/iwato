@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -23,6 +24,18 @@ func TestParseUsage(t *testing.T) {
 	// A weekly-only plan has no primary window.
 	if x, err := parseCodexUsage([]byte(`{"rate_limit":{"primary_window":null,"secondary_window":{"used_percent":10,"limit_window_seconds":604800}}}`), now); err != nil || len(x) != 1 || x[0].Kind != "7d" {
 		t.Fatalf("weekly only: %+v %v", x, err)
+	}
+	// Gemini: agy's report. An unused group (reset 1970) is left out; a used
+	// one is a row of its own.
+	g, err := parseGeminiUsage([]byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.87,"reset_time":"2026-12-08T08:59:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.84,"reset_time":"2026-12-02T04:32:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-02T05:00:00Z"}]}]}}}`), now)
+	if err != nil || len(g) != 3 || g[0].Kind != "7d" || math.Round(g[0].Used) != 13 || g[0].ResetsAt.Day() != 8 || g[1].Kind != "5h" || g[2].Kind != "5h-model" || g[2].Model != "Claude" || g[2].Used != 25 {
+		t.Fatalf("gemini: %+v %v", g, err)
+	}
+	if _, err := parseGeminiUsage([]byte(`{"status":"ERROR","error":"not signed in"}`), now); err == nil {
+		t.Fatal("agy's failed report")
+	}
+	if r := readServiceOutput(usageService{id: "gemini"}, "dev", []byte(usageNoCLI+"\n"), nil); r.Code != "usage_no_sandbox" {
+		t.Fatalf("no agy: %+v", r)
 	}
 	if _, err := parseClaudeUsage([]byte(`{"error":"x"}`), now); err == nil {
 		t.Fatal("an answer without windows")
