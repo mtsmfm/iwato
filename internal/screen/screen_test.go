@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"regexp"
@@ -275,5 +276,38 @@ func TestEmojiWidths(t *testing.T) {
 	}
 	if m == nil || string(m[1]) != strings.Join(want, ",") {
 		t.Error("web/term.js's emojiPresentation differs from width.go's")
+	}
+}
+
+func TestProgramStatus(t *testing.T) {
+	tm := New(10, 2)
+	var got []string
+	tm.Reply = func(b []byte) { got = append(got, string(b)) }
+	tm.Write([]byte("\x1b]7501;?\x1b\\\x1b[c"))
+	if len(got) != 2 || got[0] != statusReply {
+		t.Fatalf("replies %q", got)
+	}
+	msg := base64.StdEncoding.EncodeToString([]byte("approve Bash: make"))
+	for _, c := range []struct{ out, want string }{
+		{"state=working:app=claude-code", "{working  }"},
+		{"id=a1:state=working", "{working  }"},
+		{"state=done", "{working  }"}, // a subagent still works
+		{"id=a1:state=blocked:kind=question", "{blocked question }"},
+		{"id=a1:state=done", "{done  }"},
+		{"state=blocked:kind=permission:msg=" + msg, "{blocked permission approve Bash: make}"},
+		{"state=bogus", "{blocked permission approve Bash: make}"},
+		{"state=error:kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{error  }"},
+		{"id=a1:state=clear", "{error  }"},
+		{"state=clear", "{  }"},
+		{"id=a1:state=working", "{working  }"},
+	} {
+		tm.Write([]byte("\x1b]7501;" + c.out + "\x07"))
+		if s := fmt.Sprint(tm.Status()); s != c.want {
+			t.Errorf("after %q: %s, want %s", c.out, s, c.want)
+		}
+	}
+	tm.Write([]byte("\x1bc"))
+	if tm.Status() != (Status{}) {
+		t.Errorf("after RIS: %+v", tm.Status())
 	}
 }

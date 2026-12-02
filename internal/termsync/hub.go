@@ -67,6 +67,11 @@ type Activity struct {
 	// Alerts counts the alerts so far; Recent are the last of them.
 	Alerts uint64
 	Recent []Alert
+	// Status is what the program reports of itself (OSC 7501); it changed
+	// StatusChanges times so far, the last at StatusAt.
+	Status        screen.Status
+	StatusChanges uint64
+	StatusAt      time.Time
 }
 
 // Hub holds a session's terminal and serves its clients.
@@ -138,6 +143,10 @@ func (h *Hub) Feed(b []byte) {
 	if b := h.term.Bells(); b != h.bells {
 		h.bells = b
 		h.alert("")
+	}
+	if st := h.term.Status(); st != h.activity.Status {
+		h.activity.Status, h.activity.StatusAt = st, time.Now()
+		h.activity.StatusChanges++
 	}
 	events = slices.DeleteFunc(events, func(e screen.Event) bool {
 		if e.Kind == screen.EventNotify {

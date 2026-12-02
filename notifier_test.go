@@ -6,16 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"iwato/internal/screen"
 	"iwato/internal/termsync"
 )
 
 // termStep is what happens before one poll: the owner's input (keys, a
 // scroll, an attach, a detach), a page coming or going, the program's
-// alert, a new screen; then wait passes (termPoll when 0) and the
+// alert, the program's report of its state, a new screen; then wait passes (termPoll when 0) and the
 // notifier polls.
 type termStep struct {
 	input, enter, leave bool
 	ring                *string
+	status              *screen.Status
 	lines               []string
 	wait                time.Duration
 }
@@ -65,6 +67,10 @@ func quiet(d time.Duration) termStep { return termStep{wait: d} }
 
 func ring(text string) termStep { return termStep{ring: &text} }
 
+func report(state, msg string) termStep {
+	return termStep{status: &screen.Status{State: state, Msg: msg}}
+}
+
 func steps(parts ...any) []termStep {
 	var out []termStep
 	for _, p := range parts {
@@ -100,6 +106,10 @@ func runTermSteps(seq []termStep) []string {
 			scr.activity.Alerts++
 			scr.activity.Recent = append(scr.activity.Recent, termsync.Alert{At: now.Add(time.Second), Input: scr.activity.Input, Text: *s.ring})
 		}
+		if s.status != nil {
+			scr.activity.Status, scr.activity.StatusAt = *s.status, now.Add(time.Second)
+			scr.activity.StatusChanges++
+		}
 		if s.lines != nil {
 			scr.lines = s.lines
 		}
@@ -112,6 +122,8 @@ func runTermSteps(seq []termStep) []string {
 			got = append(got, fmt.Sprintf("%d:done", i))
 		case termAlert:
 			got = append(got, fmt.Sprintf("%d:alert %s", i, text))
+		case termFinished, termBlocked, termFailed:
+			got = append(got, fmt.Sprintf("%d:%s %s", i, map[termEvent]string{termFinished: "finished", termBlocked: "blocked", termFailed: "failed"}[ev], text))
 		}
 	}
 	return got
@@ -162,9 +174,43 @@ func TestTerminalDone(t *testing.T) {
 		{"bells: at once, one a minute, not after the owner's input", steps(
 			ring(""), ring("Task done"), quiet(time.Minute), ring("Waiting for input"), termStep{input: true}, ring("")),
 			[]string{"0:alert ", "3:alert Waiting for input"}},
+		{"reported: working holds it however quiet, bells aside", steps(
+			report("working", ""), work(6, "build"), quiet(10*time.Minute), ring("Waiting"), quiet(time.Minute), report("done", "Fixed it"), quiet(time.Minute)),
+			[]string{"10:finished Fixed it"}},
+		{"reported: a done that turns to work at once is not pushed", steps(
+			report("working", ""), work(6, "build"), termStep{status: &screen.Status{State: "done"}, wait: time.Second}, report("working", ""), quiet(time.Minute)),
+			nil},
+		{"reported: each block is pushed, an error too", steps(
+			report("working", ""), report("blocked", "approve Bash: make"), report("working", ""), report("blocked", "answer: which?"), quiet(time.Minute), report("error", "")),
+			[]string{"1:blocked approve Bash: make", "3:blocked answer: which?", "5:failed "}},
+		{"reported: idle after working is finished, idle at the start is not", steps(
+			report("idle", ""), quiet(time.Minute), report("working", ""), report("idle", ""), quiet(time.Minute)),
+			[]string{"3:finished "}},
+		{"reported done, then quit without a clear: bells and the screen count again", steps(
+			report("working", ""), report("done", ""), ring("same moment"), quiet(time.Minute), ring("later"), quiet(time.Minute), work(6, "make"), quiet(2*time.Minute)),
+			[]string{"1:finished ", "4:alert later", "12:done"}},
+		{"reported, then cleared: the screen's judgement starts afresh", steps(
+			report("working", ""), work(6, "build"), report("", ""), quiet(3*time.Minute)),
+			nil},
 	} {
 		if got := runTermSteps(c.steps); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestReportedStopMark(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	scr := termScreen{cols: 80, rows: len(termBase), lines: termBase}
+	scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: "blocked"}, 1, now
+	w := newTermWatch(now, scr, false, 0)
+	if w.stopped.IsZero() {
+		t.Fatal("a terminal blocked when first seen is not marked")
+	}
+	now = now.Add(termPoll)
+	scr.activity.Status, scr.activity.StatusChanges, scr.activity.StatusAt = screen.Status{State: "working"}, 2, now
+	w.observe(now, scr, false, 0)
+	if !w.stopped.IsZero() {
+		t.Fatal("the mark stays while it works")
 	}
 }

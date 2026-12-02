@@ -149,7 +149,8 @@ type Term struct {
 	MaxHistLines, MaxHistBytes int
 
 	title   string
-	dir     string // OSC 7
+	dir     string            // OSC 7
+	status  map[string]Status // OSC 7501 records by id, "" the root
 	bells   int
 	events  []Event
 	version uint64
@@ -995,6 +996,7 @@ func (t *Term) fullReset() {
 	t.g, t.gl, t.autowrap, t.origin, t.insert = [2]bool{}, 0, true, false, false
 	t.modes = Modes{}
 	t.title = ""
+	t.status = nil
 	t.resetTabs()
 	t.clearImages()
 }

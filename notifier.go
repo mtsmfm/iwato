@@ -161,7 +161,7 @@ func merge(messages []PushMessage) PushMessage {
 		counts = append(counts, fmt.Sprintf("承認待ち %d 件", n))
 	}
 	if idle > 0 {
-		counts = append(counts, fmt.Sprintf("止まったターミナル %d 件", idle))
+		counts = append(counts, fmt.Sprintf("ターミナル %d 件", idle))
 	}
 	if memory > 0 {
 		counts = append(counts, fmt.Sprintf("メモリ %d 件", memory))
@@ -298,6 +298,11 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 // the program outside an input window is pushed at once, once per
 // alertEvery.
 //
+// A program that reports its own state (OSC 7501: Claude Code, Codex) is
+// judged by that: done (or idle after working), blocked (waiting for the
+// owner) and error are pushed once they held statusSettle, its screen and
+// bells are not until reportQuiet after it stopped working.
+//
 // While a page is in use (presence.go) nothing is pushed: the page marks
 // the terminal instead.
 const (
@@ -306,6 +311,11 @@ const (
 	workPolls   = 3
 	workSpan    = 20 * time.Second
 	idleAfter   = time.Minute
+	// Some agents report done between steps and work on.
+	statusSettle = 3 * time.Second
+	// reportQuiet after an agent reported done, idle or error its terminal
+	// is judged from the screen and bells again: it may have quit.
+	reportQuiet = 10 * time.Second
 	alertEvery  = time.Minute
 	// A clock that changes once a minute stays well below this.
 	alivePolls = 4
@@ -346,6 +356,8 @@ type termWatch struct {
 	attached           time.Time // the screen's attachment (termScreen.attached)
 	alerts             uint64    // termsync.Activity.Alerts seen
 	alerted            time.Time // the last alert pushed
+	statuses           uint64    // termsync.Activity.StatusChanges seen
+	worked             bool      // the program reported working since its last end
 }
 
 type termEvent int
@@ -354,12 +366,19 @@ const (
 	termNone termEvent = iota
 	termDone
 	termAlert
+	termFinished // the program reported done
+	termBlocked
+	termFailed
 )
 
 func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
 	keys := screenKeys(scr.lines)
-	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
-		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts}
+	var stopped time.Time
+	if st := scr.activity.Status.State; st == "done" || st == "blocked" || st == "error" {
+		stopped = now
+	}
+	return &termWatch{stopped: stopped, lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
+		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, statuses: scr.activity.StatusChanges}
 }
 
 // observe takes the terminal's screen at now and tells whether it is done
@@ -374,7 +393,21 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	owner := !in.IsZero() && in.After(t.polled.Add(-ownerWindow))
 	t.polled = now
 	alert, text := t.takeAlerts(scr.activity)
+	stopped := t.stopped
 	done := t.compare(now, scr, left, owner)
+	if a := scr.activity; a.Status.State != "" {
+		judged := t.stopped
+		t.stopped = stopped
+		ev, msg := t.reported(now, a)
+		if ev != termNone || a.Status.State == "working" || a.Status.State == "blocked" || now.Sub(a.StatusAt) < reportQuiet {
+			// The screen's work and the bells then are the agent's: once
+			// it ended (and maybe quit without a clear) the screen's
+			// judgement starts afresh.
+			t.runPolls = 0
+			return ev, msg
+		}
+		t.stopped = judged
+	}
 	switch {
 	case alert:
 		t.runPolls, t.stopped = 0, now
@@ -387,6 +420,39 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 		return termDone, ""
 	}
 	return termNone, ""
+}
+
+// reported tells what the program's own report brings that is new and has
+// held statusSettle.
+func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
+	state := a.Status.State
+	if a.StatusChanges == t.statuses || state != "working" && now.Sub(a.StatusAt) < statusSettle {
+		return termNone, ""
+	}
+	t.statuses = a.StatusChanges
+	ev := termNone
+	switch state {
+	case "working":
+		t.stopped, t.worked = time.Time{}, true
+		return termNone, ""
+	case "done":
+		ev = termFinished
+	case "idle":
+		if t.worked { // agents that end a turn with idle
+			ev = termFinished
+		}
+	case "blocked":
+		ev = termBlocked
+	case "error":
+		ev = termFailed
+	}
+	if state != "blocked" {
+		t.worked = false
+	}
+	if ev != termNone {
+		t.stopped = now
+	}
+	return ev, a.Status.Msg
 }
 
 func (t *termWatch) takeAlerts(a termsync.Activity) (bool, string) {
@@ -558,7 +624,7 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 			// replayed bells, are no news. A stop stays marked until the
 			// screen changes.
 			fresh := newTermWatch(now, scr, present, uses)
-			if t != nil {
+			if t != nil && !t.stopped.IsZero() {
 				fresh.stopped = t.stopped
 			}
 			t = fresh
@@ -613,10 +679,14 @@ func termMessage(sandbox, term, place string, lines []string, ev termEvent, text
 	if place != "" {
 		label += " (" + place + ")"
 	}
-	what := "止まりました"
-	if ev == termAlert {
-		what = "通知"
-	}
+	words := map[termEvent][2]string{
+		termDone:     {"止まりました", "画面が変わらなくなりました"},
+		termAlert:    {"通知", "ベルが鳴りました"},
+		termFinished: {"完了", "作業が終わりました"},
+		termBlocked:  {"入力待ち", "入力を待っています"},
+		termFailed:   {"エラー", "エラーで止まりました"},
+	}[ev]
+	what := words[0]
 	summary := what
 	if place != "" {
 		summary = "(" + place + ") " + summary
@@ -630,10 +700,7 @@ func termMessage(sandbox, term, place string, lines []string, ev termEvent, text
 	}
 	body = truncate(body, 300)
 	if body == "" {
-		body = "画面が変わらなくなりました"
-		if ev == termAlert {
-			body = "ベルが鳴りました"
-		}
+		body = words[1]
 	}
 	return PushMessage{Title: label + ": " + what, Body: body, Tag: "idle-" + sandbox + "-" + term,
 		Path: openPath(sandbox, "term", term), sandbox: sandbox, summary: summary, idle: true}
