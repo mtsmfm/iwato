@@ -109,7 +109,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       const usageText = await usage.innerText();
       const codexWeek = usage.locator('.usage-service', { hasText: 'Codex' }).locator('.usage-bar').nth(1);
       check(/Claude\s*Fable\s*Codex\s*Gemini\s*Claude/.test(usageText) && !usageText.includes('%') && await codexWeek.locator('i.warn').count() === 1, 'a row per service, bars only; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
-      check(await usage.locator('.usage-pace').count() === 3, "an even-pace mark on the weeks' bars");
+      check(await usage.locator('.usage-pace').count() === 5, "an even-pace mark on the weeks' bars");
       const codex = usage.locator('.usage-service', { hasText: 'Codex' });
       check(await codex.evaluate((el) => el.classList.contains('usage-stale')) && (await codex.getAttribute('title')).includes('40 分前の値'), 'an older reading is dimmed, with why in its title');
       const claudeTitle = await usage.locator('.usage-service').first().getAttribute('title');

@@ -374,7 +374,7 @@
         const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const line = (w) => {
           const p = pace(w, now);
-          let text = (w.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + label(w) + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
+          let text = label(w) + (w.kind === '5h-model' ? ' ' + t('usage.window.5h') : '') + ' ' + (passed(w) ? '—' : Math.round(w.used) + '%');
           if (!passed(w) && p != null && w.hours >= 24) text += ' (' + t('usage.pace.even', { n: Math.round(p * 100) }) + ')';
           if (w.resetsAt) text += ' · ' + t('usage.reset.at', { time: time(w.resetsAt) });
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
@@ -469,7 +469,7 @@
         const tabs = element('div', 'usage-tabs');
         tabs.setAttribute('role', 'tablist');
         windows.forEach((x, i) => {
-          const b = element('button', 'usage-tab', (x.kind === '5h-model' ? t('usage.window.5h') + ' ' : '') + windowLabel(x) + (x.model && x.kind.startsWith('7d') ? ' ' + t('usage.window.7d') : ''));
+          const b = element('button', 'usage-tab', windowLabel(x) + (x.model ? ' ' + t(x.kind.startsWith('5h') ? 'usage.window.5h' : 'usage.window.7d') : ''));
           b.type = 'button';
           b.setAttribute('role', 'tab');
           b.setAttribute('aria-selected', String(i === index));
