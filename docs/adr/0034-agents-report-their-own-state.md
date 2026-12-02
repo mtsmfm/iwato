@@ -25,4 +25,4 @@ This amends ADR 0017 and 0018 for terminals whose program reports its state; for
 - Waiting for background work, thinking without output and long tool runs are no longer pushed as done; an approval or a question is pushed as such, with the agent's own line
 - An agent that quits without a `clear` (killed, crashed, or one that does not send it) leaves its last state: the terminal pushes nothing until it is reset or ends
 - An agent that ends its turns with idle instead of done is never pushed as done
-- A reattach (the daemon's hello says the terminal was not created) leaves the probe unanswered for the first 2 seconds: the replay may hold an old probe, and the answer would land on a shell's command line. DA1 and the other queries in a replay are still answered
+- A reattach (the daemon's hello says the terminal was not created, or OpenShell's main process, which replays on every connect) leaves the probe unanswered for the first 5 seconds: the replay may hold an old probe, and the answer would land on a shell's command line. DA1 and the other queries in a replay are still answered

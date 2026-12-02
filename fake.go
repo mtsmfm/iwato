@@ -223,6 +223,9 @@ func (d *Fake) addHistory(key, s string) {
 // afresh.
 func (d *Fake) unwatch(key string) {
 	d.watchMu.Lock()
+	if w := d.watches[key]; w != nil {
+		w.hub.Close()
+	}
 	delete(d.watches, key)
 	d.watchMu.Unlock()
 }
@@ -734,6 +737,9 @@ func (d *Fake) markStarted(sandbox, name string) {
 func (d *Fake) Reset(_ context.Context, sandboxes []Sandbox, step func(code string, params map[string]any, text string)) []resetWarn {
 	step("sandboxes", nil, "deleting the sandboxes")
 	d.watchMu.Lock()
+	for _, w := range d.watches {
+		w.hub.Close()
+	}
 	d.watches = nil
 	d.watchMu.Unlock()
 	d.mu.Lock()

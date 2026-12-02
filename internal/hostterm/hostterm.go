@@ -49,7 +49,7 @@ type Replayer interface {
 
 // replayWindow is how long after the start output counts as replayed, for
 // the probes a program sent long ago (screen.Term.NoStatusProbe).
-const replayWindow = 2 * time.Second
+const replayWindow = 5 * time.Second // termSettle's
 
 // Session feeds a backend's output to the hub its clients attach to. It
 // ends when the backend's output ends.

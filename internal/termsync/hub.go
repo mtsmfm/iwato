@@ -148,8 +148,10 @@ func (h *Hub) Feed(b []byte) {
 	}
 	a := &h.activity
 	a.Status = h.term.Status()
-	if ended, n := h.term.Ended(); n != a.Ends {
-		a.Ended, a.Ends, a.EndAt = ended, n, time.Now()
+	ended, n := h.term.Ended()
+	a.Ended = ended // a repeat's new line too
+	if n != a.Ends {
+		a.Ends, a.EndAt = n, time.Now()
 	}
 	events = slices.DeleteFunc(events, func(e screen.Event) bool {
 		if e.Kind == screen.EventNotify {
