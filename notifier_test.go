@@ -6,16 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"iwato/internal/screen"
 	"iwato/internal/termsync"
 )
 
 // termStep is what happens before one poll: the owner's input (keys, a
 // scroll, an attach, a detach), a page coming or going, the program's
-// alert, a new screen; then wait passes (termPoll when 0) and the
+// alert, the program's report of its state, a new screen; then wait passes (termPoll when 0) and the
 // notifier polls.
 type termStep struct {
 	input, enter, leave bool
 	ring                *string
+	status              *screen.Status
 	lines               []string
 	wait                time.Duration
 }
@@ -65,6 +67,10 @@ func quiet(d time.Duration) termStep { return termStep{wait: d} }
 
 func ring(text string) termStep { return termStep{ring: &text} }
 
+func report(state, msg string) termStep {
+	return termStep{status: &screen.Status{State: state, Msg: msg}}
+}
+
 func steps(parts ...any) []termStep {
 	var out []termStep
 	for _, p := range parts {
@@ -100,6 +106,13 @@ func runTermSteps(seq []termStep) []string {
 			scr.activity.Alerts++
 			scr.activity.Recent = append(scr.activity.Recent, termsync.Alert{At: now.Add(time.Second), Input: scr.activity.Input, Text: *s.ring})
 		}
+		if s.status != nil {
+			scr.activity.Status = *s.status
+			if st := s.status.State; st == "done" || st == "blocked" || st == "error" {
+				scr.activity.Ended, scr.activity.EndAt = *s.status, now.Add(time.Second)
+				scr.activity.Ends++
+			}
+		}
 		if s.lines != nil {
 			scr.lines = s.lines
 		}
@@ -112,6 +125,8 @@ func runTermSteps(seq []termStep) []string {
 			got = append(got, fmt.Sprintf("%d:done", i))
 		case termAlert:
 			got = append(got, fmt.Sprintf("%d:alert %s", i, text))
+		case termFinished, termBlocked, termFailed:
+			got = append(got, fmt.Sprintf("%d:%s %s", i, map[termEvent]string{termFinished: "finished", termBlocked: "blocked", termFailed: "failed"}[ev], text))
 		}
 	}
 	return got
@@ -162,9 +177,67 @@ func TestTerminalDone(t *testing.T) {
 		{"bells: at once, one a minute, not after the owner's input", steps(
 			ring(""), ring("Task done"), quiet(time.Minute), ring("Waiting for input"), termStep{input: true}, ring("")),
 			[]string{"0:alert ", "3:alert Waiting for input"}},
+		{"reported: working holds it however quiet, bells aside", steps(
+			report("working", ""), work(6, "build"), quiet(10*time.Minute), ring("Waiting"), quiet(time.Minute), report("done", "Fixed it"), quiet(time.Minute)),
+			[]string{"10:finished Fixed it"}},
+		{"reported: a done that turns to work at once is not pushed", steps(
+			report("working", ""), work(6, "build"), termStep{status: &screen.Status{State: "done"}, wait: time.Second}, report("working", ""), quiet(time.Minute)),
+			nil},
+		{"reported: each block is pushed, an error too", steps(
+			report("working", ""), report("blocked", "approve Bash: make"), report("working", ""), report("blocked", "answer: which?"), quiet(time.Minute), report("error", "")),
+			[]string{"1:blocked approve Bash: make", "3:blocked answer: which?", "5:failed "}},
+		{"reported done: later bells are still the agent's", steps(
+			report("working", ""), report("done", ""), quiet(time.Minute), ring("waiting for your input"), quiet(time.Minute)),
+			[]string{"1:finished "}},
+		{"reported block without a line: what it waits for", steps(
+			termStep{status: &screen.Status{State: "blocked", Kind: "auth"}}),
+			[]string{"0:blocked サインインを待っています"}},
+		{"reported done, then a clear or idle at once: still pushed", steps(
+			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "one-shot"}, wait: time.Second}, report("", ""),
+			report("working", ""), termStep{status: &screen.Status{State: "done", Msg: "turn"}, wait: time.Second}, report("idle", "")),
+			[]string{"2:finished one-shot", "5:finished turn"}},
+		{"reported block answered within the settle: not pushed", steps(
+			termStep{status: &screen.Status{State: "blocked", Kind: "permission"}, wait: time.Second}, report("idle", ""), quiet(time.Minute)),
+			nil},
+		{"reported, then cleared: the screen's judgement starts afresh", steps(
+			report("working", ""), work(6, "build"), report("", ""), quiet(3*time.Minute)),
+			nil},
 	} {
 		if got := runTermSteps(c.steps); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestReportedStopMark(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	scr := termScreen{cols: 80, rows: len(termBase), lines: termBase}
+	w := newTermWatch(now, scr, false, 0)
+	for _, st := range []string{"done", "working"} {
+		now = now.Add(termPoll)
+		scr.activity.Status = screen.Status{State: st}
+		if st == "done" {
+			scr.activity.Ended, scr.activity.Ends, scr.activity.EndAt = scr.activity.Status, 1, now.Add(-statusSettle)
+		}
+		w.observe(now, scr, false, 0)
+		if w.stopped.IsZero() != (st == "working") {
+			t.Fatalf("after %s: stopped %v", st, w.stopped)
+		}
+	}
+}
+
+// A block reported after the attach but before the first poll is news; one
+// in the replayed output is not.
+func TestReportedBeforeFirstPoll(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for _, replayed := range []uint64{0, 1} {
+		scr := termScreen{cols: 80, rows: len(termBase), lines: termBase, attached: now.Add(-8 * time.Second)}
+		blocked := screen.Status{State: "blocked", Kind: "permission"}
+		scr.activity = termsync.Activity{Status: blocked, Ended: blocked, Ends: 1, Replayed: replayed, EndAt: now.Add(-4 * time.Second)}
+		w := newTermWatch(now, scr, false, 0)
+		ev, _ := w.observe(now.Add(termPoll), scr, false, 0)
+		if (ev == termBlocked) != (replayed == 0) {
+			t.Errorf("replayed %d: %v", replayed, ev)
 		}
 	}
 }

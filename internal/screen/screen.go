@@ -150,6 +150,9 @@ type Term struct {
 
 	title   string
 	dir     string // OSC 7
+	status  Status // OSC 7501
+	ended   Status // its last done, blocked or error
+	ends    uint64
 	bells   int
 	events  []Event
 	version uint64
@@ -167,6 +170,12 @@ type Term struct {
 	upload         *upload
 	pixelW, pixelH int
 
+	// Statuses reads OSC 7501 (status.go): only where it is told when the
+	// program that reported went away (ClearStatus).
+	Statuses bool
+	// NoReplies leaves every query unanswered (replayed output asked them
+	// long ago).
+	NoReplies bool
 	// Reply receives answers to the program's queries (device attributes,
 	// cursor position, modes, colors). It is called during Write.
 	Reply func([]byte)
@@ -470,7 +479,7 @@ func (t *Term) Write(b []byte) (int, error) {
 }
 
 func (t *Term) reply(s string) {
-	if t.Reply != nil {
+	if t.Reply != nil && !t.NoReplies {
 		t.Reply([]byte(s))
 	}
 }
@@ -995,6 +1004,7 @@ func (t *Term) fullReset() {
 	t.g, t.gl, t.autowrap, t.origin, t.insert = [2]bool{}, 0, true, false, false
 	t.modes = Modes{}
 	t.title = ""
+	t.status = Status{}
 	t.resetTabs()
 	t.clearImages()
 }

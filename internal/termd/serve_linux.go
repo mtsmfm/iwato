@@ -2,6 +2,7 @@ package termd
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,6 +177,7 @@ type term struct {
 	height  int
 	shorter int // repaints holding the PTY a row shorter
 	clients map[*client]struct{}
+	gone    uint64 // the output's length at the last 'g'
 	ended   bool
 	done    chan struct{}
 }
@@ -312,7 +314,11 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset})
+	replayed := uint64(len(replay))
+	if created {
+		replayed = 0 // its first output: queries in it are for this attachment
+	}
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -380,11 +386,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 // cwd is the working directory of the PTY's foreground process group
 // leader, or of the terminal's first process when that has gone.
 func (t *term) cwd() string {
-	pgrp := 0
-	if raw, err := t.ptm.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
-	}
-	for _, pid := range []int{pgrp, t.cmd.Process.Pid} {
+	for _, pid := range []int{t.foreground(), t.cmd.Process.Pid} {
 		if pid <= 0 {
 			continue
 		}
@@ -393,6 +395,44 @@ func (t *term) cwd() string {
 		}
 	}
 	return ""
+}
+
+// foreground is the PTY's foreground process group, 0 when unknown.
+func (t *term) foreground() int {
+	pgrp := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
+	}
+	return pgrp
+}
+
+// goneWait bounds how long a 'g' waits for the PTY to be read empty
+// (output that goes on: a chatty program started at once).
+const goneWait = 200 * time.Millisecond
+
+// unread is how many bytes of output the PTY holds, 0 when unknown.
+func (t *term) unread() int {
+	n := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.TIOCINQ) })
+	}
+	return n
+}
+
+// groupGone tells whether the leader of a process group (the program a
+// shell started: the first of a pipeline) has ended or is stopped
+// (Ctrl-Z). What it left running in its group (a server, a child still
+// handling a SIGINT) does not count. Read from /proc: OpenShell's sandbox
+// refuses kill(-pgrp, 0).
+func groupGone(pgrp int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pgrp) + "/stat")
+	if err != nil {
+		return true
+	}
+	// pid (comm) state ...; comm may hold anything.
+	i := strings.LastIndexByte(string(b), ')')
+	f := strings.Fields(string(b[i+1:]))
+	return i < 0 || len(f) == 0 || f[0] == "Z" || f[0] == "T" || f[0] == "t" || f[0] == "X"
 }
 
 // repaintDelay is how long the terminal stays a row shorter: long enough
@@ -498,12 +538,36 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
+		// fg is the foreground group as of the last read; reporter the one
+		// that had it when a report (OSC 7501) was read, whose going away
+		// is told (not that of a job it started); pending since when that
+		// is told once what it wrote is read.
+		fg, reporter := t.foreground(), 0
+		var pending time.Time
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
+				// Checked after each read: what took the foreground back (a
+				// shell) writes once the program went away.
+				now := t.foreground()
+				left := now > 0 && now != fg && groupGone(fg) // and wrote its last in this read
+				if left && fg == reporter {
+					reporter, pending = 0, time.Now()
+				}
+				if now > 0 {
+					fg = now
+				}
+				if !left && pending.IsZero() && bytes.Contains(buf[:n], []byte("\x1b]7501;")) {
+					reporter = fg
+				}
 				t.mu.Lock()
 				t.ring.Write(buf[:n])
 				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
+				if !pending.IsZero() && (t.unread() == 0 || time.Since(pending) > goneWait) {
+					pending = time.Time{}
+					t.gone = t.ring.Total()
+					t.send(Message(KindGone, nil))
+				}
 				t.mu.Unlock()
 			}
 			if err != nil {

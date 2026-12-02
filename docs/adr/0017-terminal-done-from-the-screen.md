@@ -1,6 +1,6 @@
 # 0017. A terminal is "done" by what its screen shows, not by the owner's doing
 
-- Status: Accepted
+- Status: Accepted; its judgement of programs that report their own state superseded by [0034](0034-agents-report-their-own-state.md)
 - Date: 2026-10-21
 
 ## Context

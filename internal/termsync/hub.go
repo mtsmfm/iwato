@@ -67,6 +67,14 @@ type Activity struct {
 	// Alerts counts the alerts so far; Recent are the last of them.
 	Alerts uint64
 	Recent []Alert
+	// Status is what the program reports of itself (OSC 7501). Ended is
+	// its last done, blocked or error, the Ends-th, which came at EndAt;
+	// Replayed of them were in the replayed output, which is still being
+	// fed while Replaying.
+	Status, Ended  screen.Status
+	Ends, Replayed uint64
+	EndAt          time.Time
+	Replaying      bool
 }
 
 // Hub holds a session's terminal and serves its clients.
@@ -78,6 +86,9 @@ type Hub struct {
 	closed    bool
 	activity  Activity
 	bells     int
+	fed       int64 // bytes of output so far
+	replay    int64 // how many of the first are replayed: no query in them is answered
+	goneAt    int64 // where in the output the program went away, 0 when not known
 
 	input   func([]byte) error
 	inputMu sync.Mutex
@@ -130,7 +141,25 @@ func (h *Hub) Feed(b []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	was := h.term.Modes().Sync
-	h.term.Write(b)
+	for len(b) > 0 {
+		n := len(b)
+		for _, at := range []int64{h.replay, h.goneAt} {
+			if at > h.fed && at-h.fed < int64(n) {
+				n = int(at - h.fed)
+			}
+		}
+		h.term.NoReplies = h.fed < h.replay
+		h.term.Write(b[:n])
+		b, h.fed = b[n:], h.fed+int64(n)
+		if h.fed == h.goneAt {
+			h.term.ClearStatus()
+		}
+		if h.fed == h.replay {
+			_, h.activity.Replayed = h.term.Ended()
+		}
+		h.activity.Replaying = h.fed < h.replay
+	}
+	h.term.NoReplies = false
 	if m := h.term.Modes(); m.Sync && !was {
 		h.syncSince = time.Now()
 	}
@@ -139,6 +168,7 @@ func (h *Hub) Feed(b []byte) {
 		h.bells = b
 		h.alert("")
 	}
+	h.noteStatus()
 	events = slices.DeleteFunc(events, func(e screen.Event) bool {
 		if e.Kind == screen.EventNotify {
 			h.alert(e.Text)
@@ -148,6 +178,16 @@ func (h *Hub) Feed(b []byte) {
 	for c := range h.clients {
 		c.queue(events)
 		c.wakeUp()
+	}
+}
+
+func (h *Hub) noteStatus() {
+	a := &h.activity
+	a.Status = h.term.Status()
+	ended, n := h.term.Ended()
+	a.Ended = ended // a repeat's new line too
+	if n != a.Ends {
+		a.Ends, a.EndAt = n, time.Now()
 	}
 }
 
@@ -163,6 +203,26 @@ func (h *Hub) alert(text string) {
 func (h *Hub) touched() {
 	h.mu.Lock()
 	h.activity.Input = time.Now()
+	h.mu.Unlock()
+}
+
+// ReadStatuses has the terminal read OSC 7501, before any output: the
+// first replay bytes are replayed (an answer to their queries would go to
+// whatever runs now, a shell's command line), and the program that
+// reported went away at gone in them (0: not).
+func (h *Hub) ReadStatuses(replay, gone int64) {
+	h.mu.Lock()
+	h.term.Statuses, h.replay, h.goneAt = true, replay, gone
+	h.activity.Replaying = replay > 0
+	h.mu.Unlock()
+}
+
+// Gone tells that the program that had the foreground went away, after
+// the output fed so far.
+func (h *Hub) Gone() {
+	h.mu.Lock()
+	h.term.ClearStatus()
+	h.noteStatus()
 	h.mu.Unlock()
 }
 

@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"regexp"
@@ -275,5 +276,47 @@ func TestEmojiWidths(t *testing.T) {
 	}
 	if m == nil || string(m[1]) != strings.Join(want, ",") {
 		t.Error("web/term.js's emojiPresentation differs from width.go's")
+	}
+}
+
+func TestProgramStatus(t *testing.T) {
+	tm := New(10, 2)
+	tm.Statuses = true
+	var got []string
+	tm.Reply = func(b []byte) { got = append(got, string(b)) }
+	tm.Write([]byte("\x1b]7501;?\x1b\\\x1b[c"))
+	if len(got) != 2 || got[0] != statusReply {
+		t.Fatalf("replies %q", got)
+	}
+	msg := base64.StdEncoding.EncodeToString([]byte("approve Bash: make"))
+	for _, c := range []struct{ out, want string }{
+		{"state=working:app=claude-code", "{working  }"},
+		{"id=a1:state=blocked", "{working  }"}, // a subagent's
+		{"state=blocked:kind=permission:msg=" + msg, "{blocked permission approve Bash: make}"},
+		{"state=bogus", "{blocked permission approve Bash: make}"},
+		{"state= done :kind=auth:msg=" + base64.StdEncoding.EncodeToString([]byte("a\nb")), "{done  a b}"},
+		{"state=error:msg=" + base64.StdEncoding.EncodeToString([]byte("a\x07")), "{error  }"},
+		{"state=clear", "{  }"},
+		{"state=idle", "{idle  }"},
+	} {
+		tm.Write([]byte("\x1b]7501;" + c.out + "\x07"))
+		if s := fmt.Sprint(tm.Status()); s != c.want {
+			t.Errorf("after %q: %s, want %s", c.out, s, c.want)
+		}
+	}
+	_, before := tm.Ended()
+	tm.Write([]byte("\x1b]7501;state=error\x07\x1b]7501;state=error\x07\x1b]7501;state=error:msg=YQ\x07"))
+	tm.Write([]byte("\x1b]7501;state=error\x07"))
+	if e, n := tm.Ended(); n != before+2 || e.Msg != "a" {
+		t.Errorf("a repeated error, one with a new line and one without: %d, %+v", n-before, e)
+	}
+	_, before = tm.Ended()
+	tm.Write([]byte("\x1b]7501;state=done\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x1b]7501;state=clear\x07"))
+	if ended, n := tm.Ended(); n != before+2 || ended.State != "done" || tm.Status() != (Status{}) {
+		t.Errorf("two ends in one write: %+v %d (from %d), status %+v", ended, n, before, tm.Status())
+	}
+	tm.Write([]byte("\x1bc"))
+	if tm.Status() != (Status{}) {
+		t.Errorf("after RIS: %+v", tm.Status())
 	}
 }

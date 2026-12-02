@@ -161,7 +161,7 @@ func merge(messages []PushMessage) PushMessage {
 		counts = append(counts, fmt.Sprintf("承認待ち %d 件", n))
 	}
 	if idle > 0 {
-		counts = append(counts, fmt.Sprintf("止まったターミナル %d 件", idle))
+		counts = append(counts, fmt.Sprintf("ターミナル %d 件", idle))
 	}
 	if memory > 0 {
 		counts = append(counts, fmt.Sprintf("メモリ %d 件", memory))
@@ -298,6 +298,10 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 // the program outside an input window is pushed at once, once per
 // alertEvery.
 //
+// A program that reports its own state (OSC 7501: Claude Code, Codex) is
+// judged by that alone: done, blocked (waiting for the owner) and error
+// are pushed (see reported); its screen and bells are not.
+//
 // While a page is in use (presence.go) nothing is pushed: the page marks
 // the terminal instead.
 const (
@@ -306,7 +310,9 @@ const (
 	workPolls   = 3
 	workSpan    = 20 * time.Second
 	idleAfter   = time.Minute
-	alertEvery  = time.Minute
+	// Some agents report done between steps and work on.
+	statusSettle = 3 * time.Second
+	alertEvery   = time.Minute
 	// A clock that changes once a minute stays well below this.
 	alivePolls = 4
 	aliveTicks = 3
@@ -346,6 +352,7 @@ type termWatch struct {
 	attached           time.Time // the screen's attachment (termScreen.attached)
 	alerts             uint64    // termsync.Activity.Alerts seen
 	alerted            time.Time // the last alert pushed
+	ends               uint64    // termsync.Activity.Ends seen
 }
 
 type termEvent int
@@ -354,16 +361,23 @@ const (
 	termNone termEvent = iota
 	termDone
 	termAlert
+	termFinished // the program reported done
+	termBlocked
+	termFailed
 )
 
 func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
 	keys := screenKeys(scr.lines)
+	ends := scr.activity.Ends
+	if now.Sub(scr.attached) < time.Minute {
+		ends = scr.activity.Replayed // reported since the attach (the first poll skips termSettle) is news
+	}
 	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
-		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts}
+		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: ends}
 }
 
-// observe takes the terminal's screen at now and tells whether it is done
-// or rang (with the notification's text). present tells whether a page is
+// observe takes the terminal's screen at now and tells what is new: done,
+// rang, or the program's own report, with its text. present tells whether a page is
 // in use, uses is presence.used().
 func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses uint64) (termEvent, string) {
 	// A page used since the last poll and closed again (a look at a push
@@ -374,7 +388,15 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 	owner := !in.IsZero() && in.After(t.polled.Add(-ownerWindow))
 	t.polled = now
 	alert, text := t.takeAlerts(scr.activity)
+	stopped := t.stopped
 	done := t.compare(now, scr, left, owner)
+	if a := scr.activity; a.Status.State != "" || a.Ends != t.ends {
+		// The program's report decides: its screen's work and its bells
+		// are not counted, and after a clear (it quit) the screen's
+		// judgement starts afresh.
+		t.stopped, t.runPolls = stopped, 0
+		return t.reported(now, scr.activity)
+	}
 	switch {
 	case alert:
 		t.runPolls, t.stopped = 0, now
@@ -387,6 +409,31 @@ func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses ui
 		return termDone, ""
 	}
 	return termNone, ""
+}
+
+// reported tells what the program's own report brings that is new: its
+// last done or error once it held statusSettle or the program went on to
+// anything but work (idle, or a clear as it quit); a block while it still
+// holds after statusSettle.
+func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
+	if a.Status.State == "working" {
+		t.ends, t.stopped = a.Ends, time.Time{}
+		return termNone, ""
+	}
+	if a.Ends == t.ends || a.Status == a.Ended && now.Sub(a.EndAt) < statusSettle {
+		return termNone, ""
+	}
+	t.ends = a.Ends
+	if a.Ended.State == "blocked" && a.Status != a.Ended {
+		return termNone, "" // answered (or given up) already
+	}
+	t.stopped = now
+	ev := map[string]termEvent{"done": termFinished, "blocked": termBlocked, "error": termFailed}[a.Ended.State]
+	msg := a.Ended.Msg
+	if ev == termBlocked && msg == "" {
+		msg = map[string]string{"permission": "承認を待っています", "question": "質問への回答を待っています", "auth": "サインインを待っています"}[a.Ended.Kind]
+	}
+	return ev, msg
 }
 
 func (t *termWatch) takeAlerts(a termsync.Activity) (bool, string) {
@@ -552,6 +599,12 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 			place = strconv.Itoa(i + 1)
 		}
 		t := old[name]
+		if (t == nil || !t.attached.Equal(scr.attached)) && scr.activity.Replaying {
+			if t != nil {
+				current[name] = t
+			}
+			continue // the replay's ends are no news: counted once it is in
+		}
 		if t == nil || !t.attached.Equal(scr.attached) {
 			// First seen, or attached again (after an update of Iwato, a
 			// lost connection): what is on the screen already, and the
@@ -613,10 +666,14 @@ func termMessage(sandbox, term, place string, lines []string, ev termEvent, text
 	if place != "" {
 		label += " (" + place + ")"
 	}
-	what := "止まりました"
-	if ev == termAlert {
-		what = "通知"
-	}
+	words := map[termEvent][2]string{
+		termDone:     {"止まりました", "画面が変わらなくなりました"},
+		termAlert:    {"通知", "ベルが鳴りました"},
+		termFinished: {"完了", "作業が終わりました"},
+		termBlocked:  {"入力待ち", "入力を待っています"},
+		termFailed:   {"エラー", "エラーで止まりました"},
+	}[ev]
+	what := words[0]
 	summary := what
 	if place != "" {
 		summary = "(" + place + ") " + summary
@@ -630,10 +687,7 @@ func termMessage(sandbox, term, place string, lines []string, ev termEvent, text
 	}
 	body = truncate(body, 300)
 	if body == "" {
-		body = "画面が変わらなくなりました"
-		if ev == termAlert {
-			body = "ベルが鳴りました"
-		}
+		body = words[1]
 	}
 	return PushMessage{Title: label + ": " + what, Body: body, Tag: "idle-" + sandbox + "-" + term,
 		Path: openPath(sandbox, "term", term), sandbox: sandbox, summary: summary, idle: true}

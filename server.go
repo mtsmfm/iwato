@@ -86,7 +86,7 @@ type Server struct {
 	update                              *selfUpdate   // updating Iwato itself (update.go); nil without a channel
 	logs                                logRing
 	presence                            presence  // pages open and in use (presence.go)
-	notifier                            *notifier // nil without Web Push (main.go)
+	notifier                            *notifier // nil without Web Push, except with -fake (main.go)
 	files                               *dav.Pool // the sandboxes' files over WebDAV (files.go)
 	davKeys                             *davKeys
 	fileIndexes                         fileIndexes      // the editor's file search (file_index.go)

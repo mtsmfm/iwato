@@ -41,6 +41,16 @@ type Killer interface {
 	Kill() error
 }
 
+// Statuser is a Backend that tells when the program that had the
+// terminal's foreground went away: then the terminal reads what programs
+// report of their state (OSC 7501), which would otherwise outlive them.
+type Statuser interface {
+	// Statuses tells, when ok, how many bytes the output starts with that
+	// are replayed and where in them the program last went away (0: not);
+	// gone is called between reads each later time.
+	Statuses(gone func()) (replay, at int64, ok bool)
+}
+
 // Session feeds a backend's output to the hub its clients attach to. It
 // ends when the backend's output ends.
 type Session struct {
@@ -73,6 +83,11 @@ func NewRecorded(backend Backend, cols, rows int, rec *Recorder) *Session {
 		return err
 	}, s.resize)
 	rec.SetState(s.hub.State)
+	if b, ok := backend.(Statuser); ok {
+		if replay, at, ok := b.Statuses(s.hub.Gone); ok {
+			s.hub.ReadStatuses(replay, at)
+		}
+	}
 	go s.pump()
 	return s
 }

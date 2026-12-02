@@ -524,6 +524,8 @@ func (t *Term) osc(data string) {
 		if url, ok := strings.CutPrefix(rest, "open;"); ok && len(url) <= maxLinkURL {
 			t.events = append(t.events, Event{Kind: EventOpen, Text: url})
 		}
+	case "7501":
+		t.programStatus(rest)
 	case "9", "777", "99":
 		if text, ok := notification(num, rest); ok {
 			t.events = append(t.events, Event{Kind: EventNotify, Text: capText(text)})

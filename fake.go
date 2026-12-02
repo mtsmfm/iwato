@@ -29,6 +29,8 @@ import (
 // -fake, build tag uitest; fake_hooks.go): sandboxes and terminals in memory,
 // with no command and no sandbox run. Most server tests use it too.
 type Fake struct {
+	watchMu sync.Mutex
+	watches map[string]*fakeWatch // sandbox/terminal → its held screen
 	mu      sync.Mutex
 	started map[string]bool
 	stopped map[string]bool
@@ -131,6 +133,7 @@ func (d *Fake) Stop(_ context.Context, w Sandbox) error {
 			if name != mainTerm {
 				delete(d.history, w.Name+"/"+name)
 			}
+			d.unwatch(w.Name + "/" + name)
 		}
 		delete(d.terms, w.Name)
 	}
@@ -159,6 +162,7 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 		}
 		terms[ref.Name] = nil
 		d.markStarted(w.Name, ref.Name)
+		d.unwatch(w.Name + "/" + ref.Name)
 	}
 	r, p := io.Pipe()
 	prompt := w.Name
@@ -169,7 +173,9 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 	terms[ref.Name] = append(terms[ref.Name], t)
 	history := d.history[t.key]
 	go func() {
-		t.output("\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n" + history + "\r\n" + w.Name + " $ ")
+		// Not through output: the held screen goes on from what it had, as
+		// Iwato's does across attachments, without the replay.
+		_, _ = io.WriteString(t.p, "\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n"+history+"\r\n"+w.Name+" $ ")
 	}()
 	conn := termsync.Wrap(t, func(sz termsync.Size) error { return t.Resize(sz.Cols, sz.Rows) }, cols, rows)
 	if d.latency > 0 {
@@ -199,9 +205,96 @@ type fakeTerm struct {
 	done               chan struct{}
 }
 
+// fakeWatch is a terminal's screen as Iwato holds it, whatever the page
+// attached: what the notifier reads.
+type fakeWatch struct {
+	hub            *termsync.Hub
+	started, input time.Time
+}
+
+// addHistory adds to a terminal's history, which new attachments replay.
+// d.mu is held.
+func (d *Fake) addHistory(key, s string) {
+	h := d.history[key] + s
+	d.history[key] = h[max(0, len(h)-16384):]
+}
+
+// unwatch forgets a terminal's held screen: a new one by that name starts
+// afresh.
+func (d *Fake) unwatch(key string) {
+	d.watchMu.Lock()
+	if w := d.watches[key]; w != nil {
+		w.hub.Close()
+	}
+	delete(d.watches, key)
+	d.watchMu.Unlock()
+}
+
+// typed records the owner's input on a terminal's held screen.
+func (d *Fake) typed(key string) {
+	d.watchMu.Lock()
+	if w := d.watches[key]; w != nil {
+		w.input = time.Now()
+	}
+	d.watchMu.Unlock()
+}
+
+// watching is the terminal's held screen, nil when it has none.
+func (d *Fake) watching(key string) *termsync.Hub {
+	d.watchMu.Lock()
+	defer d.watchMu.Unlock()
+	if w := d.watches[key]; w != nil {
+		return w.hub
+	}
+	return nil
+}
+
+func (d *Fake) watch(key string) *termsync.Hub {
+	d.watchMu.Lock()
+	defer d.watchMu.Unlock()
+	if d.watches == nil {
+		d.watches = map[string]*fakeWatch{}
+	}
+	w := d.watches[key]
+	if w == nil {
+		w = &fakeWatch{hub: termsync.NewHub(80, 24, func([]byte) error { return nil }, func(termsync.Size) error { return nil }), started: time.Now()}
+		w.hub.ReadStatuses(0, 0)
+		d.watches[key] = w
+	}
+	return w.hub
+}
+
+// TerminalScreens gives the notifier the running terminals' screens.
+func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
+	d.mu.Lock()
+	var names []string
+	for name := range d.terms[w.Name] {
+		names = append(names, name)
+	}
+	d.mu.Unlock()
+	d.watchMu.Lock()
+	defer d.watchMu.Unlock()
+	out := map[string]termScreen{}
+	for _, name := range names {
+		if fw := d.watches[w.Name+"/"+name]; fw != nil {
+			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
+			s.activity.Input = fw.input
+			s.cols, s.rows, s.lines = fw.hub.Screen()
+			out[name] = s
+		}
+	}
+	return out
+}
+
 func (t *fakeTerm) Read(b []byte) (int, error) { return t.r.Read(b) }
-func (t *fakeTerm) output(s string)            { _, _ = io.WriteString(t.p, s) }
+func (t *fakeTerm) output(s string) {
+	t.d.watch(t.key).Feed([]byte(s))
+	_, _ = io.WriteString(t.p, s)
+}
 func (t *fakeTerm) Write(b []byte) (int, error) {
+	if len(b) > 0 && b[0] != 0x1b { // not the emulator's answers
+		t.d.typed(t.key)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	select {
@@ -238,7 +331,16 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+			case line == "agent":
+				// An agent that reports its state (OSC 7501): it works,
+				// waits quietly on background work, asks for an approval,
+				// works again, finishes and quits.
+				t.d.mu.Lock()
+				t.d.addHistory(t.key, t.id+" $ "+line)
+				t.d.mu.Unlock()
+				go t.fakeAgent(t.d.watch(t.key))
+				continue
 			case line == "lines":
 				// History to scroll through (and fetch).
 				var b strings.Builder
@@ -421,10 +523,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			}
 			chunk := "\r\n" + response + "\r\n"
 			t.d.mu.Lock()
-			t.d.history[t.key] += t.id + " $ " + line + chunk
-			if len(t.d.history[t.key]) > 16384 {
-				t.d.history[t.key] = t.d.history[t.key][len(t.d.history[t.key])-16384:]
-			}
+			t.d.addHistory(t.key, t.id+" $ "+line+chunk)
 			t.d.mu.Unlock()
 			t.output(chunk + t.id + " $ ")
 		case 3:
@@ -502,6 +601,7 @@ func (d *Fake) endTerminal(sandbox, name string) {
 	attached, ran := d.terms[sandbox][name]
 	delete(d.terms[sandbox], name)
 	delete(d.history, sandbox+"/"+name)
+	d.unwatch(sandbox + "/" + name)
 	ended := d.termEnded
 	d.mu.Unlock()
 	for _, t := range attached {
@@ -637,6 +737,12 @@ func (d *Fake) markStarted(sandbox, name string) {
 // Reset forgets every fake sandbox, volume and provider.
 func (d *Fake) Reset(_ context.Context, sandboxes []Sandbox, step func(code string, params map[string]any, text string)) []resetWarn {
 	step("sandboxes", nil, "deleting the sandboxes")
+	d.watchMu.Lock()
+	for _, w := range d.watches {
+		w.hub.Close()
+	}
+	d.watches = nil
+	d.watchMu.Unlock()
 	d.mu.Lock()
 	var open []*fakeTerm
 	for _, byName := range d.terms {
@@ -824,4 +930,68 @@ func fakeKittyImage() string {
 		fmt.Fprintf(&out, "\x1b_G%sm=%d;%s\x1b\\", keys, more, data[i:min(i+4096, len(data))])
 	}
 	return out.String()
+}
+
+// fakeAgent goes on across attachments, as a program in a real terminal:
+// it writes to them, its held screen and the history a new one replays.
+// It stops when its terminal ended (a new one by the name has another
+// held screen than hub).
+func (t *fakeTerm) fakeAgent(hub *termsync.Hub) {
+	write := func(s string) bool {
+		d := t.d
+		if d.watching(t.key) != hub {
+			return false
+		}
+		d.mu.Lock()
+		d.addHistory(t.key, s)
+		ts := slices.Clone(d.terms[t.sandbox][t.name])
+		d.mu.Unlock()
+		hub.Feed([]byte(s))
+		for _, a := range ts {
+			_, _ = io.WriteString(a.p, s)
+		}
+		return true
+	}
+	tell := func(s string, msg string) bool {
+		if msg != "" {
+			s += ":msg=" + base64.StdEncoding.EncodeToString([]byte(msg))
+		}
+		return write("\x1b]7501;" + s + ":app=fake-agent\x1b\\")
+	}
+	defer func() {
+		time.Sleep(2 * time.Second)
+		if tell("state=clear", "") {
+			// Not into the history: the next command's line has it.
+			t.d.mu.Lock()
+			ts := slices.Clone(t.d.terms[t.sandbox][t.name])
+			t.d.mu.Unlock()
+			hub.Feed([]byte("\r\n" + t.id + " $ "))
+			for _, a := range ts {
+				_, _ = io.WriteString(a.p, "\r\n"+t.id+" $ ")
+			}
+		}
+	}()
+	steps := []struct {
+		wait      time.Duration
+		out, then string
+	}{
+		{0, "⏺ テストを直します", "state=working"},
+		{2 * time.Second, "\r\n⏺ Read(notifier.go)", ""},
+		{2 * time.Second, "\r\n⏺ Agent(原因を調べる) をバックグラウンドで実行中…", ""},
+		{14 * time.Second, "\r\n\r\n  Bash: make test を実行しますか? (y/n)", "state=blocked:kind=permission|approve Bash: make test"},
+		{12 * time.Second, "\r\n  y\r\n⏺ Bash(make test)", "state=working"},
+		{10 * time.Second, "\r\n  ok  iwato  5.9s", ""},
+		{4 * time.Second, "\r\n⏺ テストを直しました\r\n", "state=done|テストを直しました"},
+	}
+	write("\r\n")
+	for _, s := range steps {
+		time.Sleep(s.wait)
+		if !write(s.out) {
+			return
+		}
+		if s.then != "" {
+			state, msg, _ := strings.Cut(s.then, "|")
+			tell(state, msg)
+		}
+	}
 }
