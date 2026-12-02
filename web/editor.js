@@ -7,7 +7,8 @@
 // left on a PC, a drawer on a phone) reads one directory at a time as it
 // is expanded, and shows the open file. A save names the version it was
 // edited from: when the file changed meanwhile the server refuses it, and
-// the page offers to reload or to overwrite. The text is CodeMirror 6
+// the page offers to reload or to overwrite; without unsaved changes it
+// follows changes made elsewhere (watch). The text is CodeMirror 6
 // (web/vendor/codemirror.js, built by scripts/build-codemirror.sh, loaded
 // when the tab first shows): highlighting by the file's name, search,
 // bracket matching, an undo history per open file. Without it (the bundle
@@ -259,6 +260,17 @@
     'folded code': t('editor.cm.folded')
   });
 
+  // changed gives the part of a that differs from b, as [from, to, insert]
+  // (the common start and end kept).
+  function changed(a, b) {
+    let from = 0;
+    const max = Math.min(a.length, b.length);
+    while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
+    let end = 0;
+    while (end < max - from && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++;
+    return [from, a.length - end, b.slice(from, b.length - end)];
+  }
+
   // PlainText is the textarea the text falls back to. Tab indents (see
   // tabText) and Enter keeps the line's indent, as typed text (undo works).
   // Shift+Tab leaves the text area, so the keyboard can always get out.
@@ -287,6 +299,12 @@
       doc.scroll = this.dom.scrollTop;
     }
     clear() { this.doc = null; this.dom.value = ''; }
+    replace(text) {
+      const [from, to, insert] = changed(this.dom.value, text);
+      const top = this.dom.scrollTop;
+      this.dom.setRangeText(insert, from, to, 'preserve');
+      this.dom.scrollTop = top;
+    }
     focus() { this.dom.focus(); }
     refresh() {}
     goto(line, col) {
@@ -424,6 +442,12 @@
       doc.scroll = this.view.scrollDOM.scrollTop;
     }
     clear() { this.view.setState(this.state('', '')); }
+    // replace takes a change made elsewhere: outside the undo history, so
+    // an undo cannot drop it and then save over it.
+    replace(text) {
+      const [from, to, insert] = changed(this.value, text);
+      this.view.dispatch({ changes: { from, to, insert }, annotations: this.CM.Transaction.addToHistory.of(false) });
+    }
     focus() { this.view.focus(); }
     goto(line, col) {
       const doc = this.view.state.doc;
@@ -470,6 +494,7 @@
     show(doc) { this.impl?.show(doc); }
     stash(doc) { this.impl?.stash(doc); }
     clear() { this.impl?.clear(); }
+    replace(text) { this.impl?.replace(text); }
     goto(line, col) { this.impl?.goto(line, col); }
     focus() { this.impl ? this.impl.focus() : this.box.focus?.(); }
     refresh() { this.impl?.refresh(); }
@@ -751,7 +776,7 @@
           this.indexAsked = Date.now();
           api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=&refresh=1', { timeoutMs: 70000 }).catch(() => {});
         }
-        if (!this.watchTimer) this.watchTimer = setInterval(() => this.watchImage(), 3000);
+        if (!this.watchTimer) this.watchTimer = setInterval(() => this.watch(), 3000);
         this.text.ready();
         this.text.refresh();
         this.render();
@@ -1269,11 +1294,15 @@
 
       async openText(path) {
         const ready = this.text.ready();
-        const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/file?path=' + encodeURIComponent(path), { timeoutMs: 70000 });
+        const data = await this.readFile(path);
         const split = lines(String(data.content ?? ''));
         if (!split) throw new Error(mixedEnding());
         await ready;
         return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
+      }
+
+      readFile(path) {
+        return api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/file?path=' + encodeURIComponent(path), { timeoutMs: 70000 });
       }
 
       rawURL(path) {
@@ -1284,29 +1313,74 @@
       // loadImage shows the raw route in an img (never a blob: URL of this
       // origin, so that the image opened by itself keeps the route's
       // sandboxing CSP). When it does not load, the route says why.
-      // stamp is a file's size and modification time, read before its
-      // bytes so a change made meanwhile is caught by watchImage.
+      // stamp is a file's size and modification time, read before an
+      // image's bytes so a change made meanwhile is caught by watch.
       async stamp(path) {
         const st = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/stat?path=' + encodeURIComponent(path), { timeoutMs: 15000 });
         return st.size + ':' + st.mtime;
       }
 
-      // watchImage reloads the image shown when its file changed (an agent
-      // writing a screenshot again), while the tab and the page are shown.
-      async watchImage() {
+      // watch follows changes made elsewhere (an agent) to the file shown,
+      // while the tab and the page are shown, as VS Code does: an image is
+      // reloaded, a text without unsaved changes is updated in place, and
+      // one with changes is left for the save to refuse. Other tabs are
+      // checked when they show.
+      async watch() {
         const doc = this.current;
-        if (!doc?.image || doc.media || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
+        if (!doc || doc.media || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
         this.watching = true;
         try {
           const stamp = await this.stamp(doc.path);
           if (doc !== this.current) return;
-          if (doc.stamp == null) doc.stamp = stamp;
+          if (!doc.image) {
+            if (stamp === doc.stamp) doc.pending = null;
+            else if (stamp !== doc.pending) doc.pending = stamp;
+            else await this.follow(doc, stamp);
+          } else if (doc.stamp == null) doc.stamp = stamp;
           else if (doc.stamp !== stamp) await this.reload();
         } catch (_) {
           // gone or unreadable for now: the next round tries again
         } finally {
           this.watching = false;
         }
+      }
+
+      // follow reads the text again once its stamp has stayed the same for
+      // a round (doc.pending): not halfway through a write, and after the
+      // stamp's second (SFTP's modification time has whole seconds). The
+      // difference goes in outside the undo history, keeping the cursor and
+      // the scroll. doc.stamp is the stamp of the text last read (null:
+      // not known yet, so the first stable round reads and compares).
+      async follow(doc, stamp) {
+        if (this.dirty(doc) || this.saving) return;
+        const base = doc.version;
+        const saves = this.saves;
+        let data;
+        try {
+          data = await this.readFile(doc.path);
+        } catch (error) {
+          // Not text any more, or too large: said once for this stamp.
+          if (doc !== this.current || (error.status !== 413 && error.status !== 415)) throw error;
+          doc.stamp = stamp;
+          doc.pending = null;
+          this.status.textContent = t('editor.cannotFollow', { path: tilde(doc.path), message: error.message });
+          return;
+        }
+        // A save or a reload meanwhile has the newer text.
+        if (doc !== this.current || this.text.hidden || this.dirty(doc) || this.saving || this.saves !== saves || doc.version !== base) return;
+        doc.stamp = stamp;
+        doc.pending = null;
+        const version = String(data.version || '');
+        if (version === doc.version) return;
+        const split = lines(String(data.content ?? ''));
+        if (!split) { this.status.textContent = t('editor.cannotFollow', { path: tilde(doc.path), message: mixedEnding() }); return; }
+        doc.eol = split.eol;
+        doc.version = version;
+        doc.content = split.text;
+        this.conflict.hidden = true;
+        this.text.replace(split.text);
+        this.edited();
+        this.status.textContent = t('editor.followed', { path: tilde(doc.path), time: clock() });
       }
 
       async loadImage(path) {
@@ -1428,6 +1502,7 @@
         }
         this.render();
         this.focusText();
+        this.watch();
       }
 
       async closeDoc(doc) {
@@ -1464,6 +1539,7 @@
         if (this.sandbox.status && this.sandbox.status !== 'running') { this.status.textContent = t('editor.save.stopped'); return; }
         const value = this.text.value;
         this.saving = true;
+        this.saves = (this.saves || 0) + 1;
         this.saveButton.disabled = true;
         this.status.textContent = t('editor.saving');
         try {
@@ -1508,9 +1584,10 @@
           return;
         }
         try {
-          const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/file?path=' + encodeURIComponent(doc.path), { timeoutMs: 70000 });
+          const data = await this.readFile(doc.path);
           const split = lines(String(data.content ?? ''));
           if (!split) throw new Error(mixedEnding());
+          doc.stamp = null;
           doc.eol = split.eol;
           doc.content = doc.value = split.text;
           doc.version = String(data.version || '');
