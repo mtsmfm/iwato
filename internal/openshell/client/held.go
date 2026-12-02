@@ -34,11 +34,20 @@ type Held struct {
 	closed  atomic.Bool
 	cwdMu   sync.Mutex  // one cwd question at a time
 	cwd     chan string // its answer
+	gone    func()
 }
 
-// Replays tells whether the output starts with the terminal's earlier
-// output (an attach to a terminal that already ran).
-func (h *Held) Replays() bool { return !h.Hello.Created }
+// Statuses: see hostterm.Statuser. Call it before the first Read.
+func (h *Held) Statuses(gone func()) (replay, at int64, ok bool) {
+	if !termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapStatus) {
+		return 0, 0, false
+	}
+	h.gone = gone
+	if h.Hello.Gone > h.Hello.Offset {
+		at = int64(h.Hello.Gone - h.Hello.Offset)
+	}
+	return int64(h.Hello.Replay), at, true
+}
 
 // termCommand runs bin with args, or exits quietly when the sandbox has no
 // bin (the exec would fail as one that cannot start). bin may be several
@@ -146,6 +155,10 @@ func (h *Held) Read(b []byte) (int, error) {
 			return 0, io.EOF
 		case termd.KindError:
 			return 0, daemonError(payload)
+		case termd.KindGone:
+			if h.gone != nil {
+				h.gone()
+			}
 		case termd.KindCwd:
 			select {
 			case h.cwd <- string(payload):

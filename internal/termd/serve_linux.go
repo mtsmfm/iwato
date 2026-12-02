@@ -176,6 +176,7 @@ type term struct {
 	height  int
 	shorter int // repaints holding the PTY a row shorter
 	clients map[*client]struct{}
+	gone    uint64 // the output's length at the last 'g'
 	ended   bool
 	done    chan struct{}
 }
@@ -312,7 +313,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: uint64(len(replay)), Gone: t.gone})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -380,11 +381,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 // cwd is the working directory of the PTY's foreground process group
 // leader, or of the terminal's first process when that has gone.
 func (t *term) cwd() string {
-	pgrp := 0
-	if raw, err := t.ptm.SyscallConn(); err == nil {
-		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
-	}
-	for _, pid := range []int{pgrp, t.cmd.Process.Pid} {
+	for _, pid := range []int{t.foreground(), t.cmd.Process.Pid} {
 		if pid <= 0 {
 			continue
 		}
@@ -393,6 +390,41 @@ func (t *term) cwd() string {
 		}
 	}
 	return ""
+}
+
+// foreground is the PTY's foreground process group, 0 when unknown.
+func (t *term) foreground() int {
+	pgrp := 0
+	if raw, err := t.ptm.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
+	}
+	return pgrp
+}
+
+// groupGone tells whether a process group has no process left but
+// zombies and stopped ones (Ctrl-Z). Read from /proc: OpenShell's sandbox
+// refuses kill(-pgrp, 0).
+func groupGone(pgrp int) bool {
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		if e.Name()[0] < '0' || e.Name()[0] > '9' {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid pgrp ...; comm may hold anything.
+		i := strings.LastIndexByte(string(b), ')')
+		if i < 0 {
+			continue
+		}
+		f := strings.Fields(string(b[i+1:]))
+		if len(f) > 2 && f[2] == strconv.Itoa(pgrp) && f[0] != "Z" && f[0] != "T" && f[0] != "t" {
+			return false
+		}
+	}
+	return true
 }
 
 // repaintDelay is how long the terminal stays a row shorter: long enough
@@ -498,12 +530,24 @@ func (d *daemon) run(t *term) {
 	go func() {
 		defer close(output)
 		buf := make([]byte, 32<<10)
+		fg := t.foreground()
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
+				// Checked after each read: what took the foreground back (a
+				// shell) writes once the program went away.
+				now := t.foreground()
+				gone := now > 0 && now != fg && fg > 0 && groupGone(fg)
+				if now > 0 {
+					fg = now
+				}
 				t.mu.Lock()
 				t.ring.Write(buf[:n])
 				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
+				if gone {
+					t.gone = t.ring.Total()
+					t.send(Message(KindGone, nil))
+				}
 				t.mu.Unlock()
 			}
 			if err != nil {

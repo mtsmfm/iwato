@@ -119,6 +119,25 @@ func TestDaemon(t *testing.T) {
 		t.Fatal("exit status:", st, err)
 	}
 
+	// A program that leaves the foreground ending or stopped is told after
+	// its output; one taking it is not.
+	g := attach(t, bin, key, "3", "-cols", "80", "-rows", "24", "3", "--", "/bin/sh")
+	g.send(KindInput, []byte("echo READY-$((1+8))\n"))
+	g.waitFor(t, "READY-9")
+	g.send(KindInput, []byte("sh -c 'echo IN-$((3+3)); sleep 0.3'; echo AFTER-$((3+4))\n"))
+	g.waitUntil(t, "the job's end", func(string) bool { return len(g.gone) == 1 })
+	if at := strings.Index(g.seen.String(), "IN-6"); at < 0 || g.gone[0] < at {
+		t.Fatalf("gone at %d in %q", g.gone[0], g.seen.String())
+	}
+	g.send(KindInput, []byte("sh -c 'echo Z-$((5+5)); sleep 20'\n"))
+	g.waitFor(t, "Z-10")
+	g.send(KindInput, []byte("\x1a"))
+	g.waitUntil(t, "the job's stop", func(string) bool { return len(g.gone) == 2 })
+	g.close()
+	if h := attach(t, bin, key, "3", "3").hello; !Has(h.Version, h.Capabilities, CapStatus) || h.Replay == 0 || h.Gone <= h.Offset || h.Gone > h.Offset+h.Replay {
+		t.Fatalf("hello of a reattach: %+v", h)
+	}
+
 	// SIGTERM ends the daemon and its terminals.
 	d := attach(t, bin, key, "2", "2", "--", "/bin/sh")
 	d.send(KindInput, []byte("echo $$\n"))
@@ -140,6 +159,7 @@ type attached struct {
 	r     *bufio.Reader
 	hello Hello
 	seen  bytes.Buffer
+	gone  []int // the output's length at each 'g'
 }
 
 func attach(t *testing.T, bin, key, name string, args ...string) *attached {
@@ -165,16 +185,24 @@ func (a *attached) close() { a.in.Close(); a.cmd.Process.Kill(); a.cmd.Wait() }
 
 func (a *attached) waitFor(t *testing.T, want string) {
 	t.Helper()
+	a.waitUntil(t, fmt.Sprintf("%q", want), func(seen string) bool { return strings.Contains(seen, want) })
+}
+
+func (a *attached) waitUntil(t *testing.T, what string, ok func(seen string) bool) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		for !strings.Contains(a.seen.String(), want) {
+		for !ok(a.seen.String()) {
 			k, p, err := ReadMessage(a.r)
 			if err != nil {
 				done <- err
 				return
 			}
-			if k == KindOutput {
+			switch k {
+			case KindOutput:
 				a.seen.Write(p)
+			case KindGone:
+				a.gone = append(a.gone, a.seen.Len())
 			}
 		}
 		done <- nil
@@ -182,10 +210,10 @@ func (a *attached) waitFor(t *testing.T, want string) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("waiting for %q: %v (%q)", want, err, a.seen.String())
+			t.Fatalf("waiting for %s: %v (%q)", what, err, a.seen.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("no %q in %q", want, a.seen.String())
+		t.Fatalf("no %s in %q", what, a.seen.String())
 	}
 }
 

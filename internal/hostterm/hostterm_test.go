@@ -287,34 +287,78 @@ func TestRecorderStartsPartsOnlyOnOutput(t *testing.T) {
 	}
 }
 
-// probeBackend outputs what out gets and keeps what is written to it.
+// probeBackend outputs what feed gets and keeps what is written to it.
 type probeBackend struct {
-	out     *io.PipeReader
-	feed    *io.PipeWriter
-	in      chan string
-	replays bool
+	out  *io.PipeReader
+	feed *io.PipeWriter
+	in   chan string
 }
 
 func (p *probeBackend) Read(b []byte) (int, error)  { return p.out.Read(b) }
 func (p *probeBackend) Write(b []byte) (int, error) { p.in <- string(b); return len(b), nil }
 func (p *probeBackend) Resize(int, int) error       { return nil }
 func (p *probeBackend) Close() error                { return p.feed.Close() }
-func (p *probeBackend) Replays() bool               { return p.replays }
 
-func TestReplayedStatusProbe(t *testing.T) {
-	for _, replays := range []bool{true, false} {
-		r, w := io.Pipe()
-		p := &probeBackend{out: r, feed: w, in: make(chan string, 4), replays: replays}
-		s := New(p, 80, 24)
-		w.Write([]byte("\x1b]7501;?\x07"))
-		var got string
+// statusBackend is a probeBackend whose daemon tells the replay and when
+// the program went away.
+type statusBackend struct {
+	probeBackend
+	replay, at int64
+	gone       func()
+}
+
+func (p *statusBackend) Statuses(gone func()) (int64, int64, bool) {
+	p.gone = gone
+	return p.replay, p.at, true
+}
+
+// answers collects what the terminal wrote back until it is quiet.
+func answers(in chan string) []string {
+	var got []string
+	for {
 		select {
-		case got = <-p.in:
-		case <-time.After(map[bool]time.Duration{true: 300 * time.Millisecond, false: 5 * time.Second}[replays]):
+		case a := <-in:
+			got = append(got, a)
+		case <-time.After(500 * time.Millisecond):
+			return got
 		}
-		if answered := strings.HasPrefix(got, "\x1b]7501;?:"); answered == replays {
-			t.Errorf("replays %v: answer %q", replays, got)
-		}
-		s.Close()
+	}
+}
+
+func TestStatuses(t *testing.T) {
+	const working = "\x1b]7501;state=working\x07"
+	const old = "\x1b]7501;?\x07\x1b[c" + working // replayed: a probe, DA1, a report
+	r, w := io.Pipe()
+	p := &statusBackend{probeBackend: probeBackend{out: r, feed: w, in: make(chan string, 8)}, replay: int64(len(old)), at: int64(len(old))}
+	s := New(p, 80, 24)
+	defer s.Close()
+	w.Write([]byte(old + "\x1b]7501;?\x07"))
+	if got := answers(p.in); len(got) != 1 || !strings.HasPrefix(got[0], "\x1b]7501;?:") {
+		t.Errorf("answers: %q (only the live probe)", got)
+	}
+	if st := s.hub.Activity().Status; st.State != "" {
+		t.Errorf("the replay's state of a program gone in it: %+v", st)
+	}
+	w.Write([]byte(working))
+	answers(p.in)
+	if st := s.hub.Activity().Status; st.State != "working" {
+		t.Errorf("a live report: %+v", st)
+	}
+	p.gone()
+	if st := s.hub.Activity().Status; st.State != "" {
+		t.Errorf("after the program went away: %+v", st)
+	}
+
+	// Without a daemon that tells, OSC 7501 is not read.
+	r, w = io.Pipe()
+	q := &probeBackend{out: r, feed: w, in: make(chan string, 8)}
+	s = New(q, 80, 24)
+	defer s.Close()
+	w.Write([]byte("\x1b]7501;?\x07" + working + "\x1b[c"))
+	if got := answers(q.in); len(got) != 1 || !strings.HasPrefix(got[0], "\x1b[?") {
+		t.Errorf("answers without a daemon: %q", got)
+	}
+	if st := s.hub.Activity().Status; st.State != "" {
+		t.Errorf("a report without a daemon: %+v", st)
 	}
 }

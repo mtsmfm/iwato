@@ -83,7 +83,9 @@ type Hub struct {
 	closed    bool
 	activity  Activity
 	bells     int
-	probesAt  time.Time // OSC 7501 probes are answered from then on
+	fed       int64 // bytes of output so far
+	replay    int64 // how many of the first are replayed: no query in them is answered
+	goneAt    int64 // where in the output the program went away, 0 when not known
 
 	input   func([]byte) error
 	inputMu sync.Mutex
@@ -136,8 +138,21 @@ func (h *Hub) Feed(b []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	was := h.term.Modes().Sync
-	h.term.NoStatusProbe = time.Now().Before(h.probesAt)
-	h.term.Write(b)
+	for len(b) > 0 {
+		n := len(b)
+		for _, at := range []int64{h.replay, h.goneAt} {
+			if at > h.fed && at-h.fed < int64(n) {
+				n = int(at - h.fed)
+			}
+		}
+		h.term.NoReplies = h.fed < h.replay
+		h.term.Write(b[:n])
+		b, h.fed = b[n:], h.fed+int64(n)
+		if h.fed == h.goneAt {
+			h.term.ClearStatus()
+		}
+	}
+	h.term.NoReplies = false
 	if m := h.term.Modes(); m.Sync && !was {
 		h.syncSince = time.Now()
 	}
@@ -146,13 +161,7 @@ func (h *Hub) Feed(b []byte) {
 		h.bells = b
 		h.alert("")
 	}
-	a := &h.activity
-	a.Status = h.term.Status()
-	ended, n := h.term.Ended()
-	a.Ended = ended // a repeat's new line too
-	if n != a.Ends {
-		a.Ends, a.EndAt = n, time.Now()
-	}
+	h.noteStatus()
 	events = slices.DeleteFunc(events, func(e screen.Event) bool {
 		if e.Kind == screen.EventNotify {
 			h.alert(e.Text)
@@ -162,6 +171,16 @@ func (h *Hub) Feed(b []byte) {
 	for c := range h.clients {
 		c.queue(events)
 		c.wakeUp()
+	}
+}
+
+func (h *Hub) noteStatus() {
+	a := &h.activity
+	a.Status = h.term.Status()
+	ended, n := h.term.Ended()
+	a.Ended = ended // a repeat's new line too
+	if n != a.Ends {
+		a.Ends, a.EndAt = n, time.Now()
 	}
 }
 
@@ -180,12 +199,22 @@ func (h *Hub) touched() {
 	h.mu.Unlock()
 }
 
-// HoldProbes leaves OSC 7501 probes in output fed before t unanswered:
-// replayed output asked them long ago, and the answer would go to whatever
-// runs now (a shell, as text on its command line).
-func (h *Hub) HoldProbes(t time.Time) {
+// ReadStatuses has the terminal read OSC 7501, before any output: the
+// first replay bytes are replayed (an answer to their queries would go to
+// whatever runs now, a shell's command line), and the program that
+// reported went away at gone in them (0: not).
+func (h *Hub) ReadStatuses(replay, gone int64) {
 	h.mu.Lock()
-	h.probesAt = t
+	h.term.Statuses, h.replay, h.goneAt = true, replay, gone
+	h.mu.Unlock()
+}
+
+// Gone tells that the program that had the foreground went away, after
+// the output fed so far.
+func (h *Hub) Gone() {
+	h.mu.Lock()
+	h.term.ClearStatus()
+	h.noteStatus()
 	h.mu.Unlock()
 }
 

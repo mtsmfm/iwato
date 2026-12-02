@@ -258,6 +258,7 @@ func (d *Fake) watch(key string) *termsync.Hub {
 	w := d.watches[key]
 	if w == nil {
 		w = &fakeWatch{hub: termsync.NewHub(80, 24, func([]byte) error { return nil }, func(termsync.Size) error { return nil }), started: time.Now()}
+		w.hub.ReadStatuses(0, 0)
 		d.watches[key] = w
 	}
 	return w.hub

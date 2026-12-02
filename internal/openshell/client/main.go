@@ -178,9 +178,6 @@ func (m *MainProcess) Write(b []byte) (int, error) { return m.stdin.Write(b) }
 func (m *MainProcess) Resize(cols, rows int) error { return m.session.WindowChange(rows, cols) }
 
 // Close detaches; the main process keeps running.
-// Replays: OpenShell replays recent output on every connect.
-func (m *MainProcess) Replays() bool { return true }
-
 func (m *MainProcess) Close() error {
 	m.closed.Store(true)
 	m.session.Close()

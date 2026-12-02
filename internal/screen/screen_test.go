@@ -281,6 +281,7 @@ func TestEmojiWidths(t *testing.T) {
 
 func TestProgramStatus(t *testing.T) {
 	tm := New(10, 2)
+	tm.Statuses = true
 	var got []string
 	tm.Reply = func(b []byte) { got = append(got, string(b)) }
 	tm.Write([]byte("\x1b]7501;?\x1b\\\x1b[c"))

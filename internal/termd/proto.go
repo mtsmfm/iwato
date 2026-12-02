@@ -37,6 +37,8 @@
 //	'e' error: JSON Error, instead of hello (or of a list or kill answer)
 //	'l' list: JSON List
 //	'k' killed: the kill's answer
+//	'g' gone: the program that had the terminal's foreground ended or was
+//	    stopped (CapStatus); its output came before
 //	'w' cwd: the working directory of the terminal's foreground process
 //	    (else its first process), empty when unknown
 package termd
@@ -71,10 +73,12 @@ const (
 	CapSFTPWhole = "sftp-whole"
 	// CapPixels: a resize can carry the size in pixels.
 	CapPixels = "pixels"
+	// CapStatus: 'g' messages, and the hello's Replay and Gone.
+	CapStatus = "status"
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels}
+var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels, CapStatus}
 
 // Has tells whether a daemon of version with caps (as its list or hello
 // said them) serves capability c. Version 1 said none: it has terminals.
@@ -108,6 +112,7 @@ const (
 	KindListed byte = 'l'
 	KindKilled byte = 'k'
 	KindCwd    byte = 'w'
+	KindGone   byte = 'g'
 )
 
 // Path is where the sandbox image carries iwato-entrypoint (root's, 0555;
@@ -143,7 +148,8 @@ type Open struct {
 
 // Hello starts an attachment. Started and DaemonStarted are Unix
 // milliseconds; Offset is the position in the terminal's output where the
-// replayed output starts (bytes before it are gone).
+// replayed output starts (bytes before it are gone), Replay its length and
+// Gone the position in the output of the last 'g' (0: none).
 type Hello struct {
 	Version       int      `json:"version"`
 	Capabilities  []string `json:"capabilities,omitempty"`
@@ -153,6 +159,8 @@ type Hello struct {
 	Cols          int      `json:"cols"`
 	Rows          int      `json:"rows"`
 	Offset        uint64   `json:"offset"`
+	Replay        uint64   `json:"replay,omitempty"`
+	Gone          uint64   `json:"gone,omitempty"`
 }
 
 // Exit is a terminal's end: its process's exit status (128+signal when a
@@ -301,6 +309,9 @@ func (r *Ring) Write(p []byte) {
 	c := copy(r.buf[at:], p)
 	copy(r.buf, p[c:])
 }
+
+// Total is how many bytes were ever written.
+func (r *Ring) Total() uint64 { return r.total }
 
 // Bytes returns what the ring keeps, oldest first, and the offset in the
 // output of its first byte.

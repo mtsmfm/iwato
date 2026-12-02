@@ -27,10 +27,11 @@ type Status struct {
 }
 
 func (t *Term) programStatus(body string) {
+	if !t.Statuses {
+		return
+	}
 	if strings.TrimSpace(body) == "?" {
-		if !t.NoStatusProbe {
-			t.reply(statusReply)
-		}
+		t.reply(statusReply)
 		return
 	}
 	var r Status
@@ -93,6 +94,9 @@ func statusText(v string) string {
 
 // Status is what the program last reported of itself (OSC 7501).
 func (t *Term) Status() Status { return t.status }
+
+// ClearStatus forgets the reported state: the program went away.
+func (t *Term) ClearStatus() { t.status = Status{} }
 
 // Ended is the program's last report of done, blocked or error, and how
 // many it made so far: one that a clear or more reports followed at once
