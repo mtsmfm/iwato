@@ -246,6 +246,7 @@
       this.stick = true;
       this.stuckTop = 0;
       this.lastTop = 0;
+      this.lastMax = 0;
       this.measure();
       this.attachInput();
       this.attachPointer();
@@ -254,14 +255,15 @@
         // arrive after more lines came in, and must not read as the owner
         // scrolling up.
         const top = this.root.scrollTop;
-        if (this.stick && Math.abs(top - this.stuckTop) < 1) { this.maybeFetch(); return; }
+        if (this.stick && top === this.stuckTop) { this.maybeFetch(); return; }
         // Any move up lets go, however small (a touchpad's first pixels):
-        // within the slack the next frame would pull it back down.
+        // within the slack the next frame would pull it back down. A move up
+        // while the content got shorter is the browser keeping in range.
         const max = this.root.scrollHeight - this.root.clientHeight;
-        if (top >= max - 1) this.stick = true;
-        else if (top < this.lastTop) this.stick = false;
+        if (top < this.lastTop && max >= this.lastMax) this.stick = false;
         else if (top >= max - 4) this.stick = true;
         this.lastTop = top;
+        this.lastMax = max;
         this.maybeFetch();
       }, { passive: true });
     }
@@ -1099,6 +1101,7 @@
     keepBottom() {
       this.root.scrollTop = this.root.scrollHeight;
       this.stuckTop = this.lastTop = this.root.scrollTop;
+      this.lastMax = this.root.scrollHeight - this.root.clientHeight;
     }
 
     // The files of a clipboard or a drop (DataTransfer).
