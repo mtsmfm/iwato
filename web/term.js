@@ -324,7 +324,9 @@
       this.remeasure();
       this.schedule();
       const width = this.root.clientWidth;
-      const height = this.root.clientHeight;
+      // Not clientHeight, which rounds: a screen half a pixel taller than
+      // the view leaves no whole-pixel scroll position at its bottom.
+      const height = this.root.getBoundingClientRect().height;
       // The pixels short of a row go below the screen, as other terminals
       // leave them: above it, they would show a slice of the history.
       this.screen.style.paddingBottom = height % this.cellH + 'px';
