@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -20,8 +19,7 @@ import (
 // The sandboxes' CPU, memory, GPU and home size (docs/adr/0020). Iwato reads
 // them from outside OpenShell's sandbox: an engine exec into the workload
 // container as the container's user (root), which OpenShell's Landlock does
-// not confine. Only while a page asks (GET /api/resources), or for the
-// memory notification when it is on.
+// not confine. Only while a page asks (GET /api/resources).
 const (
 	resourceFocusEvery = 4 * time.Second  // the sandbox the page shows
 	resourceOtherEvery = 14 * time.Second // the others (the sidebar)
@@ -30,38 +28,15 @@ const (
 	diskEvery          = 10 * time.Minute
 	diskLimit          = 10 * time.Minute
 	diskTop            = 8
-	resourceAlertEvery = 30 * time.Second // without a page, for the notification
 )
 
-// ResourceSettings are the settings' 「リソースの表示」: thresholds in percent
-// (0: the default).
+// ResourceSettings are the settings' 「リソースの表示」.
 type ResourceSettings struct {
-	Hide   bool `json:"hide,omitempty"`
-	Warn   int  `json:"warn,omitempty"`
-	Crit   int  `json:"crit,omitempty"`
-	Notify bool `json:"notify,omitempty"`
-}
-
-func (r *ResourceSettings) levels() (warn, crit int) {
-	warn, crit = 80, 95
-	if r != nil && r.Warn > 0 {
-		warn = r.Warn
-	}
-	if r != nil && r.Crit > 0 {
-		crit = r.Crit
-	}
-	return warn, crit
-}
-
-func (r *ResourceSettings) Validate() error {
-	if r == nil {
-		return nil
-	}
-	warn, crit := r.levels()
-	if warn < 10 || crit > 100 || warn >= crit {
-		return errCode("resources_invalid", nil, "黄は 10〜99 %、赤は黄より大きく 100 % 以下にしてください")
-	}
-	return nil
+	Hide bool `json:"hide,omitempty"`
+	// Old fields (the levels, the memory notification): read and dropped.
+	Warn   json.RawMessage `json:"warn,omitempty"`
+	Crit   json.RawMessage `json:"crit,omitempty"`
+	Notify json.RawMessage `json:"notify,omitempty"`
 }
 
 // statsSample is one read of a workload's cgroup (bytes, microseconds).
@@ -397,7 +372,6 @@ type resourceState struct {
 	tried      time.Time
 	busy       bool
 	done       chan struct{}
-	alerted    bool
 }
 
 // resourceMonitor holds the latest samples. Sampling happens only when a
@@ -504,9 +478,6 @@ func (m *resourceMonitor) sample(ctx context.Context, sb Sandbox, every time.Dur
 			}
 		}
 		m.mu.Unlock()
-		if err == nil {
-			m.alert(sb.Name, st)
-		}
 	}()
 	return done
 }
@@ -536,60 +507,6 @@ func (m *resourceMonitor) measure(sb Sandbox, force bool) {
 		}
 		m.disk.done(sb.Name, u, keep)
 	}()
-}
-
-// alert queues the memory notification when the sandbox's memory crosses
-// the red threshold, once until it drops below the amber one.
-func (m *resourceMonitor) alert(name string, st *resourceState) {
-	set := m.settings()
-	warn, crit := set.levels()
-	mem := memoryOf(st.last)
-	if mem.Limit == 0 {
-		return
-	}
-	pct := int(mem.Used * 100 / mem.Limit)
-	m.mu.Lock()
-	fire := !st.alerted && pct >= crit
-	if pct >= crit {
-		st.alerted = true
-	} else if pct < warn {
-		st.alerted = false
-	}
-	m.mu.Unlock()
-	if fire && set.Notify && m.s.notifier != nil {
-		m.s.notifier.queue(PushMessage{Title: name + ": メモリ " + strconv.Itoa(pct) + "%",
-			Body: fmt.Sprintf("%.1f / %.1f GB 使っています", float64(mem.Used)/(1<<30), float64(mem.Limit)/(1<<30)),
-			Tag:  "memory-" + name, Path: openPath(name, "tab", "resources"), sandbox: name,
-			summary: "メモリ " + strconv.Itoa(pct) + "%", memory: true})
-	}
-}
-
-// loop samples the running sandboxes for the memory notification while it
-// is on and pushes can go out, with or without a page.
-func (m *resourceMonitor) loop(ctx context.Context) {
-	t := time.NewTicker(resourceAlertEvery)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if !m.settings().Notify || m.s.notifier == nil || m.s.push == nil || m.s.push.Count() == 0 {
-			continue
-		}
-		m.mu.Lock()
-		fresh := m.now().Sub(m.observed) < 2*time.Minute
-		running := m.running
-		m.mu.Unlock()
-		for _, sb := range m.s.sandboxList() {
-			// Without a recent list a stopped sandbox's lookup finds no
-			// container and runs no exec.
-			if !fresh || running[sb.Name] {
-				m.sample(ctx, sb, resourceAlertEvery-time.Second)
-			}
-		}
-	}
 }
 
 // SandboxResources is one sandbox in GET /api/resources.
@@ -682,18 +599,14 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		host := map[string]any{"cpus": m.host.cpus, "memory": m.host.memory}
 		m.mu.Unlock()
-		warn, crit := set.levels()
-		jsonResponse(w, 200, map[string]any{"sandboxes": out, "host": host,
-			"settings": map[string]any{"hide": set.Hide, "warn": warn, "crit": crit, "notify": set.Notify}})
+		jsonResponse(w, 200, map[string]any{"sandboxes": out, "host": host, "settings": map[string]any{"hide": set.Hide}})
 	case "/api/resources/settings":
 		switch r.Method {
 		case http.MethodGet:
 			if !s.require(w, r, false) {
 				return
 			}
-			set := m.settings()
-			warn, crit := set.levels()
-			jsonResponse(w, 200, map[string]any{"hide": set.Hide, "warn": warn, "crit": crit, "notify": set.Notify})
+			jsonResponse(w, 200, map[string]any{"hide": m.settings().Hide})
 		case http.MethodPost:
 			if !s.require(w, r, true) {
 				return
@@ -703,7 +616,7 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "invalid request")
 				return
 			}
-			if err := s.updateConfig(func(c *Config) error { c.Resources = &body; return nil }); err != nil {
+			if err := s.updateConfig(func(c *Config) error { c.Resources = &ResourceSettings{Hide: body.Hide}; return nil }); err != nil {
 				failErr(w, 400, err)
 				return
 			}

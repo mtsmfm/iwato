@@ -10,12 +10,11 @@
   const historyMs = 10 * 60 * 1000;
   const num = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
   const gb = (bytes) => (bytes / GiB).toFixed(1);
-  // ratio 0..1 against the percentages of the settings.
-  const level = (ratio, s) => ratio == null ? '' : ratio * 100 >= s.crit ? 'crit' : ratio * 100 >= s.warn ? 'warn' : '';
+  // ratio 0..1: amber from 80 %, red from 95 %.
+  const level = (ratio) => ratio == null ? '' : ratio >= 0.95 ? 'crit' : ratio >= 0.8 ? 'warn' : '';
 
   function settingsView(d) {
-    const pct = (v, def) => Number.isInteger(v) && v > 0 && v <= 100 ? v : def;
-    return { hide: d?.hide === true, warn: pct(d?.warn, 80), crit: pct(d?.crit, 95), notify: d?.notify === true };
+    return { hide: d?.hide === true };
   }
 
   function usageView(r) {
@@ -67,21 +66,21 @@
   // the header's other items do not move as the numbers change.
   const widths = (limit) => [(gb(limit) + '/' + gb(limit) + ' GB').length, (gb(limit) + 'G').length];
 
-  function headerMetrics(u, s) {
+  function headerMetrics(u) {
     if (!u) return [];
     if (!u.running) return u.disk && u.disk.at ? [{ key: 'home', label: t('res.home'), value: gb(u.disk.total) + ' GB', short: gb(u.disk.total) + 'G', ratio: null, level: '' }] : [];
     if (u.cpu == null && !u.memory) return [];
     const out = [];
     // CPU needs two reads: a dash holds its place until then.
     const cpu = u.cpu == null ? '–' : Math.round(u.cpu) + '%';
-    out.push({ key: 'cpu', label: 'CPU', value: cpu, short: cpu, width: [4, 4], ratio: u.cpu == null ? 0 : u.cpu / 100, level: u.cpu == null ? '' : level(u.cpu / 100, s) });
+    out.push({ key: 'cpu', label: 'CPU', value: cpu, short: cpu, width: [4, 4], ratio: u.cpu == null ? 0 : u.cpu / 100, level: u.cpu == null ? '' : level(u.cpu / 100) });
     if (u.memory) {
       const r = u.memory.used / u.memory.limit;
-      out.push({ key: 'memory', label: t('res.memory'), value: gb(u.memory.used) + '/' + gb(u.memory.limit) + ' GB', short: gb(u.memory.used) + 'G', width: widths(u.memory.limit), ratio: r, level: level(r, s) });
+      out.push({ key: 'memory', label: t('res.memory'), value: gb(u.memory.used) + '/' + gb(u.memory.limit) + ' GB', short: gb(u.memory.used) + 'G', width: widths(u.memory.limit), ratio: r, level: level(r) });
     }
     if (u.gpu) {
       const r = u.gpu.used / u.gpu.total;
-      out.push({ key: 'gpu', label: 'GPU', value: gb(u.gpu.used) + '/' + gb(u.gpu.total) + ' GB', short: gb(u.gpu.used) + 'G', width: widths(u.gpu.total), ratio: r, level: level(r, s) });
+      out.push({ key: 'gpu', label: 'GPU', value: gb(u.gpu.used) + '/' + gb(u.gpu.total) + ' GB', short: gb(u.gpu.used) + 'G', width: widths(u.gpu.total), ratio: r, level: level(r) });
     }
     return out;
   }
@@ -89,7 +88,6 @@
   // The running sandboxes together against the PC: cores used, memory
   // used, and the GPU (nvidia-smi gives the whole GPU's, so the largest).
   function totals(store, running) {
-    const s = store.settings;
     let cores = 0, memory = 0, gpu = null, count = 0;
     for (const name of running) {
       const u = store.get(name);
@@ -102,9 +100,9 @@
     const { cpus, memory: hostMemory } = store.host;
     return {
       count,
-      cpu: { used: cores, total: cpus, ratio: cpus ? cores / cpus : null, level: cpus ? level(cores / cpus, s) : '' },
-      memory: { used: memory, total: hostMemory, ratio: hostMemory ? memory / hostMemory : null, level: hostMemory ? level(memory / hostMemory, s) : '' },
-      gpu: gpu && { ...gpu, ratio: gpu.used / gpu.total, level: level(gpu.used / gpu.total, s) }
+      cpu: { used: cores, total: cpus, ratio: cpus ? cores / cpus : null, level: cpus ? level(cores / cpus) : '' },
+      memory: { used: memory, total: hostMemory, ratio: hostMemory ? memory / hostMemory : null, level: hostMemory ? level(memory / hostMemory) : '' },
+      gpu: gpu && { ...gpu, ratio: gpu.used / gpu.total, level: level(gpu.used / gpu.total) }
     };
   }
 
@@ -182,7 +180,7 @@
       }
 
       update(u, s) {
-        const metrics = s.hide ? [] : headerMetrics(u, s);
+        const metrics = s.hide ? [] : headerMetrics(u);
         const key = JSON.stringify(metrics) + t('res.open');
         this.root.hidden = !metrics.length;
         if (key === this.shown) return;
@@ -258,7 +256,6 @@
       render() {
         if (this.root.hidden) return;
         const u = this.store.get(this.sandbox.name);
-        const s = this.store.settings;
         this.body.replaceChildren();
         this.status.textContent = !u || (u.running && !u.memory && !u.disk) ? t('res.collecting') : u.running ? '' : t('res.stopped');
         if (!u) return;
@@ -267,10 +264,10 @@
           const cpu = this.section('CPU', t('res.cpu.note', { cores: u.cpuLimit ? +u.cpuLimit.toFixed(1) : '?' }));
           cpu.append(this.big(u.cpu == null ? '–' : Math.round(u.cpu) + '%', t('res.cpu.cores', { cores: u.cores.toFixed(1) })),
             spark(hist.filter((p) => p.cpu != null).map((p) => ({ at: p.at, v: p.cpu })), 100, '#8ddeba'));
-          if (u.cpu != null) cpu.dataset.level = level(u.cpu / 100, s);
+          if (u.cpu != null) cpu.dataset.level = level(u.cpu / 100);
           const m = u.memory;
           const mem = this.section(t('res.memory'), t('res.memory.note', { limit: gb(m.limit) }));
-          mem.dataset.level = level(m.used / m.limit, s);
+          mem.dataset.level = level(m.used / m.limit);
           const used = Math.max(0, m.current - m.cache);
           const stack = element('div', 'res-stack');
           stack.setAttribute('aria-label', t('res.memory.breakdown'));
@@ -308,8 +305,8 @@
         if (u.running && u.gpu) {
           const g = u.gpu;
           const gpu = this.section(t('res.gpu'), t('res.gpu.wide'));
-          gpu.dataset.level = level(g.used / g.total, s);
-          gpu.append(this.big(gb(g.used) + ' GB', t('res.memory.of', { limit: gb(g.total) })), bar(g.used / g.total, level(g.used / g.total, s), 'res-bar res-bar-big'));
+          gpu.dataset.level = level(g.used / g.total);
+          gpu.append(this.big(gb(g.used) + ' GB', t('res.memory.of', { limit: gb(g.total) })), bar(g.used / g.total, level(g.used / g.total), 'res-bar res-bar-big'));
           if (g.noPerProcess) gpu.append(element('p', 'res-warn', t('res.gpu.wsl')));
         }
       }
@@ -366,7 +363,7 @@
         this.root.hidden = true;
       }
 
-      update(services, settings, now = Date.now()) {
+      update(services, now = Date.now()) {
         this.root.hidden = !services.length;
         if (!services.length) return;
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
@@ -385,7 +382,7 @@
         const cell = (w) => {
           if (!w) return element('span');
           if (passed(w)) return bar(0, '', 'res-bar usage-bar');
-          const b = bar(w.used / 100, level(w.used / 100, settings) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
+          const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
           const p = pace(w, now);
           if (p != null && w.hours >= 24) {
             const mark = element('span', 'usage-pace');
@@ -408,7 +405,7 @@
             r.title = title;
             r.setAttribute('aria-haspopup', 'dialog');
             r.append(element('strong', '', name), cell(five), cell(week));
-            r.addEventListener('click', () => openHistory(s, w, settings));
+            r.addEventListener('click', () => openHistory(s, w));
             return r;
           };
           const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
@@ -432,7 +429,7 @@
     // openHistory: a dialog with a tab per window of the service, the
     // window's readings, the previous window's (for windows of a day or
     // more) and where the current pace leads.
-    async function openHistory(s, first, settings) {
+    async function openHistory(s, first) {
       const dialog = element('section', 'banner banner-pair confirm-panel usage-dialog');
       dialog.setAttribute('role', 'dialog');
       dialog.setAttribute('aria-modal', 'true');
@@ -479,14 +476,14 @@
           tabs.append(b);
         });
         const points = history.find((h) => h.kind === w.kind && h.model === w.model)?.points || [];
-        body.replaceChildren(...(windows.length > 1 ? [tabs] : []), ...windowView(s, w, points, settings));
+        body.replaceChildren(...(windows.length > 1 ? [tabs] : []), ...windowView(s, w, points));
       };
       if (!windows.length) { body.replaceChildren(element('p', 'panel-meta', t('usage.history.none'))); return; }
       draw();
     }
 
     // windowView: the verdict, the chart, its legend and the numbers.
-    function windowView(s, w, points, settings) {
+    function windowView(s, w, points) {
       const now = Date.now(), H = 3600e3;
       const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       const reset = Date.parse(w.resetsAt), start = reset - w.hours * H;
@@ -495,7 +492,7 @@
       const out = [];
       const verdict = element('div', 'usage-verdict');
       const full = f && f.fullAt ? Date.parse(f.fullAt) : null;
-      verdict.dataset.level = level(w.used / 100, settings) || (full ? 'warn' : 'ok');
+      verdict.dataset.level = level(w.used / 100) || (full ? 'warn' : 'ok');
       if (!w.resetsAt || reset <= now) verdict.append(element('strong', '', t('usage.history.reset')));
       else if (full) verdict.append(element('strong', '', t('usage.pace.full', { time: time(full) })), element('span', '', t('usage.history.before', { left: duration((reset - full) / H) })));
       else if (f) verdict.append(element('strong', '', t('usage.pace.reset', { n: Math.round(f.atReset) })));
@@ -581,40 +578,20 @@
       return box;
     }
 
-    // The settings' section: show or hide, the levels, the notification.
+    // The settings' section: show or hide.
     class Settings {
       constructor(onChange) {
         this.onChange = onChange;
         this.root = element('div', 'res-settings');
         this.title = element('h4', 'files-head', t('res.settings.title'));
-        const check = (key) => {
-          const label = element('label', 'scope-choice');
-          const box = element('input');
-          box.type = 'checkbox';
-          box.addEventListener('change', () => this.save());
-          label.append(box, element('span', '', t(key)));
-          return [label, box];
-        };
-        const number = (key) => {
-          const label = element('label', 'res-level');
-          const input = element('input', 'text-input');
-          input.type = 'number';
-          input.min = '10';
-          input.max = '100';
-          input.addEventListener('change', () => this.save());
-          label.append(element('span', '', t(key)), input, element('span', '', '%'));
-          return [label, input];
-        };
-        let showLabel, warnLabel, critLabel, notifyLabel;
-        [showLabel, this.show] = check('res.settings.show');
-        [warnLabel, this.warn] = number('res.settings.warn');
-        [critLabel, this.crit] = number('res.settings.crit');
-        [notifyLabel, this.notify] = check('res.settings.notify');
+        const label = element('label', 'scope-choice');
+        this.show = element('input');
+        this.show.type = 'checkbox';
+        this.show.addEventListener('change', () => this.save());
+        label.append(this.show, element('span', '', t('res.settings.show')));
         this.status = element('p', 'panel-meta');
         this.status.setAttribute('role', 'status');
-        const levels = element('div', 'res-levels');
-        levels.append(warnLabel, critLabel);
-        this.root.append(this.title, showLabel, levels, notifyLabel, element('p', 'panel-meta', t('res.settings.note')), this.status);
+        this.root.append(this.title, label, this.status);
       }
 
       async refresh() {
@@ -627,13 +604,10 @@
       render(s) {
         this.saved = s;
         this.show.checked = !s.hide;
-        this.warn.value = String(s.warn);
-        this.crit.value = String(s.crit);
-        this.notify.checked = s.notify;
       }
 
       async save() {
-        const s = { hide: !this.show.checked, warn: Number(this.warn.value), crit: Number(this.crit.value), notify: this.notify.checked };
+        const s = { hide: !this.show.checked };
         this.status.textContent = '';
         try {
           await api('/api/resources/settings', { method: 'POST', body: JSON.stringify(s) });

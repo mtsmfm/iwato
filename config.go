@@ -175,6 +175,9 @@ func readConfig(path string) (Config, error) {
 		return c, errors.New("trailing JSON data")
 	}
 	c.ProviderScopes = nil
+	if c.Resources != nil {
+		c.Resources = &ResourceSettings{Hide: c.Resources.Hide}
+	}
 	return c, c.Validate()
 }
 
@@ -203,9 +206,6 @@ func (c Config) Validate() error {
 	}
 	if _, ok := normalTimezone(c.Timezone); c.Timezone != "" && !ok {
 		return errors.New("invalid timezone")
-	}
-	if e := c.Resources.Validate(); e != nil {
-		return e
 	}
 	if e := c.Sessions.Validate(); e != nil {
 		return e
