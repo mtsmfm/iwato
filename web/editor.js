@@ -929,6 +929,7 @@
         this.stash();
         this.closeQuick(false);
         this.root.hidden = true;
+        this.listRestore = true; // a hidden list loses its scroll position
       }
 
       // unsaved tells whether a file has changes not saved (the page asks
@@ -1121,7 +1122,7 @@
         this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
         this.renderCrumbs();
         this.renderPins();
-        if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; } // a hidden list loses its scroll position
+        if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; }
         const dir = this.dir;
         if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
         const shown = this.dirs[dir];
