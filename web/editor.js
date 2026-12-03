@@ -776,6 +776,9 @@
         listHead.append(element('span', 'editor-entry-icon'), element('span', 'editor-entry-name', t('editor.dir.name')), element('span', 'editor-entry-time', t('editor.dir.modified')), element('span', 'editor-entry-size', t('editor.dir.size')));
         this.listRows = element('ul', 'editor-list-rows');
         this.list.append(listHead, this.listRows);
+        // Each folder's scroll position, restored on coming back to it.
+        this.listScroll = {};
+        this.listRows.addEventListener('scroll', () => { if (!this.listRestore) this.listScroll[this.listShown] = this.listRows.scrollTop; });
         this.list.addEventListener('keydown', (event) => this.listKey(event));
         const side = element('div', 'editor-side');
         side.append(this.bar, this.conflict, body);
@@ -1118,7 +1121,7 @@
         this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
         this.renderCrumbs();
         this.renderPins();
-        if (!this.listOpen || this.root.hidden) return;
+        if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; } // a hidden list loses its scroll position
         const dir = this.dir;
         if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
         const shown = this.dirs[dir];
@@ -1132,8 +1135,10 @@
           if (!rows.length) rows.push(this.listNote(t('editor.dir.empty')));
           if (shown.truncated) rows.push(this.listNote(t('editor.dir.truncated', { shown: shown.entries.length, total: shown.total, key: (mac() ? '⌘' : 'Ctrl+') + 'P' })));
         }
+        if (this.listShown !== dir) { this.listShown = dir; this.listRestore = true; }
         this.listRows.replaceChildren(...rows);
-        if (this.listShown !== dir) { this.listRows.scrollTop = 0; this.listShown = dir; }
+        const restore = this.listRestore && !!shown.entries;
+        if (restore) { this.listRows.scrollTop = this.listScroll[dir] || 0; this.listRestore = false; }
         const find = (p) => this.entries().find((b) => b.dataset.path === p);
         if (focused !== undefined) find(focused)?.focus();
         if (this.focusEntry && (shown.entries || shown.error)) {
@@ -1146,7 +1151,7 @@
           this.focusFirst = false;
           this.entries()[0]?.focus();
         }
-        if (this.current && shown.entries) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
+        if (this.current && shown.entries && !(restore && this.listScroll[dir])) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
       }
 
       listNote(text, retry) {
