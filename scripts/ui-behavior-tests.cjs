@@ -1654,7 +1654,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const texts = (n) => nodes(n).map((x) => x.textContent).filter(Boolean).join('\n');
   const find = (n, label) => nodes(n).find((x) => x.tagName === 'button' && (x.textContent === label || x.attributes['aria-label'] === label));
   const id = (c) => c.repeat(32);
-  const now = Math.floor(Date.now() / 1000);
+  // Noon today: the times below stay today's (shown as HH:MM) whenever the
+  // tests run, also just after midnight.
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  const now = Math.floor(noon.getTime() / 1000);
   const rejected = Array.from({length: 12}, (_, i) => ({id: String(i + 10).repeat(16), digest: String(i % 10).repeat(64), state: 'rejected', source: 'auto', summary: 'r' + i, binaries: ['/usr/bin/curl'], endpoints: [{host: 'r' + i + '.example', ports: [443]}], decidedAt: now - 3600 * (i + 1), lastSeen: now - 60, hits: 3, hitsAfter: i === 0 ? 2 : -1, seenAfter: i === 0, auto: i === 1 ? 'covered' : ''}));
   const data = {available: true, changes: [],
     pending: [{id: id('a'), state: 'pending-approval', source: 'agent', intent: 'clone <b>iwato</b>', summary: 's', rule: 'allow_github_com_443', hits: 3, firstSeen: now - 240, lastSeen: now - 60, binaries: ['/usr/lib/git-core/git-remote-http'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest'}], rules: [{method: 'GET', path: '/'}]},
