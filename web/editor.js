@@ -1702,7 +1702,7 @@
             const i = this.docs.indexOf(doc);
             if (i < 0) return;
             this.docs[i] = fresh;
-            if (this.current === doc) { this.current = null; this.switchTo(fresh); }
+            if (this.current === doc) { this.current = null; this.switchTo(fresh); } else this.render();
             this.status.textContent = t('editor.reloaded', { path: tilde(doc.path) });
           } catch (error) {
             doc.blocked = error.message;
