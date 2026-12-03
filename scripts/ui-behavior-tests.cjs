@@ -1654,8 +1654,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const texts = (n) => nodes(n).map((x) => x.textContent).filter(Boolean).join('\n');
   const find = (n, label) => nodes(n).find((x) => x.tagName === 'button' && (x.textContent === label || x.attributes['aria-label'] === label));
   const id = (c) => c.repeat(32);
-  const now = Math.floor(Date.now() / 1000);
-  const rejected = Array.from({length: 12}, (_, i) => ({id: String(i + 10).repeat(16), digest: String(i % 10).repeat(64), state: 'rejected', source: 'auto', summary: 'r' + i, binaries: ['/usr/bin/curl'], endpoints: [{host: 'r' + i + '.example', ports: [443]}], decidedAt: now - 3600 * (i + 1), lastSeen: now - 60, hits: 3, hitsAfter: i === 0 ? 2 : -1, seenAfter: i === 0, auto: i === 1 ? 'covered' : ''}));
+  // The page's clock stops at noon today (below), so the times here stay
+  // today's (shown as HH:MM) whenever the tests run.
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  const now = Math.floor(noon.getTime() / 1000);
+  const rejected = Array.from({length: 12}, (_, i) => ({id: String(i + 10).repeat(16), digest: String(i % 10).repeat(64), state: 'rejected', source: 'auto', summary: 'r' + i, binaries: ['/usr/bin/curl'], endpoints: [{host: 'r' + i + '.example', ports: [443]}], decidedAt: now - 1800 * (i + 1), lastSeen: now - 60, hits: 3, hitsAfter: i === 0 ? 2 : -1, seenAfter: i === 0, auto: i === 1 ? 'covered' : ''}));
   const data = {available: true, changes: [],
     pending: [{id: id('a'), state: 'pending-approval', source: 'agent', intent: 'clone <b>iwato</b>', summary: 's', rule: 'allow_github_com_443', hits: 3, firstSeen: now - 240, lastSeen: now - 60, binaries: ['/usr/lib/git-core/git-remote-http'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest'}], rules: [{method: 'GET', path: '/'}]},
       {id: id('b'), state: 'pending-approval', source: 'auto', intent: 'ignored? no: shown only for agents', summary: 's2', hits: 37, firstSeen: now - 9000, lastSeen: now - 30, binaries: ['/sandbox/claude'], endpoints: [{host: 'http-intake.logs.example', ports: [443]}]}],
@@ -1669,6 +1672,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       {name: 'allow_pypi', source: 'hand', binaries: ['/usr/bin/python3.*'], endpoints: [{host: 'pypi.org', ports: [443]}]},
       {name: '_provider_github_personal', source: 'provider', provider: {name: 'github-personal', profile: 'iwato-github', label: 'GitHub'}, binaries: ['/usr/bin/gh', '/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], path: '/**', inspect: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '**'}]}, {host: 'api.github.com', ports: [443]}]}]}};
   const lists = await environment({fake: false, status: 'running'});
+  vm.runInContext(`(() => { const D = Date, at = ${noon.getTime()}; globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(at); } static now() { return at; } }; })()`, lists.context);
   lists.setProposalHandler((path) => /\/proposals\/[a-z]+$/.test(path) ? response({ok: true}) : response(data));
   await readPolicy(lists);
   const [pend, cur, rej] = [0, 1, 3].map((i) => lists.policy().children[1].children[i]);
