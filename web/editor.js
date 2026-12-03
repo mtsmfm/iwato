@@ -83,6 +83,8 @@
   const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
   const clock = () => window.IwatoI18n.time(Date.now(), { hour: '2-digit', minute: '2-digit' });
   const dirKey = (name) => 'iwato-editor-dir:' + name;
+  const pinKey = (name) => 'iwato-editor-pins:' + name;
+  const maxPins = 30;
   const narrow = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 720px)').matches;
   const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
   // imageName: a name the preview opens without asking for text first (the
@@ -586,6 +588,12 @@
         this.forward = [];
         // On a phone the list and the file take turns.
         this.listOpen = true;
+        // Pinned folders, per sandbox in this browser.
+        this.pins = [];
+        try {
+          const saved = JSON.parse(localStorage.getItem(pinKey(sandbox.name)) || '[]');
+          if (Array.isArray(saved)) this.pins = saved.filter((v) => typeof v === 'string' && v.startsWith('/')).slice(0, maxPins);
+        } catch (_) { /* storage unavailable */ }
         const key = mac() ? '⌘' : 'Ctrl+';
         this.root = element('section', 'side-panel editor-panel');
         this.root.setAttribute('aria-label', t('tab.editor'));
@@ -614,6 +622,7 @@
         this.crumbs.title = t('editor.folder.edit');
         this.crumbs.addEventListener('click', (event) => { if (!event.target?.closest?.('.editor-crumb')) this.editDir(true); });
         const editButton = navButton('editor-dir-edit', '✎', 'editor.folder.edit', () => this.editDir(true));
+        this.pinButton = navButton('editor-pin-here', '☆', 'editor.pin.add', () => this.togglePin(this.dir));
         const folder = element('form', 'editor-folder');
         folder.hidden = true;
         this.folderForm = folder;
@@ -641,7 +650,9 @@
         this.dirInput.addEventListener('blur', () => this.editDir(false, false));
         const listRefresh = button('button-subtle editor-dir-refresh', t('editor.dir.refresh'), () => this.refreshList());
         listRefresh.title = t('editor.dir.refresh.title');
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, listRefresh);
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, listRefresh);
+        this.pinBar = element('div', 'editor-pins');
+        this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
 
@@ -754,7 +765,7 @@
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
         this.main.append(this.list, side, this.quick);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.rootNote, this.main, this.status);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.status);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -977,6 +988,37 @@
         else this.listButton.focus();
       }
 
+      // togglePin pins a folder, or unpins it.
+      togglePin(dir) {
+        this.pins = this.pins.includes(dir) ? this.pins.filter((p) => p !== dir) : [...this.pins, dir].slice(-maxPins);
+        try { localStorage.setItem(pinKey(this.sandbox.name), JSON.stringify(this.pins)); } catch (_) { /* storage unavailable */ }
+        this.renderList();
+      }
+
+      renderPins() {
+        const key = home + '\n' + this.dir + '\n' + this.pins.join('\n');
+        if (this.pinsShown === key) return;
+        this.pinsShown = key;
+        this.pinBar.hidden = !this.pins.length;
+        const label = (p) => p === home ? '~' : p === '/' ? '/' : baseName(p);
+        this.pinBar.replaceChildren(...this.pins.map((p) => {
+          const chip = element('span', 'editor-pin-chip');
+          if (p === this.dir) chip.dataset.current = 'true';
+          const go = button('editor-pin-go', '★ ' + label(p), () => this.setDir(p));
+          go.title = tilde(p);
+          const remove = button('editor-pin-remove', '×', () => this.togglePin(p));
+          remove.title = t('editor.pin.removeOf', { path: tilde(p) });
+          remove.setAttribute('aria-label', remove.title);
+          chip.append(go, remove);
+          return chip;
+        }));
+        const pinned = this.pins.includes(this.dir);
+        this.pinButton.textContent = pinned ? '★' : '☆';
+        this.pinButton.title = t(pinned ? 'editor.pin.remove' : 'editor.pin.add');
+        this.pinButton.setAttribute('aria-label', this.pinButton.title);
+        this.pinButton.setAttribute('aria-pressed', String(pinned));
+      }
+
       // refreshList reads the folder shown again (others when shown).
       refreshList() {
         for (const [dir, d] of Object.entries(this.dirs)) {
@@ -1059,6 +1101,7 @@
         this.forwardButton.disabled = !this.forward.length;
         this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
         this.renderCrumbs();
+        this.renderPins();
         if (!this.listOpen || this.root.hidden) return;
         const dir = this.dir;
         if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
@@ -1127,6 +1170,14 @@
         }
         row.title = title;
         li.append(row);
+        if (folder) {
+          const pinned = this.pins.includes(p);
+          const star = button('editor-pin', pinned ? '★' : '☆', () => this.togglePin(p));
+          star.title = t(pinned ? 'editor.pin.removeOf' : 'editor.pin.addOf', { path: tilde(p) });
+          star.setAttribute('aria-label', star.title);
+          star.setAttribute('aria-pressed', String(pinned));
+          li.append(star);
+        }
         return li;
       }
 

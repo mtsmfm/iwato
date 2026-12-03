@@ -2163,6 +2163,21 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.crumbs.children.find((c) => c.textContent === 'work').click(); await flush();
   assert.equal(p.dir, '/home/dev/work', 'a breadcrumb opens its folder');
   p.go(-1); await flush();
+  // Pins: a folder's star, the current folder's button, a chip to go back.
+  assert.equal(p.pinBar.hidden, true);
+  const star = (path) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === path)?.children[1];
+  assert.equal(star('/home/dev/work/iwato/README.md'), undefined, 'only folders have a star');
+  star('/home/dev/work/iwato/docs').click();
+  p.pinButton.click();
+  assert.deepEqual(JSON.parse(store['iwato-editor-pins:dev']), ['/home/dev/work/iwato/docs', '/home/dev/work/iwato']);
+  assert.equal(p.pinBar.hidden, false); assert.equal(p.pinButton.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(p.pinBar.children.map((c) => c.children[0].textContent), ['★ docs', '★ iwato']);
+  p.pinBar.children[0].children[0].click(); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato/docs', 'a pin opens its folder');
+  p.pinBar.children[0].children[1].click();
+  assert.deepEqual(JSON.parse(store['iwato-editor-pins:dev']), ['/home/dev/work/iwato']);
+  assert.equal(new Panel(sandbox).pins.length, 1, 'pins are remembered');
+  p.togglePin('/home/dev/work/iwato'); p.go(-1); await flush();
   // A path typed in.
   p.editDir(true);
   assert.equal(p.folderForm.hidden, false); assert.equal(p.crumbs.hidden, true); assert.equal(p.dirInput.value, '~/work/iwato');

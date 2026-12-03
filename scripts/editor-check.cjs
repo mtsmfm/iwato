@@ -222,6 +222,16 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       await page.keyboard.press('Alt+ArrowLeft');
       check(await dirIs('/home/dev/work/iwato'), 'Alt+← goes back');
     }
+    // Pins: a folder's star; the chip opens it from anywhere, remembered.
+    await page.click(listSel + ' .editor-list-row:has(.editor-entry[data-path="/home/dev/work/iwato/docs"]) .editor-pin');
+    await page.waitForSelector(panelSel + ' .editor-pins .editor-pin-go', { state: 'visible' });
+    await shot('editor-pins.png');
+    await typeDir('/tmp');
+    await click(page, panelSel + ' .editor-pins', '★ docs');
+    check(await dirIs('/home/dev/work/iwato/docs') && await page.evaluate(() => localStorage.getItem('iwato-editor-pins:dev')) === '["/home/dev/work/iwato/docs"]', 'a pinned folder opens from its chip');
+    await page.click(panelSel + ' .editor-pin-remove');
+    check(await page.isHidden(panelSel + ' .editor-pins'), 'unpinning the last folder hides the bar');
+    await typeDir('~/work/iwato');
     await page.click(panelSel + ' .editor-dir-refresh');
     await page.waitForFunction((sel) => /一覧を読み直しました/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
     check(true, 'the list reads its folder again');
