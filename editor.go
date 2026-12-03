@@ -186,10 +186,11 @@ type editorEntry struct {
 	Kind  string `json:"kind"` // "dir", "file", "symlink" or "other"
 	To    string `json:"to,omitempty"`
 	Size  int64  `json:"size,omitempty"`
-	Heavy bool   `json:"heavy,omitempty"` // one of editorSkipDirs: not expanded by itself
+	MTime int64  `json:"mtime,omitempty"` // Unix seconds
+	Heavy bool   `json:"heavy,omitempty"` // one of editorSkipDirs: not searched
 }
 
-// editorDir is one directory's listing for the tree.
+// editorDir is one directory's listing for the editor's file list.
 type editorDir struct {
 	Path      string        `json:"path"`
 	Entries   []editorEntry `json:"entries"`
@@ -232,7 +233,7 @@ func readEditorDir(c *sftp.Client, dir string, limit int) (*editorDir, error) {
 		if e.Name() == "." || e.Name() == ".." || e.Name() == "" || strings.Contains(e.Name(), "/") {
 			continue
 		}
-		v := editorEntry{Name: e.Name(), Kind: editorKind(e.Mode())}
+		v := editorEntry{Name: e.Name(), Kind: editorKind(e.Mode()), MTime: e.ModTime().Unix()}
 		switch v.Kind {
 		case "dir":
 			v.Heavy = editorSkipDirs[v.Name]
@@ -264,6 +265,7 @@ func readEditorDir(c *sftp.Client, dir string, limit int) (*editorDir, error) {
 		if to, err := c.Stat(path.Join(dir, entries[i].Name)); err == nil {
 			if k := editorKind(to.Mode()); k == "dir" || k == "file" {
 				entries[i].To = k
+				entries[i].MTime = to.ModTime().Unix()
 				if k == "file" {
 					entries[i].Size = to.Size()
 				}

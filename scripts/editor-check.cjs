@@ -3,8 +3,8 @@
 // (remembered), quick open by words in the path (Ctrl+P, arrows, Enter, Esc;
 // the 「ファイルを開く」 button on phones), editing with the unsaved mark,
 // saving (Ctrl+S or 「保存」), a save refused because the file changed
-// meanwhile (overwrite, reload), the folder's tree (beside the text, a
-// drawer on phones), a binary file refused, images previewed (PNG, SVG,
+// meanwhile (overwrite, reload), the folder's list (beside the text, in
+// turns with it on phones; back, forward, up, breadcrumbs), a binary file refused, images previewed (PNG, SVG,
 // WebP; HTML named .png refused), audio and video played (Range), Ctrl+P left to the terminal, and a
 // stopped sandbox. The text is CodeMirror: Go and JavaScript highlighted,
 // Ctrl+F's search, no CSP violations. A Markdown preview. Saves
@@ -89,14 +89,20 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForSelector('.terminal-card.selected .badge[data-state=running]');
 
     await click(page, '.terminal-card.selected .card-tabs', 'エディタ');
-    await page.waitForSelector(panelSel + ' .editor-empty', { state: 'visible' });
+    await page.waitForSelector(panelSel + (phone ? ' .editor-list' : ' .editor-empty'), { state: 'visible' }); // a phone starts with the list
     await shot('editor-empty.png');
 
-    // The folder: typed, then remembered for the sandbox.
-    await page.fill(panelSel + ' .editor-dir', './work/iwato/');
-    await page.keyboard.press('Enter');
+    // The folder: typed (a click beside the breadcrumbs), then remembered
+    // for the sandbox.
+    const crumbs = () => page.evaluate((sel) => [...document.querySelectorAll(sel)].map((b) => b.textContent).join(' '), panelSel + ' .editor-crumb');
+    const typeDir = async (value) => {
+      await page.evaluate((sel) => document.querySelector(sel).click(), panelSel + ' .editor-crumbs');
+      await page.fill(panelSel + ' .editor-dir', value);
+      await page.keyboard.press('Enter');
+    };
+    await typeDir('./work/iwato/');
     check(await page.evaluate(() => localStorage.getItem('iwato-editor-dir:dev')) === '/home/dev/work/iwato', 'the folder is normalized and remembered (/home/dev/work/iwato)');
-    check(await page.inputValue(panelSel + ' .editor-dir') === '~/work/iwato', 'the folder shows the home as ~');
+    check(await crumbs() === '~ work iwato' && await page.isHidden(panelSel + ' .editor-dir'), 'the breadcrumbs show the home as ~ (' + await crumbs() + ')');
 
     // Quick open: Ctrl+P on a PC, the button on a phone.
     if (phone) await click(page, panelSel, 'ファイルを開く');
@@ -167,41 +173,63 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     }
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the page does not scroll sideways');
 
-    // The tree: beside the text on a PC, a drawer from the button on a phone.
-    const treeSel = panelSel + ' .editor-tree';
-    const item = (p) => treeSel + ' .editor-tree-item[data-path="' + p + '"]';
+    // The list: beside the text on a PC; on a phone it takes turns with
+    // the file (the 一覧 button).
+    const listSel = panelSel + ' .editor-list';
+    const item = (p) => listSel + ' .editor-entry[data-path="' + p + '"]';
+    const listButton = () => click(page, panelSel + ' .editor-nav', '一覧');
+    const dirIs = (dir) => page.waitForFunction((dir) => localStorage.getItem('iwato-editor-dir:dev') === dir, dir, { timeout: 5000 }).then(() => true, () => false);
     if (phone) {
-      check(await page.evaluate((sel) => document.querySelector(sel).hidden, treeSel), 'the tree is hidden at first on a phone');
-      await click(page, panelSel, 'ツリー');
+      check(await page.isHidden(listSel), 'on a phone the file shows instead of the list');
+      await listButton();
     }
     await page.waitForSelector(item('/home/dev/work/iwato/main.go'), { state: 'visible' });
-    check(await page.evaluate((sel) => document.querySelector(sel).getAttribute('aria-current') === 'true', item('/home/dev/work/iwato/main.go')), 'the tree marks the file opened by quick open');
-    const names = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' .editor-tree-list > li > .editor-tree-item')].filter((b) => !b.dataset.path.slice('/home/dev/work/iwato/'.length).includes('/')).map((b) => b.dataset.path.slice('/home/dev/work/iwato/'.length)), treeSel);
+    check(await page.getAttribute(item('/home/dev/work/iwato/main.go'), 'aria-current') === 'true', 'the list marks the file opened by quick open');
+    const names = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' .editor-entry')].map((b) => b.dataset.path.slice(b.dataset.path.lastIndexOf('/') + 1)), listSel);
     check(names.indexOf('.git') < names.indexOf('docs') && names.indexOf('web') < names.indexOf('main.go') && names.includes('LINK.md'), 'folders come first, dotfiles shown (' + names.join(', ') + ')');
-    check(await page.evaluate((sel) => document.querySelector(sel).dataset.heavy === 'true', item('/home/dev/work/iwato/node_modules')), 'node_modules is marked heavy');
+    check(await page.getAttribute(item('/home/dev/work/iwato/node_modules'), 'data-heavy') === 'true', 'node_modules is marked heavy');
     check(await page.evaluate((sel) => document.querySelector(sel).disabled, item('/home/dev/work/iwato/broken')), 'a broken link cannot be opened');
-    const box = await page.evaluate(([t, x]) => { const a = document.querySelector(t).getBoundingClientRect(); const b = document.querySelector(x).getBoundingClientRect(); return { treeRight: a.right, textLeft: b.left, treeLeft: a.left }; }, [treeSel, textSel]);
-    check(phone ? box.treeLeft <= box.textLeft + 1 : box.treeRight <= box.textLeft + 1, (phone ? 'the drawer lies over the text' : 'the tree is on the left of the text') + ' (' + JSON.stringify(box) + ')');
-    await shot('editor-tree.png');
+    check(/\d+ B$/.test(await page.innerText(item('/home/dev/work/iwato/main.go') + ' .editor-entry-size')) && /\d/.test(await page.innerText(item('/home/dev/work/iwato/main.go') + ' .editor-entry-time')), 'a file shows its size and modification time');
+    if (phone) check(await page.isHidden(textSel), 'on a phone the list hides the text');
+    else {
+      const box = await page.evaluate(([l, x]) => ({ listRight: document.querySelector(l).getBoundingClientRect().right, textLeft: document.querySelector(x).getBoundingClientRect().left }), [listSel, textSel]);
+      check(box.listRight <= box.textLeft + 1, 'the list is on the left of the text (' + JSON.stringify(box) + ')');
+    }
+    await shot('editor-list.png');
     await page.click(item('/home/dev/work/iwato/docs'));
     await page.waitForSelector(item('/home/dev/work/iwato/docs/editor.md'), { state: 'visible' });
-    check(await page.evaluate(() => JSON.parse(localStorage.getItem('iwato-editor-tree:dev') || '[]').includes('/home/dev/work/iwato/docs')), 'the expanded folder is remembered');
+    check(await dirIs('/home/dev/work/iwato/docs') && await crumbs() === '~ work iwato docs', 'a click enters a folder, remembered');
     await page.click(item('/home/dev/work/iwato/docs/editor.md'));
     await page.waitForFunction((sel) => __editorText(sel) === '# エディタ\n', textSel);
-    check(true, 'a click in the tree opens the file');
+    check(true, 'a click in the list opens the file');
     if (phone) {
-      check(await page.evaluate((sel) => document.querySelector(sel).hidden, treeSel), 'picking a file closes the drawer');
-      await click(page, panelSel, 'ツリー');
+      check(await page.isHidden(listSel), 'on a phone picking a file shows it');
+      await listButton();
     }
-    check(await page.evaluate((sel) => document.querySelector(sel).getAttribute('aria-current') === 'true', item('/home/dev/work/iwato/docs/editor.md')), 'the tree marks the file opened from it');
-    await click(page, treeSel, '更新');
-    await page.waitForFunction((sel) => /ツリーを読み直しました/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
-    check(true, 'the tree reads its folders again');
-    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the tree does not make the page scroll sideways');
-    await click(page, phone ? treeSel : panelSel + ' .editor-folder', phone ? '閉じる' : 'ツリー');
-    await page.waitForSelector(treeSel, { state: 'hidden' });
-    check(true, 'the tree can be hidden');
-    if (!phone) await click(page, panelSel + ' .editor-folder', 'ツリー');
+    check(await page.getAttribute(item('/home/dev/work/iwato/docs/editor.md'), 'aria-current') === 'true', 'the list marks the file opened from it');
+    await page.click(panelSel + ' .editor-back');
+    check(await dirIs('/home/dev/work/iwato'), 'back');
+    await page.click(panelSel + ' .editor-forward');
+    check(await dirIs('/home/dev/work/iwato/docs'), 'forward');
+    await page.click(panelSel + ' .editor-up');
+    check(await dirIs('/home/dev/work/iwato'), 'up');
+    if (!phone) {
+      check(await page.evaluate((sel) => document.activeElement === document.querySelector(sel), item('/home/dev/work/iwato/docs')), 'up leaves the keyboard on the folder it came from');
+      await page.keyboard.press('ArrowDown');
+      check(await page.evaluate((sel) => document.activeElement === document.querySelector(sel), item('/home/dev/work/iwato/media')), 'arrows move between the rows');
+      await page.keyboard.press('Enter');
+      check(await dirIs('/home/dev/work/iwato/media') && await page.waitForFunction((sel) => document.querySelector(sel).contains(document.activeElement), listSel).then(() => true, () => false), 'Enter opens the folder, the keyboard on its first row');
+      await page.keyboard.press('Alt+ArrowLeft');
+      check(await dirIs('/home/dev/work/iwato'), 'Alt+← goes back');
+    }
+    await page.click(panelSel + ' .editor-dir-refresh');
+    await page.waitForFunction((sel) => /一覧を読み直しました/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
+    check(true, 'the list reads its folder again');
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the list does not make the page scroll sideways');
+    await listButton();
+    await page.waitForSelector(listSel, { state: 'hidden' });
+    check(true, 'the list can be hidden');
+    if (!phone) await listButton();
     await click(page, panelSel + ' .editor-tabs', 'main.go');
     await page.waitForFunction((sel) => __editorText(sel).includes('こんにちは'), textSel);
 
@@ -278,8 +306,8 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForFunction((sel) => __editorText(sel) === 'package main // third\n', textSel);
     check(await page.evaluate((sel) => !document.querySelector(sel), panelSel + ' .editor-tab[data-dirty=true]'), '読み込み直す takes the file as it is, not unsaved');
 
-    // With nothing typed, the files opened lately; a folder found becomes
-    // the tree's.
+    // With nothing typed, the files opened lately; a folder found shows in
+    // the list.
     if (phone) await click(page, panelSel, 'ファイルを開く');
     else await page.keyboard.press(mod + '+P');
     await page.waitForSelector(quickSel, { state: 'visible' });
@@ -289,19 +317,12 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForFunction((sel) => document.querySelector(sel)?.textContent === '~/work/iwato/docs/tree/', quickSel + ' .editor-quick-item');
     if (phone) await click(page, quickSel, '~/work/iwato/docs/tree/', 'li');
     else await page.keyboard.press('Enter');
-    await page.waitForFunction((sel) => document.querySelector(sel).value === '~/work/iwato/docs/tree', panelSel + ' .editor-dir');
-    await page.waitForSelector(panelSel + ' .editor-tree .editor-tree-item[data-path="/home/dev/work/iwato/docs/tree/a"]', { state: 'visible' });
-    check(true, 'a folder found becomes the tree\'s folder, shown');
-    if (phone) {
-      await click(page, panelSel + ' .editor-tree', '閉じる');
-      await page.waitForSelector(panelSel + ' .editor-tree', { state: 'hidden' });
-    }
+    await page.waitForSelector(item('/home/dev/work/iwato/docs/tree/a'), { state: 'visible' });
+    check(await dirIs('/home/dev/work/iwato/docs/tree'), 'a folder found shows in the list');
 
     // Outside the home: /tmp as the folder, a file there opened from the
-    // tree.
-    await page.fill(panelSel + ' .editor-dir', '/tmp/');
-    await page.keyboard.press('Enter');
-    if (phone) await click(page, panelSel, 'ツリー');
+    // list.
+    await typeDir('/tmp/');
     await page.waitForSelector(item('/tmp/agent-notes.md'), { state: 'visible' });
     await page.click(item('/tmp/agent-notes.md'));
     await page.waitForFunction((sel) => __editorText(sel).startsWith('# /tmp'), textSel);
@@ -314,8 +335,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await click(page, panelSel + ' .editor-tabs', '/tmp/agent-notes.md を閉じる');
 
     // A binary file, from the home (no find in the fake: the SFTP walk).
-    await page.fill(panelSel + ' .editor-dir', '');
-    await page.keyboard.press('Enter');
+    await typeDir('');
     if (phone) await click(page, panelSel, 'ファイルを開く');
     else await page.keyboard.press(mod + '+P');
     await page.waitForSelector(quickSel, { state: 'visible' });
@@ -360,7 +380,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(await page.evaluate((sel) => __editorText(sel) === 'package main // third\n', textSel), 'the open file stays while another tab shows');
     }
 
-    // Images: a read-only preview (fit, 100 %), marked in the tree; HTML
+    // Images: a read-only preview (fit, 100 %), marked in the list; HTML
     // named .png refused; an SVG's script never runs; the raw route's headers.
     const imageSel = panelSel + ' .editor-image';
     const openQuick = async (query, want) => {
@@ -382,14 +402,14 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.click(imageSel + ' img');
     check(await page.evaluate((sel) => document.querySelector(sel).dataset.fit === 'actual', imageSel), 'a click shows it at 100 %');
     await click(page, imageSel, '全体を表示');
-    if (phone) await click(page, panelSel, 'ツリー');
+    if (phone) await listButton();
     await page.waitForSelector(item('/home/dev/work/iwato/web/icon.png'), { state: 'visible' });
-    check(await page.evaluate((sel) => document.querySelector(sel).getAttribute('aria-current') === 'true', item('/home/dev/work/iwato/web/icon.png')), 'the tree marks the image');
+    check(await page.evaluate((sel) => document.querySelector(sel).getAttribute('aria-current') === 'true', item('/home/dev/work/iwato/web/icon.png')), 'the list marks the image (in its folder)');
     await shot('editor-image.png');
     await page.click(item('/home/dev/work/iwato/web/logo.svg'));
     await page.waitForFunction((sel) => document.querySelector(sel + ' img')?.alt === 'logo.svg' && document.querySelector(sel + ' img').complete, imageSel);
     check(await page.evaluate(() => document.title !== 'ran'), 'the SVG\'s script does not run');
-    if (phone) await click(page, panelSel, 'ツリー');
+    if (phone) await listButton();
     await page.click(item('/home/dev/work/iwato/web/dot.webp'));
     await page.waitForFunction((sel) => document.querySelector(sel + ' img')?.alt === 'dot.webp' && document.querySelector(sel + ' img').naturalWidth === 1, imageSel);
     check(true, 'a WebP opens');
@@ -531,24 +551,18 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       await page.waitForFunction(() => document.querySelector('.terminal-card.selected')?.dataset.tab === 'editor');
       at = await editorAt(page, 'main.go');
       check(at.text === 'package main // third\n' && at.line === 1 && at.col === 9, 'a file open already keeps its edits and gets the cursor (' + JSON.stringify({ line: at.line, col: at.col }) + ')');
-      // A folder's path shows it in the tree: inside the editor's folder
-      // expanded and marked, outside it as the folder.
+      // A folder's path shows it in the list.
       const folderBefore = await page.evaluate(() => localStorage.getItem('iwato-editor-dir:dev') || '');
-      await page.fill(panelSel + ' .editor-dir', 'work/iwato');
-      await page.keyboard.press('Enter');
+      await typeDir('work/iwato');
       await click(page, '.terminal-card.selected .card-tabs', 'ターミナル');
       await clickPath(page, card, 'dir ./web/', './web/', phone);
-      const found = card.locator('.editor-tree-item[data-path="/home/dev/work/iwato/web"][aria-current=true][aria-expanded=true]');
-      check(await found.waitFor({ timeout: 5000 }).then(() => true, () => false) && await card.getAttribute('data-tab') === 'editor', 'a folder\'s path inside the editor\'s folder opens the tree at it');
-      await shot('editor-dir-inside.png');
+      const found = card.locator('.editor-entry[data-path="/home/dev/work/iwato/web/app.js"]');
+      check(await found.waitFor({ timeout: 5000 }).then(() => true, () => false) && await card.getAttribute('data-tab') === 'editor', 'a folder\'s path opens the list at it');
+      await shot('editor-dir.png');
       await click(page, '.terminal-card.selected .card-tabs', 'ターミナル');
       await clickPath(page, card, '~/work/', '~/work/', phone);
-      const moved = await page.waitForFunction(() => localStorage.getItem('iwato-editor-dir:dev') === '/home/dev/work', null, { timeout: 5000 }).then(() => true, () => false);
-      check(moved && await card.locator('.editor-tree-title').innerText() === '~/work', 'a folder\'s path outside it becomes the folder');
-      await shot('editor-dir-outside.png');
-      await page.fill(panelSel + ' .editor-dir', folderBefore);
-      await page.keyboard.press('Enter');
-      if (phone) await click(page, panelSel + ' .editor-tree', '閉じる');
+      check(await dirIs('/home/dev/work') && await crumbs() === '~ work', 'a folder\'s path outside the folder shown, too');
+      await typeDir(folderBefore);
       // The cursor back at the start, where the next step types.
       await click(page, '.terminal-card.selected .card-tabs', 'ターミナル');
       await clickPath(page, card, './main.go:1:1', './main.go:1:1', phone);
