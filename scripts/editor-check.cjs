@@ -177,7 +177,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     // the file (the 一覧 button).
     const listSel = panelSel + ' .editor-list';
     const item = (p) => listSel + ' .editor-entry[data-path="' + p + '"]';
-    const listButton = () => click(page, panelSel + ' .editor-nav', '一覧');
+    const listButton = () => page.click(panelSel + ' .editor-list-toggle');
     const dirIs = (dir) => page.waitForFunction((dir) => localStorage.getItem('iwato-editor-dir:dev') === dir, dir, { timeout: 5000 }).then(() => true, () => false);
     if (phone) {
       check(await page.isHidden(listSel), 'on a phone the file shows instead of the list');

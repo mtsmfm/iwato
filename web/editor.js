@@ -614,8 +614,10 @@
         // The address bar: back, forward, up, the folder as breadcrumbs (a
         // click beside them types a path), refresh.
         const nav = element('div', 'editor-nav');
-        this.listButton = button('button-subtle editor-list-toggle', t('editor.dir.toggle'), () => this.toggleList());
+        this.listButton = button('button-subtle button-icon editor-list-toggle', '', () => this.toggleList());
         this.listButton.title = t('editor.dir.toggle.title');
+        this.listButton.setAttribute('aria-label', this.listButton.title);
+        this.listButton.append(element('span', 'list-icon'));
         const navButton = (cls, glyph, key, action) => {
           const b = button('button-subtle button-icon ' + cls, glyph, action);
           b.title = t(key);
