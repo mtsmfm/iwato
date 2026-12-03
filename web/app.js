@@ -6139,7 +6139,7 @@
     // every resize makes full-screen programs redraw.
     holdRows(on) {
       if (on && !this.heldHeight && this.terminal && this.host.clientHeight >= 20) {
-        this.heldHeight = this.host.clientHeight;
+        this.heldHeight = this.host.getBoundingClientRect().height; // what fit() counts rows from
         this.host.style.height = this.heldHeight + 'px';
       } else if (!on && this.heldHeight) {
         this.heldHeight = 0;
