@@ -629,7 +629,7 @@
         this.crumbs.title = t('editor.folder.edit');
         this.crumbs.addEventListener('click', (event) => { if (!event.target?.closest?.('.editor-crumb')) this.editDir(true); });
         const editButton = navButton('editor-dir-edit', '✎', 'editor.folder.edit', () => this.editDir(true));
-        this.pinButton = navButton('editor-pin-here', '☆', 'editor.pin.add', () => this.togglePin(this.dir));
+        this.pinButton = navButton('editor-pin-here', '', 'editor.pin.add', () => this.togglePin(this.dir));
         const folder = element('form', 'editor-folder');
         folder.hidden = true;
         this.folderForm = folder;
@@ -1019,7 +1019,7 @@
         this.pinBar.replaceChildren(...this.pins.map((p) => {
           const chip = element('span', 'editor-pin-chip');
           if (p === this.dir) chip.dataset.current = 'true';
-          const go = button('editor-pin-go', '★ ' + label(p), () => this.setDir(p));
+          const go = button('editor-pin-go', label(p), () => this.setDir(p));
           go.title = tilde(p);
           const remove = button('editor-pin-remove', '×', () => this.togglePin(p));
           remove.title = t('editor.pin.removeOf', { path: tilde(p) });
@@ -1028,7 +1028,6 @@
           return chip;
         }));
         const pinned = this.pins.includes(this.dir);
-        this.pinButton.textContent = pinned ? '★' : '☆';
         this.pinButton.title = t(pinned ? 'editor.pin.remove' : 'editor.pin.add');
         this.pinButton.setAttribute('aria-label', this.pinButton.title);
         this.pinButton.setAttribute('aria-pressed', String(pinned));
@@ -1187,7 +1186,7 @@
         li.append(row);
         if (folder) {
           const pinned = this.pins.includes(p);
-          const star = button('editor-pin', pinned ? '★' : '☆', () => this.togglePin(p));
+          const star = button('editor-pin', '', () => this.togglePin(p));
           star.title = t(pinned ? 'editor.pin.removeOf' : 'editor.pin.addOf', { path: tilde(p) });
           star.setAttribute('aria-label', star.title);
           star.setAttribute('aria-pressed', String(pinned));

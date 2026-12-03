@@ -227,7 +227,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForSelector(panelSel + ' .editor-pins .editor-pin-go', { state: 'visible' });
     await shot('editor-pins.png');
     await typeDir('/tmp');
-    await click(page, panelSel + ' .editor-pins', '★ docs');
+    await click(page, panelSel + ' .editor-pins', 'docs');
     check(await dirIs('/home/dev/work/iwato/docs') && await page.evaluate(() => localStorage.getItem('iwato-editor-pins:dev')) === '["/home/dev/work/iwato/docs"]', 'a pinned folder opens from its chip');
     await page.click(panelSel + ' .editor-pin-remove');
     check(await page.isHidden(panelSel + ' .editor-pins'), 'unpinning the last folder hides the bar');

@@ -2171,7 +2171,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.pinButton.click();
   assert.deepEqual(JSON.parse(store['iwato-editor-pins:dev']), ['/home/dev/work/iwato/docs', '/home/dev/work/iwato']);
   assert.equal(p.pinBar.hidden, false); assert.equal(p.pinButton.getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(p.pinBar.children.map((c) => c.children[0].textContent), ['★ docs', '★ iwato']);
+  assert.deepEqual(p.pinBar.children.map((c) => c.children[0].textContent), ['docs', 'iwato']);
   p.pinBar.children[0].children[0].click(); await flush();
   assert.equal(p.dir, '/home/dev/work/iwato/docs', 'a pin opens its folder');
   p.pinBar.children[0].children[1].click();
