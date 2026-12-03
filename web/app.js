@@ -4411,7 +4411,7 @@
     if (!state.authorized || state.disposed || document.hidden) return;
     try {
       usageServices = window.IwatoResources.subscriptionView(await api('/api/usage'));
-      for (const u of usageTotals) u.update(usageServices, resStore.settings);
+      for (const u of usageTotals) u.update(usageServices);
     } catch (error) {
       if (error.status === 401 || error.status === 403) invalidateSession();
     }

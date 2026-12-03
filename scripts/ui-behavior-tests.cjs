@@ -143,7 +143,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path === '/api/push/subscribe') return response({ok: true});
       if (path === '/api/presence') return response({ok: true});
       if (path.startsWith('/api/hostcheck')) { const host = decodeURIComponent(path.split('host=')[1]); return response(hostHandler ? hostHandler(host) : {host, domain: host, filter: 'clean', rdap: 'found', registered: 1200000000}); }
-      if (path.startsWith('/api/resources')) return resourcesHandler ? resourcesHandler(path, opt) : response({sandboxes: {}, host: {cpus: 16, memory: 32 * 2 ** 30}, settings: {warn: 80, crit: 95}});
+      if (path.startsWith('/api/resources')) return resourcesHandler ? resourcesHandler(path, opt) : response({sandboxes: {}, host: {cpus: 16, memory: 32 * 2 ** 30}, settings: {}});
       if (path === '/api/pair') return response({url: 'http://127.0.0.1:8765/#token=' + 'b'.repeat(64), qr: 'data:image/png;base64,iVBORw0KGgo='});
       if (path.includes('/terminals')) return termHandler ? termHandler(path, opt) : response({terminals: ['main'], multi: false});
       if (path.startsWith('/api/update')) return updateHandler ? updateHandler(path, opt) : response({enabled: false, current: {version: '0.3.0'}});
@@ -2905,17 +2905,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // web/resources.js: the header's values (long and short), the levels, the totals.
   const box = {window: {}, navigator: {languages: ['ja']}}; vm.runInNewContext(i18nSource, box); vm.runInNewContext(resourcesSource, box); const R = box.window.IwatoResources;
   const G = 2 ** 30; const store = new R.Store(); const plain = (v) => JSON.parse(JSON.stringify(v)); const all = (n, test) => [...(test(n) ? [n] : []), ...n.children.flatMap((c) => all(c, test))];
-  const data = (over = {}) => ({host: {cpus: 16, memory: 32 * G}, settings: {warn: 80, crit: 95},
+  const data = (over = {}) => ({host: {cpus: 16, memory: 32 * G}, settings: {},
     sandboxes: {comfy: {running: true, at: 1000, cpu: 62.4, cores: 4.99, cpuLimit: 8, memory: {used: 15.3 * G, current: 15.5 * G, cache: 3 * G, limit: 16 * G}, gpu: {used: 13.6 * G, total: 16 * G, noPerProcess: true}},
       dev: {running: true, at: 1000, cpu: 9, cores: 0.36, cpuLimit: 4, memory: {used: 3 * G, current: 3.5 * G, cache: G, limit: 8 * G}},
       old: {running: false, disk: {total: 9.8 * G, at: 100, top: []}}, ...over}});
   store.update(data(), 1000);
-  const m = R.headerMetrics(store.get('comfy'), store.settings);
+  const m = R.headerMetrics(store.get('comfy'));
   assert.deepEqual(plain(m.map((x) => [x.key, x.value, x.short, x.level])), [['cpu', '62%', '62%', ''], ['memory', '15.3/16.0 GB', '15.3G', 'crit'], ['gpu', '13.6/16.0 GB', '13.6G', 'warn']]);
-  assert.deepEqual(plain(R.headerMetrics(store.get('old'), store.settings).map((x) => [x.key, x.value])), [['home', '9.8 GB']], 'a stopped sandbox shows only its home');
-  assert.equal(R.headerMetrics({running: true, cpu: null, memory: null}, store.settings).length, 0, 'nothing before the first sample');
-  assert.equal(R.level(0.79, store.settings), ''); assert.equal(R.level(0.8, store.settings), 'warn'); assert.equal(R.level(0.95, store.settings), 'crit');
-  assert.equal(R.level(0.8, R.settingsView({warn: 85, crit: 90})), '', 'the levels follow the settings');
+  assert.deepEqual(plain(R.headerMetrics(store.get('old')).map((x) => [x.key, x.value])), [['home', '9.8 GB']], 'a stopped sandbox shows only its home');
+  assert.equal(R.headerMetrics({running: true, cpu: null, memory: null}).length, 0, 'nothing before the first sample');
+  assert.equal(R.level(0.79), ''); assert.equal(R.level(0.8), 'warn'); assert.equal(R.level(0.95), 'crit');
   const sum = R.totals(store, ['comfy', 'dev']);
   assert.equal(sum.count, 2); assert.equal(sum.cpu.used.toFixed(2), '5.35'); assert.equal(sum.cpu.total, 16); assert.equal(sum.memory.used, 18.3 * G); assert.equal(sum.memory.total, 32 * G);
   assert.deepEqual(plain([sum.gpu.used, sum.gpu.total, sum.gpu.level]), [13.6 * G, 16 * G, 'warn'], 'the GPU is counted once (nvidia-smi gives the whole GPU)');
