@@ -3,9 +3,10 @@
 // (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
-// buttons. A tree of the chosen folder (remembered per sandbox; on the
-// left on a PC, a drawer on a phone) reads one directory at a time as it
-// is expanded, and shows the open file. A save names the version it was
+// buttons. Like a file explorer, a list of one folder (remembered per
+// sandbox; back, forward, up, breadcrumbs) sits beside the open file on a
+// PC and takes turns with it on a phone; a file opened from elsewhere
+// moves the list to its folder. A save names the version it was
 // edited from: when the file changed meanwhile the server refuses it, and
 // the page offers to reload or to overwrite; without unsaved changes it
 // follows changes made elsewhere (watch). The text is CodeMirror 6
@@ -82,7 +83,8 @@
   const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
   const clock = () => window.IwatoI18n.time(Date.now(), { hour: '2-digit', minute: '2-digit' });
   const dirKey = (name) => 'iwato-editor-dir:' + name;
-  const treeKey = (name) => 'iwato-editor-tree:' + name;
+  const pinKey = (name) => 'iwato-editor-pins:' + name;
+  const maxPins = 30;
   const narrow = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 720px)').matches;
   const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
   // imageName: a name the preview opens without asking for text first (the
@@ -110,35 +112,24 @@
     doc.img.removeAttribute('src');
     doc.img.load();
   };
+  // stampText: a modification time (Unix seconds) without the year when it
+  // is this year's.
+  const stampText = (s) => {
+    const d = new Date(s * 1000);
+    const opts = d.getFullYear() === new Date().getFullYear() ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { year: 'numeric', month: 'numeric', day: 'numeric' };
+    return window.IwatoI18n.date(d.getTime(), opts);
+  };
   const sizeText = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
-  // The tree's expanded folders per sandbox: in the page, and in the
-  // browser's storage when it has one.
-  const expandedMemory = new Map();
-  const maxExpanded = 300;
-
-  // treeEntries checks a directory listing from the server (editor.go):
+  // dirEntries checks a directory listing from the server (editor.go):
   // names without a slash, the kinds it knows, at most 2000.
-  function treeEntries(data) {
+  function dirEntries(data) {
     const kinds = new Set(['dir', 'file', 'symlink', 'other']);
     const entries = (Array.isArray(data?.entries) ? data.entries : [])
       .filter((e) => e && typeof e.name === 'string' && e.name && e.name !== '.' && e.name !== '..' && !e.name.includes('/') && kinds.has(e.kind))
       .slice(0, 2000)
-      .map((e) => ({ name: e.name, kind: e.kind, to: e.to === 'dir' || e.to === 'file' ? e.to : '', size: Number.isFinite(e.size) ? e.size : 0, heavy: e.heavy === true }));
+      .map((e) => ({ name: e.name, kind: e.kind, to: e.to === 'dir' || e.to === 'file' ? e.to : '', size: Number.isFinite(e.size) ? e.size : 0, mtime: Number.isFinite(e.mtime) ? e.mtime : 0, heavy: e.heavy === true }));
     const total = Number.isFinite(data?.total) ? Math.max(data.total, entries.length) : entries.length;
     return { entries, total, truncated: data?.truncated === true };
-  }
-
-  // ancestors are the folders between dir (the tree's root) and the file
-  // path, outermost first; null when path is not under dir.
-  function ancestors(dir, path) {
-    const prefix = dir === '/' ? '/' : dir + '/';
-    if (!path.startsWith(prefix)) return null;
-    const parts = path.slice(prefix.length).split('/');
-    parts.pop();
-    const out = [];
-    let cur = dir;
-    for (const part of parts) out.push(cur = join(cur, part));
-    return out;
   }
 
   // languageOf names the highlighting for a path (a key of the bundle's
@@ -597,17 +588,19 @@
           this.dirSaved = saved !== null;
           this.dir = folderOf(saved || '');
         } catch (_) { this.dir = home; }
-        // The tree: folder (absolute) ->
+        // The list's folders: folder (absolute) ->
         // {entries, total, truncated, error, loading, stale}.
-        this.treeDirs = {};
-        this.expanded = new Set(expandedMemory.get(sandbox.name) || []);
-        if (!expandedMemory.has(sandbox.name)) {
-          try {
-            const saved = JSON.parse(localStorage.getItem(treeKey(sandbox.name)) || '[]');
-            if (Array.isArray(saved)) for (const p of saved.slice(0, maxExpanded)) if (typeof p === 'string' && p.startsWith('/')) this.expanded.add(p);
-          } catch (_) { /* storage unavailable */ }
-        }
-        this.treeOpen = !narrow();
+        this.dirs = {};
+        this.back = [];
+        this.forward = [];
+        // On a phone the list and the file take turns.
+        this.listOpen = true;
+        // Pinned folders, per sandbox in this browser.
+        this.pins = [];
+        try {
+          const saved = JSON.parse(localStorage.getItem(pinKey(sandbox.name)) || '[]');
+          if (Array.isArray(saved)) this.pins = saved.filter((v) => typeof v === 'string' && v.startsWith('/')).slice(0, maxPins);
+        } catch (_) { /* storage unavailable */ }
         const key = mac() ? '⌘' : 'Ctrl+';
         this.root = element('section', 'side-panel editor-panel');
         this.root.setAttribute('aria-label', t('tab.editor'));
@@ -618,10 +611,30 @@
         this.saveButton.title = t('editor.save.title', { key });
         this.closeButton = button('button-subtle', t('common.close'), () => this.onClose?.());
 
+        // The address bar: back, forward, up, the folder as breadcrumbs (a
+        // click beside them types a path), refresh.
+        const nav = element('div', 'editor-nav');
+        this.listButton = button('button-subtle button-icon editor-list-toggle', '', () => this.toggleList());
+        this.listButton.title = t('editor.dir.toggle.title');
+        this.listButton.setAttribute('aria-label', this.listButton.title);
+        this.listButton.append(element('span', 'list-icon'));
+        const navButton = (cls, glyph, key, action) => {
+          const b = button('button-subtle button-icon ' + cls, glyph, action);
+          b.title = t(key);
+          b.setAttribute('aria-label', t(key));
+          return b;
+        };
+        this.backButton = navButton('editor-back', '←', 'editor.dir.back', () => this.go(-1));
+        this.forwardButton = navButton('editor-forward', '→', 'editor.dir.forward', () => this.go(1));
+        this.upButton = navButton('editor-up', '↑', 'editor.dir.up', () => this.up());
+        this.crumbs = element('div', 'editor-crumbs');
+        this.crumbs.title = t('editor.folder.edit');
+        this.crumbs.addEventListener('click', (event) => { if (!event.target?.closest?.('.editor-crumb')) this.editDir(true); });
+        const editButton = navButton('editor-dir-edit', '✎', 'editor.folder.edit', () => this.editDir(true));
+        this.pinButton = navButton('editor-pin-here', '', 'editor.pin.add', () => this.togglePin(this.dir));
         const folder = element('form', 'editor-folder');
-        this.treeButton = button('button-subtle editor-tree-toggle', t('editor.tree'), () => this.toggleTree());
-        this.treeButton.title = t('editor.tree.title');
-        folder.append(this.treeButton, element('span', 'files-label', t('editor.folder')));
+        folder.hidden = true;
+        this.folderForm = folder;
         this.dirInput = element('input', 'text-input editor-dir');
         this.dirInput.type = 'text';
         this.dirInput.placeholder = t('editor.folder.placeholder');
@@ -630,11 +643,27 @@
         this.dirInput.spellcheck = false;
         this.dirInput.setAttribute('autocapitalize', 'off');
         this.dirInput.value = tilde(this.dir);
+        folder.append(this.dirInput);
+        folder.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const value = this.dirInput.value;
+          this.editDir(false);
+          this.setDir(value);
+        });
+        this.dirInput.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation?.();
+          this.editDir(false);
+        });
+        this.dirInput.addEventListener('blur', () => this.editDir(false, false));
+        const listRefresh = button('button-subtle editor-dir-refresh', t('editor.dir.refresh'), () => this.refreshList());
+        listRefresh.title = t('editor.dir.refresh.title');
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, listRefresh);
+        this.pinBar = element('div', 'editor-pins');
+        this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
-        folder.append(this.dirInput, this.reloadList);
-        folder.addEventListener('submit', (event) => { event.preventDefault(); this.setDir(this.dirInput.value); });
-        this.dirInput.addEventListener('change', () => this.setDir(this.dirInput.value));
 
         this.tabs = element('div', 'editor-tabs');
         this.tabs.setAttribute('role', 'tablist');
@@ -689,6 +718,13 @@
         this.mediaNote = element('p', 'panel-error editor-media-note', t('editor.media.unsupported'));
         this.imageBox = element('div', 'editor-image-box');
         this.image.append(imageHead, this.mediaNote, this.imageBox);
+        // A file that cannot be shown (too large, not text): why, in its place.
+        this.blockedView = element('div', 'editor-blocked');
+        this.blockedView.hidden = true;
+        this.blockedName = element('strong', 'editor-blocked-name');
+        this.blockedText = element('p', '');
+        this.blockedReload = button('button-subtle', t('common.reload'), () => this.reload());
+        this.blockedView.append(this.blockedName, this.blockedText, this.blockedReload);
         this.empty = element('div', 'editor-empty');
         this.empty.append(element('strong', '', t('editor.empty')),
           element('p', '', coarse() ? t('editor.empty.touch') : t('editor.empty.keys', { key })));
@@ -721,32 +757,31 @@
         this.quickMeta.setAttribute('role', 'status');
         const quickClose = button('button-subtle', t('common.close'), () => this.closeQuick());
         const quickHead = element('div', 'editor-quick-head');
-        quickHead.append(this.quickInput, quickClose);
+        quickHead.append(this.quickInput, this.reloadList, quickClose);
         this.quick.append(quickHead, this.quickMeta, this.quickList);
         this.quickInput.addEventListener('input', () => { this.active = 0; this.queueSearch(); });
         this.quickInput.addEventListener('keydown', (event) => this.quickKey(event));
 
         const body = this.body = element('div', 'editor-body');
         body.dataset.mode = 'text';
-        body.append(this.text.box, this.preview, this.image, this.empty, this.quick);
-        this.tree = element('nav', 'editor-tree');
-        this.tree.setAttribute('aria-label', t('editor.tree.label'));
-        this.tree.id = 'editor-tree-' + Math.random().toString(36).slice(2);
-        this.treeButton.setAttribute('aria-controls', this.tree.id);
-        const treeHead = element('div', 'editor-tree-head');
-        this.treeTitle = element('span', 'editor-tree-title');
-        const treeRefresh = button('button-subtle editor-tree-refresh', t('editor.tree.refresh'), () => this.refreshTree());
-        treeRefresh.title = t('editor.tree.refresh.title');
-        const treeClose = button('button-subtle editor-tree-close', t('common.close'), () => this.toggleTree(false));
-        treeHead.append(this.treeTitle, treeRefresh, treeClose);
-        this.treeList = element('ul', 'editor-tree-list');
-        this.tree.append(treeHead, this.treeList);
-        this.tree.addEventListener('keydown', (event) => {
-          if (event.key === 'Escape' && narrow()) { event.preventDefault(); this.toggleTree(false); }
-        });
+        body.append(this.text.box, this.preview, this.image, this.blockedView, this.empty);
+        // The folder's entries as a details list (name, modified, size)
+        // beside the open file.
+        this.list = element('nav', 'editor-list');
+        this.list.setAttribute('aria-label', t('editor.dir.label'));
+        this.list.id = 'editor-list-' + Math.random().toString(36).slice(2);
+        this.listButton.setAttribute('aria-controls', this.list.id);
+        const listHead = element('div', 'editor-list-head');
+        listHead.setAttribute('aria-hidden', 'true');
+        listHead.append(element('span', 'editor-entry-icon'), element('span', 'editor-entry-name', t('editor.dir.name')), element('span', 'editor-entry-time', t('editor.dir.modified')), element('span', 'editor-entry-size', t('editor.dir.size')));
+        this.listRows = element('ul', 'editor-list-rows');
+        this.list.append(listHead, this.listRows);
+        this.list.addEventListener('keydown', (event) => this.listKey(event));
+        const side = element('div', 'editor-side');
+        side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
-        this.main.append(this.tree, body);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), folder, this.rootNote, this.bar, this.conflict, this.main, this.status);
+        this.main.append(this.list, side, this.quick);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.status);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -787,6 +822,7 @@
       // button, or the open button.
       focusTarget() {
         if (!this.current) return this.openButton;
+        if (this.current.blocked) return this.blockedReload;
         if (this.current.image) return this.current.media ? this.current.img : this.imageFit;
         return this.body.dataset.mode === 'preview' ? this.viewButtons[1] : this.text;
       }
@@ -794,7 +830,7 @@
       // layoutView shows the current file's text, preview or both.
       layoutView() {
         const doc = this.current;
-        const md = !!doc && !doc.image && languageOf(doc.path) === 'markdown';
+        const md = !!doc && !doc.image && !doc.blocked && languageOf(doc.path) === 'markdown';
         const small = narrow();
         let view = md ? savedView() : 'text';
         if (view === 'both' && small) view = 'text';
@@ -897,7 +933,7 @@
       unsaved() { return this.docs.some((d) => this.dirty(d)); }
 
       dirty(doc) {
-        if (doc.image) return false;
+        if (doc.image || doc.blocked) return false;
         return doc === this.current && !this.text.hidden ? this.text.differs(doc.content) : doc.value !== doc.content;
       }
 
@@ -911,183 +947,253 @@
         this.text.stash(d);
       }
 
-      setDir(value) {
+      // setDir shows a folder in the list (shown unless show is false). A
+      // move (not Back or Forward) goes into the history.
+      setDir(value, { history = true, show = true } = {}) {
         const root = this.rootPath;
         let dir = folderOf(value);
         if (root && root !== '/' && dir !== root && !dir.startsWith(root + '/')) dir = root; // outside what an older daemon serves
         this.dirInput.value = tilde(dir);
-        if (dir === this.dir) return;
-        this.dir = dir;
-        try { localStorage.setItem(dirKey(this.sandbox.name), dir); } catch (_) { /* storage unavailable */ }
-        this.status.textContent = t('editor.folder.status', { dir: tilde(dir) });
-        this.renderTree();
+        if (show) this.listOpen = true;
+        if (dir !== this.dir) {
+          if (history) {
+            this.back = [...this.back, this.dir].slice(-50);
+            this.forward = [];
+          }
+          this.dir = dir;
+          try { localStorage.setItem(dirKey(this.sandbox.name), dir); } catch (_) { /* storage unavailable */ }
+        }
+        this.renderList();
       }
 
-      // toggleTree shows or hides the tree (on a phone, a drawer over the
-      // text).
-      toggleTree(open = !this.treeOpen) {
-        this.treeOpen = open;
-        if (open && this.current) this.reveal(this.current.path);
-        this.renderTree();
-        if (open && narrow()) this.treeList.querySelector?.('.editor-tree-item')?.focus();
-        else if (!open && narrow()) this.treeButton.focus();
+      // go moves back (-1) or forward (1) in the history.
+      go(step) {
+        const from = step < 0 ? this.back : this.forward;
+        if (!from.length) return;
+        const dir = from.pop();
+        (step < 0 ? this.forward : this.back).push(this.dir);
+        this.focusEntry = this.dir;
+        this.setDir(dir, { history: false });
       }
 
-      saveExpanded() {
-        const list = [...this.expanded].slice(-maxExpanded);
-        this.expanded = new Set(list);
-        expandedMemory.set(this.sandbox.name, list);
-        try { localStorage.setItem(treeKey(this.sandbox.name), JSON.stringify(list)); } catch (_) { /* storage unavailable */ }
+      // up shows the parent folder, the one left marked.
+      up() {
+        if (this.upButton.disabled) return;
+        this.focusEntry = this.dir;
+        this.setDir(dirOf(this.dir));
       }
 
-      // refreshTree reads the folders again (those shown now; the others
-      // when they are expanded).
-      refreshTree() {
-        for (const [dir, d] of Object.entries(this.treeDirs)) {
-          if (d.error) delete this.treeDirs[dir];
+      // editDir swaps the breadcrumbs for a box to type a path (and back).
+      editDir(on, focus = true) {
+        if (on === !this.folderForm.hidden) return;
+        this.folderForm.hidden = !on;
+        this.crumbs.hidden = on;
+        if (on) {
+          this.dirInput.value = tilde(this.dir);
+          this.dirInput.focus();
+          this.dirInput.select?.();
+        } else if (focus) this.crumbs.lastElementChild?.focus?.();
+      }
+
+      // toggleList shows or hides the list (on a phone, the list or the
+      // file).
+      toggleList(open = !this.listOpen) {
+        this.listOpen = open;
+        this.renderList();
+        if (!narrow()) return;
+        if (open) this.entries()[0]?.focus();
+        else this.listButton.focus();
+      }
+
+      // togglePin pins a folder, or unpins it.
+      togglePin(dir) {
+        this.pins = this.pins.includes(dir) ? this.pins.filter((p) => p !== dir) : [...this.pins, dir].slice(-maxPins);
+        try { localStorage.setItem(pinKey(this.sandbox.name), JSON.stringify(this.pins)); } catch (_) { /* storage unavailable */ }
+        this.renderList();
+      }
+
+      renderPins() {
+        const key = home + '\n' + this.dir + '\n' + this.pins.join('\n');
+        if (this.pinsShown === key) return;
+        this.pinsShown = key;
+        this.pinBar.hidden = !this.pins.length;
+        const label = (p) => p === home ? '~' : p === '/' ? '/' : baseName(p);
+        this.pinBar.replaceChildren(...this.pins.map((p) => {
+          const chip = element('span', 'editor-pin-chip');
+          if (p === this.dir) chip.dataset.current = 'true';
+          const go = button('editor-pin-go', label(p), () => this.setDir(p));
+          go.title = tilde(p);
+          const remove = button('editor-pin-remove', '×', () => this.togglePin(p));
+          remove.title = t('editor.pin.removeOf', { path: tilde(p) });
+          remove.setAttribute('aria-label', remove.title);
+          chip.append(go, remove);
+          return chip;
+        }));
+        const pinned = this.pins.includes(this.dir);
+        this.pinButton.title = t(pinned ? 'editor.pin.remove' : 'editor.pin.add');
+        this.pinButton.setAttribute('aria-label', this.pinButton.title);
+        this.pinButton.setAttribute('aria-pressed', String(pinned));
+      }
+
+      // refreshList reads the folder shown again (others when shown).
+      refreshList() {
+        for (const [dir, d] of Object.entries(this.dirs)) {
+          if (d.error) delete this.dirs[dir];
           else d.stale = true;
         }
-        this.status.textContent = t('editor.tree.refreshing');
-        this.treeRefreshing = true;
-        this.renderTree();
+        this.status.textContent = t('editor.dir.refreshing');
+        this.listRefreshing = true;
+        this.listOpen = true;
+        this.renderList();
       }
 
-      // loadDir reads one folder of the tree.
+      // loadDir reads one folder.
       async loadDir(dir) {
-        const d = this.treeDirs[dir] || (this.treeDirs[dir] = {});
+        const d = this.dirs[dir] || (this.dirs[dir] = {});
         if (d.loading) return;
         d.loading = true;
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/dir?path=' + encodeURIComponent(dir), { timeoutMs: 70000 });
-          Object.assign(d, treeEntries(data), { error: '', stale: false });
+          Object.assign(d, dirEntries(data), { error: '', stale: false });
         } catch (error) {
-          Object.assign(d, { error: error.message || t('editor.tree.failed'), stale: false });
+          Object.assign(d, { error: error.message || t('editor.dir.failed'), stale: false });
         } finally {
           d.loading = false;
         }
-        if (this.treeDirs[dir] !== d) return;
-        if (this.treeRefreshing && !Object.values(this.treeDirs).some((x) => x.loading)) {
-          this.treeRefreshing = false;
-          if (this.status.textContent === t('editor.tree.refreshing')) this.status.textContent = t('editor.tree.refreshed');
+        if (this.dirs[dir] !== d) return;
+        if (this.listRefreshing) {
+          this.listRefreshing = false;
+          if (this.status.textContent === t('editor.dir.refreshing')) this.status.textContent = t('editor.dir.refreshed');
         }
-        this.renderTree();
+        if (dir === this.dir) this.renderList();
       }
 
-      // reveal expands the folders down to path, unless one is a heavy
-      // folder (node_modules and the like), and scrolls to it. It answers
-      // whether it did.
-      reveal(path) {
-        const dirs = ancestors(this.dir, path);
-        if (!dirs) return false;
-        let changed = false;
-        let parent = this.dir;
-        for (const p of dirs) {
-          const name = p.slice(p.lastIndexOf('/') + 1);
-          if (this.treeDirs[parent]?.entries?.find((e) => e.name === name)?.heavy && !this.expanded.has(p)) return false;
-          if (!this.expanded.has(p)) { this.expanded.add(p); changed = true; }
-          parent = p;
-        }
-        if (changed) this.saveExpanded();
-        this.revealPath = path;
-        return true;
+      // showDir shows a folder (a path printed in the terminal) in the list.
+      showDir(path) { this.setDir(path); }
+
+      // entries are the list's rows that can be focused (not notes, not
+      // disabled entries).
+      entries() { return [...this.listRows.children].map((li) => li.children[0]).filter((b) => b?.dataset?.path && !b.disabled); }
+
+      // listKey: arrows move between the rows; Backspace or Alt+↑ goes up,
+      // Alt+← and Alt+→ back and forward.
+      listKey(event) {
+        const k = event.key;
+        if (event.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) this.go(k === 'ArrowLeft' ? -1 : 1);
+        else if ((event.altKey && k === 'ArrowUp') || (k === 'Backspace' && !event.altKey)) this.up();
+        else if (!event.altKey && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End')) {
+          const rows = this.entries();
+          if (!rows.length) return;
+          const at = rows.indexOf(typeof document !== 'undefined' ? document.activeElement : null);
+          const next = k === 'Home' ? 0 : k === 'End' ? rows.length - 1 : at < 0 ? 0 : Math.min(Math.max(at + (k === 'ArrowDown' ? 1 : -1), 0), rows.length - 1);
+          rows[next].focus();
+          rows[next].scrollIntoView?.({ block: 'nearest' });
+        } else return;
+        event.preventDefault();
       }
 
-      // showDir shows a folder (a path printed in the terminal) in the open
-      // tree: inside the chosen folder expanded, scrolled to and marked;
-      // outside it or under a heavy folder, as the chosen folder.
-      showDir(path) {
-        if (path === this.dir || !this.reveal(path)) {
-          this.setDir(path);
-          this.foundDir = null;
-        } else {
-          this.expanded.add(path);
-          this.saveExpanded();
-          this.foundDir = path;
-        }
-        this.treeOpen = true;
-        this.renderTree();
+      renderCrumbs() {
+        const key = home + '\n' + this.dir;
+        if (this.crumbsShown === key) return;
+        this.crumbsShown = key;
+        const inHome = this.dir === home || this.dir.startsWith(home + '/');
+        const parts = [[inHome ? '~' : '/', inHome ? home : '/']];
+        let cur = inHome ? home : '';
+        for (const name of (inHome ? this.dir.slice(home.length) : this.dir).split('/').filter(Boolean)) parts.push([name, cur += '/' + name]);
+        this.crumbs.replaceChildren(...parts.flatMap(([label, p], i) => {
+          const b = button('editor-crumb', label, () => this.setDir(p));
+          b.title = tilde(p);
+          if (i === parts.length - 1) b.setAttribute('aria-current', 'location');
+          return i ? [element('span', 'editor-crumb-sep', '›'), b] : [b];
+        }));
+        this.crumbs.scrollLeft = this.crumbs.scrollWidth || 0;
       }
 
-      renderTree() {
-        this.main.dataset.tree = this.treeOpen ? 'open' : 'closed';
-        this.treeButton.setAttribute('aria-expanded', String(this.treeOpen));
-        this.tree.hidden = !this.treeOpen;
-        if (!this.treeOpen || this.root.hidden) return;
-        this.treeTitle.textContent = tilde(this.dir);
-        this.treeTitle.title = this.dir;
+      renderList() {
+        this.main.dataset.list = this.listOpen ? 'open' : 'closed';
+        this.listButton.setAttribute('aria-expanded', String(this.listOpen));
+        this.list.hidden = !this.listOpen;
+        this.backButton.disabled = !this.back.length;
+        this.forwardButton.disabled = !this.forward.length;
+        this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
+        this.renderCrumbs();
+        this.renderPins();
+        if (!this.listOpen || this.root.hidden) return;
+        const dir = this.dir;
+        if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
+        const shown = this.dirs[dir];
         const at = typeof document !== 'undefined' ? document.activeElement : null;
-        const focused = at && this.treeList.contains(at) ? at.dataset?.path : undefined;
-        const rows = [];
-        this.treeRows(this.dir, 0, rows);
-        this.treeList.replaceChildren(...rows);
-        const find = (p) => rows.map((li) => li.children[0]).find((b) => b && b.dataset.path === p);
-        if (focused !== undefined) find(focused)?.focus();
-        if (this.revealPath) {
-          const row = find(this.revealPath);
-          if (row) { row.scrollIntoView?.({ block: 'nearest' }); this.revealPath = null; }
+        const focused = at && this.listRows.contains(at) ? at.dataset?.path : undefined;
+        let rows;
+        if (shown.error) rows = [this.listNote(shown.error, () => { delete this.dirs[dir]; this.renderList(); })];
+        else if (!shown.entries) rows = [this.listNote(t('common.loading'))];
+        else {
+          rows = shown.entries.map((e) => this.listRow(e, join(dir, e.name)));
+          if (!rows.length) rows.push(this.listNote(t('editor.dir.empty')));
+          if (shown.truncated) rows.push(this.listNote(t('editor.dir.truncated', { shown: shown.entries.length, total: shown.total, key: (mac() ? '⌘' : 'Ctrl+') + 'P' })));
         }
+        this.listRows.replaceChildren(...rows);
+        if (this.listShown !== dir) { this.listRows.scrollTop = 0; this.listShown = dir; }
+        const find = (p) => this.entries().find((b) => b.dataset.path === p);
+        if (focused !== undefined) find(focused)?.focus();
+        if (this.focusEntry && (shown.entries || shown.error)) {
+          const row = find(this.focusEntry);
+          this.focusEntry = null;
+          row?.scrollIntoView?.({ block: 'nearest' });
+          if (row && !coarse()) row.focus();
+        }
+        if (this.focusFirst && (shown.entries || shown.error)) {
+          this.focusFirst = false;
+          this.entries()[0]?.focus();
+        }
+        if (this.current && shown.entries) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
       }
 
-      treeNote(text, depth, retry) {
-        const li = element('li', 'editor-tree-note', text);
-        li.style.paddingLeft = (8 + depth * 14) + 'px';
+      listNote(text, retry) {
+        const li = element('li', 'editor-list-note', text);
         if (retry) li.append(button('button-subtle', t('common.reload'), retry));
         return li;
       }
 
-      treeRows(dir, depth, rows) {
-        const d = this.treeDirs[dir];
-        if (!d || d.stale) this.loadDir(dir);
-        const shown = this.treeDirs[dir];
-        if (!shown.entries && !shown.error) { rows.push(this.treeNote(t('common.loading'), depth)); return; }
-        if (shown.error) {
-          rows.push(this.treeNote(shown.error, depth, () => { delete this.treeDirs[dir]; this.renderTree(); }));
-          return;
-        }
-        if (!shown.entries.length) rows.push(this.treeNote(t('editor.tree.empty'), depth));
-        for (const e of shown.entries) {
-          const p = join(dir, e.name);
-          rows.push(this.treeRow(e, p, depth));
-          if (e.kind === 'dir' && this.expanded.has(p)) this.treeRows(p, depth + 1, rows);
-        }
-        if (shown.truncated) rows.push(this.treeNote(t('editor.tree.truncated', { shown: shown.entries.length, total: shown.total }), depth));
-      }
-
-      treeRow(e, p, depth) {
-        const li = element('li', 'editor-tree-row');
-        const row = element('button', 'editor-tree-item');
+      listRow(e, p) {
+        const li = element('li', 'editor-list-row');
+        const row = element('button', 'editor-entry');
         row.type = 'button';
         row.dataset.path = p;
         row.dataset.kind = e.kind === 'symlink' ? 'link-' + (e.to || 'none') : e.kind;
         if (e.heavy) row.dataset.heavy = 'true';
-        row.style.paddingLeft = (8 + depth * 14) + 'px';
-        const open = this.expanded.has(p);
-        const icon = e.kind === 'dir' ? (open ? '▾' : '▸') : e.kind === 'symlink' ? '↪' : '';
-        row.append(element('span', 'editor-tree-icon', icon), element('span', 'editor-tree-name', e.name));
+        const folder = e.kind === 'dir' || e.to === 'dir';
+        const file = e.kind === 'file' || e.to === 'file';
+        const icon = element('span', 'editor-entry-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        row.append(icon, element('span', 'editor-entry-name', e.name),
+          element('span', 'editor-entry-time', e.mtime ? stampText(e.mtime) : ''),
+          element('span', 'editor-entry-size', file ? sizeText(e.size) : ''));
         let title = p;
-        if (e.kind === 'dir') {
-          row.setAttribute('aria-expanded', String(open));
-          if (this.foundDir === p) row.setAttribute('aria-current', 'true');
-          if (e.heavy) title += t('editor.tree.heavy');
+        if (e.kind === 'symlink') title += t(folder ? 'editor.dir.dirLink' : file ? 'editor.dir.link' : 'editor.dir.brokenLink');
+        if (folder) {
+          if (e.heavy) title += t('editor.dir.heavy');
           row.addEventListener('click', () => {
-            if (this.expanded.has(p)) this.expanded.delete(p);
-            else this.expanded.add(p);
-            this.saveExpanded();
-            this.renderTree();
+            this.focusFirst = !coarse();
+            this.setDir(p);
           });
-        } else if (e.kind === 'file' || (e.kind === 'symlink' && e.to === 'file')) {
-          if (e.kind === 'symlink') title += t('editor.tree.link');
+        } else if (file) {
           if (this.current?.path === p) row.setAttribute('aria-current', 'true');
-          row.addEventListener('click', () => {
-            if (narrow()) this.toggleTree(false);
-            this.open(p);
-          });
+          row.addEventListener('click', () => this.open(p));
         } else {
           row.disabled = true;
-          title += e.kind === 'symlink' ? (e.to === 'dir' ? t('editor.tree.dirLink') : t('editor.tree.brokenLink')) : t('editor.tree.notFile');
+          if (e.kind !== 'symlink') title += t('editor.dir.notFile');
         }
         row.title = title;
         li.append(row);
+        if (folder) {
+          const pinned = this.pins.includes(p);
+          const star = button('editor-pin', '', () => this.togglePin(p));
+          star.title = t(pinned ? 'editor.pin.removeOf' : 'editor.pin.addOf', { path: tilde(p) });
+          star.setAttribute('aria-label', star.title);
+          star.setAttribute('aria-pressed', String(pinned));
+          li.append(star);
+        }
         return li;
       }
 
@@ -1246,32 +1352,30 @@
         if (!m) return;
         this.closeQuick(false);
         if (!m.dir) { this.open(m.path); return; }
-        // A folder becomes the tree's, shown, the keyboard on the folder box.
+        // A folder shows in the list, the keyboard on its first entry.
+        this.focusFirst = !coarse();
         this.setDir(m.path);
-        this.toggleTree(true);
-        if (!narrow() && !coarse()) this.dirInput.focus();
       }
 
       // open opens path as a tab: an image by its name, else as text, and
       // as an image when the server says it is not text. at ({line, col},
       // 1-based) puts the cursor there in a text.
       async open(path, at) {
-        this.foundDir = null;
-        const go = (doc) => { if (at && !doc.image) this.text.goto(at.line, at.col || 1); };
+        // From elsewhere (the search, the terminal): the list shows its
+        // folder.
+        if (dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
+        const go = (doc) => { if (at && !doc.image && !doc.blocked) this.text.goto(at.line, at.col || 1); };
         const known = this.docs.find((d) => d.path === path);
         if (known) { this.switchTo(known); go(known); return; }
         this.status.textContent = t('editor.opening', { path: tilde(path) });
         try {
           let doc;
-          if (mediaKind(path)) doc = await this.openMedia(path);
-          else if (imageName(path)) doc = await this.openImage(path);
-          else {
-            try {
-              doc = await this.openText(path);
-            } catch (error) {
-              if (error.status !== 415) throw error;
-              doc = await this.openImage(path);
-            }
+          try {
+            doc = await this.openAny(path);
+          } catch (error) {
+            // Too large, not text, not readable: a tab that says why.
+            if (!(error.status === 413 || error.status === 415 || error.status === 403 || error.blocked)) throw error;
+            doc = { path, blocked: error.message, size: this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0, content: '', value: '', version: '', eol: '\n', start: 0, end: 0, scroll: 0 };
           }
           const again = this.docs.find((d) => d.path === doc.path);
           if (again) { this.switchTo(again); go(again); return; }
@@ -1283,7 +1387,7 @@
           const saved = this.docs.filter((d) => d !== doc && !this.dirty(d)).sort((a, b) => unused(b) - unused(a));
           while (this.docs.length > maxTabs && saved.length) dropMedia(this.docs.splice(this.docs.indexOf(saved.shift()), 1)[0]);
           this.renderTabs();
-          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
+          this.status.textContent = doc.blocked ? tilde(doc.path) : tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
         } catch (error) {
           this.status.textContent = tilde(path) + ': ' + error.message;
           // A file gone since: no longer among the recent ones.
@@ -1292,11 +1396,24 @@
         }
       }
 
+      // openAny opens path by its kind: media and images by the name, else
+      // text, and an image when the server says it is not text.
+      async openAny(path) {
+        if (mediaKind(path)) return this.openMedia(path);
+        if (imageName(path)) return this.openImage(path);
+        try {
+          return await this.openText(path);
+        } catch (error) {
+          if (error.status !== 415) throw error;
+          return this.openImage(path);
+        }
+      }
+
       async openText(path) {
         const ready = this.text.ready();
         const data = await this.readFile(path);
         const split = lines(String(data.content ?? ''));
-        if (!split) throw new Error(mixedEnding());
+        if (!split) throw Object.assign(new Error(mixedEnding()), { blocked: true });
         await ready;
         return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
       }
@@ -1327,7 +1444,7 @@
       // checked when they show.
       async watch() {
         const doc = this.current;
-        if (!doc || doc.media || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
+        if (!doc || doc.media || doc.blocked || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
         this.watching = true;
         try {
           const stamp = await this.stamp(doc.path);
@@ -1403,7 +1520,7 @@
           const entry = typeof performance !== 'undefined' ? performance.getEntriesByName?.(img.src)?.pop() : null;
           if (entry?.decodedBodySize > 0) size = entry.decodedBodySize;
         } catch (_) { /* no resource timing */ }
-        if (!size) size = this.treeDirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
+        if (!size) size = this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
         return { img, width: img.naturalWidth || 0, height: img.naturalHeight || 0, size, stamp };
       }
 
@@ -1434,7 +1551,7 @@
           doc.unplayable = true;
           if (doc === this.current) this.mediaNote.hidden = false;
         });
-        const size = this.treeDirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
+        const size = this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0;
         return { img: el, media: kind, unplayable: !loaded, url, width: el.videoWidth || 0, height: el.videoHeight || 0, duration: el.duration, size };
       }
 
@@ -1490,8 +1607,16 @@
         this.current = doc;
         this.conflict.hidden = true;
         this.recent = [doc.path, ...this.recent.filter((p) => p !== doc.path)].slice(0, 30);
-        this.reveal(doc.path);
-        if (doc.image) {
+        if (narrow()) this.listOpen = false;
+        this.blockedView.hidden = !doc.blocked;
+        if (doc.blocked) {
+          this.text.hidden = true;
+          this.image.hidden = true;
+          this.imageBox.replaceChildren();
+          this.blockedName.textContent = baseName(doc.path);
+          this.blockedName.title = tilde(doc.path);
+          this.blockedText.textContent = doc.blocked + (doc.size ? ' (' + sizeText(doc.size) + ')' : '');
+        } else if (doc.image) {
           this.text.hidden = true;
           this.showImage(doc);
         } else {
@@ -1517,6 +1642,7 @@
           if (next) { this.switchTo(next); return; }
           this.text.hidden = true;
           this.text.clear();
+          this.blockedView.hidden = true;
           this.image.hidden = true;
           this.imageBox.replaceChildren();
           this.conflict.hidden = true;
@@ -1534,6 +1660,7 @@
       async save(force = false) {
         const doc = this.current;
         if (!doc || this.saving) return;
+        if (doc.blocked) { this.status.textContent = tilde(doc.path) + ': ' + doc.blocked; return; }
         if (doc.image) { this.status.textContent = t(doc.media ? 'editor.media.noSave' : 'editor.image.noSave'); return; }
         if (doc.readOnly) { this.status.textContent = t('error.editor_read_only'); return; }
         if (this.sandbox.status && this.sandbox.status !== 'running') { this.status.textContent = t('editor.save.stopped'); return; }
@@ -1561,7 +1688,7 @@
           }
         } finally {
           this.saving = false;
-          this.saveButton.disabled = !!this.current?.image || !!this.current?.readOnly;
+          this.saveButton.disabled = !!this.current?.image || !!this.current?.blocked || !!this.current?.readOnly;
           this.renderTabs();
         }
       }
@@ -1570,6 +1697,21 @@
       async reload() {
         const doc = this.current;
         if (!doc) return;
+        if (doc.blocked) {
+          try {
+            const fresh = await this.openAny(doc.path);
+            const i = this.docs.indexOf(doc);
+            if (i < 0) return;
+            this.docs[i] = fresh;
+            if (this.current === doc) { this.current = null; this.switchTo(fresh); } else this.render();
+            this.status.textContent = t('editor.reloaded', { path: tilde(doc.path) });
+          } catch (error) {
+            doc.blocked = error.message;
+            if (this.current === doc) { this.current = null; this.switchTo(doc); }
+            this.status.textContent = tilde(doc.path) + ': ' + error.message;
+          }
+          return;
+        }
         if (doc.image) {
           this.status.textContent = t('editor.loading', { path: tilde(doc.path) });
           try {
@@ -1607,16 +1749,16 @@
       render() {
         this.empty.hidden = !!this.current;
         this.layoutView();
-        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.readOnly || !!this.saving;
+        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.blocked || !!this.current.readOnly || !!this.saving;
         this.renderTabs();
         // Started again: read the folders that failed (stopped) again.
-        if (this.sandbox.status === 'running' && this.treeStatus && this.treeStatus !== 'running') {
-          for (const [dir, d] of Object.entries(this.treeDirs)) if (d.error) delete this.treeDirs[dir];
+        if (this.sandbox.status === 'running' && this.dirsStatus && this.dirsStatus !== 'running') {
+          for (const [dir, d] of Object.entries(this.dirs)) if (d.error) delete this.dirs[dir];
         }
-        this.treeStatus = this.sandbox.status;
+        this.dirsStatus = this.sandbox.status;
         if (this.sandbox.status === 'running' && !this.rootAsked && !this.root.hidden) this.loadRoot();
         else if (this.sandbox.status !== 'running') this.rootAsked = false;
-        this.renderTree();
+        this.renderList();
         const stopped = t('editor.stopped');
         if (this.sandbox.status && this.sandbox.status !== 'running') this.status.textContent = stopped;
         else if (this.status.textContent === stopped) this.status.textContent = '';
@@ -1639,8 +1781,8 @@
           if (!this.dirSaved && this.dir === home && data.work === true) {
             this.dir = home + '/work';
             this.dirInput.value = tilde(this.dir);
-            this.renderTree();
           }
+          this.renderList();
         } catch (error) {
           if (error.code === 'editor_recreate') {
             // OpenShell's SFTP (no daemon): no editor until recreated.
@@ -1695,6 +1837,6 @@
     };
   }
 
-  window.IwatoEditor = { marks, folderOf, lines, treeEntries, ancestors, imageName, languageOf, relativeTo, panel };
+  window.IwatoEditor = { marks, folderOf, lines, dirEntries, imageName, languageOf, relativeTo, panel };
   window.IwatoCode = { mount };
 })();
