@@ -617,10 +617,24 @@ func TestClosedWebSocketGivesItsPlaceBack(t *testing.T) {
 	get(t, ingressFor(t, core, 18081, owner, nil), 18081, "/", nil)
 	// The keep-alive pool fills up: 12 to 18080, 1 to 18081, all idle.
 	in := ingressFor(t, core, 18080, owner, nil)
+	// A transport per request: a shared one can dial a spare connection
+	// that sends nothing, which the ingress then relays as TCP, holding a
+	// place of its own.
 	var wg sync.WaitGroup
 	for range 30 {
 		wg.Add(1)
-		go func() { defer wg.Done(); get(t, in, 18080, "/slow", nil) }()
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest("GET", "http://"+in+"/slow", nil)
+			req.Host = "iwato-dev.tail0000.ts.net:18080"
+			res, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		}()
 	}
 	for b.InUse("dev") < 13 {
 		time.Sleep(5 * time.Millisecond)

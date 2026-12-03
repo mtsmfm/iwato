@@ -25,6 +25,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Publishing (ADR 0003)
 
 - [ ] Check `*.localhost` on Windows hardware: Firefox, Edge, `curl.exe` and PowerShell's name resolution (`docs/dev/ingress.md`)
+- [ ] In auto mode a plain-HTTP connection silent for DetectWait (300 ms) is relayed as TCP (`detect`): a browser's preconnected socket then holds a Backend place, and HTTP sent on it later skips the proxy's Host/Origin/cookie rewriting. The e2e's 30 `http.Get` can flake the same way (a spare connection of the shared transport)
 
 ## Presets
 
