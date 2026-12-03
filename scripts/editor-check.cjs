@@ -355,8 +355,11 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     if (phone) await click(page, quickSel, '~/bin/tool', 'li');
     else await page.keyboard.press('Enter');
     await page.waitForFunction((sel) => /バイナリ/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
-    check(true, 'a binary file is refused with a message');
-    check(await page.evaluate((sel) => ![...document.querySelectorAll(sel)].some((tab) => /^tool/.test(tab.textContent)), panelSel + ' .editor-tab'), 'the refused file opens no tab');
+    await page.waitForSelector(panelSel + ' .editor-blocked', { state: 'visible' });
+    check(/バイナリ/.test(await page.innerText(panelSel + ' .editor-blocked')) && await page.isHidden(textSel) && await page.evaluate((sel) => [...document.querySelectorAll(sel)].some((tab) => /^tool/.test(tab.textContent)), panelSel + ' .editor-tab'), 'a binary file opens as a tab that says why, in place of the text');
+    check(await page.isDisabled(panelSel + ' .panel-header .button-primary'), 'it cannot be saved');
+    await shot('editor-blocked.png');
+    await click(page, panelSel + ' .editor-tabs', '~/bin/tool を閉じる');
 
     // A CRLF file opens unchanged, and saves with its CRLF line endings.
     if (phone) await click(page, panelSel, 'ファイルを開く');
@@ -423,12 +426,12 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.click(item('/home/dev/work/iwato/web/dot.webp'));
     await page.waitForFunction((sel) => document.querySelector(sel + ' img')?.alt === 'dot.webp' && document.querySelector(sel + ' img').naturalWidth === 1, imageSel);
     check(true, 'a WebP opens');
-    const tabsBefore = await page.evaluate((sel) => document.querySelectorAll(sel).length, panelSel + ' .editor-tab');
     await openQuick('fake.png', '~/work/iwato/web/fake.png');
     await page.waitForFunction((sel) => /fake\.png: .*バイナリ/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
-    check(await page.evaluate((sel) => document.querySelectorAll(sel).length, panelSel + ' .editor-tab') === tabsBefore, 'HTML named .png is refused, no tab');
+    await page.waitForSelector(panelSel + ' .editor-blocked', { state: 'visible' });
+    check(await page.evaluate((sel) => /^fake\.png/.test(document.querySelector(sel)?.textContent), panelSel + ' .editor-tab[aria-selected="true"]') && await page.isHidden(imageSel), 'HTML named .png is refused: its tab says why, no image');
     check(await page.evaluate((sel) => { const row = document.querySelector(sel + ' .editor-tabs').getBoundingClientRect(); const tab = document.querySelector(sel + ' .editor-tab[aria-selected="true"]')?.getBoundingClientRect(); return !!tab && tab.left >= row.left - 1 && tab.right <= row.right + 1; }, panelSel), 'the current tab is in view');
-    for (const name of ['icon.png', 'logo.svg', 'dot.webp']) await click(page, panelSel + ' .editor-tabs', '~/work/iwato/web/' + name + ' を閉じる');
+    for (const name of ['icon.png', 'logo.svg', 'dot.webp', 'fake.png']) await click(page, panelSel + ' .editor-tabs', '~/work/iwato/web/' + name + ' を閉じる');
     // Audio and video: a player of the media route (Range), play only, a
     // download link; one the browser cannot play says so.
     await openQuick('tone.wav', '~/work/iwato/media/tone.wav');

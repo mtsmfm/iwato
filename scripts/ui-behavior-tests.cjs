@@ -2326,10 +2326,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // Not text by its content: tried as an image.
   opening = p.open('shot'); await settle(); await opening;
   assert.equal(p.current.path, 'shot'); assert.equal(p.current.image, true);
-  // Neither text nor image: refused, no tab.
+  // Neither text nor image: a tab that says why, in place of the content.
   const tabs = p.docs.length;
   opening = p.open('bin/tool'); await settle(false); await opening;
-  assert.equal(p.docs.length, tabs); assert.match(p.status.textContent, /bin\/tool: テキストでも画像でもない \(バイナリ/);
+  assert.equal(p.docs.length, tabs + 1); assert.match(p.blockedText.textContent, /テキストでも画像でもない \(バイナリ/);
+  assert.equal(p.blockedView.hidden, false); assert.equal(p.text.hidden, true); assert.equal(p.image.hidden, true); assert.equal(p.saveButton.disabled, true);
+  await p.closeDoc(p.current); assert.equal(p.blockedView.hidden, true);
   assert(calls.includes('GET /api/sandboxes/dev/editor/raw?path=bin%2Ftool&n=5'), 'the route says why it did not load');
   // An SVG can be opened as text instead.
   opening = p.open('logo.svg'); await settle(); await opening;

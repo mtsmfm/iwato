@@ -112,6 +112,13 @@
     doc.img.removeAttribute('src');
     doc.img.load();
   };
+  // stampText: a modification time (Unix seconds) without the year when it
+  // is this year's.
+  const stampText = (s) => {
+    const d = new Date(s * 1000);
+    const opts = d.getFullYear() === new Date().getFullYear() ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { year: 'numeric', month: 'numeric', day: 'numeric' };
+    return window.IwatoI18n.date(d.getTime(), opts);
+  };
   const sizeText = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
   // dirEntries checks a directory listing from the server (editor.go):
   // names without a slash, the kinds it knows, at most 2000.
@@ -709,6 +716,13 @@
         this.mediaNote = element('p', 'panel-error editor-media-note', t('editor.media.unsupported'));
         this.imageBox = element('div', 'editor-image-box');
         this.image.append(imageHead, this.mediaNote, this.imageBox);
+        // A file that cannot be shown (too large, not text): why, in its place.
+        this.blockedView = element('div', 'editor-blocked');
+        this.blockedView.hidden = true;
+        this.blockedName = element('strong', 'editor-blocked-name');
+        this.blockedText = element('p', '');
+        this.blockedReload = button('button-subtle', t('common.reload'), () => this.reload());
+        this.blockedView.append(this.blockedName, this.blockedText, this.blockedReload);
         this.empty = element('div', 'editor-empty');
         this.empty.append(element('strong', '', t('editor.empty')),
           element('p', '', coarse() ? t('editor.empty.touch') : t('editor.empty.keys', { key })));
@@ -748,7 +762,7 @@
 
         const body = this.body = element('div', 'editor-body');
         body.dataset.mode = 'text';
-        body.append(this.text.box, this.preview, this.image, this.empty);
+        body.append(this.text.box, this.preview, this.image, this.blockedView, this.empty);
         // The folder's entries as a details list (name, modified, size)
         // beside the open file.
         this.list = element('nav', 'editor-list');
@@ -806,6 +820,7 @@
       // button, or the open button.
       focusTarget() {
         if (!this.current) return this.openButton;
+        if (this.current.blocked) return this.blockedReload;
         if (this.current.image) return this.current.media ? this.current.img : this.imageFit;
         return this.body.dataset.mode === 'preview' ? this.viewButtons[1] : this.text;
       }
@@ -813,7 +828,7 @@
       // layoutView shows the current file's text, preview or both.
       layoutView() {
         const doc = this.current;
-        const md = !!doc && !doc.image && languageOf(doc.path) === 'markdown';
+        const md = !!doc && !doc.image && !doc.blocked && languageOf(doc.path) === 'markdown';
         const small = narrow();
         let view = md ? savedView() : 'text';
         if (view === 'both' && small) view = 'text';
@@ -916,7 +931,7 @@
       unsaved() { return this.docs.some((d) => this.dirty(d)); }
 
       dirty(doc) {
-        if (doc.image) return false;
+        if (doc.image || doc.blocked) return false;
         return doc === this.current && !this.text.hidden ? this.text.differs(doc.content) : doc.value !== doc.content;
       }
 
@@ -1151,7 +1166,7 @@
         const icon = element('span', 'editor-entry-icon');
         icon.setAttribute('aria-hidden', 'true');
         row.append(icon, element('span', 'editor-entry-name', e.name),
-          element('span', 'editor-entry-time', e.mtime ? window.IwatoI18n.date(e.mtime * 1000, { dateStyle: 'short', timeStyle: 'short' }) : ''),
+          element('span', 'editor-entry-time', e.mtime ? stampText(e.mtime) : ''),
           element('span', 'editor-entry-size', file ? sizeText(e.size) : ''));
         let title = p;
         if (e.kind === 'symlink') title += t(folder ? 'editor.dir.dirLink' : file ? 'editor.dir.link' : 'editor.dir.brokenLink');
@@ -1348,21 +1363,18 @@
         // From elsewhere (the search, the terminal): the list shows its
         // folder.
         if (dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
-        const go = (doc) => { if (at && !doc.image) this.text.goto(at.line, at.col || 1); };
+        const go = (doc) => { if (at && !doc.image && !doc.blocked) this.text.goto(at.line, at.col || 1); };
         const known = this.docs.find((d) => d.path === path);
         if (known) { this.switchTo(known); go(known); return; }
         this.status.textContent = t('editor.opening', { path: tilde(path) });
         try {
           let doc;
-          if (mediaKind(path)) doc = await this.openMedia(path);
-          else if (imageName(path)) doc = await this.openImage(path);
-          else {
-            try {
-              doc = await this.openText(path);
-            } catch (error) {
-              if (error.status !== 415) throw error;
-              doc = await this.openImage(path);
-            }
+          try {
+            doc = await this.openAny(path);
+          } catch (error) {
+            // Too large, not text, not readable: a tab that says why.
+            if (!(error.status === 413 || error.status === 415 || error.status === 403 || error.blocked)) throw error;
+            doc = { path, blocked: error.message, size: this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0, content: '', value: '', version: '', eol: '\n', start: 0, end: 0, scroll: 0 };
           }
           const again = this.docs.find((d) => d.path === doc.path);
           if (again) { this.switchTo(again); go(again); return; }
@@ -1374,7 +1386,7 @@
           const saved = this.docs.filter((d) => d !== doc && !this.dirty(d)).sort((a, b) => unused(b) - unused(a));
           while (this.docs.length > maxTabs && saved.length) dropMedia(this.docs.splice(this.docs.indexOf(saved.shift()), 1)[0]);
           this.renderTabs();
-          this.status.textContent = tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
+          this.status.textContent = doc.blocked ? tilde(doc.path) : tilde(doc.path) + (doc.media ? t('editor.media.readOnly') : doc.image ? t('editor.image.readOnly') : doc.readOnly ? t('editor.outsideHome') : '');
         } catch (error) {
           this.status.textContent = tilde(path) + ': ' + error.message;
           // A file gone since: no longer among the recent ones.
@@ -1383,11 +1395,24 @@
         }
       }
 
+      // openAny opens path by its kind: media and images by the name, else
+      // text, and an image when the server says it is not text.
+      async openAny(path) {
+        if (mediaKind(path)) return this.openMedia(path);
+        if (imageName(path)) return this.openImage(path);
+        try {
+          return await this.openText(path);
+        } catch (error) {
+          if (error.status !== 415) throw error;
+          return this.openImage(path);
+        }
+      }
+
       async openText(path) {
         const ready = this.text.ready();
         const data = await this.readFile(path);
         const split = lines(String(data.content ?? ''));
-        if (!split) throw new Error(mixedEnding());
+        if (!split) throw Object.assign(new Error(mixedEnding()), { blocked: true });
         await ready;
         return { path: typeof data.path === 'string' ? data.path : path, eol: split.eol, content: split.text, version: String(data.version || ''), value: split.text, start: 0, end: 0, scroll: 0, readOnly: data.writable === false };
       }
@@ -1418,7 +1443,7 @@
       // checked when they show.
       async watch() {
         const doc = this.current;
-        if (!doc || doc.media || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
+        if (!doc || doc.media || doc.blocked || this.root.hidden || this.disposed || (typeof document !== 'undefined' && document.hidden) || this.watching) return;
         this.watching = true;
         try {
           const stamp = await this.stamp(doc.path);
@@ -1582,7 +1607,15 @@
         this.conflict.hidden = true;
         this.recent = [doc.path, ...this.recent.filter((p) => p !== doc.path)].slice(0, 30);
         if (narrow()) this.listOpen = false;
-        if (doc.image) {
+        this.blockedView.hidden = !doc.blocked;
+        if (doc.blocked) {
+          this.text.hidden = true;
+          this.image.hidden = true;
+          this.imageBox.replaceChildren();
+          this.blockedName.textContent = baseName(doc.path);
+          this.blockedName.title = tilde(doc.path);
+          this.blockedText.textContent = doc.blocked + (doc.size ? ' (' + sizeText(doc.size) + ')' : '');
+        } else if (doc.image) {
           this.text.hidden = true;
           this.showImage(doc);
         } else {
@@ -1608,6 +1641,7 @@
           if (next) { this.switchTo(next); return; }
           this.text.hidden = true;
           this.text.clear();
+          this.blockedView.hidden = true;
           this.image.hidden = true;
           this.imageBox.replaceChildren();
           this.conflict.hidden = true;
@@ -1625,6 +1659,7 @@
       async save(force = false) {
         const doc = this.current;
         if (!doc || this.saving) return;
+        if (doc.blocked) { this.status.textContent = tilde(doc.path) + ': ' + doc.blocked; return; }
         if (doc.image) { this.status.textContent = t(doc.media ? 'editor.media.noSave' : 'editor.image.noSave'); return; }
         if (doc.readOnly) { this.status.textContent = t('error.editor_read_only'); return; }
         if (this.sandbox.status && this.sandbox.status !== 'running') { this.status.textContent = t('editor.save.stopped'); return; }
@@ -1652,7 +1687,7 @@
           }
         } finally {
           this.saving = false;
-          this.saveButton.disabled = !!this.current?.image || !!this.current?.readOnly;
+          this.saveButton.disabled = !!this.current?.image || !!this.current?.blocked || !!this.current?.readOnly;
           this.renderTabs();
         }
       }
@@ -1661,6 +1696,21 @@
       async reload() {
         const doc = this.current;
         if (!doc) return;
+        if (doc.blocked) {
+          try {
+            const fresh = await this.openAny(doc.path);
+            const i = this.docs.indexOf(doc);
+            if (i < 0) return;
+            this.docs[i] = fresh;
+            if (this.current === doc) { this.current = null; this.switchTo(fresh); }
+            this.status.textContent = t('editor.reloaded', { path: tilde(doc.path) });
+          } catch (error) {
+            doc.blocked = error.message;
+            if (this.current === doc) { this.current = null; this.switchTo(doc); }
+            this.status.textContent = tilde(doc.path) + ': ' + error.message;
+          }
+          return;
+        }
         if (doc.image) {
           this.status.textContent = t('editor.loading', { path: tilde(doc.path) });
           try {
@@ -1698,7 +1748,7 @@
       render() {
         this.empty.hidden = !!this.current;
         this.layoutView();
-        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.readOnly || !!this.saving;
+        this.saveButton.disabled = !this.current || !!this.current.image || !!this.current.blocked || !!this.current.readOnly || !!this.saving;
         this.renderTabs();
         // Started again: read the folders that failed (stopped) again.
         if (this.sandbox.status === 'running' && this.dirsStatus && this.dirsStatus !== 'running') {
