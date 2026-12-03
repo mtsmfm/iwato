@@ -2147,6 +2147,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(row('/home/dev/work/iwato/broken').disabled, true); assert.equal(row('/home/dev/work/iwato/dlink').disabled, false); assert.equal(row('/home/dev/work/iwato/LINK.md').disabled, false);
   assert.equal(row('/home/dev/work/iwato/node_modules').dataset.heavy, 'true');
   assert.equal(row('/home/dev/work/iwato/README.md').children[3].textContent, '9 B');
+  assert(!p.entries().some((b) => b.dataset.path.endsWith('/broken')), 'arrows skip a row that cannot be opened');
   assert.equal(p.backButton.disabled, true);
   // A folder is entered; back, forward and up.
   row('/home/dev/work/iwato/docs').click(); await flush();
@@ -2178,8 +2179,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(row('/home/dev/work/iwato/web/app.js').getAttribute('aria-current'), 'true');
   p.go(-1); await flush();
   assert.equal(p.dir, '/home/dev/work/iwato');
-  // Refresh reads the folder shown again.
+  // Refresh reads the folder shown again, showing the list.
+  p.toggleList(false);
   const before = calls.length; p.refreshList(); await flush();
+  assert.equal(p.list.hidden, false);
   assert.deepEqual(calls.slice(before), ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato']);
   // A failed folder says why and can be read again.
   failDir = '/home/dev/work/iwato/web'; p.refreshList();

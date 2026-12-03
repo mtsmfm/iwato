@@ -612,7 +612,8 @@
         this.upButton = navButton('editor-up', '↑', 'editor.dir.up', () => this.up());
         this.crumbs = element('div', 'editor-crumbs');
         this.crumbs.title = t('editor.folder.edit');
-        this.crumbs.addEventListener('click', (event) => { if (event.target === this.crumbs) this.editDir(true); });
+        this.crumbs.addEventListener('click', (event) => { if (!event.target?.closest?.('.editor-crumb')) this.editDir(true); });
+        const editButton = navButton('editor-dir-edit', '✎', 'editor.folder.edit', () => this.editDir(true));
         const folder = element('form', 'editor-folder');
         folder.hidden = true;
         this.folderForm = folder;
@@ -640,7 +641,7 @@
         this.dirInput.addEventListener('blur', () => this.editDir(false, false));
         const listRefresh = button('button-subtle editor-dir-refresh', t('editor.dir.refresh'), () => this.refreshList());
         listRefresh.title = t('editor.dir.refresh.title');
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, listRefresh);
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, listRefresh);
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
 
@@ -984,6 +985,7 @@
         }
         this.status.textContent = t('editor.dir.refreshing');
         this.listRefreshing = true;
+        this.listOpen = true;
         this.renderList();
       }
 
@@ -1011,8 +1013,9 @@
       // showDir shows a folder (a path printed in the terminal) in the list.
       showDir(path) { this.setDir(path); }
 
-      // entries are the list's rows that are entries (not notes).
-      entries() { return [...this.listRows.children].map((li) => li.children[0]).filter((b) => b?.dataset?.path); }
+      // entries are the list's rows that can be focused (not notes, not
+      // disabled entries).
+      entries() { return [...this.listRows.children].map((li) => li.children[0]).filter((b) => b?.dataset?.path && !b.disabled); }
 
       // listKey: arrows move between the rows; Backspace or Alt+↑ goes up,
       // Alt+← and Alt+→ back and forward.
@@ -1283,8 +1286,8 @@
         this.closeQuick(false);
         if (!m.dir) { this.open(m.path); return; }
         // A folder shows in the list, the keyboard on its first entry.
+        this.focusFirst = !coarse();
         this.setDir(m.path);
-        if (!coarse()) this.focusFirst = true;
       }
 
       // open opens path as a tab: an image by its name, else as text, and

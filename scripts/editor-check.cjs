@@ -92,11 +92,11 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.waitForSelector(panelSel + (phone ? ' .editor-list' : ' .editor-empty'), { state: 'visible' }); // a phone starts with the list
     await shot('editor-empty.png');
 
-    // The folder: typed (a click beside the breadcrumbs), then remembered
+    // The folder: typed (the ✎ button), then remembered
     // for the sandbox.
     const crumbs = () => page.evaluate((sel) => [...document.querySelectorAll(sel)].map((b) => b.textContent).join(' '), panelSel + ' .editor-crumb');
     const typeDir = async (value) => {
-      await page.evaluate((sel) => document.querySelector(sel).click(), panelSel + ' .editor-crumbs');
+      await page.click(panelSel + ' .editor-dir-edit');
       await page.fill(panelSel + ' .editor-dir', value);
       await page.keyboard.press('Enter');
     };
