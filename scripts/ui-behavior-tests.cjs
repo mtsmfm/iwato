@@ -1179,6 +1179,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const rows = await environment({status: 'running'}); const surface = rows.card().children[5], host = surface.children[0], viewport = rows.win.visualViewport, shell = rows.els['app-shell'];
   Object.defineProperty(surface, 'clientHeight', {get: () => shell.style.height ? 300 : 659});
   Object.defineProperty(host, 'clientHeight', {get: () => parseFloat(host.style.height) || surface.clientHeight - 19});
+  host.getBoundingClientRect = () => ({left: 0, top: 0, width: 800, height: host.clientHeight});
   rows.win.fitRows = (h) => Math.floor(h.clientHeight / 16);
   rows.buttons()[2].click(); await flush(); const socket = rows.sockets.at(-1); socket.open(); await flush();
   const term = rows.terminals.at(-1); const resizes = () => socket.sent.filter((m) => m.type === 'resize' || m.type === 'hello');
