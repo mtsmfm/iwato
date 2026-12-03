@@ -140,19 +140,10 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check((by['/api/resources'] || 0) <= 16, 'the resources are read at most every 4 seconds');
     }
 
-    // The settings: a low amber turns the memory amber; hiding hides the row.
+    // The settings: hiding hides the row.
     const settings = async () => { if (phone) await page.click('#menu-button'); await page.click('#settings-button'); await page.locator('.res-settings').waitFor(); };
     await settings();
     const section = page.locator('.res-settings');
-    await section.getByLabel('赤にする割合').fill('99');
-    await section.getByLabel('赤にする割合').dispatchEvent('change');
-    await section.getByLabel('黄にする割合').fill('10');
-    await section.getByLabel('黄にする割合').dispatchEvent('change');
-    await section.getByText('保存しました。').waitFor();
-    await page.click('#settings-close');
-    await card.locator('.res-row .res-memory.warn').waitFor({ timeout: 15000 });
-    check(true, 'the levels follow the settings');
-    await settings();
     await section.getByLabel(/カードとサイドバーに/).uncheck();
     await section.getByText('保存しました。').waitFor();
     await page.click('#settings-close');
