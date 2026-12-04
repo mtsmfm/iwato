@@ -122,7 +122,7 @@ ASCII is drawn as text in the font; other characters, the cursor and the composi
 
 ### Screen keyboard and rows
 
-When the on-screen keyboard opens on a phone, the terminal's row count does not change (holdRows in `web/app.js`). When rows shrink, Claude Code repaints its last lines, but lines the terminal pushed into the scrollback stay there when the rows come back, so the history shows the same lines twice. Besides `node scripts/ui-behavior-tests.cjs`, check in a real browser after changing anything around the keyboard or the page layout (see [development.md](development.md)).
+When the on-screen keyboard opens on a phone, the terminal's row count does not change (holdRows in `web/app.js`). Every resize makes full-screen programs redraw. When rows shrink and come back, the rows the shrink moved to the history go back to the screen and leave the history (`restore` in `internal/screen`; the page drops them on `OpHistCut`), as in other terminals: Claude Code then redraws its last lines for the larger screen, and they would otherwise show twice. Besides `node scripts/ui-behavior-tests.cjs`, check in a real browser after changing anything around the keyboard or the page layout (see [development.md](development.md)).
 
 ## Web UI
 

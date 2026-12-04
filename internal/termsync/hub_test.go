@@ -203,6 +203,13 @@ func (m *model) apply(p []byte, page bool) error {
 					delete(m.hist, id)
 				}
 			}
+		case OpHistCut:
+			m.histNext = r.u()
+			for id := range m.hist {
+				if id >= m.histNext {
+					delete(m.hist, id)
+				}
+			}
 		case OpPlace:
 			m.places[r.u()] = true
 			for i := 0; i < 13; i++ {
@@ -475,6 +482,16 @@ func TestResizeBackShortensHistory(t *testing.T) {
 	check()
 	// The ids taken out are given to the next lines.
 	h.Feed([]byte("\r\n5\r\n6"))
+	c.settle(t)
+	check()
+	// Output after a resize back that scrolls more lines than it took out,
+	// before the client's next frame: its history is cut all the same.
+	for _, rows := range []int{3, 4} {
+		if err := h.setSize(Size{Cols: 10, Rows: rows}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Feed([]byte("\r\n7\r\n8\r\n9"))
 	c.settle(t)
 	check()
 }
