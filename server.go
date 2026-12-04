@@ -672,7 +672,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// A terminal is wanted: a pending automatic stop (autostop.go) is
 		// off, and one already decided ends before the attach.
 		s.autoStop.cancel(name)
-		return s.rt.Attach(ctx, sb, ref, cols, rows)
+		start := time.Now()
+		t, err := s.rt.Attach(ctx, sb, ref, cols, rows)
+		if r.TLS != nil {
+			log.Printf("diag: attach %s/%s for %s %v (err %v)", name, ref.Name, r.RemoteAddr, time.Since(start).Round(time.Millisecond), err)
+		}
+		return t, err
 	})
 }
 
