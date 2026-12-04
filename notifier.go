@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"maps"
 	"math/bits"
 	"net/url"
@@ -72,6 +73,12 @@ func (n *notifier) run(ctx context.Context) {
 // poll pushes what is new: the terminals at every call, the proposals too
 // when asked (they are read from the gateway, less often).
 func (n *notifier) poll(ctx context.Context, proposals bool) {
+	start := time.Now()
+	defer func() {
+		if d := time.Since(start); d > 2*time.Second {
+			log.Printf("diag: notifier poll took %v (proposals %v)", d.Round(time.Millisecond), proposals)
+		}
+	}()
 	list := n.s.sandboxList()
 	var messages []PushMessage
 	if proposals {
@@ -91,6 +98,9 @@ func (n *notifier) poll(ctx context.Context, proposals bool) {
 // messages are dropped, held ones too, and count as delivered.
 func (n *notifier) batch(messages []PushMessage) []PushMessage {
 	if n.s.presence.active() {
+		if len(messages)+len(n.held) > 0 {
+			log.Printf("diag: notifier dropped %d messages: a page is in use", len(messages)+len(n.held))
+		}
 		n.held = nil
 		return nil
 	}
@@ -188,8 +198,10 @@ func (n *notifier) push(ctx context.Context, list []Sandbox, messages []PushMess
 		m.Local = n.s.origin
 		m.Badge = &badge
 		sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_ = n.s.push.Send(sendCtx, m)
+		start := time.Now()
+		err := n.s.push.Send(sendCtx, m)
 		cancel()
+		log.Printf("diag: push sent in %v (failed: %v)", time.Since(start).Round(time.Millisecond), err != nil)
 	}
 }
 
