@@ -31,10 +31,11 @@ func watchPauses(ctx context.Context) {
 }
 
 // diagRequests logs every request that came over the tailnet (TLS: the
-// admin node), when it arrived and how long it took.
+// admin node), when it arrived and how long it took. Not WebDAV: a secret
+// URL's path is its key (dav.Track logs WebDAV redacted).
 func diagRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil {
+		if r.TLS == nil || strings.HasPrefix(r.URL.Path, "/dav/") {
 			next.ServeHTTP(w, r)
 			return
 		}
