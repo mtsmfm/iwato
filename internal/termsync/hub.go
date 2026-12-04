@@ -727,6 +727,9 @@ func (c *client) frame() []byte {
 	var head, defs, body []byte
 	cols, rows := t.Size()
 	first, next := t.History()
+	if next < c.histNext {
+		c.ready = false // a resize back took lines out of the history: start the client over
+	}
 	if !c.ready {
 		c.ready = true
 		head = append(head, OpReset)

@@ -674,6 +674,17 @@ func (t *Term) pushHistory(r *Row, nextCont bool) {
 	}
 }
 
+// dropHistoryEnd takes the last n lines out of the history; their ids are
+// given again to the next lines.
+func (t *Term) dropHistoryEnd(n int) {
+	n = min(n, len(t.hist))
+	for _, l := range t.hist[len(t.hist)-n:] {
+		t.histBytes -= len(l.Data)
+	}
+	clear(t.hist[len(t.hist)-n:])
+	t.hist = t.hist[:len(t.hist)-n]
+}
+
 func (t *Term) clearHistory() {
 	t.histFirst += uint64(len(t.hist))
 	t.hist, t.histBytes = nil, 0
@@ -1055,12 +1066,13 @@ type resizeUndo struct {
 	hist            uint64
 }
 
-// restore puts back the screens of before the resize u undoes. Rows the
-// shrink moved to the history stay there too: the page may hold their ids
-// already.
+// restore puts back the screens of before the resize u undoes, and takes
+// the rows the shrink moved to the history out of it, as other terminals
+// do: a program that redraws for the larger size writes them again.
 func (t *Term) restore(u *resizeUndo) bool {
 	if u.version == t.version {
 		t.main, t.alt = u.main, u.alt
+		t.dropHistoryEnd(u.mainTop)
 		return true
 	}
 	// Output came in between: it stays, and the rows the shrink took come
@@ -1071,6 +1083,7 @@ func (t *Term) restore(u *resizeUndo) bool {
 	}
 	giveBack(&t.main, u.main, u.mainTop)
 	giveBack(&t.alt, u.alt, u.altTop)
+	t.dropHistoryEnd(u.mainTop)
 	return true
 }
 
