@@ -276,9 +276,14 @@ func (h *Hub) setSize(sz Size) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	_, before := h.term.History()
 	h.term.Resize(sz.Cols, sz.Rows)
 	h.term.SetPixels(sz.Width, sz.Height)
+	_, next := h.term.History()
 	for c := range h.clients {
+		if next < before && next < c.histNext {
+			c.histNext, c.histCut = next, true
+		}
 		c.wakeUp()
 	}
 	return nil
@@ -404,6 +409,7 @@ type client struct {
 	title               string
 	bells               int
 	histFirst, histNext uint64
+	histCut             bool // histNext went back: the client has not been told
 	styles              []bool
 	links               map[uint32]bool
 	places              map[uint32]bool
@@ -727,9 +733,6 @@ func (c *client) frame() []byte {
 	var head, defs, body []byte
 	cols, rows := t.Size()
 	first, next := t.History()
-	if next < c.histNext {
-		c.ready = false // a resize back took lines out of the history: start the client over
-	}
 	if !c.ready {
 		c.ready = true
 		head = append(head, OpReset)
@@ -737,6 +740,12 @@ func (c *client) frame() []byte {
 		c.cols, c.rows, c.alt, c.histFirst, c.histNext = cols, rows, t.Alt(), first, next
 		c.grid = nil
 		c.cx, c.cy, c.cursorFlags, c.shape = -1, -1, -1, -1
+		c.histCut = false
+	}
+	if c.histCut {
+		body = append(body, OpHistCut)
+		body = binary.AppendUvarint(body, c.histNext)
+		c.histCut = false
 	}
 	if next > c.histNext {
 		body = c.scroll(body, &defs, next-c.histNext)

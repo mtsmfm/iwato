@@ -7,7 +7,7 @@
   // The UI's strings (web/i18n.js); the key itself where it is not loaded.
   const t = (key, params) => window.IwatoI18n ? window.IwatoI18n.t(key, params) : key;
 
-  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20 };
+  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20, HISTCUT: 21 };
   const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, image: 0x69, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51, imageData: 0x49 };
   const MAX_IMAGE = 64 << 20; // bytes of one image the page takes
   const MAX_ASKED = 256; // images asked for and not come yet (the server takes 1024)
@@ -417,6 +417,7 @@
           case OP.ALT: this.setAlt(r.byte() === 1); this.blankGrid(); break;
           case OP.SCROLL: this.scroll(r); break;
           case OP.HISTFIRST: this.dropBefore(r.u()); break;
+          case OP.HISTCUT: this.cutHistory(r.u()); break;
           case OP.ROW: {
             const y = r.u(); const cont = r.u() === 1; const cells = decodeCells(r.bytes());
             while (cells.length < this.cols) cells.push(blankCell());
@@ -502,6 +503,25 @@
       this.hist.segs.clear();
       this.hist.from = this.hist.next;
       this.hist.requested = -1;
+    }
+
+    // cutHistory drops the lines from next on: a resize back gave them to
+    // the screen. They are the last ones, below what a reader scrolled to.
+    cutHistory(next) {
+      const h = this.hist;
+      for (const [id, el] of h.segs) {
+        if (id < next) continue;
+        const line = el.parentElement;
+        el.remove();
+        h.segs.delete(id);
+        if (line && !line.childElementCount) line.remove();
+      }
+      for (const gap of Array.from(this.histEl.querySelectorAll('.iw-gap'))) {
+        if (Number(gap.dataset.from) >= next) gap.remove();
+        else if (Number(gap.dataset.to) > next) this.setGap(gap, Number(gap.dataset.from), next);
+      }
+      h.next = next;
+      h.from = Math.min(h.from, next);
     }
 
     scroll(r) {

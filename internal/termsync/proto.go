@@ -43,6 +43,8 @@
 //	            top) changed before they left, the rest are as last sent.
 //	            Past the rows the client had, lines are unknown until fetched.
 //	OpHistFirst first: lines before first are gone
+//	OpHistCut   next: lines from next on are gone (a resize back gave them
+//	            to the screen); their ids are given to the next lines
 //	OpRow       y cont row: the whole row
 //	OpPatch     y x row: cells from column x
 //	OpCursor    x y flags(1 hidden, 2 blink) shape
@@ -111,6 +113,7 @@ const (
 	OpImgRow
 	OpHistImg
 	OpUnplace
+	OpHistCut
 )
 
 // WriteMessage writes one message.

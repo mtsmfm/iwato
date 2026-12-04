@@ -521,6 +521,24 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     if (breaks.length) console.log('breaks: ' + breaks.join(' ') + ' first ' + ids[0]);
     check(ids.length > 250 && ids[0] === 0 && ids.every((id, i) => id === i) && gaps === 0, 'history lines 0..' + ids.at(-1) + ' in order (' + ids.length + ' lines, ' + gaps + ' gaps)');
     await page.screenshot({ path: path.join(dir, 'bottom.png') });
+    // A shorter window and back (a phone's keyboard): the rows that went to
+    // the history come back to the screen and leave the history, so no line
+    // shows twice.
+    {
+      for (const command of ['clear', 'lines']) {
+        await page.keyboard.type(command);
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(600);
+      }
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: size.width, height: size.height - 150 });
+      await page.waitForTimeout(800);
+      await page.setViewportSize(size);
+      await page.waitForTimeout(800);
+      const rows = await card.locator('.iw-screen').innerText();
+      const last = (await card.locator('.iw-hist .iw-line').last().innerText()).match(/^(\d{3}) 履歴/)?.[1];
+      check(last && !rows.includes(last + ' 履歴'), 'a shorter window and back leaves no line both in the history and on the screen (last history line ' + last + ')');
+    }
     // A narrower window wraps the history without asking the server.
     await page.setViewportSize(phone ? { width: 320, height: 700 } : { width: 700, height: 860 });
     await page.waitForTimeout(800);
