@@ -213,6 +213,21 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await dirIs('/home/dev/work/iwato/docs'), 'forward');
     await page.click(panelSel + ' .editor-up');
     check(await dirIs('/home/dev/work/iwato'), 'up');
+    {
+      // A short list, so that the fake's few entries scroll.
+      const style = await page.addStyleTag({ content: '.editor-list-rows{max-height:70px!important}' });
+      const rows = listSel + ' .editor-list-rows';
+      const top = () => page.$eval(rows, (el) => el.scrollTop);
+      await page.$eval(item('/home/dev/work/iwato/docs'), (el) => el.scrollIntoView({ block: 'start' }));
+      const saved = await top();
+      await page.waitForTimeout(100);
+      await page.click(item('/home/dev/work/iwato/docs'));
+      await dirIs('/home/dev/work/iwato/docs');
+      await page.click(panelSel + ' .editor-back');
+      const back = await top();
+      check(saved > 0 && await dirIs('/home/dev/work/iwato') && back === saved, 'back restores the folder\'s scroll position (' + saved + ' → ' + back + ')');
+      await style.evaluate((el) => el.remove());
+    }
     if (!phone) {
       check(await page.evaluate((sel) => document.activeElement === document.querySelector(sel), item('/home/dev/work/iwato/docs')), 'up leaves the keyboard on the folder it came from');
       await page.keyboard.press('ArrowDown');
@@ -382,6 +397,12 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 
     // Ctrl+P belongs to the terminal while it shows.
     if (!phone) {
+      const style = await page.addStyleTag({ content: '.editor-list-rows{max-height:70px!important}' });
+      const rows = listSel + ' .editor-list-rows';
+      const top = () => page.$eval(rows, (el) => el.scrollTop);
+      await page.$eval(rows, (el) => { el.scrollTop = 30; });
+      const saved = await top();
+      await page.waitForTimeout(100);
       await click(page, '.terminal-card.selected .card-tabs', 'ターミナル');
       await page.waitForSelector(panelSel, { state: 'hidden' });
       await page.keyboard.press(mod + '+P');
@@ -390,6 +411,9 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       await click(page, '.terminal-card.selected .card-tabs', 'エディタ');
       await page.waitForSelector(textSel, { state: 'visible' });
       check(await page.evaluate((sel) => __editorText(sel) === 'package main // third\n', textSel), 'the open file stays while another tab shows');
+      const shown = await top();
+      check(saved > 0 && shown === saved, 'the list keeps its scroll position while another tab shows (' + saved + ' → ' + shown + ')');
+      await style.evaluate((el) => el.remove());
     }
 
     // Images: a read-only preview (fit, 100 %), marked in the list; HTML
