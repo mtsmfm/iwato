@@ -675,7 +675,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		t, err := s.rt.Attach(ctx, sb, ref, cols, rows)
 		if r.TLS != nil {
-			log.Printf("diag: attach %s/%s for %s %v (err %v)", name, ref.Name, r.RemoteAddr, time.Since(start).Round(time.Millisecond), err)
+			log.Printf("diag: attach %s/%s for %s %v (failed: %v)", name, ref.Name, r.RemoteAddr, time.Since(start).Round(time.Millisecond), err != nil)
 		}
 		return t, err
 	})
