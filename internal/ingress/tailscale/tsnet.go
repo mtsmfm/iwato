@@ -3,6 +3,7 @@ package tailscale
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -65,6 +66,7 @@ func newTSNode(c NodeConfig) Node {
 		AdvertiseTags: c.Tags,
 		Ephemeral:     false,
 		UserLogf:      c.Logf,
+		Logf:          pathLog(c.Logf),
 	}
 	return &tsNode{s: s}
 }
@@ -126,3 +128,18 @@ func (n *tsNode) Logout(ctx context.Context) error {
 }
 
 func (n *tsNode) Close() error { return n.s.Close() }
+
+// pathLog passes tsnet's backend lines about the paths to peers (DERP or
+// direct, WireGuard handshakes, network changes): diagnosis, not for main.
+func pathLog(logf func(string, ...any)) func(string, ...any) {
+	keys := []string{"now using", "handshake", "derp-", "LinkChange", "ReSTUN", "endpoints changed"}
+	return func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		for _, k := range keys {
+			if strings.Contains(line, k) {
+				logf("%s", line)
+				return
+			}
+		}
+	}
+}

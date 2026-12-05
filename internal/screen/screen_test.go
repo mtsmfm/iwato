@@ -230,6 +230,12 @@ func TestResizeBackRestores(t *testing.T) {
 	if _, y := tm.Cursor(); y != 2 {
 		t.Fatalf("cursor row %d", y)
 	}
+	// The row the shrink moved to the history is on the screen again, not
+	// in both (a phone's keyboard opening and closing; Claude Code then
+	// draws its last lines from the top, the history's last one too).
+	if got := histText(tm); len(got) != 0 {
+		t.Fatalf("history %q", got)
+	}
 	// Output in between stays, and the row the shrink took comes back
 	// above it: the program, still drawing for 4 rows, wrote to its bottom
 	// row (where the shrunk screen's cursor stopped).
@@ -238,6 +244,9 @@ func TestResizeBackRestores(t *testing.T) {
 	tm.Resize(10, 4)
 	if got := fmt.Sprint(rowText(tm, 0), rowText(tm, 1), rowText(tm, 2), rowText(tm, 3)); got != "123x" {
 		t.Fatalf("screen %q", got)
+	}
+	if got := histText(tm); len(got) != 0 {
+		t.Fatalf("history after output %q", got)
 	}
 	// Output that scrolled in between: the usual resize.
 	tm.Resize(10, 3)

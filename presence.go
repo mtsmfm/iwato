@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -100,5 +101,6 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.presence.report(body.Page, body.Active)
+	log.Printf("diag: presence %s active=%v from %s", body.Page[:8], body.Active, r.RemoteAddr)
 	jsonResponse(w, 200, map[string]any{"ok": true})
 }

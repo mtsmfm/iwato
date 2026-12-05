@@ -218,6 +218,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/push", s.handlePush)
 	mux.HandleFunc("/api/push/", s.handlePush)
 	mux.HandleFunc("/api/presence", s.handlePresence)
+	mux.HandleFunc("/api/diag/page", s.handleDiagPage)
 	mux.HandleFunc("/api/reset", s.handleReset)
 	mux.HandleFunc("/api/timezone", s.handleTimezone)
 	mux.HandleFunc("/api/autostart", s.handleAutostart)
@@ -672,7 +673,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// A terminal is wanted: a pending automatic stop (autostop.go) is
 		// off, and one already decided ends before the attach.
 		s.autoStop.cancel(name)
-		return s.rt.Attach(ctx, sb, ref, cols, rows)
+		start := time.Now()
+		t, err := s.rt.Attach(ctx, sb, ref, cols, rows)
+		if r.TLS != nil {
+			log.Printf("diag: attach %s/%s for %s %v (failed: %v)", name, ref.Name, r.RemoteAddr, time.Since(start).Round(time.Millisecond), err != nil)
+		}
+		return t, err
 	})
 }
 

@@ -497,8 +497,28 @@
         })) : null;
   const validAmbiguities = (value) => Array.isArray(value) ? value.filter((a) => a && typeof a.rule === 'string').slice(0, 20).map(validAmbiguity) : null;
 
+  // Diagnosis (not for main): what the page does around a wake (shown,
+  // probes, sockets, slow or failed requests), sent with the page's own clock
+  // to the server's log (POST /api/diag/page) once it can be.
+  const diagLog = { page: Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join(''), events: [], sending: false };
+  function diagEvent(e, d = '') {
+    diagLog.events.push({ t: Date.now(), e, d: String(d).slice(0, 200) });
+    if (diagLog.events.length > 500) diagLog.events.splice(0, diagLog.events.length - 500);
+    diagFlush();
+  }
+  function diagFlush() {
+    if (diagLog.sending || !diagLog.events.length || !state.authorized) return;
+    diagLog.sending = true;
+    const batch = diagLog.events.slice(0, 100);
+    api('/api/diag/page', { method: 'POST', body: JSON.stringify({ page: diagLog.page, sent: Date.now(), events: batch }), timeoutMs: 8000 })
+      .then(() => { diagLog.events.splice(0, batch.length); }, () => {})
+      .finally(() => { diagLog.sending = false; if (diagLog.events.length) setTimeout(diagFlush, 1000); });
+  }
+
   async function api(path, options = {}) {
     const { timeoutMs = 20000, ...requestOptions } = options;
+    const diagStart = Date.now();
+    const diagged = path !== '/api/diag/page';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -534,8 +554,10 @@
         if (Array.isArray(data.failed)) error.failed = carryFailures(data.failed);
         throw error;
       }
+      if (diagged && Date.now() - diagStart > 2000) diagEvent('fetch-slow', `${options.method || 'GET'} ${path.split('?')[0]} ${Date.now() - diagStart}ms`);
       return data;
     } catch (error) {
+      if (diagged && !error.status) diagEvent('fetch-fail', `${options.method || 'GET'} ${path.split('?')[0]} ${error.name} after ${Date.now() - diagStart}ms`);
       if (error.name === 'AbortError') throw new Error(t('app.timeout'));
       if (error instanceof TypeError) throw new Error(t('app.unreachable'));
       throw error;
@@ -6133,10 +6155,8 @@
 
     // While the on-screen keyboard is open the terminal keeps its rows: the
     // host keeps the height it had and the surface shows the part with the
-    // cursor. With fewer rows Claude Code redraws the last rows of its
-    // output, and the rows the terminal pushed into the scrollback stay there
-    // when the rows come back, so they would show twice in the history; and
-    // every resize makes full-screen programs redraw.
+    // cursor. Every resize makes full-screen programs (Claude Code too)
+    // redraw.
     holdRows(on) {
       if (on && !this.heldHeight && this.terminal && this.host.clientHeight >= 20) {
         this.heldHeight = this.host.getBoundingClientRect().height; // what fit() counts rows from
@@ -6276,6 +6296,7 @@
     resume() {
       if (state.selected !== this.sandbox.name || this.ended || this.socket) return;
       if (this.disposed || !state.authorized || this.starting || this.stopping || this.sandbox.status !== 'running') return;
+      diagEvent('resume', `${this.sandbox.name}/${this.termName}`);
       this.attempt = 0;
       this.connect(true);
     }
@@ -6288,9 +6309,12 @@
       if (this.probeTimer || this.noProbe || this.connection !== 'connected' || !socket || socket.readyState !== WebSocket.OPEN) return;
       this.probeNonce = (this.probeNonce + 1) % 128;
       try { socket.send(window.IwatoTerminal.pingMessage(this.probeNonce)); } catch (_) { return; }
+      this.probeSent = Date.now();
+      diagEvent('probe', `${this.sandbox.name}/${this.termName}`);
       this.probeTimer = setTimeout(() => {
         this.probeTimer = null;
         if (this.disposed || !this.desired || socket !== this.socket) return;
+        diagEvent('probe-timeout', `${this.sandbox.name}/${this.termName}`);
         this.attempt = 0;
         this.connect(true);
       }, 2500);
@@ -6333,10 +6357,13 @@
       }
       socket.binaryType = 'arraybuffer';
       this.socket = socket;
+      const diagName = `${this.sandbox.name}/${this.termName}`, diagOpened = Date.now();
+      diagEvent('ws-connect', `${diagName} retry=${!!isRetry} attempt=${this.attempt}`);
       this.setConnection('connecting', isRetry ? t('conn.reconnecting') : t('conn.connecting'));
       const current = () => !this.disposed && this.desired && epoch === this.generation && socket === this.socket;
-      this.connectTimer = setTimeout(() => { if (current() && socket.readyState === WebSocket.CONNECTING) socket.close(); }, 12000);
+      this.connectTimer = setTimeout(() => { if (current() && socket.readyState === WebSocket.CONNECTING) { diagEvent('ws-timeout', diagName); socket.close(); } }, 12000);
       socket.onopen = () => {
+        diagEvent('ws-open', `${diagName} ${Date.now() - diagOpened}ms current=${current()}`);
         if (!current()) { socket.close(1000, 'Stale connection'); return; }
         clearTimeout(this.connectTimer);
         this.connectTimer = null;
@@ -6363,6 +6390,7 @@
         // Only binary terminal data is accepted. No HTML, JSON rendering, or eval.
         if (!(event.data instanceof ArrayBuffer)) return;
         const data = new Uint8Array(event.data);
+        if (this.probeTimer) diagEvent('probe-ok', `${diagName} ${Date.now() - this.probeSent}ms`);
         this.stopProbe();
         if (window.IwatoTerminal.isPong(data)) return;
         if (this.listOnData) {
@@ -6380,6 +6408,7 @@
         if (current()) this.showError(t('conn.unverified'));
       };
       socket.onclose = async (event) => {
+        diagEvent('ws-close', `${diagName} code=${event.code} after ${Date.now() - diagOpened}ms current=${current()}`);
         if (!current()) return;
         clearTimeout(this.connectTimer);
         this.connectTimer = null;
@@ -6422,6 +6451,7 @@
         }
         this.attempt += 1;
         const delay = Math.min(30000, 1000 * 2 ** Math.min(this.attempt - 1, 5)) + Math.floor(Math.random() * 350);
+        diagEvent('ws-retry', `${diagName} in ${delay}ms attempt=${this.attempt}`);
         this.setConnection('reconnecting', t('conn.lost', { seconds: Math.ceil(delay / 1000) }));
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
@@ -6655,6 +6685,7 @@
   const probeAll = () => { for (const card of cards.values()) card.probe(); };
   const away = (since) => since && Date.now() - since > 5000;
   document.addEventListener('visibilitychange', () => {
+    diagEvent(document.hidden ? 'hidden' : 'visible');
     reportPresence(!document.hidden);
     for (const card of cards.values()) card.renderTermTabs();
     if (document.hidden) { hiddenAt = Date.now(); for (const card of cards.values()) card.releaseSize(); }
@@ -6670,11 +6701,17 @@
   // (a phone may drop a web font's data in the background).
   document.fonts?.addEventListener?.('loadingdone', () => { for (const card of cards.values()) card.scheduleFit(); });
   window.addEventListener('focus', () => {
+    diagEvent('focus');
     if (away(blurredAt)) probeAll();
     blurredAt = 0;
     cards.get(state.selected)?.resume();
   });
-  window.addEventListener('online', () => { probeAll(); cards.get(state.selected)?.resume(); });
+  window.addEventListener('online', () => { diagEvent('online'); probeAll(); cards.get(state.selected)?.resume(); });
+  window.addEventListener('offline', () => diagEvent('offline'));
+  window.addEventListener('pageshow', (e) => diagEvent('pageshow', `persisted=${e.persisted}`));
+  window.addEventListener('pagehide', (e) => diagEvent('pagehide', `persisted=${e.persisted}`));
+  document.addEventListener('freeze', () => diagEvent('freeze'));
+  document.addEventListener('resume', () => diagEvent('resume-page'));
   // The card whose terminal had the keyboard last. The card's own controls
   // on the way (a tab, the menu, a panel's field) and the dialog do not
   // change it; another part of the page does.
