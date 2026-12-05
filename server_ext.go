@@ -108,6 +108,8 @@ func (s *Server) handleSandbox(w http.ResponseWriter, r *http.Request) {
 		s.handlePasteImage(w, r, parts)
 	case "editor":
 		s.handleEditor(w, r, parts)
+	case "diag-throughput":
+		s.handleDiagThroughput(w, r, parts)
 	default:
 		fail(w, 404, "unknown sandbox route")
 	}
