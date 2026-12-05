@@ -77,3 +77,5 @@ require (
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gvisor.dev/gvisor v0.0.0-20260915211658-a6f909f08a72 // indirect
 )
+
+replace github.com/tailscale/wireguard-go => ./third_party/wireguard-go
