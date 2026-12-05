@@ -218,6 +218,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/push", s.handlePush)
 	mux.HandleFunc("/api/push/", s.handlePush)
 	mux.HandleFunc("/api/presence", s.handlePresence)
+	mux.HandleFunc("/api/diag/page", s.handleDiagPage)
 	mux.HandleFunc("/api/reset", s.handleReset)
 	mux.HandleFunc("/api/timezone", s.handleTimezone)
 	mux.HandleFunc("/api/autostart", s.handleAutostart)
