@@ -78,4 +78,4 @@ require (
 	gvisor.dev/gvisor v0.0.0-20260915211658-a6f909f08a72 // indirect
 )
 
-replace github.com/tailscale/wireguard-go => ./third_party/wireguard-go
+replace github.com/tailscale/wireguard-go => github.com/mtsmfm/wireguard-go v0.0.0-20261205122754-ed2ecde4cae4
