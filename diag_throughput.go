@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -68,7 +70,7 @@ func (s *Server) handleDiagThroughput(w http.ResponseWriter, r *http.Request, pa
 	fmt.Fprintf(w, "%s, %d MiB each\n", sb.Name, mb)
 
 	if ex, ok := s.rt.(diagExecer); ok {
-		for _, chunk := range []int{32 << 10, 1 << 20} {
+		for _, chunk := range []int{32 << 10, 256 << 10} {
 			start := time.Now()
 			got, err := diagStdin(ctx, ex, sb, n, chunk)
 			line(fmt.Sprintf("exec stdin, %d KiB writes", chunk>>10), start, got, err)
@@ -76,6 +78,9 @@ func (s *Server) handleDiagThroughput(w http.ResponseWriter, r *http.Request, pa
 		start := time.Now()
 		got, err := diagStdout(ctx, ex, sb, n)
 		line("exec stdout", start, got, err)
+		start = time.Now()
+		got, err = diagParallel(diagStreams, func(int) (int64, error) { return diagStdout(ctx, ex, sb, n/diagStreams) })
+		line(fmt.Sprintf("exec stdout, %d at once", diagStreams), start, got, err)
 	} else {
 		fmt.Fprintln(w, "exec: not available with this runtime")
 	}
@@ -119,6 +124,70 @@ func (s *Server) handleDiagThroughput(w http.ResponseWriter, r *http.Request, pa
 		line("SFTP read", start, read, err)
 		return err
 	})
+	start, got, err := diagParallelSFTP(ctx, s, sb, root, rel, n)
+	line(fmt.Sprintf("SFTP write, %d channels at once", diagStreams), start, got, err)
+}
+
+const diagStreams = 4
+
+// diagParallel runs f(0..k-1) at once and adds up what they moved.
+func diagParallel(k int, f func(int) (int64, error)) (int64, error) {
+	var wg sync.WaitGroup
+	got := make([]int64, k)
+	errs := make([]error, k)
+	for i := range k {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i], errs[i] = f(i) }()
+	}
+	wg.Wait()
+	var sum int64
+	for _, g := range got {
+		sum += g
+	}
+	return sum, errors.Join(errs...)
+}
+
+// diagParallelSFTP writes n bytes as diagStreams files at once, each on its
+// own channel: the leases are taken one after another (a lease asked while
+// a channel opens shares one), then the writes start together.
+func diagParallelSFTP(ctx context.Context, s *Server, sb Sandbox, root FilesRoot, rel string, n int64) (time.Time, int64, error) {
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	got := make([]int64, diagStreams)
+	errs := make([]error, diagStreams)
+	for i := range diagStreams {
+		leased := make(chan struct{})
+		var once sync.Once
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer once.Do(func() { close(leased) })
+			errs[i] = s.files.DoAt(ctx, sb.Name, root.Path, fmt.Sprintf("diag throughput %d", i), func(c *sftp.Client) error {
+				once.Do(func() { close(leased) })
+				<-begin
+				name := fmt.Sprintf("%s-%d", rel, i)
+				defer c.Remove(name)
+				f, err := c.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+				if err != nil {
+					return err
+				}
+				got[i], err = f.ReadFromWithConcurrency(io.LimitReader(diagZero{}, n/diagStreams), 64)
+				if cerr := f.Close(); err == nil {
+					err = cerr
+				}
+				return err
+			})
+		}()
+		<-leased
+	}
+	start := time.Now()
+	close(begin)
+	wg.Wait()
+	var sum int64
+	for _, g := range got {
+		sum += g
+	}
+	return start, sum, errors.Join(errs...)
 }
 
 // diagStdin sends n bytes to wc -c in writes of chunk bytes and returns the
@@ -134,7 +203,7 @@ func diagStdin(ctx context.Context, ex diagExecer, sb Sandbox, n int64, chunk in
 	b := make([]byte, chunk)
 	for sent := int64(0); sent < n; sent += int64(len(b)) {
 		if _, err := p.Write(b[:min(int64(len(b)), n-sent)]); err != nil {
-			return sent, err
+			return sent, fmt.Errorf("%v; the stream: %v", err, diagStatus(p))
 		}
 	}
 	_ = p.CloseWrite()
@@ -143,6 +212,18 @@ func diagStdin(ctx context.Context, ex diagExecer, sb Sandbox, n int64, chunk in
 		err = fmt.Errorf("wc read %d", got)
 	}
 	return got, err
+}
+
+// diagStatus is how the exec stream ended (OpenShell's status).
+func diagStatus(p *client.Process) error {
+	done := make(chan error, 1)
+	go func() { _, err := p.Wait(); done <- err }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		return errors.New("not ended after 5s")
+	}
 }
 
 // diagStdout reads n bytes a command prints.
@@ -155,7 +236,7 @@ func diagStdout(ctx context.Context, ex diagExecer, sb Sandbox, n int64) (int64,
 	_ = p.CloseWrite()
 	got, err := io.Copy(io.Discard, p)
 	if err == nil && got != n {
-		err = fmt.Errorf("got %d", got)
+		err = fmt.Errorf("got %d; the stream: %v", got, diagStatus(p))
 	}
 	return got, err
 }
