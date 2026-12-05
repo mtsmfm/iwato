@@ -290,6 +290,13 @@ func (c *Client) apply(p []byte, page bool) (uint64, error) {
 				}
 			}
 			c.next += n
+		case termsync.OpHistCut:
+			c.next = r.u()
+			for id := range c.hist {
+				if id >= c.next {
+					delete(c.hist, id)
+				}
+			}
 		case termsync.OpHistFirst:
 			first := r.u()
 			for id := range c.hist {
