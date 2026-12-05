@@ -428,12 +428,20 @@ func (w *putFile) Write(b []byte) (int, error) {
 // that ends early (the client went away) is seen here, and the upload is
 // then dropped instead of replacing the file.
 func (w *putFile) ReadFrom(r io.Reader) (int64, error) {
-	n, err := w.file.ReadFrom(r)
+	n, err := w.file.ReadFrom(unsized{r})
 	if err != nil && w.err == nil {
 		w.err = err
 	}
 	return n, err
 }
+
+// unsized tells pkg/sftp that the length is unknown: it then keeps up to 64
+// writes in flight. For a reader it cannot measure (a request body) it
+// waits for each 32 KiB write's answer, which caps an upload at 32 KiB per
+// round trip.
+type unsized struct{ io.Reader }
+
+func (unsized) Size() int64 { return -1 }
 
 func (w *putFile) Read([]byte) (int, error)                         { return 0, os.ErrPermission }
 func (w *putFile) Seek(int64, int) (int64, error)                   { return 0, os.ErrPermission }
