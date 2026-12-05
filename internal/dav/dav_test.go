@@ -173,6 +173,15 @@ func TestPut(t *testing.T) {
 	if s, _ := e.read("new.txt"); s != "two, longer" {
 		t.Fatalf("replaced file: %q", s)
 	}
+	// Many packets, written concurrently.
+	big := make([]byte, 1<<20+123)
+	for i := range big {
+		big[i] = byte(i * 7 / 3)
+	}
+	e.expect(201, "PUT", "/dav/dev/big.bin", bytes.NewReader(big))
+	if s, _ := e.read("big.bin"); s != string(big) {
+		t.Fatalf("big file: %d bytes, differs", len(s))
+	}
 	e.expect(201, "PUT", "/dav/dev/src/日本語 ファイル.txt", strings.NewReader("ja"))
 	if s, _ := e.read("src/日本語 ファイル.txt"); s != "ja" {
 		t.Fatalf("Japanese name: %q", s)
