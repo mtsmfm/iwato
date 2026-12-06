@@ -45,6 +45,11 @@ func parseCustomProfile(b []byte) (*pb.ProviderProfile, providerProfile, error) 
 	if len(m.Credentials) == 0 || len(m.Credentials) > 8 {
 		return nil, providerProfile{}, errCode("profile_credentials_count", nil, "credentials は 1 個から 8 個にしてください")
 	}
+	// OpenShell withholds a credential no endpoint is bound to, and Iwato
+	// adds rules only for its own profiles (provider_rules.go).
+	if len(m.Endpoints) == 0 {
+		return nil, providerProfile{}, errCode("profile_endpoints_none", nil, "endpoints を書いてください: OpenShell は、宛先に結びついていない認証情報をサンドボックスに渡しません")
+	}
 	p := providerProfile{ID: m.Id, Label: truncate(m.DisplayName, 100), Group: customProfileGroup, Note: truncate(m.Description, 500), Custom: true,
 		DefaultName: providerNameBase(m.Id), yaml: b}
 	for i, c := range m.Credentials {
