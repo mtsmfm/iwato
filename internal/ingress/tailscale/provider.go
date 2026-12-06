@@ -401,6 +401,8 @@ func (p *Provider) handshake(ns *nodeState, c net.Conn, protos ...string) (*tls.
 // acceptAdmin hands an admitted caller's TLS connection to Iwato's page.
 // HTTP/1.1 only: the terminals' WebSockets need its Upgrade.
 func (p *Provider) acceptAdmin(ns *nodeState, src netip.AddrPort, c net.Conn) {
+	start := time.Now()
+	ms := func(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	id, err := ns.node.WhoIs(ctx, src)
 	cancel()
@@ -412,16 +414,22 @@ func (p *Provider) acceptAdmin(ns *nodeState, src netip.AddrPort, c net.Conn) {
 		_ = c.Close()
 		return
 	}
+	whois := time.Since(start)
 	pc, first := ingress.Peek(c, 1, p.sniffWait())
 	if len(first) != 1 || first[0] != 0x16 {
 		_ = c.Close()
 		return
 	}
+	peeked := time.Since(start)
 	tc, err := p.handshake(ns, pc, "http/1.1")
 	if err != nil {
-		p.cfg.Logf("tailscale admin: TLS from %s: %v", src, err)
+		p.cfg.Logf("tailscale admin: TLS from %s: %v (whois %v, first byte %v, after %v)", src, err, ms(whois), ms(peeked), ms(time.Since(start)))
 		_ = c.Close()
 		return
+	}
+	// A phone waking can take seconds per step (logged by the page too).
+	if d := time.Since(start); d > time.Second {
+		p.cfg.Logf("tailscale admin: %s: connected in %v (whois %v, first byte %v)", src, ms(d), ms(whois), ms(peeked))
 	}
 	p.cfg.Admin.Serve(tc)
 }

@@ -142,6 +142,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path === '/api/push') return response(push ? {available: true, publicKey: 'B'.repeat(87)} : {available: false});
       if (path === '/api/push/subscribe') return response({ok: true});
       if (path === '/api/presence') return response({ok: true});
+      if (path === '/api/page-log') return response({ok: true});
       if (path.startsWith('/api/hostcheck')) { const host = decodeURIComponent(path.split('host=')[1]); return response(hostHandler ? hostHandler(host) : {host, domain: host, filter: 'clean', rdap: 'found', registered: 1200000000}); }
       if (path.startsWith('/api/resources')) return resourcesHandler ? resourcesHandler(path, opt) : response({sandboxes: {}, host: {cpus: 16, memory: 32 * 2 ** 30}, settings: {}});
       if (path === '/api/pair') return response({url: 'http://127.0.0.1:8765/#token=' + 'b'.repeat(64), qr: 'data:image/png;base64,iVBORw0KGgo='});
@@ -1276,7 +1277,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const [id, timer] = probeTimers()[0]; live.timeouts.delete(id); timer.fn(); await flush();
     assert.equal(live.sockets[0].readyState, 3, 'no answer: the socket is dropped'); assert.equal(live.sockets.length, 2, 'and the terminal attaches again at once');
     assert.equal(live.card().children[5].children[2].dataset.state, 'connecting', 'shown as reconnecting');
-    live.sockets[1].open(); live.sockets[1].close(1006); assert(live.timeouts.size && [...live.timeouts.values()].some((t) => t.ms < 1400), 'the backoff starts over');
+    live.sockets[1].open(); await flush();
+    const logs = live.requests.filter((r) => r.path === '/api/page-log').map((r) => JSON.parse(r.body).events.map((e) => e.e));
+    assert.equal(logs.length, 1, 'the socket opening after a timeout sends the page log'); assert.deepEqual(logs[0].slice(-4), ['probe-timeout', 'ws-close', 'ws-connect', 'ws-open']);
+    live.sockets[1].close(1006); assert(live.timeouts.size && [...live.timeouts.values()].some((t) => t.ms < 1400), 'the backoff starts over');
     await live.tickReconnect(); live.sockets[2].open();
     // A server older than the ping closes with 1008: that is a reconnect, and no more probes.
     live.win.listeners.online(); live.sockets[2].close(1008); await flush(); await live.tickReconnect(); assert.equal(live.sockets.length, 4, 'an old server refusing the ping reconnects');
