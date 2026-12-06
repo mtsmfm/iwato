@@ -132,7 +132,7 @@ func (n *tsNode) Close() error { return n.s.Close() }
 // pathLog keeps, of tsnet's verbose backend lines, those about the paths to
 // peers: direct or DERP, WireGuard handshakes, network changes and sleep.
 func pathLog(logf func(string, ...any)) func(string, ...any) {
-	keys := []string{"now using", "derp-", "LinkChange", "time jump", "Received handshake", "Sending handshake initiation", "Retrying handshake", "Handshake did not complete"}
+	keys := []string{"now using", "derp-", "LinkChange", "time jump", "Received handshake", "Sending handshake initiation", "Retrying handshake", "Handshake did not complete", "session this side dropped"}
 	return func(format string, args ...any) {
 		line := fmt.Sprintf(format, args...)
 		for _, k := range keys {
