@@ -497,8 +497,29 @@
         })) : null;
   const validAmbiguities = (value) => Array.isArray(value) ? value.filter((a) => a && typeof a.rule === 'string').slice(0, 20).map(validAmbiguity) : null;
 
+  // What the page did lately (shown, probes, sockets, slow requests), kept
+  // at the page's clock and sent to Iwato's log (POST /api/page-log) once a
+  // socket opens after a timeout or slowly: a slow reconnect after a phone
+  // wakes is otherwise invisible from Iwato.
+  const pageLog = { events: [], trouble: false };
+  function logEvent(e, d = '') {
+    pageLog.events.push({ t: Date.now(), e, d: String(d).slice(0, 200) });
+    if (pageLog.events.length > 50) pageLog.events.shift();
+  }
+  function sendPageLog() {
+    pageLog.trouble = false;
+    const events = pageLog.events.splice(0);
+    api('/api/page-log', { method: 'POST', body: JSON.stringify({ page: presence.page, sent: Date.now(), events }), timeoutMs: 8000 }).catch((error) => {
+      if (error.status) return;
+      pageLog.events = events.concat(pageLog.events).slice(-50);
+      pageLog.trouble = true;
+    });
+  }
+
   async function api(path, options = {}) {
     const { timeoutMs = 20000, ...requestOptions } = options;
+    const started = Date.now();
+    const logged = path !== '/api/page-log';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -534,8 +555,11 @@
         if (Array.isArray(data.failed)) error.failed = carryFailures(data.failed);
         throw error;
       }
+      const took = Date.now() - started;
+      if (logged && took > 2000) logEvent('fetch-slow', `${options.method || 'GET'} ${path.split('?')[0]} ${took}ms`);
       return data;
     } catch (error) {
+      if (logged && !error.status) logEvent('fetch-fail', `${options.method || 'GET'} ${path.split('?')[0]} ${error.name} after ${Date.now() - started}ms`);
       if (error.name === 'AbortError') throw new Error(t('app.timeout'));
       if (error instanceof TypeError) throw new Error(t('app.unreachable'));
       throw error;
@@ -6274,6 +6298,7 @@
     resume() {
       if (state.selected !== this.sandbox.name || this.ended || this.socket) return;
       if (this.disposed || !state.authorized || this.starting || this.stopping || this.sandbox.status !== 'running') return;
+      logEvent('resume', `${this.sandbox.name}/${this.termName}`);
       this.attempt = 0;
       this.connect(true);
     }
@@ -6286,9 +6311,13 @@
       if (this.probeTimer || this.noProbe || this.connection !== 'connected' || !socket || socket.readyState !== WebSocket.OPEN) return;
       this.probeNonce = (this.probeNonce + 1) % 128;
       try { socket.send(window.IwatoTerminal.pingMessage(this.probeNonce)); } catch (_) { return; }
+      this.probeSent = Date.now();
+      logEvent('probe', `${this.sandbox.name}/${this.termName}`);
       this.probeTimer = setTimeout(() => {
         this.probeTimer = null;
         if (this.disposed || !this.desired || socket !== this.socket) return;
+        logEvent('probe-timeout', `${this.sandbox.name}/${this.termName}`);
+        pageLog.trouble = true;
         this.attempt = 0;
         this.connect(true);
       }, 2500);
@@ -6331,10 +6360,15 @@
       }
       socket.binaryType = 'arraybuffer';
       this.socket = socket;
+      const logName = `${this.sandbox.name}/${this.termName}`, opened = Date.now();
+      logEvent('ws-connect', `${logName} retry=${!!isRetry} attempt=${this.attempt}`);
       this.setConnection('connecting', isRetry ? t('conn.reconnecting') : t('conn.connecting'));
       const current = () => !this.disposed && this.desired && epoch === this.generation && socket === this.socket;
-      this.connectTimer = setTimeout(() => { if (current() && socket.readyState === WebSocket.CONNECTING) socket.close(); }, 12000);
+      this.connectTimer = setTimeout(() => { if (current() && socket.readyState === WebSocket.CONNECTING) { logEvent('ws-timeout', logName); pageLog.trouble = true; socket.close(); } }, 12000);
       socket.onopen = () => {
+        const took = Date.now() - opened;
+        logEvent('ws-open', `${logName} ${took}ms`);
+        if (pageLog.trouble || took > 5000) sendPageLog();
         if (!current()) { socket.close(1000, 'Stale connection'); return; }
         clearTimeout(this.connectTimer);
         this.connectTimer = null;
@@ -6361,6 +6395,7 @@
         // Only binary terminal data is accepted. No HTML, JSON rendering, or eval.
         if (!(event.data instanceof ArrayBuffer)) return;
         const data = new Uint8Array(event.data);
+        if (this.probeTimer) logEvent('probe-ok', `${logName} ${Date.now() - this.probeSent}ms`);
         this.stopProbe();
         if (window.IwatoTerminal.isPong(data)) return;
         if (this.listOnData) {
@@ -6378,6 +6413,7 @@
         if (current()) this.showError(t('conn.unverified'));
       };
       socket.onclose = async (event) => {
+        logEvent('ws-close', `${logName} code=${event.code} after ${Date.now() - opened}ms`);
         if (!current()) return;
         clearTimeout(this.connectTimer);
         this.connectTimer = null;
@@ -6420,6 +6456,7 @@
         }
         this.attempt += 1;
         const delay = Math.min(30000, 1000 * 2 ** Math.min(this.attempt - 1, 5)) + Math.floor(Math.random() * 350);
+        logEvent('ws-retry', `${logName} in ${delay}ms attempt=${this.attempt}`);
         this.setConnection('reconnecting', t('conn.lost', { seconds: Math.ceil(delay / 1000) }));
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
@@ -6653,6 +6690,7 @@
   const probeAll = () => { for (const card of cards.values()) card.probe(); };
   const away = (since) => since && Date.now() - since > 5000;
   document.addEventListener('visibilitychange', () => {
+    logEvent(document.hidden ? 'hidden' : 'visible');
     reportPresence(!document.hidden);
     for (const card of cards.values()) card.renderTermTabs();
     if (document.hidden) { hiddenAt = Date.now(); for (const card of cards.values()) card.releaseSize(); }
@@ -6668,11 +6706,17 @@
   // (a phone may drop a web font's data in the background).
   document.fonts?.addEventListener?.('loadingdone', () => { for (const card of cards.values()) card.scheduleFit(); });
   window.addEventListener('focus', () => {
+    logEvent('focus');
     if (away(blurredAt)) probeAll();
     blurredAt = 0;
     cards.get(state.selected)?.resume();
   });
-  window.addEventListener('online', () => { probeAll(); cards.get(state.selected)?.resume(); });
+  window.addEventListener('online', () => { logEvent('online'); probeAll(); cards.get(state.selected)?.resume(); });
+  window.addEventListener('offline', () => logEvent('offline'));
+  window.addEventListener('pageshow', (e) => logEvent('pageshow', `persisted=${e.persisted}`));
+  window.addEventListener('pagehide', (e) => logEvent('pagehide', `persisted=${e.persisted}`));
+  document.addEventListener('freeze', () => logEvent('freeze'));
+  document.addEventListener('resume', () => logEvent('resume-page'));
   // The card whose terminal had the keyboard last. The card's own controls
   // on the way (a tab, the menu, a panel's field) and the dialog do not
   // change it; another part of the page does.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -37,7 +38,8 @@ func (p *presence) clock() time.Time {
 	return time.Now()
 }
 
-func (p *presence) report(page string, active bool) {
+// report reports whether the page changed between in use and not.
+func (p *presence) report(page string, active bool) (changed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock()
@@ -45,11 +47,12 @@ func (p *presence) report(page string, active bool) {
 		p.pages = map[string]time.Time{}
 	}
 	maps.DeleteFunc(p.pages, func(_ string, at time.Time) bool { return now.Sub(at) >= presenceActive+presenceGrace })
+	_, had := p.pages[page]
 	if !active {
 		delete(p.pages, page)
-		return
+		return had
 	}
-	if _, ok := p.pages[page]; !ok && len(p.pages) >= presencePages {
+	if !had && len(p.pages) >= presencePages {
 		oldest := ""
 		for id, at := range p.pages {
 			if oldest == "" || at.Before(p.pages[oldest]) {
@@ -60,6 +63,7 @@ func (p *presence) report(page string, active bool) {
 	}
 	p.pages[page] = now
 	p.uses++
+	return !had
 }
 
 // used counts the reports of being in use so far: a change between two
@@ -99,6 +103,8 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid presence report")
 		return
 	}
-	s.presence.report(body.Page, body.Active)
+	if s.presence.report(body.Page, body.Active) {
+		log.Printf("presence: page %s in use: %v (from %s)", body.Page[:8], body.Active, r.RemoteAddr)
+	}
 	jsonResponse(w, 200, map[string]any{"ok": true})
 }

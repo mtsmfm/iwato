@@ -352,7 +352,7 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 		s.notifier = newNotifier(s)
 		go s.notifier.run(ctx)
 	}
-	h := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+	h := &http.Server{Handler: slowRequests(s.Handler()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	fmt.Printf("Iwato %s\n", version)
 	if fake != nil {
 		fmt.Println("Fake backend for UI tests: no WSLc, OpenShell or real shell")
@@ -419,6 +419,7 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 			}
 		}()
 	}
+	go watchPauses(ctx)
 	go func() { _ = h.Serve(s.ingress.adminLn) }()
 	// The local ingress's hosts (<port>.<sandbox>.localhost) leave the
 	// listener before the admin UI's Host check (internal/ingress/local).

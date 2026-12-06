@@ -229,12 +229,12 @@ func (s *PushStore) deliver(ctx context.Context, sub PushSubscription, payload [
 	r.Header.Set("Authorization", auth)
 	res, err := s.client.Do(r)
 	if err != nil {
-		return 0, errors.New("push service unreachable")
+		return 0, fmt.Errorf("%s: unreachable", r.URL.Host)
 	}
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 	if res.StatusCode >= 300 {
-		return res.StatusCode, fmt.Errorf("push service HTTP %d", res.StatusCode)
+		return res.StatusCode, fmt.Errorf("%s: HTTP %d", r.URL.Host, res.StatusCode)
 	}
 	return res.StatusCode, nil
 }
