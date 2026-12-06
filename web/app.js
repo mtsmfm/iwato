@@ -6133,10 +6133,8 @@
 
     // While the on-screen keyboard is open the terminal keeps its rows: the
     // host keeps the height it had and the surface shows the part with the
-    // cursor. With fewer rows Claude Code redraws the last rows of its
-    // output, and the rows the terminal pushed into the scrollback stay there
-    // when the rows come back, so they would show twice in the history; and
-    // every resize makes full-screen programs redraw.
+    // cursor. Every resize makes full-screen programs (Claude Code too)
+    // redraw.
     holdRows(on) {
       if (on && !this.heldHeight && this.terminal && this.host.clientHeight >= 20) {
         this.heldHeight = this.host.getBoundingClientRect().height; // what fit() counts rows from

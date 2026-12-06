@@ -203,6 +203,13 @@ func (m *model) apply(p []byte, page bool) error {
 					delete(m.hist, id)
 				}
 			}
+		case OpHistCut:
+			m.histNext = r.u()
+			for id := range m.hist {
+				if id >= m.histNext {
+					delete(m.hist, id)
+				}
+			}
 		case OpPlace:
 			m.places[r.u()] = true
 			for i := 0; i < 13; i++ {
@@ -445,6 +452,48 @@ func TestHistoryPages(t *testing.T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	compare(t, c.m, h.term)
+}
+
+// A resize back gives the rows a shrink moved to the history back to the
+// screen and takes them out of the history: the client learns the shorter
+// history.
+func TestResizeBackShortensHistory(t *testing.T) {
+	h, _, _ := newHub(10, 4)
+	defer h.Close()
+	h.Feed([]byte("1\r\n2\r\n3\r\n4"))
+	c := startClient(t, h, 10, 4, true)
+	c.settle(t)
+	c.send(KindResize, uvarints(10, 3))
+	c.settle(t)
+	h.Feed([]byte("\x1b[H\x1b[2Bx"))
+	c.send(KindResize, uvarints(10, 4))
+	c.settle(t)
+	check := func() {
+		t.Helper()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.err != nil {
+			t.Fatal(c.err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		compare(t, c.m, h.term)
+	}
+	check()
+	// The ids taken out are given to the next lines.
+	h.Feed([]byte("\r\n5\r\n6"))
+	c.settle(t)
+	check()
+	// Output after a resize back that scrolls more lines than it took out,
+	// before the client's next frame: its history is cut all the same.
+	for _, rows := range []int{3, 4} {
+		if err := h.setSize(Size{Cols: 10, Rows: rows}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Feed([]byte("\r\n7\r\n8\r\n9"))
+	c.settle(t)
+	check()
 }
 
 func TestSlowClientSkipsFrames(t *testing.T) {

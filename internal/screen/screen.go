@@ -5,7 +5,8 @@
 //
 // The history keeps lines independent of the width: a row that scrolls off
 // is stored with its cells, and browsers wrap long lines themselves. Only
-// the screen has a width, so a resize changes the screen alone.
+// the screen has a width; a resize touches the history only through the
+// rows a shrink moves there and a resize back takes out again.
 package screen
 
 import (
@@ -284,7 +285,8 @@ func (t *Term) Links() int { return len(t.links) }
 func (t *Term) LinkBytes() int { return t.linkBytes }
 
 // History reports the ids of the kept history: first, and next (the id the
-// next line to scroll off gets). Lines first..next-1 are kept.
+// next line to scroll off gets). Lines first..next-1 are kept. next goes
+// back on a resize back (restore), and the ids are given again.
 func (t *Term) History() (first, next uint64) {
 	return t.histFirst, t.histFirst + uint64(len(t.hist))
 }
@@ -674,6 +676,17 @@ func (t *Term) pushHistory(r *Row, nextCont bool) {
 	}
 }
 
+// dropHistoryEnd takes the last n lines out of the history; their ids are
+// given again to the next lines.
+func (t *Term) dropHistoryEnd(n int) {
+	n = min(n, len(t.hist))
+	for _, l := range t.hist[len(t.hist)-n:] {
+		t.histBytes -= len(l.Data)
+	}
+	clear(t.hist[len(t.hist)-n:])
+	t.hist = t.hist[:len(t.hist)-n]
+}
+
 func (t *Term) clearHistory() {
 	t.histFirst += uint64(len(t.hist))
 	t.hist, t.histBytes = nil, 0
@@ -1011,10 +1024,9 @@ func (t *Term) fullReset() {
 
 // ---------------------------------------------------------------- resize
 
-// Resize changes the size of the screens. The history is not touched (it
-// has no width). Fewer rows first drop blank rows below the cursor, then
-// move the top rows to the history; more rows are added blank at the
-// bottom. Rows are cut or padded to the new width.
+// Resize changes the size of the screens. Fewer rows first drop blank
+// rows below the cursor, then move the top rows to the history; more rows
+// are added blank at the bottom. Rows are cut or padded to the new width.
 //
 // A resize back to the previous size restores the screens as they were: a
 // program that reads only the final size sees no change and does not
@@ -1055,12 +1067,13 @@ type resizeUndo struct {
 	hist            uint64
 }
 
-// restore puts back the screens of before the resize u undoes. Rows the
-// shrink moved to the history stay there too: the page may hold their ids
-// already.
+// restore puts back the screens of before the resize u undoes, and takes
+// the rows the shrink moved to the history out of it, as other terminals
+// do: a program that redraws for the larger size writes them again.
 func (t *Term) restore(u *resizeUndo) bool {
 	if u.version == t.version {
 		t.main, t.alt = u.main, u.alt
+		t.dropHistoryEnd(u.mainTop)
 		return true
 	}
 	// Output came in between: it stays, and the rows the shrink took come
@@ -1071,6 +1084,7 @@ func (t *Term) restore(u *resizeUndo) bool {
 	}
 	giveBack(&t.main, u.main, u.mainTop)
 	giveBack(&t.alt, u.alt, u.altTop)
+	t.dropHistoryEnd(u.mainTop)
 	return true
 }
 
