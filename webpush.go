@@ -227,14 +227,16 @@ func (s *PushStore) deliver(ctx context.Context, sub PushSubscription, payload [
 	r.Header.Set("TTL", "86400")
 	r.Header.Set("Urgency", "high")
 	r.Header.Set("Authorization", auth)
+	// Named by when it subscribed: Chrome on a phone and on a PC share FCM's host.
+	who := r.URL.Host + " (subscribed " + time.Unix(sub.Created, 0).Format("2006-01-02 15:04") + ")"
 	res, err := s.client.Do(r)
 	if err != nil {
-		return 0, fmt.Errorf("%s: unreachable", r.URL.Host)
+		return 0, fmt.Errorf("%s: unreachable", who)
 	}
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 	if res.StatusCode >= 300 {
-		return res.StatusCode, fmt.Errorf("%s: HTTP %d", r.URL.Host, res.StatusCode)
+		return res.StatusCode, fmt.Errorf("%s: HTTP %d", who, res.StatusCode)
 	}
 	return res.StatusCode, nil
 }
