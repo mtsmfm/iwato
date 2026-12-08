@@ -755,15 +755,17 @@ func (s *Server) editorDownload(w http.ResponseWriter, r *http.Request, sb Sandb
 }
 
 // editorZip streams the folder dir as a zip of its files and folders,
-// links left out (they may lead in circles) and what the sandbox user may
-// not read too. The answer has begun when an error comes: the zip then
-// ends short, and the log says why.
+// links left out (they may lead in circles), and what the sandbox user may
+// not read or what went away meanwhile too. An error once the zip has
+// begun cuts the connection, so the browser does not keep it as complete.
 func (s *Server) editorZip(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot, dir string) {
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(dir) + ".zip"}))
-	zw := zip.NewWriter(w)
+	sent := &countWriter{w: w}
+	zw := zip.NewWriter(sent)
+	skip := func(err error) bool { return errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) }
 	var walk func(c *sftp.Client, p, name string) error
 	walk = func(c *sftp.Client, p, name string) error {
 		infos, err := c.ReadDir(p)
@@ -786,12 +788,12 @@ func (s *Server) editorZip(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 				if _, err := zw.CreateHeader(h); err != nil {
 					return err
 				}
-				if err := walk(c, sub, h.Name); err != nil && !errors.Is(err, fs.ErrPermission) {
+				if err := walk(c, sub, h.Name); err != nil && !skip(err) {
 					return err
 				}
 			case fi.Mode().IsRegular():
-				f, err := c.Open(sub)
-				if errors.Is(err, fs.ErrPermission) {
+				f, err := dav.Reader(c, sub, fi)
+				if skip(err) {
 					continue
 				} else if err != nil {
 					return err
@@ -815,9 +817,25 @@ func (s *Server) editorZip(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 	if err == nil {
 		err = zw.Close()
 	}
-	if err != nil {
+	if err != nil && sent.n == 0 {
+		w.Header().Del("Content-Disposition")
+		editorFail(w, sb.Name, "zip "+dir, err)
+	} else if err != nil {
 		log.Printf("editor %s: zip %s: %v", sb.Name, dir, english(err))
+		panic(http.ErrAbortHandler)
 	}
+}
+
+// countWriter counts the bytes written through it.
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n += int64(n)
+	return n, err
 }
 
 // editorUpload writes the request's body to a file in the area as a
