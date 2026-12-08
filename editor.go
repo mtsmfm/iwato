@@ -826,7 +826,6 @@ func (s *Server) editorZip(w http.ResponseWriter, r *http.Request, sb Sandbox, r
 	}
 }
 
-// countWriter counts the bytes written through it.
 type countWriter struct {
 	w io.Writer
 	n int64
