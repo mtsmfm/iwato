@@ -2180,7 +2180,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(star('/home/dev/work/iwato/README.md'), undefined, 'only folders have a star');
   const down = beside('/home/dev/work/iwato/README.md', 'editor-download');
   assert.equal(down.href, '/api/sandboxes/dev/editor/download?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md'); assert.equal(down.download, 'README.md');
-  assert.equal(beside('/home/dev/work/iwato/docs', 'editor-download'), undefined, 'a folder has no download');
+  assert.equal(beside('/home/dev/work/iwato/docs', 'editor-download').download, 'docs.zip', 'a folder downloads as a zip');
   star('/home/dev/work/iwato/docs').click();
   p.pinButton.click();
   assert.deepEqual(JSON.parse(store['iwato-editor-pins:dev']), ['/home/dev/work/iwato/docs', '/home/dev/work/iwato']);
@@ -2236,17 +2236,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // agreed, nothing outside the home, a failure said.
   p.setDir('/home/dev/work/iwato'); await flush();
   assert.equal(p.uploadButton.disabled, false);
-  p.upload([{name: 'README.md'}, {name: 'new.txt'}], p.dir); await p.uploads;
-  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md&replace=1', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fnew.txt']);
-  assert.match(p.status.textContent, /アップロードしました \(2 個\)/);
-  p.upload([{name: 'far.txt'}], p.dir); await p.uploads;
+  const item = (path) => ({path, file: {name: path.slice(path.lastIndexOf('/') + 1)}});
+  p.upload([item('README.md'), item('new.txt'), item('docs/sub/x.md')], p.dir); await p.uploads;
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md&replace=1', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fnew.txt', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fdocs%2Fsub%2Fx.md&replace=1'], 'a folder already there takes its files in');
+  assert.match(p.status.textContent, /アップロードしました \(3 個\)/);
+  p.upload([item('far.txt')], p.dir); await p.uploads;
   assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Ffar.txt&replace=1'], 'a name the list does not show (past its cap, read since) is asked about too');
   confirmAnswer = false;
-  p.upload([{name: 'README.md'}, {name: 'other.txt'}], p.dir); await p.uploads;
+  p.upload([item('README.md'), item('other.txt')], p.dir); await p.uploads;
   assert.deepEqual(uploads, [], 'declining the replace uploads nothing'); confirmAnswer = true;
-  p.upload([{name: 'bad'}, {name: 'ok.txt'}], '/home/dev/work/iwato/docs'); await p.uploads;
+  p.upload(Promise.resolve([item('bad'), item('ok.txt')]), '/home/dev/work/iwato/docs'); await p.uploads;
   assert.equal(uploads.splice(0).length, 2); assert.match(p.status.textContent, /\(1\/2 個\): bad: 権限がありません/);
-  p.upload([{name: 'x'}], '/tmp'); await p.uploads;
+  // A drop's folders: the files in them with their paths from the drop.
+  const fileEntry = (name) => ({isFile: true, name, file: (ok) => ok({name})});
+  const dirEntry = (name, kids) => ({isDirectory: true, name, createReader: () => { let read = false; return {readEntries: (ok) => { ok(read ? [] : kids); read = true; }}; }});
+  assert.deepEqual([...(await E.dropped([fileEntry('a.txt'), dirEntry('proj', [fileEntry('b.txt'), dirEntry('src', [fileEntry('c.go')]), dirEntry('empty', [])])])).map((i) => i.path)], ['a.txt', 'proj/b.txt', 'proj/src/c.go']);
+  p.upload([item('x')], '/tmp'); await p.uploads;
   assert.deepEqual(uploads, []); assert.equal(p.status.textContent, 'ホームの外は読み取り専用です');
   p.setDir('/etc'); await flush();
   assert.equal(p.uploadButton.disabled, true, 'no upload outside the home');

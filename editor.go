@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -40,9 +41,9 @@ import (
 //	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes)
 //	GET  /api/sandboxes/NAME/editor/media?path=PATH             audio or video, streamed (Range)
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
-//	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range)
+//	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range), a folder as a zip
 //	POST /api/sandboxes/NAME/editor/file                         save {path, content, base, force}
-//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file
+//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file (its folders made)
 //
 // Paths are absolute (resolve's is as the terminal printed it), under the
 // SFTP root (FilesRoot: / with the daemon's SFTP server). A version is the
@@ -724,7 +725,7 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox,
 
 // editorDownload sends a file to be saved, with Range (a download can
 // resume), holding its SFTP lease while the response is read as the media
-// route does.
+// route does; a folder goes as a zip (editorZip).
 func (s *Server) editorDownload(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
 	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
 	if err != nil {
@@ -734,6 +735,11 @@ func (s *Server) editorDownload(w http.ResponseWriter, r *http.Request, sb Sandb
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	f, fi, err := s.files.OpenReadAt(ctx, sb.Name, root.Path, p)
+	if err == nil && fi.IsDir() {
+		f.Close()
+		s.editorZip(w, r, sb, root, p)
+		return
+	}
 	if err == nil && !fi.Mode().IsRegular() {
 		f.Close()
 		err = errEditorNotFile
@@ -748,9 +754,76 @@ func (s *Server) editorDownload(w http.ResponseWriter, r *http.Request, sb Sandb
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
+// editorZip streams the folder dir as a zip of its files and folders,
+// links left out (they may lead in circles) and what the sandbox user may
+// not read too. The answer has begun when an error comes: the zip then
+// ends short, and the log says why.
+func (s *Server) editorZip(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot, dir string) {
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(dir) + ".zip"}))
+	zw := zip.NewWriter(w)
+	var walk func(c *sftp.Client, p, name string) error
+	walk = func(c *sftp.Client, p, name string) error {
+		infos, err := c.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, fi := range infos {
+			if fi.Name() == "." || fi.Name() == ".." || strings.Contains(fi.Name(), "/") {
+				continue
+			}
+			sub, subName := path.Join(p, fi.Name()), name+fi.Name()
+			h, err := zip.FileInfoHeader(fi)
+			if err != nil {
+				return err
+			}
+			h.Name = subName
+			switch {
+			case fi.IsDir():
+				h.Name += "/"
+				if _, err := zw.CreateHeader(h); err != nil {
+					return err
+				}
+				if err := walk(c, sub, h.Name); err != nil && !errors.Is(err, fs.ErrPermission) {
+					return err
+				}
+			case fi.Mode().IsRegular():
+				f, err := c.Open(sub)
+				if errors.Is(err, fs.ErrPermission) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				h.Method = zip.Deflate
+				out, err := zw.CreateHeader(h)
+				if err == nil {
+					_, err = io.Copy(out, f)
+				}
+				f.Close()
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	err := s.files.DoAt(ctx, sb.Name, root.Path, "editor zip "+dir, func(c *sftp.Client) error {
+		return walk(c, dir, "")
+	})
+	if err == nil {
+		err = zw.Close()
+	}
+	if err != nil {
+		log.Printf("editor %s: zip %s: %v", sb.Name, dir, english(err))
+	}
+}
+
 // editorUpload writes the request's body to a file in the area as a
 // WebDAV PUT does: to a temporary name next to it, which takes the file's
-// place only once the body is complete. A file already there is replaced
+// place only once the body is complete. Missing folders on the way are
+// made (a folder dropped on the list). A file already there is replaced
 // only with replace=1 (the page asks first); a link there is replaced, not
 // written through.
 func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
@@ -763,7 +836,14 @@ func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox
 	ctx, cancel := timeout(r.Context(), time.Minute)
 	defer cancel()
 	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor upload "+p, func(c *sftp.Client) error {
-		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, false) {
+		inArea := func(p string) bool {
+			area, limited := root.area()
+			return !limited || dav.InArea(c, p, area, root.Path, false)
+		}
+		if err := mkdirs(c, path.Dir(p), inArea); err != nil {
+			return err
+		}
+		if !inArea(p) {
 			return errEditorReadOnly
 		}
 		old, err := c.Stat(p)
@@ -784,6 +864,27 @@ func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox
 		return
 	}
 	jsonResponse(w, 200, map[string]string{"path": root.abs(p)})
+}
+
+// mkdirs makes the folder dir and the missing ones above it, each judged
+// by inArea before it is made.
+func mkdirs(c *sftp.Client, dir string, inArea func(string) bool) error {
+	fi, err := c.Stat(dir)
+	switch {
+	case err == nil && fi.IsDir():
+		return nil
+	case err == nil:
+		return errEditorNoDir
+	case !errors.Is(err, fs.ErrNotExist) || dir == ".":
+		return err
+	}
+	if err := mkdirs(c, path.Dir(dir), inArea); err != nil {
+		return err
+	}
+	if !inArea(dir) {
+		return errEditorReadOnly
+	}
+	return c.Mkdir(dir)
 }
 
 func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {

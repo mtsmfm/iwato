@@ -3,11 +3,13 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -406,7 +408,7 @@ func TestEditorUploadDownload(t *testing.T) {
 	if _, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape("/home/dev/写真.bin"), "GET", "", c, ""); string(b) != "new" {
 		t.Errorf("replaced: %q", b)
 	}
-	for p, want := range map[string]int{"/tmp/x": 403, "/home/dev": 403, "/home/dev/nope/x": 404, "home/dev/x": 400} {
+	for p, want := range map[string]int{"/tmp/x": 403, "/tmp/new/x": 403, "/home/dev": 403, "/home/dev/写真.bin/x": 400, "home/dev/x": 400} {
 		if res, b := up(p, "&replace=1", "x", csrf); res.StatusCode != want {
 			t.Errorf("upload %s: %d %s", p, res.StatusCode, b)
 		}
@@ -417,9 +419,30 @@ func TestEditorUploadDownload(t *testing.T) {
 	if res, _ := request(t, s, "/api/sandboxes/dev/editor/upload?path=/home/dev/y", "GET", "", c, ""); res.StatusCode != 405 {
 		t.Errorf("GET upload: %d", res.StatusCode)
 	}
-	for p, want := range map[string]int{"/home/dev": 400, "/home/dev/nope": 404} {
-		if res, _ := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape(p), "GET", "", c, ""); res.StatusCode != want {
-			t.Errorf("download %s: %d", p, res.StatusCode)
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/download?path=/home/dev/nope", "GET", "", c, ""); res.StatusCode != 404 {
+		t.Errorf("download a missing file: %d", res.StatusCode)
+	}
+	// A folder dropped: its files' folders are made; it downloads as a zip.
+	for p, body := range map[string]string{"/home/dev/proj/a.txt": "a", "/home/dev/proj/src/b.txt": "bb"} {
+		if res, b := up(p, "", body, csrf); res.StatusCode != 200 {
+			t.Fatalf("upload %s: %d %s", p, res.StatusCode, b)
 		}
+	}
+	res, b = request(t, s, "/api/sandboxes/dev/editor/download?path=/home/dev/proj", "GET", "", c, "")
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/zip" || res.Header.Get("Content-Disposition") != "attachment; filename=proj.zip" {
+		t.Fatalf("zip: %d %v", res.StatusCode, res.Header)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range zr.File {
+		r, _ := f.Open()
+		data, _ := io.ReadAll(r)
+		got[f.Name] = string(data)
+	}
+	if want := map[string]string{"a.txt": "a", "src/": "", "src/b.txt": "bb"}; !maps.Equal(got, want) {
+		t.Errorf("zip entries: %v", got)
 	}
 }

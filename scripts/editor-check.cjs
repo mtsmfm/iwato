@@ -6,7 +6,7 @@
 // meanwhile (overwrite, reload), the folder's list (beside the text, in
 // turns with it on phones; back, forward, up, breadcrumbs), a binary file refused, images previewed (PNG, SVG,
 // WebP; HTML named .png refused), audio and video played (Range), Ctrl+P left to the terminal, and a
-// stopped sandbox, uploads (dropped, picked, replacing) and downloads. The text is CodeMirror: Go and JavaScript highlighted,
+// stopped sandbox, uploads (dropped, picked, replacing) and downloads (a folder as a zip). The text is CodeMirror: Go and JavaScript highlighted,
 // Ctrl+F's search, no CSP violations. A Markdown preview. Saves
 // screenshots. Usage
 // (AGENTS.md):
@@ -278,6 +278,11 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       const [download] = await Promise.all([page.waitForEvent('download'), page.click(listSel + ' .editor-list-row:has(.editor-entry[data-path="/home/dev/work/iwato/docs/up2.bin"]) .editor-download')]);
       const got = fs.readFileSync(await download.path());
       check(download.suggestedFilename() === 'up2.bin' && got.equals(Buffer.from([0, 1, 2, 255])), 'a file\'s row downloads it (' + download.suggestedFilename() + ', ' + got.length + ' bytes)');
+      await page.click(panelSel + ' .editor-up');
+      await dirIs('/home/dev/work/iwato');
+      const [zip] = await Promise.all([page.waitForEvent('download'), page.click(listSel + ' .editor-list-row:has(.editor-entry[data-path="/home/dev/work/iwato/docs"]) .editor-download')]);
+      const zipped = fs.readFileSync(await zip.path());
+      check(zip.suggestedFilename() === 'docs.zip' && zipped.subarray(0, 2).toString() === 'PK' && zipped.includes('up2.bin') && zipped.includes('editor.md'), 'a folder\'s row downloads it as a zip (' + zip.suggestedFilename() + ', ' + zipped.length + ' bytes)');
       await typeDir('/tmp');
       check(await page.isDisabled(panelSel + ' .editor-upload'), 'no upload outside the home');
       await typeDir('~/work/iwato');

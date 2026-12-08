@@ -1,7 +1,7 @@
 // The files tab (ファイル): list the sandbox's files (the SFTP root: / with
 // the standard image; paths are absolute), open a text file, edit it, save
-// it, upload files (dropped on the list or picked) and download them
-// (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
+// it, upload files and folders (dropped on the list) or files (picked),
+// download a file, or a folder as a zip (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
 // buttons. Like a file explorer, a list of one folder (remembered per
@@ -567,6 +567,24 @@
     return handle;
   }
 
+  // dropped reads the entries of a drop (FileSystemEntry) into the items to
+  // upload: a folder brings the files in it, with their paths from the
+  // drop (an empty folder is not made).
+  async function dropped(entries) {
+    const out = [];
+    const walk = async (entry, prefix) => {
+      if (entry.isFile) out.push({ path: prefix + entry.name, file: await new Promise((ok, no) => entry.file(ok, no)) });
+      else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        for (let batch; (batch = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) {
+          for (const e of batch) await walk(e, prefix + entry.name + '/');
+        }
+      }
+    };
+    for (const e of entries) await walk(e, '');
+    return out;
+  }
+
   // panel makes the EditorPanel class with the page's helpers.
   function panel({ element, button, panelHeader, api, askConfirm }) {
     return class EditorPanel {
@@ -666,7 +684,7 @@
         this.uploadInput.multiple = true;
         this.uploadInput.hidden = true;
         this.uploadInput.addEventListener('change', () => {
-          this.upload([...this.uploadInput.files], this.dir);
+          this.upload([...this.uploadInput.files].map((file) => ({ path: file.name, file })), this.dir);
           this.uploadInput.value = '';
         });
         this.uploadButton = navButton('editor-upload', '', 'editor.upload', () => this.uploadInput.click());
@@ -811,7 +829,9 @@
           if (!files(event)) return;
           event.preventDefault();
           this.markDrop(null);
-          this.upload([...event.dataTransfer.files], dropDir(event));
+          // A folder is read through its entry, taken while the event lasts.
+          const entries = [...(event.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+          this.upload(entries.length ? dropped(entries) : [...event.dataTransfer.files].map((file) => ({ path: file.name, file })), dropDir(event));
         });
         const side = element('div', 'editor-side');
         side.append(this.bar, this.conflict, body);
@@ -1203,20 +1223,23 @@
         for (const b of this.entries()) b.classList.toggle('editor-drop', !!dir && dir !== this.dir && b.dataset.path === dir);
       }
 
-      // upload writes files into dir, one after the other; a batch waits
-      // for the one before.
-      upload(files, dir) {
-        if (!files.length) return;
-        this.uploads = (this.uploads || Promise.resolve()).then(() => this.uploadBatch(files, dir)).catch((error) => { this.status.textContent = error.message; });
+      // upload writes items ({path: relative, with /; file}, or a promise
+      // of them) into dir, one after the other; a batch waits for the one
+      // before.
+      upload(items, dir) {
+        this.uploads = (this.uploads || Promise.resolve()).then(async () => this.uploadBatch(await items, dir)).catch((error) => { this.status.textContent = error.message; });
       }
 
-      // uploadBatch replaces files of the same name, as the server tells
-      // them, only once the owner agrees (the server refuses a name that
+      // uploadBatch replaces what is already there, as the server tells
+      // it, only once the owner agrees: a file of the same name, or a
+      // folder whose files come again (the server refuses a name that
       // appeared since).
-      async uploadBatch(files, dir) {
+      async uploadBatch(items, dir) {
+        if (!items.length) return;
         if (!this.writable(dir)) { this.status.textContent = t('error.editor_read_only'); return; }
+        const top = (item) => item.path.split('/')[0];
         const there = new Set();
-        for (const name of new Set(files.map((f) => f.name))) {
+        for (const name of new Set(items.map(top))) {
           try {
             await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/stat?path=' + encodeURIComponent(join(dir, name)));
             there.add(name);
@@ -1224,23 +1247,23 @@
             if (error.status !== 404) throw error;
           }
         }
-        const taken = [...there];
+        const taken = [...there].map((n) => items.some((i) => i.path.startsWith(n + '/')) ? n + '/' : n);
         if (taken.length && !await askConfirm(t('editor.upload.replace', { count: taken.length, names: taken.slice(0, 5).join(', ') + (taken.length > 5 ? ', …' : '') }), { ok: t('editor.upload.replaceOk'), danger: true })) return;
         const failed = [];
-        for (const [i, file] of files.entries()) {
-          this.status.textContent = t('editor.upload.progress', { name: file.name, n: i + 1, count: files.length });
+        for (const [i, item] of items.entries()) {
+          this.status.textContent = t('editor.upload.progress', { name: item.path, n: i + 1, count: items.length });
           try {
-            await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(join(dir, file.name)) + (there.has(file.name) ? '&replace=1' : ''),
-              { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, timeoutMs: 24 * 3600 * 1000 });
+            await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(join(dir, item.path)) + (there.has(top(item)) ? '&replace=1' : ''),
+              { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: item.file, timeoutMs: 24 * 3600 * 1000 });
           } catch (error) {
-            failed.push(file.name + ': ' + error.message);
+            failed.push(item.path + ': ' + error.message);
           }
         }
         if (this.dirs[dir]) this.dirs[dir].stale = true;
         this.renderList();
         this.status.textContent = failed.length
-          ? t('editor.upload.failed', { failed: failed.length, count: files.length, error: failed[0] })
-          : t('editor.upload.done', { count: files.length, dir: tilde(dir) });
+          ? t('editor.upload.failed', { failed: failed.length, count: items.length, error: failed[0] })
+          : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
       }
 
       listNote(text, retry) {
@@ -1280,11 +1303,11 @@
         }
         row.title = title;
         li.append(row);
-        if (file) {
+        if (file || folder) {
           const down = element('a', 'editor-download');
           down.href = this.downloadURL(p);
-          down.download = e.name;
-          down.title = t('editor.downloadOf', { name: e.name });
+          down.download = folder ? e.name + '.zip' : e.name;
+          down.title = t(folder ? 'editor.downloadZipOf' : 'editor.downloadOf', { name: e.name });
           down.setAttribute('aria-label', down.title);
           li.append(down);
         }
@@ -1939,6 +1962,6 @@
     };
   }
 
-  window.IwatoEditor = { marks, folderOf, lines, dirEntries, imageName, languageOf, relativeTo, panel };
+  window.IwatoEditor = { marks, folderOf, lines, dirEntries, imageName, languageOf, relativeTo, dropped, panel };
   window.IwatoCode = { mount };
 })();
