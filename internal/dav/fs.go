@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -515,12 +516,18 @@ func replace(c *sftp.Client, tmp, p string, old os.FileInfo) error {
 // p's place (and its mode) only once complete. old is p's current info
 // (nil when p is new).
 func WriteFile(c *sftp.Client, p string, data []byte, old os.FileInfo) error {
+	return WriteFrom(c, p, bytes.NewReader(data), old)
+}
+
+// WriteFrom is WriteFile with the content read from r to its end. When r
+// fails (an upload cut off), p stays as it was.
+func WriteFrom(c *sftp.Client, p string, r io.Reader, old os.FileInfo) error {
 	tmp := tempName(p, false)
 	f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	_, err = f.ReadFrom(unsized{r})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

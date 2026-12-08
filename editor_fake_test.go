@@ -379,3 +379,47 @@ func TestEditorSearch(t *testing.T) {
 		t.Fatalf("stopped: %d %s", res.StatusCode, b)
 	}
 }
+
+// Upload and download: a file written in the home (a name already there
+// only with replace=1), read back as an attachment of no type; nothing
+// outside the home, onto a folder, or without the CSRF token.
+func TestEditorUploadDownload(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	data := strings.Repeat("\x00binary\xff", 50000)
+	up := func(p, query, body, token string) (*http.Response, []byte) {
+		return request(t, s, "/api/sandboxes/dev/editor/upload?path="+url.QueryEscape(p)+query, "POST", body, c, token)
+	}
+	if res, b := up("/home/dev/写真.bin", "", data, csrf); res.StatusCode != 200 || !strings.Contains(string(b), `"/home/dev/写真.bin"`) {
+		t.Fatalf("upload: %d %s", res.StatusCode, b)
+	}
+	if res, b := up("/home/dev/写真.bin", "", "new", csrf); res.StatusCode != 409 || !strings.Contains(string(b), "editor_exists") {
+		t.Errorf("a file already there: %d %s", res.StatusCode, b)
+	}
+	res, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape("/home/dev/写真.bin"), "GET", "", c, "")
+	h := res.Header
+	if res.StatusCode != 200 || string(b) != data || h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Disposition") != "attachment; filename*=utf-8''%E5%86%99%E7%9C%9F.bin" || h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("download: %d %v (%d bytes)", res.StatusCode, h, len(b))
+	}
+	if res, b := up("/home/dev/写真.bin", "&replace=1", "new", csrf); res.StatusCode != 200 {
+		t.Errorf("replace: %d %s", res.StatusCode, b)
+	}
+	if _, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape("/home/dev/写真.bin"), "GET", "", c, ""); string(b) != "new" {
+		t.Errorf("replaced: %q", b)
+	}
+	for p, want := range map[string]int{"/tmp/x": 403, "/home/dev": 403, "/home/dev/nope/x": 404, "home/dev/x": 400} {
+		if res, b := up(p, "&replace=1", "x", csrf); res.StatusCode != want {
+			t.Errorf("upload %s: %d %s", p, res.StatusCode, b)
+		}
+	}
+	if res, _ := up("/home/dev/y", "", "x", ""); res.StatusCode != 403 {
+		t.Errorf("without CSRF: %d", res.StatusCode)
+	}
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/upload?path=/home/dev/y", "GET", "", c, ""); res.StatusCode != 405 {
+		t.Errorf("GET upload: %d", res.StatusCode)
+	}
+	for p, want := range map[string]int{"/home/dev": 400, "/home/dev/nope": 404} {
+		if res, _ := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape(p), "GET", "", c, ""); res.StatusCode != want {
+			t.Errorf("download %s: %d", p, res.StatusCode)
+		}
+	}
+}

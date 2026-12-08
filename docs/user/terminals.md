@@ -10,7 +10,7 @@ Iwato itself keeps each terminal's screen and scrollback, so you can close the b
 - Ending the main shell with `exit` ends only that terminal; the next time you open it, a new shell starts
 - Open more terminals with ＋ (**New terminal**) above the terminal. The tabs are numbered in the order the terminals started: closing one renumbers those after it, and a new one comes last
 - In a sandbox whose image has no daemon, extra terminals end when Iwato exits
-- When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back (the files and the editor show the working directory); recreating the sandbox brings the new daemon
+- When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back (the Files tab and the network drive show the working directory); recreating the sandbox brings the new daemon
 
 On a phone, the on-screen keyboard does not change the terminal's rows (so lines are not duplicated in the history). The key row adds Esc, Tab, ⇧Tab, Ctrl, the arrow keys, ^C, ^B, **Paste**, **Image**, `|`, `/`, `~` and `-`.
 
@@ -26,8 +26,8 @@ They use Ctrl on a Mac too, and the terminal of the sandbox they show gets the k
 
 ## Links and text
 
-- URLs and file paths printed in the terminal open with Ctrl+click (⌘+click on a Mac) or a tap on a phone. URLs are underlined; a path is underlined only while you hold Ctrl (⌘) over it, and only when it is a file or folder the editor can open. A URL opens in a new tab; a file path (`/home/dev/…`, `~/…`, or a relative one with a slash such as `web/app.js`, optionally with `:LINE` or `:LINE:COL`) opens in the editor at that line, beside the terminal when they are side by side. A folder's path (`~/work/app`, or `./web/` with a slash at the end) opens the editor's list at it. A relative path is taken from the working directory of the program running in the terminal (in a sandbox made before this, from the directory the shell reports with OSC 7, else `~/work`). Only paths in ASCII are found, and only files under the editor's folder (the home) open; any other path is plain text
-- Links (in the ⋯ menu) lists the URLs and the paths of files that open printed in the terminal's history, newest first. They open only when you tap them: URLs in a new tab, paths in the editor
+- URLs and file paths printed in the terminal open with Ctrl+click (⌘+click on a Mac) or a tap on a phone. URLs are underlined; a path is underlined only while you hold Ctrl (⌘) over it, and only when it is a file or folder the Files tab can open. A URL opens in a new tab; a file path (`/home/dev/…`, `~/…`, or a relative one with a slash such as `web/app.js`, optionally with `:LINE` or `:LINE:COL`) opens in the Files tab at that line, beside the terminal when they are side by side. A folder's path (`~/work/app`, or `./web/` with a slash at the end) opens the Files tab's list at it. A relative path is taken from the working directory of the program running in the terminal (in a sandbox made before this, from the directory the shell reports with OSC 7, else `~/work`). Only paths in ASCII are found, and only files under the Files tab's folder (the home) open; any other path is plain text
+- Links (in the ⋯ menu) lists the URLs and the paths of files that open printed in the terminal's history, newest first. They open only when you tap them: URLs in a new tab, paths in the Files tab
 - Text (in the ⋯ menu) shows the history as plain text, to select with the OS (long-press on a phone) or **Copy all**
 - Programs in the sandbox can open a URL in a new tab of your browser: the standard image sets `BROWSER=iwato-browser` in terminals. It works only for http(s) URLs, only in the sandbox you are looking at, and only within a few seconds of your own input
 - Programs can also write your clipboard (OSC 52), only right after your own input

@@ -1,12 +1,12 @@
 'use strict';
-// The editor tab (エディタ) in a real browser against `serve -fake`: a folder
+// The files tab (ファイル) in a real browser against `serve -fake`: a folder
 // (remembered), quick open by words in the path (Ctrl+P, arrows, Enter, Esc;
 // the 「ファイルを開く」 button on phones), editing with the unsaved mark,
 // saving (Ctrl+S or 「保存」), a save refused because the file changed
 // meanwhile (overwrite, reload), the folder's list (beside the text, in
 // turns with it on phones; back, forward, up, breadcrumbs), a binary file refused, images previewed (PNG, SVG,
 // WebP; HTML named .png refused), audio and video played (Range), Ctrl+P left to the terminal, and a
-// stopped sandbox. The text is CodeMirror: Go and JavaScript highlighted,
+// stopped sandbox, uploads (dropped, picked, replacing) and downloads. The text is CodeMirror: Go and JavaScript highlighted,
 // Ctrl+F's search, no CSP violations. A Markdown preview. Saves
 // screenshots. Usage
 // (AGENTS.md):
@@ -88,7 +88,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     }
     await page.waitForSelector('.terminal-card.selected .badge[data-state=running]');
 
-    await click(page, '.terminal-card.selected .card-tabs', 'エディタ');
+    await click(page, '.terminal-card.selected .card-tabs', 'ファイル');
     await page.waitForSelector(panelSel + (phone ? ' .editor-list' : ' .editor-empty'), { state: 'visible' }); // a phone starts with the list
     await shot('editor-empty.png');
 
@@ -250,6 +250,38 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.click(panelSel + ' .editor-dir-refresh');
     await page.waitForFunction((sel) => /一覧を読み直しました/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status');
     check(true, 'the list reads its folder again');
+    {
+      // Transfers: files dropped on a folder's row go into it (not on a
+      // phone: no drag and drop); the upload button; a name already there
+      // replaced once agreed; a file's download; no upload outside the home.
+      const uploaded = (n) => page.waitForFunction(([sel, n]) => document.querySelector(sel).textContent.includes('アップロードしました (' + n + ' 個)'), [panelSel + ' .editor-status', n], { timeout: 10000 }).then(() => true, () => false);
+      if (!phone) {
+        const dt = await page.evaluateHandle(() => { const d = new DataTransfer(); d.items.add(new File(['dropped\n'], 'drop.txt', { type: 'text/plain' })); return d; });
+        await page.dispatchEvent(item('/home/dev/work/iwato/docs'), 'dragover', { dataTransfer: dt });
+        check(await page.evaluate((sel) => document.querySelector(sel).classList.contains('editor-drop'), item('/home/dev/work/iwato/docs')), 'a folder\'s row shows it takes the files dragged over it');
+        await shot('editor-drop.png');
+        await page.dispatchEvent(item('/home/dev/work/iwato/docs'), 'drop', { dataTransfer: dt });
+        check(await uploaded(1) && await read('/home/dev/work/iwato/docs/drop.txt') === 'dropped\n' && await page.evaluate((sel) => !document.querySelector(sel + ' .editor-drop'), listSel), 'files dropped on a folder\'s row are uploaded into it');
+      }
+      await page.click(item('/home/dev/work/iwato/docs'));
+      await dirIs('/home/dev/work/iwato/docs');
+      const input = panelSel + ' .editor-nav input[type=file]';
+      await page.setInputFiles(input, [{ name: 'up.txt', mimeType: 'text/plain', buffer: Buffer.from('uploaded\n') }, { name: 'up2.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 1, 2, 255]) }]);
+      check(await uploaded(2) && await read('/home/dev/work/iwato/docs/up.txt') === 'uploaded\n', 'the upload button uploads into the folder shown');
+      await page.waitForSelector(item('/home/dev/work/iwato/docs/up2.bin'), { state: 'visible' });
+      check(true, 'the list shows the uploaded files');
+      await page.setInputFiles(input, [{ name: 'up.txt', mimeType: 'text/plain', buffer: Buffer.from('again\n') }]);
+      await page.locator('#confirm-panel').waitFor();
+      check(/up\.txt/.test(await page.innerText('#confirm-text')), 'a name already there asks first');
+      await page.click('#confirm-ok');
+      check(await uploaded(1) && await read('/home/dev/work/iwato/docs/up.txt') === 'again\n', 'agreeing replaces it');
+      const [download] = await Promise.all([page.waitForEvent('download'), page.click(listSel + ' .editor-list-row:has(.editor-entry[data-path="/home/dev/work/iwato/docs/up2.bin"]) .editor-download')]);
+      const got = fs.readFileSync(await download.path());
+      check(download.suggestedFilename() === 'up2.bin' && got.equals(Buffer.from([0, 1, 2, 255])), 'a file\'s row downloads it (' + download.suggestedFilename() + ', ' + got.length + ' bytes)');
+      await typeDir('/tmp');
+      check(await page.isDisabled(panelSel + ' .editor-upload'), 'no upload outside the home');
+      await typeDir('~/work/iwato');
+    }
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the list does not make the page scroll sideways');
     await listButton();
     await page.waitForSelector(listSel, { state: 'hidden' });
@@ -408,7 +440,7 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       await page.keyboard.press(mod + '+P');
       await page.waitForTimeout(300);
       check(await page.evaluate((sel) => document.querySelector(sel).hidden, quickSel), 'Ctrl+P in the terminal leaves the editor alone');
-      await click(page, '.terminal-card.selected .card-tabs', 'エディタ');
+      await click(page, '.terminal-card.selected .card-tabs', 'ファイル');
       await page.waitForSelector(textSel, { state: 'visible' });
       check(await page.evaluate((sel) => __editorText(sel) === 'package main // third\n', textSel), 'the open file stays while another tab shows');
       const shown = await top();

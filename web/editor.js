@@ -1,5 +1,6 @@
-// The editor tab (エディタ): open a text file of the sandbox (the SFTP root:
-// / with the standard image; paths are absolute), edit it, save it
+// The files tab (ファイル): list the sandbox's files (the SFTP root: / with
+// the standard image; paths are absolute), open a text file, edit it, save
+// it, upload files (dropped on the list or picked) and download them
 // (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
@@ -659,7 +660,17 @@
         this.dirInput.addEventListener('blur', () => this.editDir(false, false));
         const listRefresh = button('button-subtle editor-dir-refresh', t('editor.dir.refresh'), () => this.refreshList());
         listRefresh.title = t('editor.dir.refresh.title');
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, listRefresh);
+        // Upload into the folder shown (phones have no drag and drop).
+        this.uploadInput = element('input', '');
+        this.uploadInput.type = 'file';
+        this.uploadInput.multiple = true;
+        this.uploadInput.hidden = true;
+        this.uploadInput.addEventListener('change', () => {
+          this.upload([...this.uploadInput.files], this.dir);
+          this.uploadInput.value = '';
+        });
+        this.uploadButton = navButton('editor-upload', '', 'editor.upload', () => this.uploadInput.click());
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.uploadButton, this.uploadInput, listRefresh);
         this.pinBar = element('div', 'editor-pins');
         this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
@@ -724,7 +735,8 @@
         this.blockedName = element('strong', 'editor-blocked-name');
         this.blockedText = element('p', '');
         this.blockedReload = button('button-subtle', t('common.reload'), () => this.reload());
-        this.blockedView.append(this.blockedName, this.blockedText, this.blockedReload);
+        this.blockedDownload = element('a', 'button button-subtle', t('editor.media.download'));
+        this.blockedView.append(this.blockedName, this.blockedText, this.blockedDownload, this.blockedReload);
         this.empty = element('div', 'editor-empty');
         this.empty.append(element('strong', '', t('editor.empty')),
           element('p', '', coarse() ? t('editor.empty.touch') : t('editor.empty.keys', { key })));
@@ -780,6 +792,27 @@
         this.listScroll = {};
         this.listRows.addEventListener('scroll', () => { if (!this.listRestore) this.listScroll[this.listShown] = this.listRows.scrollTop; });
         this.list.addEventListener('keydown', (event) => this.listKey(event));
+        // Files dropped on the list go into the folder shown, or into the
+        // folder whose row they are dropped on.
+        const dropDir = (event) => {
+          const entry = event.target?.closest?.('.editor-list-row')?.firstChild;
+          return entry?.dataset.kind === 'dir' || entry?.dataset.kind === 'link-dir' ? entry.dataset.path : this.dir;
+        };
+        const files = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+        this.list.addEventListener('dragover', (event) => {
+          if (!files(event)) return;
+          event.preventDefault();
+          const dir = dropDir(event);
+          event.dataTransfer.dropEffect = this.writable(dir) ? 'copy' : 'none';
+          this.markDrop(this.writable(dir) ? dir : null);
+        });
+        this.list.addEventListener('dragleave', (event) => { if (!this.list.contains(event.relatedTarget)) this.markDrop(null); });
+        this.list.addEventListener('drop', (event) => {
+          if (!files(event)) return;
+          event.preventDefault();
+          this.markDrop(null);
+          this.upload([...event.dataTransfer.files], dropDir(event));
+        });
         const side = element('div', 'editor-side');
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
@@ -1120,6 +1153,8 @@
         this.backButton.disabled = !this.back.length;
         this.forwardButton.disabled = !this.forward.length;
         this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
+        this.uploadButton.disabled = !this.writable(this.dir);
+        this.uploadButton.title = t(this.uploadButton.disabled ? 'error.editor_read_only' : 'editor.upload');
         this.renderCrumbs();
         this.renderPins();
         if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; }
@@ -1153,6 +1188,51 @@
           this.entries()[0]?.focus();
         }
         if (this.current && shown.entries && !(restore && this.listScroll[dir])) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
+      }
+
+      // writable: with the root at /, files change only in the home (the
+      // server judges links).
+      writable(dir) { return this.rootPath !== '/' || dir === home || dir.startsWith(home + '/'); }
+
+      downloadURL(p) { return '/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/download?path=' + encodeURIComponent(p); }
+
+      // markDrop marks where dropped files would go: the list (the folder
+      // shown) or a folder's row; null clears it.
+      markDrop(dir) {
+        this.list.classList.toggle('editor-drop', dir === this.dir);
+        for (const b of this.entries()) b.classList.toggle('editor-drop', !!dir && dir !== this.dir && b.dataset.path === dir);
+      }
+
+      // upload writes files into dir, one after the other; a batch waits
+      // for the one before.
+      upload(files, dir) {
+        if (!files.length) return;
+        this.uploads = (this.uploads || Promise.resolve()).then(() => this.uploadBatch(files, dir)).catch((error) => { this.status.textContent = error.message; });
+      }
+
+      // uploadBatch replaces files of the same name only once the owner
+      // agrees (the server refuses a name that appeared since).
+      async uploadBatch(files, dir) {
+        if (!this.writable(dir)) { this.status.textContent = t('error.editor_read_only'); return; }
+        if (!this.dirs[dir]?.entries) await this.loadDir(dir);
+        const there = new Set((this.dirs[dir]?.entries || []).map((e) => e.name));
+        const taken = files.filter((f) => there.has(f.name)).map((f) => f.name);
+        if (taken.length && !await askConfirm(t('editor.upload.replace', { count: taken.length, names: taken.slice(0, 5).join(', ') + (taken.length > 5 ? ', …' : '') }), { ok: t('editor.upload.replaceOk'), danger: true })) return;
+        const failed = [];
+        for (const [i, file] of files.entries()) {
+          this.status.textContent = t('editor.upload.progress', { name: file.name, n: i + 1, count: files.length });
+          try {
+            await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(join(dir, file.name)) + (there.has(file.name) ? '&replace=1' : ''),
+              { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, timeoutMs: 24 * 3600 * 1000 });
+          } catch (error) {
+            failed.push(file.name + ': ' + error.message);
+          }
+        }
+        if (this.dirs[dir]) this.dirs[dir].stale = true;
+        this.renderList();
+        this.status.textContent = failed.length
+          ? t('editor.upload.failed', { failed: failed.length, count: files.length, error: failed[0] })
+          : t('editor.upload.done', { count: files.length, dir: tilde(dir) });
       }
 
       listNote(text, retry) {
@@ -1192,6 +1272,14 @@
         }
         row.title = title;
         li.append(row);
+        if (file) {
+          const down = element('a', 'editor-download');
+          down.href = this.downloadURL(p);
+          down.download = e.name;
+          down.title = t('editor.downloadOf', { name: e.name });
+          down.setAttribute('aria-label', down.title);
+          li.append(down);
+        }
         if (folder) {
           const pinned = this.pins.includes(p);
           const star = button('editor-pin', '', () => this.togglePin(p));
@@ -1381,7 +1469,7 @@
           } catch (error) {
             // Too large, not text, not readable: a tab that says why.
             if (!(error.status === 413 || error.status === 415 || error.status === 403 || error.blocked)) throw error;
-            doc = { path, blocked: error.message, size: this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0, content: '', value: '', version: '', eol: '\n', start: 0, end: 0, scroll: 0 };
+            doc = { path, blocked: error.message, downloadable: error.status !== 403, size: this.dirs[dirOf(path)]?.entries?.find((e) => e.name === baseName(path))?.size || 0, content: '', value: '', version: '', eol: '\n', start: 0, end: 0, scroll: 0 };
           }
           const again = this.docs.find((d) => d.path === doc.path);
           if (again) { this.switchTo(again); go(again); return; }
@@ -1576,11 +1664,8 @@
         this.imageFit.textContent = doc.fit ? '100 %' : t('editor.image.fit');
         this.imageFit.title = doc.fit ? t('editor.image.actual.title') : t('editor.image.fit.title');
         this.imageText.hidden = !/\.svg$/i.test(doc.path);
-        this.mediaDownload.hidden = !doc.media;
-        if (doc.media) {
-          this.mediaDownload.href = doc.url;
-          this.mediaDownload.download = baseName(doc.path);
-        }
+        this.mediaDownload.href = this.downloadURL(doc.path);
+        this.mediaDownload.download = baseName(doc.path);
         this.mediaNote.hidden = !doc.unplayable;
         this.image.hidden = false;
       }
@@ -1622,6 +1707,9 @@
           this.blockedName.textContent = baseName(doc.path);
           this.blockedName.title = tilde(doc.path);
           this.blockedText.textContent = doc.blocked + (doc.size ? ' (' + sizeText(doc.size) + ')' : '');
+          this.blockedDownload.hidden = !doc.downloadable;
+          this.blockedDownload.href = this.downloadURL(doc.path);
+          this.blockedDownload.download = baseName(doc.path);
         } else if (doc.image) {
           this.text.hidden = true;
           this.showImage(doc);

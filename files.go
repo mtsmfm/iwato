@@ -81,7 +81,7 @@ func (fr FilesRoot) sftpPath(p string, dir bool) (string, error) {
 	} else if r, ok := strings.CutPrefix(p, strings.TrimSuffix(root, "/")+"/"); ok {
 		rel = r
 	} else {
-		return "", errCodeEn("editor_outside", map[string]any{"root": fr.Path}, fr.Path+" の外のファイルはエディタで開けません", "outside "+fr.Path, errEditorOutside)
+		return "", errCodeEn("editor_outside", map[string]any{"root": fr.Path}, fr.Path+" の外のファイルは開けません", "outside "+fr.Path, errEditorOutside)
 	}
 	if rel == "." && !dir {
 		return "", errEditorNotFile
@@ -108,8 +108,8 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 }
 
 var (
-	errFilesUnavailable = errCode("editor_unavailable", nil, "エディタは使えません")
-	errFilesRecreate    = errCode("editor_recreate", nil, "このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます")
+	errFilesUnavailable = errCode("editor_unavailable", nil, "サンドボックスのファイルは使えません")
+	errFilesRecreate    = errCode("editor_recreate", nil, "このサンドボックスでは「ファイル」を使えません。標準イメージで作り直すと使えます")
 )
 
 // The files' log lines are English (internal/dav).

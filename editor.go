@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -25,9 +26,10 @@ import (
 	"iwato/internal/dav"
 )
 
-// The editor tab (エディタ, web/editor.js): the page opens a text file of the
-// sandbox's files (the SFTP root, FilesRoot), edits it and saves
-// it, through the same SFTP pool as the files' WebDAV. The page's session
+// The files tab (ファイル, web/editor.js): the page lists the sandbox's
+// files (the SFTP root, FilesRoot), opens a text file, edits it and saves
+// it, uploads and downloads files, through the same SFTP pool as the
+// network drive's WebDAV. The page's session
 // has full access, as with the terminal. Routes:
 //
 //	GET  /api/sandboxes/NAME/editor/root                        where the files are (FilesRoot) and whether ~/work is there
@@ -38,7 +40,9 @@ import (
 //	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes)
 //	GET  /api/sandboxes/NAME/editor/media?path=PATH             audio or video, streamed (Range)
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
+//	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range)
 //	POST /api/sandboxes/NAME/editor/file                         save {path, content, base, force}
+//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file
 //
 // Paths are absolute (resolve's is as the terminal printed it), under the
 // SFTP root (FilesRoot: / with the daemon's SFTP server). A version is the
@@ -50,7 +54,8 @@ import (
 // the content, not the name), under a CSP that sandboxes it and nosniff:
 // it never serves the sandbox's HTML or script as this origin's page. The
 // media route does the same with the type from the name's extension
-// (editorMediaTypes): a name it does not know is refused.
+// (editorMediaTypes): a name it does not know is refused. The download
+// route sends any file, but only as an attachment of no type.
 
 const (
 	maxEditorBytes = 5 << 20
@@ -68,6 +73,7 @@ var (
 	errEditorBinary     = errCode("editor_binary", nil, "テキストではない (バイナリの) ファイルは開けません")
 	errEditorLarge      = errCode("editor_too_large", map[string]any{"max": maxEditorBytes >> 20}, fmt.Sprintf("ファイルが大きすぎます (%d MB まで)", maxEditorBytes>>20))
 	errEditorChanged    = errCode("editor_changed", nil, "ファイルはほかで変更されています")
+	errEditorExists     = errCode("editor_exists", nil, "同じ名前のファイルがあります")
 	errEditorNotFile    = errCode("editor_not_file", nil, "ファイルではありません")
 	errEditorReadOnly   = errCode("editor_read_only", nil, "ホームの外は読み取り専用です")
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
@@ -399,6 +405,8 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		failCode(w, 409, "editor_root_changed", nil, "サンドボックスのファイルの場所が変わりました。開き直してください")
 	case errors.Is(err, errEditorChanged):
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
+	case errors.Is(err, errEditorExists):
+		failErr(w, 409, err)
 	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
 		failErr(w, 400, err)
 	case errors.Is(err, errEditorReadOnly):
@@ -419,29 +427,29 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 
 // handleEditor serves the editor's routes (parts: NAME, "editor", what).
 func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) != 3 || (parts[2] != "search" && parts[2] != "file" && parts[2] != "dir" && parts[2] != "raw" && parts[2] != "stat" && parts[2] != "media" && parts[2] != "root" && parts[2] != "resolve") {
+	if len(parts) != 3 || !slices.Contains([]string{"search", "file", "dir", "raw", "stat", "media", "root", "resolve", "download", "upload"}, parts[2]) {
 		fail(w, 404, "unknown sandbox route")
 		return
 	}
-	save := parts[2] == "file" && r.Method == http.MethodPost
-	if r.Method != http.MethodGet && !save {
+	write := r.Method == http.MethodPost && (parts[2] == "file" || parts[2] == "upload")
+	if !write && (r.Method != http.MethodGet || parts[2] == "upload") {
 		fail(w, 405, "method not allowed")
 		return
 	}
 	sb, ok := s.sandboxFor(w, parts, 3)
-	if !ok || !s.require(w, r, save) {
+	if !ok || !s.require(w, r, write) {
 		return
 	}
 	if s.files == nil {
 		failErr(w, 501, errFilesUnavailable)
 		return
 	}
-	if save {
-		// A phone's upload may take longer than the server's ReadTimeout,
-		// which passes while the root is looked up.
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
+	if write {
+		// An upload takes as long as it takes (the server's ReadTimeout
+		// would pass while the root is looked up).
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
-	if parts[2] == "raw" || parts[2] == "media" {
+	if parts[2] == "raw" || parts[2] == "media" || parts[2] == "download" {
 		// Errors too: the sandbox's bytes never make this origin's page.
 		editorRawHeaders(w)
 	}
@@ -467,7 +475,11 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		s.editorStat(w, r, sb, root)
 	case parts[2] == "media":
 		s.editorMedia(w, r, sb, root)
-	case save:
+	case parts[2] == "download":
+		s.editorDownload(w, r, sb, root)
+	case parts[2] == "upload":
+		s.editorUpload(w, r, sb, root)
+	case write:
 		s.editorSave(w, r, sb, root)
 	default:
 		s.editorRead(w, r, sb, root)
@@ -708,6 +720,70 @@ func (s *Server) editorMedia(w http.ResponseWriter, r *http.Request, sb Sandbox,
 	h.Set("Content-Type", typ)
 	h.Set("Content-Disposition", "inline")
 	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// editorDownload sends a file to be saved, with Range (a download can
+// resume), holding its SFTP lease while the response is read as the media
+// route does.
+func (s *Server) editorDownload(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	p, err := root.sftpPath(r.URL.Query().Get("path"), false)
+	if err != nil {
+		failErr(w, 400, err)
+		return
+	}
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	f, fi, err := s.files.OpenReadAt(ctx, sb.Name, root.Path, p)
+	if err == nil && !fi.Mode().IsRegular() {
+		f.Close()
+		err = errEditorNotFile
+	}
+	if err != nil {
+		editorFail(w, sb.Name, "download "+p, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(p)}))
+	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// editorUpload writes the request's body to a file in the area as a
+// WebDAV PUT does: to a temporary name next to it, which takes the file's
+// place only once the body is complete. A file already there is replaced
+// only with replace=1 (the page asks first); a link there is replaced, not
+// written through.
+func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
+	q := r.URL.Query()
+	p, err := root.sftpPath(q.Get("path"), false)
+	if err != nil {
+		failErr(w, 400, err)
+		return
+	}
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor upload "+p, func(c *sftp.Client) error {
+		if area, limited := root.area(); limited && !dav.InArea(c, p, area, root.Path, false) {
+			return errEditorReadOnly
+		}
+		old, err := c.Stat(p)
+		switch {
+		case err == nil && !old.Mode().IsRegular():
+			return errEditorNotFile
+		case err == nil && q.Get("replace") != "1":
+			return errEditorExists
+		case errors.Is(err, fs.ErrNotExist):
+			old = nil
+		case err != nil:
+			return err
+		}
+		return dav.WriteFrom(c, p, r.Body, old)
+	})
+	if err != nil {
+		editorFail(w, sb.Name, "upload "+p, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"path": root.abs(p)})
 }
 
 func (s *Server) editorSave(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
