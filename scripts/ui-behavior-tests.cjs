@@ -2102,6 +2102,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
     if (url.includes('/editor/upload?')) { uploads.push(url); if (options.body.name === 'bad') throw new Error('権限がありません'); return {}; }
+    if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
@@ -2238,6 +2239,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.upload([{name: 'README.md'}, {name: 'new.txt'}], p.dir); await p.uploads;
   assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md&replace=1', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fnew.txt']);
   assert.match(p.status.textContent, /アップロードしました \(2 個\)/);
+  p.upload([{name: 'far.txt'}], p.dir); await p.uploads;
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Ffar.txt&replace=1'], 'a name the list does not show (past its cap, read since) is asked about too');
   confirmAnswer = false;
   p.upload([{name: 'README.md'}, {name: 'other.txt'}], p.dir); await p.uploads;
   assert.deepEqual(uploads, [], 'declining the replace uploads nothing'); confirmAnswer = true;

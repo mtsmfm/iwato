@@ -1210,13 +1210,21 @@
         this.uploads = (this.uploads || Promise.resolve()).then(() => this.uploadBatch(files, dir)).catch((error) => { this.status.textContent = error.message; });
       }
 
-      // uploadBatch replaces files of the same name only once the owner
-      // agrees (the server refuses a name that appeared since).
+      // uploadBatch replaces files of the same name, as the server tells
+      // them, only once the owner agrees (the server refuses a name that
+      // appeared since).
       async uploadBatch(files, dir) {
         if (!this.writable(dir)) { this.status.textContent = t('error.editor_read_only'); return; }
-        if (!this.dirs[dir]?.entries) await this.loadDir(dir);
-        const there = new Set((this.dirs[dir]?.entries || []).map((e) => e.name));
-        const taken = files.filter((f) => there.has(f.name)).map((f) => f.name);
+        const there = new Set();
+        for (const name of new Set(files.map((f) => f.name))) {
+          try {
+            await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/stat?path=' + encodeURIComponent(join(dir, name)));
+            there.add(name);
+          } catch (error) {
+            if (error.status !== 404) throw error;
+          }
+        }
+        const taken = [...there];
         if (taken.length && !await askConfirm(t('editor.upload.replace', { count: taken.length, names: taken.slice(0, 5).join(', ') + (taken.length > 5 ? ', …' : '') }), { ok: t('editor.upload.replaceOk'), danger: true })) return;
         const failed = [];
         for (const [i, file] of files.entries()) {
