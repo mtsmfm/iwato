@@ -631,7 +631,7 @@
         this.closeButton = button('button-subtle', t('common.close'), () => this.onClose?.());
 
         // The address bar: back, forward, up, the folder as breadcrumbs (a
-        // click beside them types a path), refresh.
+        // click beside them types a path).
         const nav = element('div', 'editor-nav');
         this.listButton = button('button-subtle button-icon editor-list-toggle', '', () => this.toggleList());
         this.listButton.title = t('editor.dir.toggle.title');
@@ -676,8 +676,6 @@
           this.editDir(false);
         });
         this.dirInput.addEventListener('blur', () => this.editDir(false, false));
-        const listRefresh = button('button-subtle editor-dir-refresh', t('editor.dir.refresh'), () => this.refreshList());
-        listRefresh.title = t('editor.dir.refresh.title');
         // Upload into the folder shown (phones have no drag and drop).
         this.uploadInput = element('input', '');
         this.uploadInput.type = 'file';
@@ -688,7 +686,14 @@
           this.uploadInput.value = '';
         });
         this.uploadButton = navButton('editor-upload', '', 'editor.upload', () => this.uploadInput.click());
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.uploadButton, this.uploadInput, listRefresh);
+        // A phone keeps back, up and the breadcrumbs; the rest of the bar is
+        // in this menu, and uploads in a button over the list.
+        this.navMore = navButton('editor-nav-more', '⋯', 'editor.more', () => this.openMenu(tilde(this.dir), [
+          { label: t('editor.menu.forward'), run: () => this.go(1), disabled: !this.forward.length },
+          { label: t('editor.folder.edit'), run: () => this.editDir(true) },
+          { label: t(this.pins.includes(this.dir) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(this.dir) }
+        ], this.navMore));
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.uploadButton, this.uploadInput, this.navMore);
         this.pinBar = element('div', 'editor-pins');
         this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
@@ -805,7 +810,25 @@
         listHead.setAttribute('aria-hidden', 'true');
         listHead.append(element('span', 'editor-entry-icon'), element('span', 'editor-entry-name', t('editor.dir.name')), element('span', 'editor-entry-time', t('editor.dir.modified')), element('span', 'editor-entry-size', t('editor.dir.size')));
         this.listRows = element('ul', 'editor-list-rows');
-        this.list.append(listHead, this.listRows);
+        this.uploadFab = button('button-primary editor-upload-fab', t('editor.upload.short'), () => this.uploadInput.click());
+        this.uploadFab.title = t('editor.upload');
+        this.list.append(listHead, this.listRows, this.uploadFab);
+        // A phone's ⋯ menus: a sheet from the bottom (openMenu).
+        this.menuBox = element('div', 'editor-menu-backdrop');
+        this.menuBox.hidden = true;
+        this.menu = element('div', 'editor-menu');
+        this.menu.setAttribute('role', 'menu');
+        this.menuTitle = element('div', 'editor-menu-title');
+        this.menuItems = element('div', 'editor-menu-items');
+        this.menu.append(this.menuTitle, this.menuItems);
+        this.menuBox.append(this.menu);
+        this.menuBox.addEventListener('click', (event) => { if (event.target === this.menuBox) this.closeMenu(true); });
+        this.menuBox.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation?.();
+          this.closeMenu(true);
+        });
         // Each folder's scroll position, restored on coming back to it.
         this.listScroll = {};
         this.listRows.addEventListener('scroll', () => { if (!this.listRestore) this.listScroll[this.listShown] = this.listRows.scrollTop; });
@@ -837,7 +860,7 @@
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
         this.main.append(this.list, side, this.quick);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.status);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.status, this.menuBox);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -868,6 +891,8 @@
           api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/search?q=&refresh=1', { timeoutMs: 70000 }).catch(() => {});
         }
         if (!this.watchTimer) this.watchTimer = setInterval(() => this.watch(), 3000);
+        // The folder is read again each time the tab shows (no Refresh).
+        if (this.dirs[this.dir]) this.dirs[this.dir].stale = true;
         this.text.ready();
         this.text.refresh();
         this.render();
@@ -979,6 +1004,7 @@
       hide() {
         clearInterval(this.watchTimer);
         this.watchTimer = null;
+        this.closeMenu();
         this.stash();
         this.closeQuick(false);
         this.root.hidden = true;
@@ -1018,6 +1044,7 @@
             this.forward = [];
           }
           this.dir = dir;
+          if (this.dirs[dir]) this.dirs[dir].stale = true;
           try { localStorage.setItem(dirKey(this.sandbox.name), dir); } catch (_) { /* storage unavailable */ }
         }
         this.renderList();
@@ -1092,23 +1119,15 @@
         this.pinButton.setAttribute('aria-pressed', String(pinned));
       }
 
-      // refreshList reads the folder shown again (others when shown).
-      refreshList() {
-        for (const [dir, d] of Object.entries(this.dirs)) {
-          if (d.error) delete this.dirs[dir];
-          else d.stale = true;
-        }
-        this.status.textContent = t('editor.dir.refreshing');
-        this.listRefreshing = true;
-        this.listOpen = true;
-        this.renderList();
-      }
-
-      // loadDir reads one folder.
+      // loadDir reads one folder; the list is drawn again only when it
+      // changed, keeping its scroll position.
       async loadDir(dir) {
         const d = this.dirs[dir] || (this.dirs[dir] = {});
         if (d.loading) return;
         d.loading = true;
+        const shown = () => JSON.stringify([d.entries, d.truncated, d.total, d.error]);
+        const before = shown();
+        const drawn = !!d.entries && dir === this.listShown;
         try {
           const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/dir?path=' + encodeURIComponent(dir), { timeoutMs: 70000 });
           Object.assign(d, dirEntries(data), { error: '', stale: false });
@@ -1117,12 +1136,10 @@
         } finally {
           d.loading = false;
         }
-        if (this.dirs[dir] !== d) return;
-        if (this.listRefreshing) {
-          this.listRefreshing = false;
-          if (this.status.textContent === t('editor.dir.refreshing')) this.status.textContent = t('editor.dir.refreshed');
-        }
-        if (dir === this.dir) this.renderList();
+        if (this.dirs[dir] !== d || dir !== this.dir || shown() === before) return;
+        const top = this.listRows.scrollTop;
+        this.renderList();
+        if (drawn) this.listRows.scrollTop = top;
       }
 
       // showDir shows a folder (a path printed in the terminal) in the list.
@@ -1174,6 +1191,7 @@
         this.forwardButton.disabled = !this.forward.length;
         this.upButton.disabled = this.dir === '/' || this.dir === this.rootPath;
         this.uploadButton.disabled = !this.writable(this.dir);
+        this.uploadFab.hidden = this.uploadButton.disabled;
         this.uploadButton.title = t(this.uploadButton.disabled ? 'error.editor_read_only' : 'editor.upload');
         this.renderCrumbs();
         this.renderPins();
@@ -1266,6 +1284,36 @@
           : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
       }
 
+      // openMenu shows items ({label, run, disabled} or {label, href,
+      // download}) as a sheet from the bottom; a tap outside or Esc closes
+      // it, giving the keyboard back to opener.
+      openMenu(title, items, opener) {
+        this.menuTitle.textContent = title;
+        this.menuItems.replaceChildren(...[...items, { label: t('common.close') }].map((item) => {
+          const b = item.href ? element('a', 'button button-subtle editor-menu-item', item.label) : button('button-subtle editor-menu-item', item.label, () => {});
+          if (item.href) {
+            b.href = item.href;
+            b.download = item.download;
+          }
+          b.disabled = !!item.disabled;
+          b.setAttribute('role', 'menuitem');
+          b.addEventListener('click', () => {
+            this.closeMenu(!item.run);
+            item.run?.();
+          });
+          return b;
+        }));
+        this.menuOpener = opener;
+        this.menuBox.hidden = false;
+        this.menuItems.children[0]?.disabled ? this.menuItems.children[1]?.focus() : this.menuItems.children[0]?.focus();
+      }
+
+      closeMenu(refocus = false) {
+        if (this.menuBox.hidden) return;
+        this.menuBox.hidden = true;
+        if (refocus) this.menuOpener?.focus();
+      }
+
       listNote(text, retry) {
         const li = element('li', 'editor-list-note', text);
         if (retry) li.append(button('button-subtle', t('common.reload'), retry));
@@ -1309,7 +1357,16 @@
           down.download = folder ? e.name + '.zip' : e.name;
           down.title = t(folder ? 'editor.downloadZipOf' : 'editor.downloadOf', { name: e.name });
           down.setAttribute('aria-label', down.title);
-          li.append(down);
+          // On a phone the row's buttons are in its menu instead.
+          const more = button('editor-more', '⋯', () => this.openMenu(e.name, [
+            { label: t('editor.menu.open'), run: () => row.click() },
+            { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: down.href, download: down.download },
+            ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
+          ], more));
+          more.title = t('editor.menu.of', { name: e.name });
+          more.setAttribute('aria-label', more.title);
+          more.setAttribute('aria-haspopup', 'menu');
+          li.append(down, more);
         }
         if (folder) {
           const pinned = this.pins.includes(p);
