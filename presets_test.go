@@ -143,7 +143,7 @@ func TestBuiltinPresetsFitTheProviders(t *testing.T) {
 // others need (a host two presets share has one rule name).
 func TestBuiltinPresetCombinations(t *testing.T) {
 	refs := allBuiltinPresets()
-	if len(refs) != 4 {
+	if len(refs) != 5 {
 		t.Fatal(refs)
 	}
 	for mask := range 1 << len(refs) {
@@ -204,7 +204,7 @@ func TestBuiltinPresetCombinations(t *testing.T) {
 }
 
 func TestPresetDefaultsAndRequires(t *testing.T) {
-	for id, on := range map[string]bool{"packages": true, "tools": true, "agents": true, "research": false} {
+	for id, on := range map[string]bool{"packages": true, "tools": true, "agents": true, "research": false, "antigravity": false} {
 		if findPreset(id).Default != on {
 			t.Fatal(id)
 		}

@@ -8,7 +8,7 @@ The standard image contains no agent CLI and no agent settings. Install each age
 
 The presets Tool installs and Agent CLIs (both on by default in the create form) allow installing and updating the agents from the start ([presets](network-policy.md#presets)). You can also put them into a sandbox later from the policy tab.
 
-The agents' API hosts (`api.anthropic.com`, `api.x.ai`, `chatgpt.com`, …) are not in the presets: attach the agent's provider, or approve the agent's proposals ([providers](providers.md)). With the provider attached, `claude` works right after `mise use -g claude`. Anything else an agent needs, it proposes ([proposals](network-policy.md#how-rules-get-proposed)).
+The agents' API hosts (`api.anthropic.com`, `api.x.ai`, `chatgpt.com`, …) are not in the default presets: attach the agent's provider, or approve the agent's proposals ([providers](providers.md)). With the provider attached, `claude` works right after `mise use -g claude`. Anything else an agent needs, it proposes ([proposals](network-policy.md#how-rules-get-proposed)).
 
 ## Claude Code
 
@@ -40,7 +40,7 @@ mise installs it from openai/codex's GitHub releases. codex only tells about new
 mise use -g agy
 ```
 
-mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Sign in with `agy` itself: Iwato offers no provider for it (see [providers](providers.md#antigravity-cli)).
+mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Sign in with `agy` itself: Iwato offers no provider for it (see [providers](providers.md#antigravity-cli)). For its sign-in and API, put the preset Antigravity CLI in (off by default: the create form, or the policy tab's Presets); any program in the sandbox can then use that API. Update with `mise use -g agy@latest`: agy's own updater is not allowed, because it replaces the executable in place and OpenShell then keeps it off the network until the sandbox restarts.
 
 ## Other agents
 

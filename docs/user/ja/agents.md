@@ -8,7 +8,7 @@
 
 プリセット「ツールのインストール」と「エージェントの CLI」(どちらも作成フォームの既定) で、エージェントのインストールと更新の通信が最初から許されます ([プリセット](network-policy.md#プリセット))。あとから「ポリシー」タブで入れることもできます。
 
-エージェントの API の宛先 (`api.anthropic.com`、`api.x.ai`、`chatgpt.com` など) はプリセットに含まず、エージェントのプロバイダーを付けるか、エージェントの提案を承認します ([プロバイダー](providers.md))。プロバイダーを付けておけば、`mise use -g claude` のあとすぐ `claude` が使えます。ほかに要る通信は、エージェントが提案します ([提案](network-policy.md#規則の提案))。
+エージェントの API の宛先 (`api.anthropic.com`、`api.x.ai`、`chatgpt.com` など) は既定のプリセットに含まず、エージェントのプロバイダーを付けるか、エージェントの提案を承認します ([プロバイダー](providers.md))。プロバイダーを付けておけば、`mise use -g claude` のあとすぐ `claude` が使えます。ほかに要る通信は、エージェントが提案します ([提案](network-policy.md#規則の提案))。
 
 ## Claude Code
 
@@ -40,7 +40,7 @@ mise は GitHub の openai/codex のリリースから入れます。codex は�
 mise use -g agy
 ```
 
-mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。ログインは `agy` 自身で行います。Iwato はそのプロバイダーを用意していません ([プロバイダー](providers.md#antigravity-cli))。
+mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。ログインは `agy` 自身で行います。Iwato はそのプロバイダーを用意していません ([プロバイダー](providers.md#antigravity-cli))。ログインと API には、プリセット「Antigravity CLI」を入れます (既定では入りません。作成フォームか、「ポリシー」タブの「プリセット」で入れます)。入れると、サンドボックスのどのプログラムもその API を使えます。更新は `mise use -g agy@latest` で行います。agy 自身の更新は実行ファイルをその場で置き換え、OpenShell はサンドボックスを再起動するまでそれを通信させないため、許可していません。
 
 ## そのほかのエージェント
 

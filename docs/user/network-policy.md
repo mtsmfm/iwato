@@ -69,8 +69,9 @@ Iwato's presets:
 | Tool installs (on by default) | read-only from any program: mise, the Node.js, Go and Rust toolchains, uv's Python builds, GitHub (github.com, api.github.com, release and archive downloads, raw files) |
 | Agent CLIs (on by default; brings Tool installs) | installing and updating Claude Code, Grok Build and Codex |
 | Reading references | read-only (GET, HEAD) from any program: Wikipedia (English, Japanese, images), arXiv (and export.arxiv.org), MDN, docs.python.org, go.dev and pkg.go.dev, doc.rust-lang.org and docs.rs, nodejs.org, docs.ruby-lang.org and ruby-doc.org, GitHub Docs, man7.org, rfc-editor.org, `*.readthedocs.io`, Stack Overflow, Hacker News |
+| Antigravity CLI (brings Tool installs) | the Antigravity CLI's (agy's) sign-in and API, from any program: Google's token endpoint and user info, Cloud Code (`daily-cloudcode-pa`, `aicode`). Not agy's own updater |
 
-Presets carry no credentials: the agents' APIs come with their providers. Preset rules allow every program ([ADR 0022](../adr/0022-iwato-owns-the-sandbox-policy.md)). Tool installs reads github.com and api.github.com without a credential; with the GitHub provider attached, they are read with its token.
+Presets carry no credentials: the agents' APIs come with their providers, except the Antigravity CLI's, which has none: agy sends its own token. Preset rules allow every program ([ADR 0022](../adr/0022-iwato-owns-the-sandbox-policy.md)). Tool installs reads github.com and api.github.com without a credential; with the GitHub provider attached, they are read with its token.
 
 ### Your own presets
 

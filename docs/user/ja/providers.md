@@ -74,7 +74,7 @@ Iwato が auth.openai.com に Codex のデバイスコードのログインで�
 
 ### Antigravity CLI
 
-Iwato は Antigravity CLI (agy) のログインを用意していません。2026 年 11 月から、Antigravity をサードパーティのソフトウェアで使うと Antigravity の利用や Google アカウントそのものが停止される、という報告があり、Iwato のログイン (agy 自身のクライアントで行い、ゲートウェイが更新する) もそれに当たるとみなされるかもしれないためです。使うときは、サンドボックスの中で `agy` 自身でログインしてください。その場合トークンはプレースホルダーではなく本物がサンドボックスの中 (`~/.gemini/antigravity-cli/`) に置かれ、中のプログラムが読めます。前の版で作ったプロバイダーは、「プロバイダー」で消すまで残ります。消してから、Iwato がプレースホルダーで書いた `~/.gemini/antigravity-cli/antigravity-oauth-token` も消してください。
+Iwato は Antigravity CLI (agy) のログインを用意していません。2026 年 11 月から、Antigravity をサードパーティのソフトウェアで使うと Antigravity の利用や Google アカウントそのものが停止される、という報告があり、Iwato のログイン (agy 自身のクライアントで行い、ゲートウェイが更新する) もそれに当たるとみなされるかもしれないためです。使うときは、サンドボックスにプリセット「Antigravity CLI」(ログインと API の通信) を入れて、その中で `agy` 自身でログインしてください ([エージェント](agents.md#antigravity-cli))。その場合トークンはプレースホルダーではなく本物がサンドボックスの中 (`~/.gemini/antigravity-cli/`) に置かれ、中のプログラムが読めます。前の版で作ったプロバイダーは、「プロバイダー」で消すまで残ります。消してから、Iwato がプレースホルダーで書いた `~/.gemini/antigravity-cli/antigravity-oauth-token` も消してください。
 
 ### Grok Build の xAI のサブスクリプション
 
