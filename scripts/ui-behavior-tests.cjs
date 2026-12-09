@@ -769,6 +769,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('the tab row has the terminal, the policy, the editor and the ports; the other views open from the ⋯ menu; a line tells about waiting proposals');
   assert.equal(tabbed.card().dataset.tab, 'terminal'); assert.equal(termTab.getAttribute('aria-selected'), 'true');
   assert.equal(policyTab.children[0].hidden, false); assert.equal(policyTab.children[0].textContent, '1', 'OpenShell\'s automatic proposals are not counted'); assert.equal(tabbed.document.title, '(1) Iwato');
+  { const navBadge = tabbed.els['sandbox-nav'].children.find((n) => n.className.includes('nav-sandbox')).children[2]; assert.equal(navBadge.className, 'tab-badge'); assert.equal(navBadge.hidden, false); assert.equal(navBadge.textContent, '1', 'the sidebar entry shows which sandbox waits'); assert.equal(navBadge.title, 'エージェントの提案が承認待ち: 1 件'); }
   assert.deepEqual(pendingItems(tabbed).map((n) => n.children[1].textContent), ['エージェントの提案 · 2 回'], 'OpenShell\'s drafts are folded under the agent\'s proposals'); assert.equal(draftsToggle(tabbed).textContent, '▸ OpenShell が自動で作った下書き (1)'); assert.equal(draftsToggle(tabbed).attributes['aria-expanded'], 'false');
   assert.match(tabbed.policy().children[0].children[1].textContent, /^ポリシーの提案が承認を待っています \(1\) · ほかに OpenShell の下書き 1 件/);
   draftsToggle(tabbed).click(); await flush();

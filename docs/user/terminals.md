@@ -58,7 +58,7 @@ Turn on push notifications with **Turn on notifications** in the sidebar on each
 - for other programs, when a terminal has finished working: its screen kept changing for 20 seconds or more, then stood still for a minute (for older Claude Code and Codex, when their "working" line goes away). Changes within a few seconds of your own typing, scrolling, opening or closing, clocks and spinners, and one-off redraws do not count as work, but a screen that keeps ticking every few seconds (a percentage, a spinner, a timer) is still working. Nothing is sent when the screen is back to what you last saw
 - when a program that does not report its state rings the bell (BEL) or sends a desktop notification (OSC 9, OSC 777, OSC 99): at once, with its text (at most once a minute per terminal)
 
-Like Slack, notifications are sent only when no device is using Iwato (a page that is shown, has the focus, and was used within the last 5 minutes; a page left on screen while you work in another window does not count). While you use it, the page title shows the number of pending approvals, and stopped terminals get a mark in the sidebar and on the terminal's tab.
+Like Slack, notifications are sent only when no device is using Iwato (a page that is shown, has the focus, and was used within the last 5 minutes; a page left on screen while you work in another window does not count). While you use it, pending approvals are counted on their sandbox in the sidebar and in the page title, and stopped terminals get a mark in the sidebar and on the terminal's tab.
 
 Push notifications need a secure context: `http://127.0.0.1` on the PC, or the HTTPS address through Tailscale on a phone ([phone access](publishing.md#use-iwato-from-your-phone)).
 

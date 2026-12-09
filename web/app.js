@@ -5243,7 +5243,9 @@
       this.navStop = element('span', 'stopped-mark');
       bindAttribute(this.navStop, 'title', 'nav.stopped');
       this.navStop.hidden = true;
-      this.nav.append(this.navDot, this.navTitle, this.navStop, arrow);
+      this.navPending = element('span', 'tab-badge');
+      this.navPending.hidden = true;
+      this.nav.append(this.navDot, this.navTitle, this.navPending, this.navStop, arrow);
       $('sandbox-nav').append(this.nav);
       this.navRecreate = element('span', 'recreate-mark', '↻');
       bindAttribute(this.navRecreate, 'title', 'card.recreateToUpdate.title');
@@ -5675,16 +5677,20 @@
       this.selectTab('policy');
     }
 
-    // The policy tab's badge counts the agent's proposals waiting for the
-    // owner (not OpenShell's automatic ones; agentPending).
+    // The policy tab's and the sidebar entry's badges count the agent's
+    // proposals waiting for the owner (not OpenShell's automatic ones;
+    // agentPending).
     renderTabs() {
       if (!this.policy) return;
       const count = this.policy.waitingAgent?.length || 0;
       const tab = this.tabButtons.policy;
       const value = count ? String(count) : '';
-      if (tab.badge.textContent !== value) tab.badge.textContent = value;
-      tab.badge.hidden = !count;
+      for (const badge of [tab.badge, this.navPending]) {
+        if (badge.textContent !== value) badge.textContent = value;
+        badge.hidden = !count;
+      }
       tab.title = count ? t('tab.policy.pending', { count }) : '';
+      this.navPending.title = tab.title;
       this.renderProposalBar();
     }
 

@@ -6,7 +6,7 @@ A sandbox's network is **denied by default** ([ADR 0008](../adr/0008-default-den
 
 ## How rules get proposed
 
-Iwato turns on OpenShell's Policy Advisor for every sandbox. When an agent needs a connection, it proposes the narrowest rule it needs (the sandbox's `/AGENTS.md` and the Policy Advisor guide tell it how). OpenShell also drafts proposals from blocked connections. Proposals wait in the sandbox's **Policy** tab, with a badge on the tab and the count of pending approvals in the page title. When you are not using Iwato, a push notification tells you (proposals within one minute are grouped into one; [notifications](terminals.md#notifications)).
+Iwato turns on OpenShell's Policy Advisor for every sandbox. When an agent needs a connection, it proposes the narrowest rule it needs (the sandbox's `/AGENTS.md` and the Policy Advisor guide tell it how). OpenShell also drafts proposals from blocked connections. Proposals wait in the sandbox's **Policy** tab, with their count on the tab, on the sandbox in the sidebar, and (all sandboxes together) in the page title. When you are not using Iwato, a push notification tells you (proposals within one minute are grouped into one; [notifications](terminals.md#notifications)).
 
 ## The policy tab
 
