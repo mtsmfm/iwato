@@ -616,6 +616,24 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(max === 80 && shown.n.every((v, i) => i === 0 || v === shown.n[i - 1] + 1) && shown.last.startsWith('log ' + max + ' ') && shown.url, 'switching back shows the output that came while hidden (log 1…' + max + ', last row ' + JSON.stringify(shown.last) + ')');
       check(shown.bottom < 4, 'switching back shows the bottom (' + shown.bottom + ' px above it)');
     }
+    // The text tab reads the terminal it hides, which keeps acking frames:
+    // choosing the tab again shows the output that came while it was open.
+    {
+      await input.focus();
+      await page.keyboard.type('tui 20 60');
+      await page.keyboard.press('Enter');
+      const textTab = async () => {
+        await card.getByRole('button', { name: 'その他の操作' }).click();
+        await card.getByRole('menuitem', { name: 'テキスト' }).click();
+      };
+      await textTab();
+      await page.waitForTimeout(2500);
+      await textTab();
+      const last = (await card.locator('.text-panel .terminal-text').innerText()).trim().split('\n').at(-1);
+      check(last.startsWith('log 60 '), 'the text tab chosen again shows the output that came while it was open (last line ' + JSON.stringify(last) + ')');
+      await card.getByRole('tab', { name: 'ターミナル' }).click();
+      await page.waitForTimeout(300);
+    }
     // Ctrl-D ends a shell: an extra terminal gives way to main; main, the
     // last one, stops the sandbox (autostop.go), and the card shows it
     // stopped instead of the last screen.
