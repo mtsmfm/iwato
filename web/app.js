@@ -6731,13 +6731,16 @@
   });
   window.addEventListener('blur', () => {
     blurredAt = Date.now();
-    // The editor's preview (an iframe) taking the focus counts as a leave
-    // too: the parent hears of no blur after that one.
     reportPresence(false);
     if (switcher) endSwitch(false);
     for (const card of cards.values()) card.releaseSize();
   });
-  const poll = setInterval(() => { if (!document.hidden) refreshSandboxes(); }, 10000);
+  // A window left while the editor's preview (an iframe) has the focus
+  // sends the page no blur: the poll finds it without the focus.
+  const poll = setInterval(() => {
+    if (!document.hasFocus()) reportPresence(false);
+    if (!document.hidden) refreshSandboxes();
+  }, 10000);
   setInterval(() => refreshResources(), 4000);
   setInterval(() => refreshUsage(), 60000);
   // Ctrl+W cannot be intercepted in a normal tab; ask before leaving while a

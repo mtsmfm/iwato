@@ -252,6 +252,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     env.document.focused = false; env.win.listeners.blur(); assert.deepEqual(reports().at(-1), {page: first.page, active: false}, 'another window focused: no longer in use, at once');
     touch('wheel'); env.document.listeners.visibilitychange(); assert.equal(reports().length, n + 4, 'scrolled or shown without the focus: still not in use');
     env.document.focused = true; env.win.listeners.focus(); await flush(); assert.deepEqual(reports().at(-1), {page: first.page, active: true}, 'focused again: in use at once');
+    env.win.listeners.blur(); assert.equal(reports().at(-1).active, false, 'the focus moving into the preview (an iframe) is a leave too');
+    touch('wheel'); assert.equal(reports().at(-1).active, true, 'a scroll beside it is use');
+    env.document.focused = false; await env.tickPoll(); assert.equal(reports().at(-1).active, false, 'the window left from the iframe (no blur heard): not in use at the next poll');
+    env.document.focused = true; env.win.listeners.focus(); await flush();
     assert(presence().every((r) => r.method === 'POST' && r.headers['X-CSRF-Token'] === 'csrf123'));
     assert(env.sockets[0].sent.every((m) => m.type !== 'focus'), 'no per-terminal focus reports any more');
     D.now = realNow; }
