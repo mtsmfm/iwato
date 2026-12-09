@@ -6,7 +6,7 @@
 // Chromium whose visualViewport is replaced to open and close a keyboard,
 // then checks that no resize reaches the server, the rows stay and the
 // cursor shows above the keyboard. Usage (AGENTS.md):
-//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/keyboard-rows-check.cjs
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/keyboard-rows-check.cjs
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');

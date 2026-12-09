@@ -75,7 +75,7 @@ They build Iwato with `-tags uitest`, run `serve -fake` (the fake backend, made 
 
 Run one with (`<repo>` is the checkout):
 
-    cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/CHECK.cjs [--phone]
+    cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/CHECK.cjs [--phone]
 
 | Check | Covers |
 |---|---|

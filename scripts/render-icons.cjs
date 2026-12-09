@@ -6,7 +6,7 @@
 // enlarged to read at 24 px). web/favicon.svg (the same mark cropped close,
 // for tabs and the sidebar) is used as it is.
 // Usage (AGENTS.md):
-//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/render-icons.cjs
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/render-icons.cjs
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');

@@ -4,7 +4,7 @@
 // used by a WebDAV client (this script's requests), revoking in the
 // settings, and a stopped sandbox's folder. Saves screenshots. Usage
 // (AGENTS.md):
-//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/files-check.cjs [--phone]
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/files-check.cjs [--phone]
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
