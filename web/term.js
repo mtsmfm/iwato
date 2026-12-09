@@ -367,12 +367,12 @@
         return;
       }
       if (this.drawn()) this.schedule();
-      else this.ack();
     }
 
     // Whether the terminal is shown (the page tells it: the sandbox and the
-    // tab shown). Hidden, it keeps the model and acknowledges frames, so
-    // that termsync does not hold them back, but draws only once shown.
+    // tab shown). Hidden, it neither draws nor acknowledges frames, so
+    // termsync stops sending them; once shown, the render's ack brings the
+    // screen up to date in one frame.
     setVisible(on) {
       this.visible = on;
       this.schedule();

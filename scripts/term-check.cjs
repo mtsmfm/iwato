@@ -583,8 +583,9 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(m.font.includes('"Moralerspace') && Math.abs(m.cell - m.advance) < 0.01 && Math.abs(m.wide - 2 * m.advance) < 0.01, 'a font that loads while the terminal is hidden: cells match the glyphs (cell ' + m.cell + ', advance ' + m.advance + ', wide ' + m.wide + ')');
       await p.close();
     }
-    // Output while another sandbox is shown: frames are acknowledged but
-    // nothing is drawn; switching back shows all of it, at the bottom.
+    // Output while another sandbox is shown: frames stop once 6 await
+    // their ack and nothing is drawn; switching back shows all of it, at
+    // the bottom.
     {
       await input.focus();
       await page.keyboard.type('tui 15 80');
@@ -603,7 +604,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       const frames = traffic.frames;
       await page.waitForTimeout(1500);
       const hidden = { frames: traffic.frames - frames, mutations: await page.evaluate(() => { window.rowObserver.disconnect(); return window.rowMutations; }) };
-      check(hidden.frames > 20 && hidden.mutations === 0, 'output while another sandbox is shown: frames keep coming, nothing drawn (' + JSON.stringify(hidden) + ')');
+      check(hidden.frames <= 6 && hidden.mutations === 0, 'output while another sandbox is shown: frames stop, nothing drawn (' + JSON.stringify(hidden) + ')');
       await page.locator('#sandbox-nav').getByText(home, { exact: true }).first().click();
       await page.waitForTimeout(300);
       const shown = await card.locator('.iw-term').evaluate((root) => {
