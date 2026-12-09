@@ -6673,10 +6673,11 @@
   }
   // Pushes go out only while no page is open and in use (presence.go): the
   // page tells the server when the owner touches it (at most every 30 s),
-  // when it is shown and when it is hidden or closed.
+  // when it is shown or focused and when it is hidden, loses the focus or is
+  // closed: a page on screen beside the app being used is not in use.
   const presence = { page: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''), active: false, sent: 0 };
   function reportPresence(active) {
-    if (!state.authorized || state.disposed || (active && document.hidden)) return;
+    if (!state.authorized || state.disposed || (active && (document.hidden || !document.hasFocus()))) return;
     const now = Date.now();
     if (active === presence.active && (!active || now - presence.sent < 30000)) return;
     presence.active = active;
@@ -6707,6 +6708,7 @@
   document.fonts?.addEventListener?.('loadingdone', () => { for (const card of cards.values()) card.scheduleFit(); });
   window.addEventListener('focus', () => {
     logEvent('focus');
+    reportPresence(true);
     if (away(blurredAt)) probeAll();
     blurredAt = 0;
     cards.get(state.selected)?.resume();
@@ -6729,6 +6731,8 @@
   });
   window.addEventListener('blur', () => {
     blurredAt = Date.now();
+    // Focus moving into the editor's preview (an iframe) keeps the page's.
+    reportPresence(document.hasFocus());
     if (switcher) endSwitch(false);
     for (const card of cards.values()) card.releaseSize();
   });

@@ -249,10 +249,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     env.document.hidden = true; env.document.listeners.visibilitychange(); assert.deepEqual(reports().at(-1), {page: first.page, active: false}, 'hidden: no longer in use, at once'); assert.equal(presence().at(-1).keepalive, true);
     env.document.listeners.visibilitychange(); touch('keydown'); assert.equal(reports().length, 3, 'reported once');
     env.document.hidden = false; env.document.listeners.visibilitychange(); await flush(); assert.deepEqual(reports().at(-1), {page: first.page, active: true}, 'shown again: in use at once');
+    env.win.listeners.blur(); assert.equal(reports().length, 4, 'focus moving into an iframe of the page is no change');
+    env.document.focused = false; env.win.listeners.blur(); assert.deepEqual(reports().at(-1), {page: first.page, active: false}, 'another window focused: no longer in use, at once');
+    touch('wheel'); env.document.listeners.visibilitychange(); assert.equal(reports().length, 5, 'scrolled or shown without the focus: still not in use');
+    env.document.focused = true; env.win.listeners.focus(); await flush(); assert.deepEqual(reports().at(-1), {page: first.page, active: true}, 'focused again: in use at once');
     assert(presence().every((r) => r.method === 'POST' && r.headers['X-CSRF-Token'] === 'csrf123'));
     assert(env.sockets[0].sent.every((m) => m.type !== 'focus'), 'no per-terminal focus reports any more');
     D.now = realNow; }
-  ok('the page reports whether the owner uses it (touched in 30 s steps, shown, hidden), so pushes wait until nobody does');
+  ok('the page reports whether the owner uses it (touched in 30 s steps, shown, hidden, focused, left), so pushes wait until nobody does');
   env.sockets[0].close(1006); assert(env.card().children[5].children[2].children[1].textContent.includes('再接続')); assert.equal(env.card().children[5].children[2].hidden, false); await env.tickReconnect(); assert.equal(env.sockets.length, 2);
   env.sockets[1].open(); assert.equal(env.els['connection-count'].textContent, '1');
   ok('abnormal close reconnects');
