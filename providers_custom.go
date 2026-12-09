@@ -216,6 +216,12 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 	}
 	b := []byte(body.YAML)
 	m, p, err := parseCustomProfile(b)
+	// OpenShell withholds a credential no endpoint is bound to, and Iwato
+	// adds rules only for its own profiles (provider_rules.go). Checked here
+	// only: a file saved before still loads, to be fixed or deleted here.
+	if err == nil && len(m.Endpoints) == 0 {
+		err = errCode("profile_endpoints_none", nil, "endpoints を書いてください: OpenShell は、宛先に結びついていない認証情報をサンドボックスに渡しません")
+	}
 	if err != nil {
 		failErr(w, 400, err)
 		return
