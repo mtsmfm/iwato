@@ -237,7 +237,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	files, _ := fs.Sub(webFiles, "web")
 	static := http.FileServer(http.FS(files))
-	mux.Handle("/", static)
+	mux.Handle("/", pageFiles(files))
 	// Font file names carry their version, so a browser keeps them instead of
 	// downloading megabytes on every page load. Missing files stay uncached.
 	mux.Handle("/vendor/fonts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
