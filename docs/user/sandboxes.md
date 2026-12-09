@@ -17,7 +17,7 @@ Create a sandbox with **Create a sandbox** in the sidebar:
 
 A new sandbox starts and connects its terminal. The sandbox's card has **Start** and a menu (⋯) with **Stop**, **Delete**, **Recreate** and **Providers**.
 
-The card's tabs are **Terminal**, **Policy**, **Editor** and **Ports**, with the ⋯ menu at the end of the row. The menu opens the other views, **Links**, **Text**, **Files** and **Resources**, followed by the actions; the open view shows as a tab. While the agent's proposals wait, a line above the view shows them, with **Review** (the approval, or the policy tab when several wait) and **Later** (hidden until a new one arrives). See [terminals](terminals.md), [network policy](network-policy.md), [files and editor](files-and-editor.md) and [publishing](publishing.md).
+The card's tabs are **Terminal**, **Policy**, **Files** and **Ports**, with the ⋯ menu at the end of the row. The menu opens the other views, **Links**, **Text**, **Network drive** and **Resources**, followed by the actions; the open view shows as a tab. While the agent's proposals wait, a line above the view shows them, with **Review** (the approval, or the policy tab when several wait) and **Later** (hidden until a new one arrives). See [terminals](terminals.md), [network policy](network-policy.md), [files and the network drive](files-and-editor.md) and [publishing](publishing.md).
 
 The sidebar lists the running sandboxes first and the others below a line. Drag one (on a phone, long-press its chip, then drag) or press Alt+↑/↓ on it to change its place within its group; the order is saved in Iwato's settings, so every device shows it.
 
@@ -100,4 +100,4 @@ Any image works. To get all of Iwato's features, an image follows Iwato's sandbo
 - The Policy Advisor guide in `/etc/openshell/skills/` and `/AGENTS.md`
 - `WORKDIR` outside the home (`/sandbox`) and the user's home at `/home/dev`
 
-In an image without the daemon, the main terminal is the sandbox's first process and extra terminals end when Iwato exits; the files tab uses OpenShell's SFTP, which shows the working directory instead of `/`, and the editor and image paste are not available. When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back the same way; recreating the sandbox brings the new daemon.
+In an image without the daemon, the main terminal is the sandbox's first process and extra terminals end when Iwato exits; the network drive uses OpenShell's SFTP, which shows the working directory instead of `/`, and the Files tab and image paste are not available. When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back the same way; recreating the sandbox brings the new daemon.

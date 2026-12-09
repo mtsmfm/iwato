@@ -751,9 +751,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.match(pair.els['pair-url'].textContent, /#token=b{64}$/); assert.equal(pair.els['pair-panel'].hidden, false); assert.equal(pair.els['pair-qr'].src, 'data:image/png;base64,iVBORw0KGgo='); assert.equal(pair.els['pair-qr'].hidden, false); pair.els['pair-close'].click(); assert.equal(pair.els['pair-qr'].hidden, true); assert.equal(pair.els['pair-url'].textContent, ''); assert.equal(pair.els['pair-panel'].hidden, true);
   ok('pairing issues a link only through an authenticated CSRF POST and can be dismissed');
   const tabbed = await environment({fake: false, status: 'stopped'}); tabbed.setProposalHandler(() => response({...proposalItem, pending: [{...proposal, id: 'c'.repeat(32), source: 'auto', summary: '/usr/bin/curl → auto.example:443', endpoints: []}, ...proposalItem.pending]})); await readPolicy(tabbed);
-  const [termTab, policyTab, , portsTab, viewTab] = tabbed.card().children[2].children[0].children; assert.deepEqual(tabbed.card().children[2].children[0].children.map((t) => t.textContent), ['ターミナル', 'ポリシー', 'エディタ', 'ポート', '']); assert.equal(viewTab.hidden, true);
-  { const views = nodes(tabbed.card()).filter((n) => n.dataset?.view); assert.deepEqual(views.map((n) => [n.textContent, n.getAttribute('role'), n.parent.className]), [['リンク', 'menuitem', 'card-menu'], ['テキスト', 'menuitem', 'card-menu'], ['ファイル', 'menuitem', 'card-menu'], ['リソース', 'menuitem', 'card-menu']], 'the rarer views are in the ⋯ menu');
-    views[2].click(); assert.equal(tabbed.card().dataset.tab, 'files'); assert.equal(viewTab.hidden, false); assert.equal(viewTab.textContent, 'ファイル', 'the open one shows as the current tab'); assert.equal(views[2].getAttribute('aria-current'), 'true'); assert.equal(termTab.getAttribute('aria-selected'), 'false');
+  const [termTab, policyTab, , portsTab, viewTab] = tabbed.card().children[2].children[0].children; assert.deepEqual(tabbed.card().children[2].children[0].children.map((t) => t.textContent), ['ターミナル', 'ポリシー', 'ファイル', 'ポート', '']); assert.equal(viewTab.hidden, true);
+  { const views = nodes(tabbed.card()).filter((n) => n.dataset?.view); assert.deepEqual(views.map((n) => [n.textContent, n.getAttribute('role'), n.parent.className]), [['リンク', 'menuitem', 'card-menu'], ['テキスト', 'menuitem', 'card-menu'], ['ネットワークドライブ', 'menuitem', 'card-menu'], ['リソース', 'menuitem', 'card-menu']], 'the rarer views are in the ⋯ menu');
+    views[2].click(); assert.equal(tabbed.card().dataset.tab, 'files'); assert.equal(viewTab.hidden, false); assert.equal(viewTab.textContent, 'ネットワークドライブ', 'the open one shows as the current tab'); assert.equal(views[2].getAttribute('aria-current'), 'true'); assert.equal(termTab.getAttribute('aria-selected'), 'false');
     termTab.click(); assert.equal(viewTab.hidden, true); assert.equal(views[2].getAttribute('aria-current'), null);
     portsTab.click(); assert.equal(tabbed.card().dataset.tab, 'ports'); assert.equal(portsTab.getAttribute('aria-selected'), 'true'); assert.equal(viewTab.hidden, true, 'a tab of the row is not repeated as the view tab');
     termTab.click(); }
@@ -2085,7 +2085,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // The editor's file list: one folder at a time, folders entered on a
   // click, back, forward and up, files opened and marked, a file opened
   // elsewhere moving the list to its folder, links, the cap, errors,
-  // refresh, and the list and the file taking turns on a phone.
+  // reading the folder again, and the list and the file taking turns on a phone.
   const store = {}; let narrowWidth = false;
   const box = {setInterval: () => 0, clearInterval: () => {}, window: {matchMedia: (q) => ({matches: q.includes('max-width') && narrowWidth})}, navigator: {languages: ['ja']}, localStorage: {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }}};
   vm.runInNewContext(i18nSource, box); vm.runInNewContext(editorSource, box); const E = box.window.IwatoEditor;
@@ -2097,10 +2097,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = []; let failDir = null;
+  const calls = [], searches = [], uploads = []; let failDir = null, confirmAnswer = true;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
-  const api = async (url) => {
+  const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
+    if (url.includes('/editor/upload?')) { uploads.push(url); if (options.body.name === 'bad') throw new Error('権限がありません'); return {}; }
+    if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
@@ -2111,7 +2113,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const element = (tag, className, text) => { const n = new Element(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; };
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };
   const panelHeader = (title, ...controls) => { const h = element('div', 'panel-header'); h.append(element('h3', 'panel-title', title), ...controls); return h; };
-  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => true});
+  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => confirmAnswer});
   store['iwato-editor-dir:dev'] = 'work/iwato'; // relative: taken from the home
   const sandbox = {name: 'dev', status: 'running'};
   const p = new Panel(sandbox);
@@ -2135,7 +2137,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(q.rootNote.hidden, true);
     q.dispose();
     // Without the daemon (OpenShell's SFTP): the server's note, no editor.
-    rootAnswer = Object.assign(new Error('このサンドボックスではエディタを使えません。標準イメージで作り直すと使えます'), {code: 'editor_recreate', status: 409});
+    rootAnswer = Object.assign(new Error('このサンドボックスでは「ファイル」を使えません。標準イメージで作り直すと使えます'), {code: 'editor_recreate', status: 409});
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
     assert.equal(r.rootNote.hidden, false); assert.match(r.rootNote.textContent, /作り直す/);
@@ -2173,8 +2175,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.go(-1); await flush();
   // Pins: a folder's star, the current folder's button, a chip to go back.
   assert.equal(p.pinBar.hidden, true);
-  const star = (path) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === path)?.children[1];
+  const beside = (path, cls) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === path)?.children.find((c) => c.className.split(' ').includes(cls));
+  const star = (path) => beside(path, 'editor-pin');
   assert.equal(star('/home/dev/work/iwato/README.md'), undefined, 'only folders have a star');
+  const down = beside('/home/dev/work/iwato/README.md', 'editor-download');
+  assert.equal(down.href, '/api/sandboxes/dev/editor/download?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md'); assert.equal(down.download, 'README.md');
+  assert.equal(beside('/home/dev/work/iwato/docs', 'editor-download').download, 'docs.zip', 'a folder downloads as a zip');
   star('/home/dev/work/iwato/docs').click();
   p.pinButton.click();
   assert.deepEqual(JSON.parse(store['iwato-editor-pins:dev']), ['/home/dev/work/iwato/docs', '/home/dev/work/iwato']);
@@ -2200,15 +2206,17 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   await p.open('/home/dev/work/iwato/web/app.js'); await flush();
   assert.equal(p.dir, '/home/dev/work/iwato/web');
   assert.equal(row('/home/dev/work/iwato/web/app.js').getAttribute('aria-current'), 'true');
-  p.go(-1); await flush();
+  let before = calls.length; p.go(-1); await flush();
   assert.equal(p.dir, '/home/dev/work/iwato');
-  // Refresh reads the folder shown again, showing the list.
-  p.toggleList(false);
-  const before = calls.length; p.refreshList(); await flush();
-  assert.equal(p.list.hidden, false);
+  assert.deepEqual(calls.slice(before), ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato'], 'a folder shown again is read again');
+  // The tab shown again reads the folder again.
+  before = calls.length; p.hide(); p.show(); await flush();
   assert.deepEqual(calls.slice(before), ['/api/sandboxes/dev/editor/dir?path=%2Fhome%2Fdev%2Fwork%2Fiwato']);
+  fsTree['/home/dev/work/iwato'].entries.push({name: 'zz.txt', kind: 'file'});
+  p.hide(); p.show(); await flush(); assert(row('/home/dev/work/iwato/zz.txt'), 'a new name shows');
+  fsTree['/home/dev/work/iwato'].entries.pop();
   // A failed folder says why and can be read again.
-  failDir = '/home/dev/work/iwato/web'; p.refreshList();
+  failDir = '/home/dev/work/iwato/web';
   row('/home/dev/work/iwato/web').click(); await flush();
   const note = rows().find((r) => r.className === 'editor-list-note' && /停止/.test(r.textContent));
   assert(note, 'the error shows in the list'); failDir = null;
@@ -2225,8 +2233,46 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(r.current?.path, '/home/dev/notes.md');
   r.listButton.click(); await flush();
   assert.equal(r.main.dataset.list, 'open'); assert.equal(r.listButton.getAttribute('aria-expanded'), 'true');
-  r.dispose(); p.dispose();
-  ok('the editor\'s list shows one folder, moves back, forward and up, opens and marks files, and takes turns with the file on a phone');
+  // A phone's ⋯ menus: a row's (open, download), the address bar's rest.
+  const items = () => r.menuItems.children.map((b) => b.textContent);
+  r.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/notes.md').children.find((n) => n.className.split(' ').includes('editor-more')).click();
+  assert.equal(r.menuBox.hidden, false); assert.equal(r.menuTitle.textContent, 'notes.md');
+  assert.deepEqual([...items()], ['開く', 'ダウンロード', '閉じる']);
+  assert.match(r.menuItems.children[1].href, /editor\/download\?path=%2Fhome%2Fdev%2Fnotes\.md$/);
+  r.menuItems.children[0].click(); await flush();
+  assert.equal(r.menuBox.hidden, true); assert.equal(r.main.dataset.list, 'closed', 'open from the menu shows the file');
+  r.listButton.click(); await flush();
+  r.navMore.click();
+  assert.deepEqual([...items()], ['進む', 'パスを入力', 'このフォルダーをピン留め', '閉じる']);
+  assert.equal(r.menuItems.children[0].disabled, true, 'nothing to go forward to');
+  r.menuItems.children[2].click();
+  assert.deepEqual([...r.pins], ['/home/dev']); assert.equal(r.menuBox.hidden, true);
+  r.dispose();
+  // Uploads: into the folder shown, a name already there replaced once
+  // agreed, nothing outside the home, a failure said.
+  p.setDir('/home/dev/work/iwato'); await flush();
+  assert.equal(p.uploadButton.disabled, false);
+  const item = (path) => ({path, file: {name: path.slice(path.lastIndexOf('/') + 1)}});
+  p.upload([item('README.md'), item('new.txt'), item('docs/sub/x.md')], p.dir); await p.uploads;
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md&replace=1', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fnew.txt', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fdocs%2Fsub%2Fx.md&replace=1'], 'a folder already there takes its files in');
+  assert.match(p.status.textContent, /アップロードしました \(3 個\)/);
+  p.upload([item('far.txt')], p.dir); await p.uploads;
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Ffar.txt&replace=1'], 'a name the list does not show (past its cap, read since) is asked about too');
+  confirmAnswer = false;
+  p.upload([item('README.md'), item('other.txt')], p.dir); await p.uploads;
+  assert.deepEqual(uploads, [], 'declining the replace uploads nothing'); confirmAnswer = true;
+  p.upload(Promise.resolve([item('bad'), item('ok.txt')]), '/home/dev/work/iwato/docs'); await p.uploads;
+  assert.equal(uploads.splice(0).length, 2); assert.match(p.status.textContent, /\(1\/2 個\): bad: 権限がありません/);
+  // A drop's folders: the files in them with their paths from the drop.
+  const fileEntry = (name) => ({isFile: true, name, file: (ok) => ok({name})});
+  const dirEntry = (name, kids) => ({isDirectory: true, name, createReader: () => { let read = false; return {readEntries: (ok) => { ok(read ? [] : kids); read = true; }}; }});
+  assert.deepEqual([...(await E.dropped([fileEntry('a.txt'), dirEntry('proj', [fileEntry('b.txt'), dirEntry('src', [fileEntry('c.go')]), dirEntry('empty', [])])])).map((i) => i.path)], ['a.txt', 'proj/b.txt', 'proj/src/c.go']);
+  p.upload([item('x')], '/tmp'); await p.uploads;
+  assert.deepEqual(uploads, []); assert.equal(p.status.textContent, 'ホームの外は読み取り専用です');
+  p.setDir('/etc'); await flush();
+  assert.equal(p.uploadButton.disabled, true, 'no upload outside the home');
+  p.dispose();
+  ok('the editor\'s list shows one folder, moves back, forward and up, opens and marks files, takes turns with the file on a phone, uploads and downloads');
   }
 
   {

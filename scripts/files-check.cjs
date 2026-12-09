@@ -64,8 +64,8 @@ function dav(origin, method, p, { user, pass, body, headers = {} } = {}) {
     await card.locator('.badge[data-state=running]').waitFor();
 
     await card.getByRole('button', { name: 'その他の操作' }).click();
-    await card.getByRole('menuitem', { name: 'ファイル' }).click();
-    check(await card.getByRole('tab', { name: 'ファイル' }).getAttribute('aria-selected') === 'true', 'the open view shows as the current tab');
+    await card.getByRole('menuitem', { name: 'ネットワークドライブ' }).click();
+    check(await card.getByRole('tab', { name: 'ネットワークドライブ' }).getAttribute('aria-selected') === 'true', 'the open view shows as the current tab');
     const panel = card.locator('.files-panel');
     await panel.locator('.files-offer').waitFor();
     check(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the panel does not scroll sideways');

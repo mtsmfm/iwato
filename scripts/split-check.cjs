@@ -72,7 +72,7 @@ function resizeCols(m) {
 
     if (phone) {
       check(!(await toggle.isVisible()), 'phones have no side-by-side toggle');
-      await card.getByRole('tab', { name: 'エディタ' }).click();
+      await card.getByRole('tab', { name: 'ファイル' }).click();
       await page.waitForTimeout(300);
       check(await card.locator('.editor-panel').isVisible() && !(await card.locator('.terminal-surface').isVisible()), 'on a phone the editor tab replaces the terminal');
       await card.getByRole('tab', { name: /^ターミナル/ }).click();
@@ -94,7 +94,7 @@ function resizeCols(m) {
     const eb = await box(editor), sb = await box(surface);
     check(eb && sb && eb.x + eb.width <= sb.x + 1 && Math.abs(eb.y - sb.y) < 60, 'the editor is on the left, the terminal on the right');
     const selected = await card.locator('.card-tab[aria-selected=true]').allTextContents();
-    check(selected.some((s) => s.startsWith('ターミナル')) && selected.some((s) => s.startsWith('エディタ')), 'both tabs show as current');
+    check(selected.some((s) => s.startsWith('ターミナル')) && selected.some((s) => s.startsWith('ファイル')), 'both tabs show as current');
     check(await page.evaluate(() => document.activeElement?.classList.contains('iw-input')), 'the terminal keeps the keyboard when the split opens');
     await shot('split.png');
 
@@ -157,7 +157,7 @@ function resizeCols(m) {
     await tabClick('ターミナル');
     await page.waitForTimeout(200);
     check(await page.evaluate(() => document.activeElement?.classList.contains('iw-input')), 'the terminal tab takes the keyboard from the editor');
-    await tabClick('エディタ');
+    await tabClick('ファイル');
     await page.waitForTimeout(200);
     check(await page.evaluate(() => !!document.activeElement?.closest('.editor-panel')), 'the editor tab takes the keyboard from the terminal');
 
@@ -174,7 +174,7 @@ function resizeCols(m) {
     check(ed.y + ed.height <= pp.y + pp.height + 1 && ed.height > pp.height * 0.5 && ed.y + ed.height <= page.viewportSize().height, 'the policy YAML fills the tab in the split card');
     await shot('split-policy-yaml.png');
     await policyPanel.locator('[data-seg=list]').click();
-    await card.getByRole('tab', { name: 'エディタ' }).click();
+    await card.getByRole('tab', { name: 'ファイル' }).click();
     await page.waitForTimeout(400);
     check(await both(), 'returning to the editor brings the split back');
     await card.getByRole('tab', { name: 'ポート' }).click();

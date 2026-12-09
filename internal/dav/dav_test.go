@@ -569,6 +569,22 @@ func TestGetPastShortReads(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("read %d of %d bytes: %v", len(got), len(data), err)
 	}
+	// Reader: the same on a channel already held (a folder's zip).
+	must(t, p.Do(context.Background(), "dev", "test", func(c *sftp.Client) error {
+		fi, err := c.Stat("f.bin")
+		if err != nil {
+			return err
+		}
+		r, err := Reader(c, "f.bin", fi)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		if got, err := io.ReadAll(r); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("Reader: %d of %d bytes: %v", len(got), len(data), err)
+		}
+		return nil
+	}))
 }
 
 // Limited to an area (the home), requests change only what lies below it,

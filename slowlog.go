@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -34,12 +35,15 @@ func watchPauses(ctx context.Context) {
 	}
 }
 
+var transferPath = regexp.MustCompile(`^/api/sandboxes/[^/]+/editor/(?:upload|download|media)$`)
+
 // slowRequests logs requests over the tailnet (TLS: the admin node) that
 // took over slowRequest. Not WebDAV (a secret URL's path is its key;
-// dav.Track logs it redacted) and not WebSockets (they stay open).
+// dav.Track logs it redacted), not WebSockets (they stay open) and not the
+// files tab's transfers (as long as the file is big).
 func slowRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || strings.HasPrefix(r.URL.Path, "/dav/") || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if r.TLS == nil || strings.HasPrefix(r.URL.Path, "/dav/") || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || transferPath.MatchString(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

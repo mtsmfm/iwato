@@ -2,6 +2,7 @@ package dav
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -515,12 +516,18 @@ func replace(c *sftp.Client, tmp, p string, old os.FileInfo) error {
 // p's place (and its mode) only once complete. old is p's current info
 // (nil when p is new).
 func WriteFile(c *sftp.Client, p string, data []byte, old os.FileInfo) error {
+	return WriteFrom(c, p, bytes.NewReader(data), old)
+}
+
+// WriteFrom is WriteFile with the content read from r to its end. When r
+// fails (an upload cut off), p stays as it was.
+func WriteFrom(c *sftp.Client, p string, r io.Reader, old os.FileInfo) error {
 	tmp := tempName(p, false)
 	f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	_, err = f.ReadFrom(unsized{r})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -579,6 +586,16 @@ type readFile struct {
 }
 
 const readBuffer = 1 << 20
+
+// Reader opens the file p (fi its info) to read as a GET does, on a
+// channel the caller holds already.
+func Reader(c *sftp.Client, p string, fi os.FileInfo) (io.ReadCloser, error) {
+	file, err := c.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	return &readFile{p: p, info: fi, file: file, br: bufio.NewReaderSize(file, readBuffer)}, nil
+}
 
 func (r *readFile) open() error {
 	if r.file != nil {
@@ -676,7 +693,9 @@ func (r *readFile) Close() error {
 	}
 	err := r.file.Close()
 	r.file = nil
-	r.l.release()
+	if r.l != nil {
+		r.l.release()
+	}
 	return err
 }
 
