@@ -87,7 +87,8 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .iw-img{position:absolute;top:0;height:var(--iw-ch);overflow:hidden;z-index:1}.iw-img.iw-under{z-index:-1}
 .iw-pic{position:absolute;background-repeat:no-repeat}
 .iw-row{height:var(--iw-ch);white-space:pre;overflow:hidden;overflow:clip;overflow-clip-margin:1px}
-.iw-c1,.iw-c2{display:inline-block;width:var(--iw-cw);height:var(--iw-ch);text-align:center;vertical-align:top;overflow:visible;white-space:pre}
+/* A span's text decoration does not reach inline blocks: each box takes its parent's */
+.iw-c1,.iw-c2{display:inline-block;width:var(--iw-cw);height:var(--iw-ch);text-align:center;vertical-align:top;overflow:visible;white-space:pre;text-decoration:inherit}
 .iw-c2{width:calc(var(--iw-cw)*2)}
 .iw-box{transform:scaleY(var(--iw-box))}
 .iw-blk{position:relative;-webkit-text-fill-color:transparent}.iw-blk::before{content:"";position:absolute;inset:-.5px;background:currentColor;-webkit-mask:var(--iw-blk) 0 0/100% 100% no-repeat;mask:var(--iw-blk) 0 0/100% 100% no-repeat}

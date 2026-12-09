@@ -360,7 +360,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				for i := 0; i < 16; i++ {
 					fmt.Fprintf(&b, "\x1b[48;5;%dm  \x1b[0m", i)
 				}
-				b.WriteString("\r\n\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \x1b[7minverse\x1b[0m \x1b[9mstrike\x1b[0m \x1b[38;2;255;160;80mtruecolor\x1b[0m 全角 ⏺ ✻ 🙂\r\n")
+				b.WriteString("\r\n\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline 下線\x1b[0m \x1b[7minverse\x1b[0m \x1b[9mstrike\x1b[0m \x1b[38;2;255;160;80mtruecolor\x1b[0m 全角 ⏺ ✻ 🙂\r\n")
 				b.WriteString("╭────────────╮\r\n│ box │ 罫線 │\r\n╰────────────╯")
 				response = b.String()
 			case line == "exit":
