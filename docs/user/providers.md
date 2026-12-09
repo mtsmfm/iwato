@@ -74,7 +74,7 @@ Iwato signs in to auth.openai.com with Codex's device code login (the same steps
 
 ### Antigravity CLI
 
-Iwato offers no sign-in for the Antigravity CLI (agy): since November 2026 Google has been reported to suspend Antigravity access, and sometimes whole accounts, when it is used through third-party software, and the sign-in Iwato made (with agy's own client, refreshed by the gateway) may count as such. Sign in with `agy` itself in the sandbox if you use it; its token then sits in the sandbox (`~/.gemini/antigravity-cli/`), where programs there can read it, instead of only a placeholder. A provider made with an earlier version stays until you delete it in **Providers**; delete it, and delete `~/.gemini/antigravity-cli/antigravity-oauth-token`, which Iwato wrote with its placeholder.
+Iwato offers no sign-in for the Antigravity CLI (agy): since November 2026 Google has been reported to suspend Antigravity access, and sometimes whole accounts, when it is used through third-party software, and the sign-in Iwato made (with agy's own client, refreshed by the gateway) may count as such. Sign in with `agy` itself in the sandbox if you use it, with the preset Antigravity CLI in the sandbox for its sign-in and API ([agents](agents.md#antigravity-cli)); its token then sits in the sandbox (`~/.gemini/antigravity-cli/`), where programs there can read it, instead of only a placeholder. A provider made with an earlier version stays until you delete it in **Providers**; delete it, and delete `~/.gemini/antigravity-cli/antigravity-oauth-token`, which Iwato wrote with its placeholder.
 
 ### xAI subscription for Grok Build
 

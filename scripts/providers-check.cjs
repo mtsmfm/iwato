@@ -300,7 +300,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.locator('#create-providers select[data-profile=iwato-github]').selectOption('github-work');
     // The presets: defaults, what a preset requires, and its rules behind 詳細.
     const preset = (id) => page.locator('#create-presets input[data-preset=' + id + ']');
-    check(await page.locator('#create-presets input[type=radio]').count() === 0 && await preset('packages').isChecked() && await preset('tools').isChecked() && await preset('agents').isChecked() && !(await preset('research').isChecked()), 'packages, tools and agents start checked, references not');
+    check(await page.locator('#create-presets input[type=radio]').count() === 0 && await preset('packages').isChecked() && await preset('tools').isChecked() && await preset('agents').isChecked() && !(await preset('research').isChecked()) && !(await preset('antigravity').isChecked()), 'packages, tools and agents start checked, references and the Antigravity CLI not');
     await preset('tools').uncheck();
     check(!(await preset('agents').isChecked()), 'unchecking tool installs unchecks the agents');
     await preset('agents').check();

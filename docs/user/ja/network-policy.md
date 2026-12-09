@@ -69,8 +69,9 @@ Iwato のプリセット:
 | 「ツールのインストール」(既定で入る) | どのプログラムからも読み取りだけ: mise、Node.js・Go・Rust のツールチェーン、uv の Python、GitHub (github.com、api.github.com、リリース・アーカイブの転送先、raw) |
 | 「エージェントの CLI」(既定で入る。「ツールのインストール」も入る) | Claude Code・Grok Build・Codex のインストールと更新 |
 | 「よく読む参照先」 | どのプログラムからも読み取りだけ (GET・HEAD): Wikipedia (英語・日本語・画像)、arXiv (export.arxiv.org も)、MDN、docs.python.org、go.dev と pkg.go.dev、doc.rust-lang.org と docs.rs、nodejs.org、docs.ruby-lang.org と ruby-doc.org、GitHub Docs、man7.org、rfc-editor.org、`*.readthedocs.io`、Stack Overflow、Hacker News |
+| 「Antigravity CLI」(「ツールのインストール」も入る) | どのプログラムからも Antigravity CLI (agy) のログインと API: Google のトークンとユーザー情報、Cloud Code (`daily-cloudcode-pa`、`aicode`)。agy 自身の更新は含みません |
 
-プリセットは認証情報を付けません。エージェントの API はプロバイダーとともに付きます。プリセットの規則はどのプログラムにも許します ([ADR 0022](../../adr/0022-iwato-owns-the-sandbox-policy.md))。「ツールのインストール」は github.com と api.github.com を認証情報なしで読みます。GitHub のプロバイダーを付けると、そのトークンで読みます。
+プリセットは認証情報を付けません。エージェントの API はプロバイダーとともに付きます。ただしプロバイダーのない Antigravity CLI は、agy が自分のトークンを送ります。プリセットの規則はどのプログラムにも許します ([ADR 0022](../../adr/0022-iwato-owns-the-sandbox-policy.md))。「ツールのインストール」は github.com と api.github.com を認証情報なしで読みます。GitHub のプロバイダーを付けると、そのトークンで読みます。
 
 ### 自分のプリセット
 

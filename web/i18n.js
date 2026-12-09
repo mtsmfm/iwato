@@ -3063,6 +3063,8 @@
     'preset.agents.note': 'Allows installing and updating Claude Code, Grok Build and Codex. Tool installs comes with it.',
     'preset.research.label': 'Reading references',
     'preset.research.note': 'Reads Wikipedia, arXiv, language documentation, Stack Overflow and more.',
+    'preset.antigravity.label': 'Antigravity CLI',
+    'preset.antigravity.note': 'Allows the sign-in and API of the Antigravity CLI (agy). Tool installs comes with it.',
     'error.volume_unattachable': 'Volume {volume} lacks the label {label} that OpenShell needs to attach it. Delete it under Volumes (its data is lost) or move the data to a new volume.',
     'error.session_missing': 'No session. Open the URL Iwato printed again.',
     'error.launch_token_invalid': 'The launch URL is not valid or was already used. Restart Iwato.',

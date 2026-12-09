@@ -1,0 +1,57 @@
+# Iwato's network preset for running the Antigravity CLI (agy), which has
+# no provider and signs in itself (ADR 0022). Separate and off by default:
+# any program could use the API with any account's token. agy installs and
+# updates with mise (tools). Its own updater
+# (antigravity-cli-auto-updater-*.run.app) is left out: it replaces the
+# executable in place, which OpenShell then keeps off the network until
+# the sandbox restarts.
+id: antigravity
+label: Antigravity CLI
+note: Antigravity CLI (agy) のログインと API を許可します。「ツールのインストール」も一緒に入ります
+default: false
+requires: [tools]
+network_policies:
+  # The sign-in's code exchange and the token's refresh. Shared Google
+  # hosts are scoped by the endpoint's path, so that another rule for the
+  # host does not fold into these.
+  preset_antigravity_oauth2_googleapis_com:
+    endpoints:
+      - host: oauth2.googleapis.com
+        port: 443
+        path: /token
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: POST, path: /token }
+    binaries: ["/**"]
+  preset_antigravity_www_googleapis_com:
+    endpoints:
+      - host: www.googleapis.com
+        port: 443
+        path: /oauth2/v2/userinfo
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: /oauth2/v2/userinfo }
+    binaries: ["/**"]
+  # Cloud Code. Its telemetry (play.googleapis.com) is left out.
+  preset_antigravity_daily_cloudcode_pa_googleapis_com:
+    endpoints:
+      - host: daily-cloudcode-pa.googleapis.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: POST, path: "/v1internal:*" }
+          - allow: { method: GET, path: /v1internal/cascadeNuxes }
+    binaries: ["/**"]
+  # Feature flags, for accounts Cloud Code routes there.
+  preset_antigravity_aicode_googleapis_com:
+    endpoints:
+      - host: aicode.googleapis.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/v1alpha:fetchConfig" }
+    binaries: ["/**"]
