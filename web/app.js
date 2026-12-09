@@ -6731,8 +6731,9 @@
   });
   window.addEventListener('blur', () => {
     blurredAt = Date.now();
-    // Focus moving into the editor's preview (an iframe) keeps the page's.
-    reportPresence(document.hasFocus());
+    // The editor's preview (an iframe) taking the focus counts as a leave
+    // too: the parent hears of no blur after that one.
+    reportPresence(false);
     if (switcher) endSwitch(false);
     for (const card of cards.values()) card.releaseSize();
   });
