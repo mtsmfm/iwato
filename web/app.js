@@ -5293,7 +5293,10 @@
     // or the editor tab is chosen. The other tabs and views take its place.
     termShown() { return this.root.dataset.tab === 'terminal' || this.root.dataset.split === 'true'; }
 
-    showTerminal() { this.terminal?.setVisible(state.selected === this.sandbox.name && this.termShown()); }
+    showTerminal() {
+      const selected = state.selected === this.sandbox.name;
+      this.terminal?.setVisible(selected && this.termShown(), selected);
+    }
 
     splitShown(key = this.root.dataset.tab) {
       return this.split.on && this.splitFits && this.sandbox.status !== 'not-created' && (key === 'terminal' || key === 'editor');

@@ -202,6 +202,7 @@
       this.composing = false;
       this.focused = false;
       this.visible = true;
+      this.live = true;
 
       this.root = document.createElement('div');
       this.root.className = 'iw-term iw-t' + this.id;
@@ -367,14 +368,18 @@
         return;
       }
       if (this.drawn()) this.schedule();
-      else this.ack();
+      else if (this.live) this.ack();
     }
 
     // Whether the terminal is shown (the page tells it: the sandbox and the
-    // tab shown). Hidden, it keeps the model and acknowledges frames, so
-    // that termsync does not hold them back, but draws only once shown.
-    setVisible(on) {
+    // tab shown), and whether its model is wanted (live: its sandbox is the
+    // selected one, whose other tabs read the model). Hidden, it draws only
+    // once shown; it acknowledges frames only while live, so termsync stops
+    // sending them to other sandboxes' terminals until they are selected.
+    setVisible(on, live = on) {
       this.visible = on;
+      this.live = live;
+      if (live) this.ack();
       this.schedule();
     }
 
