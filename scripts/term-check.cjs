@@ -463,6 +463,8 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       return { cw, wide: wide ? wide.getBoundingClientRect().width : 0 };
     });
     check(Math.abs(widths.wide - 2 * widths.cw) < 0.5, 'a wide character is two cells wide (' + widths.wide.toFixed(2) + ' vs ' + (2 * widths.cw).toFixed(2) + ')');
+    const wideLine = await page.evaluate(() => { const box = [...document.querySelectorAll('.terminal-card.selected .iw-screen .iw-c2')].find((b) => b.textContent === '下'); return box ? getComputedStyle(box).textDecorationLine : 'missing'; });
+    check(wideLine === 'underline', 'a wide character in underlined text is underlined too (' + wideLine + ')');
     // Rows line up on the grid: every row is one cell high.
     const rows = await page.evaluate(() => [...document.querySelectorAll('.terminal-card.selected .iw-row')].map((r) => r.getBoundingClientRect().height));
     check(rows.length > 5 && rows.every((h) => Math.abs(h - rows[0]) < 0.01), 'rows are of one height (' + rows[0] + 'px × ' + rows.length + ')');
