@@ -243,16 +243,23 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   { const presence = () => env.requests.filter((r) => r.path === '/api/presence'); const reports = () => presence().map((r) => JSON.parse(r.body));
     const D = vm.runInContext('Date', env.context); const realNow = D.now; let clock = realNow.call(D); D.now = () => clock;
     const touch = (name) => env.document.allListeners[name].forEach((fn) => fn({type: name}));
-    const [first] = reports(); assert.equal(reports().length, 1); assert.equal(first.active, true, 'a page shown at login is in use'); assert.match(first.page, /^[0-9a-f]{32}$/);
-    touch('pointerdown'); touch('keydown'); clock += 29000; touch('paste'); assert.equal(reports().length, 1, 'touches within 30 s are not reported again');
-    clock += 2000; touch('wheel'); assert.equal(reports().length, 2, 'a touch after 30 s is');
+    const [first] = reports(); const n = reports().length; assert.equal(first.active, true, 'a page shown at login is in use'); assert.equal(reports().at(-1).active, true, 'and again when focused'); assert.match(first.page, /^[0-9a-f]{32}$/);
+    touch('pointerdown'); touch('keydown'); clock += 29000; touch('paste'); assert.equal(reports().length, n, 'touches within 30 s are not reported again');
+    clock += 2000; touch('wheel'); assert.equal(reports().length, n + 1, 'a touch after 30 s is');
     env.document.hidden = true; env.document.listeners.visibilitychange(); assert.deepEqual(reports().at(-1), {page: first.page, active: false}, 'hidden: no longer in use, at once'); assert.equal(presence().at(-1).keepalive, true);
-    env.document.listeners.visibilitychange(); touch('keydown'); assert.equal(reports().length, 3, 'reported once');
+    env.document.listeners.visibilitychange(); touch('keydown'); assert.equal(reports().length, n + 2, 'reported once');
     env.document.hidden = false; env.document.listeners.visibilitychange(); await flush(); assert.deepEqual(reports().at(-1), {page: first.page, active: true}, 'shown again: in use at once');
+    env.document.focused = false; env.win.listeners.blur(); assert.deepEqual(reports().at(-1), {page: first.page, active: false}, 'another window focused: no longer in use, at once');
+    touch('wheel'); env.document.listeners.visibilitychange(); assert.equal(reports().length, n + 4, 'scrolled or shown without the focus: still not in use');
+    env.document.focused = true; env.win.listeners.focus(); await flush(); assert.deepEqual(reports().at(-1), {page: first.page, active: true}, 'focused again: in use at once');
+    env.win.listeners.blur(); assert.equal(reports().at(-1).active, false, 'the focus moving into the preview (an iframe) is a leave too');
+    touch('wheel'); assert.equal(reports().at(-1).active, true, 'a scroll beside it is use');
+    env.document.focused = false; await env.tickPoll(); assert.equal(reports().at(-1).active, false, 'the window left from the iframe (no blur heard): not in use at the next poll');
+    env.document.focused = true; env.win.listeners.focus(); await flush();
     assert(presence().every((r) => r.method === 'POST' && r.headers['X-CSRF-Token'] === 'csrf123'));
     assert(env.sockets[0].sent.every((m) => m.type !== 'focus'), 'no per-terminal focus reports any more');
     D.now = realNow; }
-  ok('the page reports whether the owner uses it (touched in 30 s steps, shown, hidden), so pushes wait until nobody does');
+  ok('the page reports whether the owner uses it (touched in 30 s steps, shown, hidden, focused, left), so pushes wait until nobody does');
   env.sockets[0].close(1006); assert(env.card().children[5].children[2].children[1].textContent.includes('再接続')); assert.equal(env.card().children[5].children[2].hidden, false); await env.tickReconnect(); assert.equal(env.sockets.length, 2);
   env.sockets[1].open(); assert.equal(env.els['connection-count'].textContent, '1');
   ok('abnormal close reconnects');
@@ -762,6 +769,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('the tab row has the terminal, the policy, the editor and the ports; the other views open from the ⋯ menu; a line tells about waiting proposals');
   assert.equal(tabbed.card().dataset.tab, 'terminal'); assert.equal(termTab.getAttribute('aria-selected'), 'true');
   assert.equal(policyTab.children[0].hidden, false); assert.equal(policyTab.children[0].textContent, '1', 'OpenShell\'s automatic proposals are not counted'); assert.equal(tabbed.document.title, '(1) Iwato');
+  { const navBadge = tabbed.els['sandbox-nav'].children.find((n) => n.className.includes('nav-sandbox')).children[2]; assert.equal(navBadge.className, 'tab-badge'); assert.equal(navBadge.hidden, false); assert.equal(navBadge.textContent, '1', 'the sidebar entry shows which sandbox waits'); assert.equal(navBadge.title, 'エージェントの提案が承認待ち: 1 件'); }
   assert.deepEqual(pendingItems(tabbed).map((n) => n.children[1].textContent), ['エージェントの提案 · 2 回'], 'OpenShell\'s drafts are folded under the agent\'s proposals'); assert.equal(draftsToggle(tabbed).textContent, '▸ OpenShell が自動で作った下書き (1)'); assert.equal(draftsToggle(tabbed).attributes['aria-expanded'], 'false');
   assert.match(tabbed.policy().children[0].children[1].textContent, /^ポリシーの提案が承認を待っています \(1\) · ほかに OpenShell の下書き 1 件/);
   draftsToggle(tabbed).click(); await flush();

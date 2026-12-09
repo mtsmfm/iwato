@@ -5243,7 +5243,9 @@
       this.navStop = element('span', 'stopped-mark');
       bindAttribute(this.navStop, 'title', 'nav.stopped');
       this.navStop.hidden = true;
-      this.nav.append(this.navDot, this.navTitle, this.navStop, arrow);
+      this.navPending = element('span', 'tab-badge');
+      this.navPending.hidden = true;
+      this.nav.append(this.navDot, this.navTitle, this.navPending, this.navStop, arrow);
       $('sandbox-nav').append(this.nav);
       this.navRecreate = element('span', 'recreate-mark', '↻');
       bindAttribute(this.navRecreate, 'title', 'card.recreateToUpdate.title');
@@ -5675,16 +5677,20 @@
       this.selectTab('policy');
     }
 
-    // The policy tab's badge counts the agent's proposals waiting for the
-    // owner (not OpenShell's automatic ones; agentPending).
+    // The policy tab's and the sidebar entry's badges count the agent's
+    // proposals waiting for the owner (not OpenShell's automatic ones;
+    // agentPending).
     renderTabs() {
       if (!this.policy) return;
       const count = this.policy.waitingAgent?.length || 0;
       const tab = this.tabButtons.policy;
       const value = count ? String(count) : '';
-      if (tab.badge.textContent !== value) tab.badge.textContent = value;
-      tab.badge.hidden = !count;
+      for (const badge of [tab.badge, this.navPending]) {
+        if (badge.textContent !== value) badge.textContent = value;
+        badge.hidden = !count;
+      }
       tab.title = count ? t('tab.policy.pending', { count }) : '';
+      this.navPending.title = tab.title;
       this.renderProposalBar();
     }
 
@@ -6673,10 +6679,11 @@
   }
   // Pushes go out only while no page is open and in use (presence.go): the
   // page tells the server when the owner touches it (at most every 30 s),
-  // when it is shown and when it is hidden or closed.
+  // when it is shown or focused and when it is hidden, loses the focus or is
+  // closed: a page on screen beside the app being used is not in use.
   const presence = { page: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''), active: false, sent: 0 };
   function reportPresence(active) {
-    if (!state.authorized || state.disposed || (active && document.hidden)) return;
+    if (!state.authorized || state.disposed || (active && (document.hidden || !document.hasFocus()))) return;
     const now = Date.now();
     if (active === presence.active && (!active || now - presence.sent < 30000)) return;
     presence.active = active;
@@ -6707,6 +6714,7 @@
   document.fonts?.addEventListener?.('loadingdone', () => { for (const card of cards.values()) card.scheduleFit(); });
   window.addEventListener('focus', () => {
     logEvent('focus');
+    reportPresence(true);
     if (away(blurredAt)) probeAll();
     blurredAt = 0;
     cards.get(state.selected)?.resume();
@@ -6729,10 +6737,16 @@
   });
   window.addEventListener('blur', () => {
     blurredAt = Date.now();
+    reportPresence(false);
     if (switcher) endSwitch(false);
     for (const card of cards.values()) card.releaseSize();
   });
-  const poll = setInterval(() => { if (!document.hidden) refreshSandboxes(); }, 10000);
+  // A window left while the editor's preview (an iframe) has the focus
+  // sends the page no blur: the poll finds it without the focus.
+  const poll = setInterval(() => {
+    if (!document.hasFocus()) reportPresence(false);
+    if (!document.hidden) refreshSandboxes();
+  }, 10000);
   setInterval(() => refreshResources(), 4000);
   setInterval(() => refreshUsage(), 60000);
   // Ctrl+W cannot be intercepted in a normal tab; ask before leaving while a

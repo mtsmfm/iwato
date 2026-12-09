@@ -12,10 +12,11 @@ import (
 // Pushes go out only while no device has Iwato open and in use (as Slack's
 // do): the owner who is using it sees the page title and the marks there.
 // Each page reports itself (POST /api/presence, web/app.js): in use when the
-// owner touches it (at most every presenceGrace) or shows it, not in use
-// when it is hidden. A page counts as in use for presenceActive after its
-// last report that it was, plus presenceGrace for the touches it has not
-// reported yet; a page that vanished (a closed tab) expires by itself.
+// owner touches it (at most every presenceGrace) or shows or focuses it, not
+// in use when it is hidden or another window has the focus. A page counts as
+// in use for presenceActive after its last report that it was, plus
+// presenceGrace for the touches it has not reported yet; a page that
+// vanished (a closed tab) expires by itself.
 const (
 	presenceActive = 5 * time.Minute
 	presenceGrace  = 30 * time.Second
