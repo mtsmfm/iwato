@@ -10,7 +10,7 @@
 // profiles as YAML (Iwato's files and a gateway profile). Saves
 // screenshots in a temporary directory (printed at the end). Usage
 // (AGENTS.md):
-//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/providers-check.cjs [--phone]
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/providers-check.cjs [--phone]
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');

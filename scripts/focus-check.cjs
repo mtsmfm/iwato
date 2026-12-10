@@ -5,7 +5,7 @@
 // it from a field being typed in. Records every focus change (focusout with
 // relatedTarget and the stack) and prints them when a check fails. Usage
 // (AGENTS.md):
-//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/focus-check.cjs
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/focus-check.cjs
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');

@@ -40,7 +40,7 @@
 # run time (no s6 /init, no writes to /etc, no ldconfig). Root is used only
 # here, to install. A failure in the desktop steps fails the whole build, with a
 # message saying which step: do not make them optional.
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends bash bash-completion ca-certificates git gh tmux curl ripgrep less fzf zoxide eza bat jq python3 brotli \
     && rm -rf /var/lib/apt/lists/* \

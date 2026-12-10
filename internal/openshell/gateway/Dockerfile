@@ -17,7 +17,7 @@
 ARG OPENSHELL_TAG=v0.1.10
 ARG OPENSHELL_PATCH=patched
 
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS base
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl socat openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
@@ -108,7 +108,7 @@ COPY --from=fetch --chmod=0555 /out/openshell-sandbox /openshell-sandbox
 USER 65532:65532
 ENTRYPOINT ["/openshell-sandbox"]
 
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS supervisor
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS supervisor
 COPY --from=supervisor-bin --chmod=0555 /out/openshell-supervisor /openshell-supervisor
 ENTRYPOINT ["/openshell-supervisor"]
 

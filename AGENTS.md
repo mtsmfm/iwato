@@ -42,7 +42,7 @@ Run locally only what you touched and what is related; leave the rest to CI (whi
 - Go: `go test ./<pkg>` or `-run` for the touched and related packages. Tests that use the fake backend (`*_fake_test.go`) need `-tags uitest`
 - UI: `node scripts/ui-behavior-tests.cjs`, plus the browser checks of the touched screens, at PC width and `--phone`. They build Iwato with `-tags uitest` and drive `serve -fake`, the fake backend made for them. Terminal → `term-check`, `term-tabs-check`, `focus-check`, `keyboard-rows-check`; policy → `policy-check`; providers → `providers-check`; files → `files-check`; editor → `editor-check`; editor and terminal side by side → `split-check`; volumes → `volumes-check`; resources (the header, the sidebar's totals) → `resources-check`; publishing, settings, images, language, reset → `ingress-check`. Run them with:
 
-      cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@22 -- node <repo>/scripts/CHECK.cjs [--phone]
+      cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/CHECK.cjs [--phone]
 
 - After changing the on-screen keyboard handling or the page layout, also run `keyboard-rows-check` in a real browser (the terminal's rows must not change when the keyboard opens)
 - e2e: `MODE=tls internal/openshell/wslc/e2e.sh`, only when you touch the driver, the exchanges with OpenShell or the images, and only in a disposable Linux machine or container with passwordless sudo (it writes system paths). About 2 minutes, one run per machine at a time (a lock): give background runs a long timeout. `KEEP=1` keeps the work directory on failure
