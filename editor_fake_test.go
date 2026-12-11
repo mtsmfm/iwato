@@ -187,7 +187,7 @@ func TestEditorMedia(t *testing.T) {
 func TestEditorDir(t *testing.T) {
 	s, c, csrf := newFilesServer(t)
 	err := s.files.Do(context.Background(), "dev", "test", func(sc *sftp.Client) error {
-		for _, p := range []string{"t/b.txt", "t/A.md", "t/zdir/x", "t/Cdir/y", "t/node_modules/z.js"} {
+		for _, p := range []string{"t/b.txt", "t/A.md", "t/zdir/x", "t/Cdir/y", "t/node_modules/z.js", "t/.b.txt.iwato-0123456789ab"} { // the last: an upload in progress, not listed
 			if err := sc.MkdirAll(path.Dir(p)); err != nil {
 				return err
 			}

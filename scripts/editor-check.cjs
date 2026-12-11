@@ -6,7 +6,7 @@
 // meanwhile (overwrite, reload), the folder's list (beside the text, in
 // turns with it on phones; back, forward, up, breadcrumbs), a binary file refused, images previewed (PNG, SVG,
 // WebP; HTML named .png refused), audio and video played (Range), Ctrl+P left to the terminal, and a
-// stopped sandbox, uploads (dropped, picked, replacing) and downloads (a folder as a zip). The text is CodeMirror: Go and JavaScript highlighted,
+// stopped sandbox, uploads (dropped, picked, replacing, progress, 中止) and downloads (a folder as a zip). The text is CodeMirror: Go and JavaScript highlighted,
 // Ctrl+F's search, no CSP violations. A Markdown preview. Saves
 // screenshots. Usage
 // (AGENTS.md):
@@ -293,6 +293,19 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(/up\.txt/.test(await page.innerText('#confirm-text')), 'a name already there asks first');
       await page.click('#confirm-ok');
       check(await uploaded(1) && await read('/home/dev/work/iwato/docs/up.txt') === 'again\n', 'agreeing replaces it');
+      // On a slow link the bar counts the bytes sent; 中止 stops the upload
+      // without leaving the file.
+      const cdp = await page.context().newCDPSession(page);
+      const uplink = (bytes) => cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: bytes });
+      await cdp.send('Network.enable');
+      await uplink(256 << 10);
+      await page.setInputFiles(input, [{ name: 'slow.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(4 << 20) }]);
+      check(await page.waitForFunction((sel) => document.querySelector(sel + ' .editor-upload-meter').value > 0 && /^[\d.]+ (B|KB|MB) \/ 4\.0 MB \(\d+%\)$/.test(document.querySelector(sel + ' .editor-upload-amount').textContent), panelSel, { timeout: 10000 }).then(() => true, () => false), 'a slow upload shows the bytes sent');
+      await shot('editor-upload-progress.png');
+      await page.click(panelSel + ' .editor-upload-progress button');
+      check(await page.waitForFunction((sel) => /中止しました/.test(document.querySelector(sel).textContent), panelSel + ' .editor-status', { timeout: 5000 }).then(() => true, () => false) && await page.isHidden(panelSel + ' .editor-upload-progress'), '中止 stops it');
+      await uplink(-1);
+      check(await page.evaluate(async () => (await fetch('/api/sandboxes/dev/editor/stat?path=' + encodeURIComponent('/home/dev/work/iwato/docs/slow.bin'))).status) === 404, 'a stopped upload leaves no file');
       // A phone's row has one ⋯ for its actions.
       const save = (p, label) => phone ? pick(rowSel(p, '.editor-more'), label) : page.click(rowSel(p, '.editor-download'));
       if (phone) check(await page.isVisible(panelSel + ' .editor-upload-fab'), 'a phone uploads from the button over the list');

@@ -61,6 +61,9 @@ func rel(name string) string {
 // progress; listings leave them out.
 var tempPattern = regexp.MustCompile(`^\..+\.iwato-(?:old-)?[0-9a-f]{12}$`)
 
+// IsTemp tells whether name is one of those files.
+func IsTemp(name string) bool { return tempPattern.MatchString(name) }
+
 func tempName(p string, old bool) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)

@@ -120,7 +120,7 @@
     const opts = d.getFullYear() === new Date().getFullYear() ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { year: 'numeric', month: 'numeric', day: 'numeric' };
     return window.IwatoI18n.date(d.getTime(), opts);
   };
-  const sizeText = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  const sizeText = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
   // dirEntries checks a directory listing from the server (editor.go):
   // names without a slash, the kinds it knows, at most 2000.
   function dirEntries(data) {
@@ -766,6 +766,15 @@
 
         this.status = element('p', 'panel-meta editor-status');
         this.status.setAttribute('role', 'status');
+        // The upload's progress: the batch's bytes, the file and 中止.
+        this.uploadBox = element('div', 'editor-upload-progress');
+        this.uploadBox.hidden = true;
+        this.uploadMeter = element('progress', 'editor-upload-meter');
+        this.uploadMeter.setAttribute('aria-label', t('editor.upload.short'));
+        this.uploadName = element('span', 'editor-upload-name');
+        this.uploadAmount = element('span', 'editor-upload-amount');
+        this.uploadStop = button('button-subtle', t('editor.upload.cancel'), () => this.uploadAbort?.abort());
+        this.uploadBox.append(this.uploadMeter, this.uploadName, this.uploadAmount, this.uploadStop);
         // A sandbox whose files are not the home (its daemon has no SFTP
         // server): recreating it gives the home.
         this.rootNote = element('p', 'panel-meta editor-root-note');
@@ -860,7 +869,7 @@
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
         this.main.append(this.list, side, this.quick);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.status, this.menuBox);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.uploadBox, this.status, this.menuBox);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -1245,7 +1254,24 @@
       // of them) into dir, one after the other; a batch waits for the one
       // before.
       upload(items, dir) {
-        this.uploads = (this.uploads || Promise.resolve()).then(async () => this.uploadBatch(await items, dir)).catch((error) => { this.status.textContent = error.message; });
+        this.uploads = (this.uploads || Promise.resolve()).then(() => this.uploadBatch(items, dir)).catch((error) => { this.status.textContent = error.message; }).finally(() => { this.uploadBox.hidden = true; });
+      }
+
+      // showUpload shows the batch's progress ({n, count, name, sent,
+      // total}), or null while it is read and checked.
+      showUpload(p) {
+        this.uploadBox.hidden = false;
+        this.uploadStop.hidden = !p;
+        if (!p) {
+          this.uploadMeter.removeAttribute('value');
+          this.uploadName.textContent = t('editor.upload.preparing');
+          this.uploadAmount.textContent = '';
+          return;
+        }
+        this.uploadMeter.max = p.total || 1;
+        this.uploadMeter.value = p.sent;
+        this.uploadName.textContent = t('editor.upload.progress', p);
+        this.uploadAmount.textContent = t('editor.upload.amount', { sent: sizeText(p.sent), total: sizeText(p.total), percent: p.total ? Math.floor(p.sent * 100 / p.total) : 0 });
       }
 
       // uploadBatch replaces what is already there, as the server tells
@@ -1253,6 +1279,8 @@
       // folder whose files come again (the server refuses a name that
       // appeared since).
       async uploadBatch(items, dir) {
+        this.showUpload(null);
+        items = await items;
         if (!items.length) return;
         if (!this.writable(dir)) { this.status.textContent = t('error.editor_read_only'); return; }
         const top = (item) => item.path.split('/')[0];
@@ -1268,20 +1296,30 @@
         const taken = [...there].map((n) => items.some((i) => i.path.startsWith(n + '/')) ? n + '/' : n);
         if (taken.length && !await askConfirm(t('editor.upload.replace', { count: taken.length, names: taken.slice(0, 5).join(', ') + (taken.length > 5 ? ', …' : '') }), { ok: t('editor.upload.replaceOk'), danger: true })) return;
         const failed = [];
+        const total = items.reduce((n, item) => n + item.file.size, 0);
+        const abort = this.uploadAbort = new AbortController();
+        let done = 0, uploaded = 0;
         for (const [i, item] of items.entries()) {
-          this.status.textContent = t('editor.upload.progress', { name: item.path, n: i + 1, count: items.length });
+          if (abort.signal.aborted) break; // 中止 between two files
+          const show = (sent) => this.showUpload({ name: item.path, n: i + 1, count: items.length, sent: done + sent, total });
+          show(0);
           try {
             await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(join(dir, item.path)) + (there.has(top(item)) ? '&replace=1' : ''),
-              { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: item.file, timeoutMs: 24 * 3600 * 1000 });
+              { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: item.file, timeoutMs: 24 * 3600 * 1000, signal: abort.signal, onUploadProgress: show });
+            uploaded++;
           } catch (error) {
+            if (abort.signal.aborted) break;
             failed.push(item.path + ': ' + error.message);
           }
+          done += item.file.size;
         }
         if (this.dirs[dir]) this.dirs[dir].stale = true;
         this.renderList();
-        this.status.textContent = failed.length
-          ? t('editor.upload.failed', { failed: failed.length, count: items.length, error: failed[0] })
-          : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
+        this.status.textContent = abort.signal.aborted
+          ? t('editor.upload.cancelled', { uploaded, count: items.length })
+          : failed.length
+            ? t('editor.upload.failed', { failed: failed.length, count: items.length, error: failed[0] })
+            : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
       }
 
       // openMenu shows items ({label, run, disabled} or {label, href,
