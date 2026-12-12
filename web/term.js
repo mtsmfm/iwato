@@ -782,7 +782,7 @@
         const row = this.grid[y];
         if (!el || !row) continue;
         el.replaceChildren();
-        this.renderCells(row.cells, el, true);
+        this.renderCells(row.cells, el, true, this.under?.get(y));
         this.renderImages(row.img, el);
       }
       if (drawn) { this.decorateScreenLinks(this.dirty); if (this.hotGroup) this.lightLink(); if (this.hint) this.drawHint(); }
@@ -925,23 +925,27 @@
 
     // Draws cells into parent: runs of a style in a span, ASCII as text,
     // other characters in boxes of their cell width (fonts differ in width).
-    renderCells(cells, parent, grid) {
+    // The cells [hide[0], hide[1]) keep their text but are not shown.
+    renderCells(cells, parent, grid, hide) {
       let end = cells.length;
       if (grid) while (end > 0 && cells[end - 1].s === 0 && cells[end - 1].t === ' ') end--;
       let span = parent;
       let style = 0;
+      let hidden = false;
       let text = '';
       const flush = () => { if (text) { span.append(text); text = ''; } };
       for (let i = 0; i < end; i++) {
         const c = cells[i];
         if (c.w === 0) continue;
-        if (c.s !== style) {
+        const h = !!hide && i >= hide[0] && i < hide[1];
+        if (c.s !== style || h !== hidden) {
           flush();
           style = c.s;
-          if (style === 0) span = parent;
+          hidden = h;
+          if (style === 0 && !hidden) span = parent;
           else {
             span = document.createElement('span');
-            span.className = 'iw-s' + style;
+            span.className = [style && 'iw-s' + style, hidden && 'iw-hide'].filter(Boolean).join(' ');
             const link = this.styles.get(style)?.link;
             if (link) span.dataset.link = String(link);
             parent.append(span);
@@ -1045,10 +1049,20 @@
     }
 
     // Draws the composing text from the cursor, wrapping at the row's end.
+    // The cells under it are hidden, not just drawn over: a background
+    // reaches past its row and rounds to device pixels unlike the composing
+    // text, and showed as lines at its edges (Claude Code's cursor cell).
     drawPreedit() {
       const box = this.preedit;
+      const lines = box.hidden ? [] : preeditLayout(this.preeditText || '', this.cursor.x, this.cursor.y, this.cols, this.rows);
+      const under = new Map(lines.map((l) => [l.row, [l.col, l.col + l.chars.reduce((n, c) => n + c.w, 0)]]));
+      if (JSON.stringify([...under]) !== JSON.stringify([...this.under || []])) {
+        for (const y of [...this.under?.keys() || [], ...under.keys()]) this.dirty.add(y);
+        this.under = under;
+        this.schedule();
+      }
       if (box.hidden) return;
-      box.replaceChildren(...preeditLayout(this.preeditText || '', this.cursor.x, this.cursor.y, this.cols, this.rows).map((l) => {
+      box.replaceChildren(...lines.map((l) => {
         const line = document.createElement('div');
         line.className = 'iw-preedit-line';
         line.style.transform = 'translate(' + l.col * this.cellW + 'px,' + l.row * this.cellH + 'px)';
@@ -1182,6 +1196,7 @@
         this.preedit.hidden = true;
         this.preeditText = '';
         this.preedit.replaceChildren();
+        this.drawPreedit();
         if (event.data) this.typed(event.data.replace(/\r\n?|\n/g, '\r'));
         this.sent = input.value.length;
         setTimeout(() => { if (!this.composing) this.flushInput(); }, 0);

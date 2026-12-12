@@ -331,7 +331,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
 			case line == "agent":
 				// An agent that reports its state (OSC 7501): it works,
 				// waits quietly on background work, asks for an approval,
@@ -340,6 +340,12 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				t.d.addHistory(t.key, t.id+" $ "+line)
 				t.d.mu.Unlock()
 				go t.fakeAgent(t.d.watch(t.key))
+				continue
+			case line == "ccinput":
+				// Claude Code's input box: its own cursor an inverse cell,
+				// the terminal's cursor on it (where an IME composes).
+				rule := strings.Repeat("─", 40)
+				t.output("\r\n" + rule + "\r\n> \x1b[7m \x1b[27m\r\n" + rule + "\x1b[A\x1b[3G")
 				continue
 			case line == "lines":
 				// History to scroll through (and fetch).

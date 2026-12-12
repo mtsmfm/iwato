@@ -382,6 +382,22 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.waitForTimeout(400);
     const echoed = (await screenText()).split('\n').filter((l) => l.startsWith('岩戸'));
     check(echoed.length > 0 && echoed.at(-1) === '岩戸を 岩戸を', 'IME: committing by typing on sends only the committed text (' + JSON.stringify(echoed.at(-1)) + ')');
+    // Composing over Claude Code's input, whose cursor is an inverse cell:
+    // the cells under the composing text are hidden while it lasts (drawn
+    // over, their background showed as lines at its edges).
+    await page.keyboard.type('ccinput');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    const compose = (type, data) => input.evaluate((el, [type, data]) => el.dispatchEvent(new CompositionEvent(type, { data, bubbles: true })), [type, data]);
+    const hidden = () => card.locator('.iw-screen .iw-hide').evaluateAll((els) => els.map((e) => e.className + ':' + JSON.stringify(e.textContent)));
+    await compose('compositionstart', '');
+    await compose('compositionupdate', 'ああ');
+    await page.waitForTimeout(100);
+    const under = await hidden();
+    await compose('compositionend', '');
+    await page.waitForTimeout(100);
+    check(under.length === 1 && /^iw-s\d+ iw-hide:" "$/.test(under[0]) && (await hidden()).length === 0, 'IME: the inverse cell under the composing text is hidden while it lasts (' + JSON.stringify(under) + ')');
+    await page.keyboard.press('Enter');
     // With a Japanese IME on, Windows reports the arrows and Ctrl+letter
     // as keyCode 229 ("Process") outside a composition.
     const cdp = await context.newCDPSession(page);
