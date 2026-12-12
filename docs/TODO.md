@@ -31,6 +31,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - [ ] Import user presets from a URL
 - [ ] Still unverified against real traffic: pip/uv, `gem install`, `uv python install` through `releases.astral.sh` (where it redirects). yarn's `registry.yarnpkg.com` is in no preset
+- [ ] Taking a preset out of a sandbox created before an update keeps each rule the update changed (`presetRemoval` reports it as kept). The Playwright rules changed the shared `preset_storage_googleapis_com`, so this hits packages, tools and agents alike
 
 ## Providers
 
@@ -39,6 +40,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Images (ADR 0004)
 
 - [ ] Verify the arm64 image (for macOS)
+- [ ] OpenShell's seccomp denies `capset`, so Chromium 160 starts only with `--no-zygote` (141 starts without it). The browser checks call `chromium.launch()` without it and break once `~/.cache/iwato-browser`'s Playwright is updated. Upstream: allow a `capset` that raises nothing
 
 ## Windows app (ADR 0025) and phone access (ADR 0023)
 

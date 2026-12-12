@@ -66,7 +66,7 @@ Iwato のプリセット:
 | プリセット | 許すもの |
 |---|---|
 | 「パッケージ」(既定で入る) | どのプログラムからも読み取りだけ (GET・HEAD・OPTIONS と、npm の audit に要る POST): npm (スコープ付きのパッケージの `%2F` のため `allow_encoded_slash` 付き)、PyPI、RubyGems、crates.io、Go のモジュール。公開やアップロードは通りません |
-| 「ツールのインストール」(既定で入る) | どのプログラムからも読み取りだけ: mise、Node.js・Go・Rust のツールチェーン、uv の Python、GitHub (github.com、api.github.com、リリース・アーカイブの転送先、raw) |
+| 「ツールのインストール」(既定で入る) | どのプログラムからも読み取りだけ: mise、Node.js・Go・Rust のツールチェーン、uv の Python、GitHub (github.com、api.github.com、リリース・アーカイブの転送先、raw)、Playwright のブラウザ (`npx playwright install`) |
 | 「エージェントの CLI」(既定で入る。「ツールのインストール」も入る) | Claude Code・Grok Build・Codex のインストールと更新 |
 | 「よく読む参照先」 | どのプログラムからも読み取りだけ (GET・HEAD): Wikipedia (英語・日本語・画像)、arXiv (export.arxiv.org も)、MDN、docs.python.org、go.dev と pkg.go.dev、doc.rust-lang.org と docs.rs、nodejs.org、docs.ruby-lang.org と ruby-doc.org、GitHub Docs、man7.org、rfc-editor.org、`*.readthedocs.io`、Stack Overflow、Hacker News |
 | 「Antigravity CLI」(「ツールのインストール」も入る) | どのプログラムからも Antigravity CLI (agy) のログインと API: Google のトークンとユーザー情報、Cloud Code (`daily-cloudcode-pa`、`aicode`)。agy 自身の更新は含みません |
