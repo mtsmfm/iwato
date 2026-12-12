@@ -2095,7 +2095,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // elsewhere moving the list to its folder, links, the cap, errors,
   // reading the folder again, and the list and the file taking turns on a phone.
   const store = {}; let narrowWidth = false;
-  const box = {setInterval: () => 0, clearInterval: () => {}, window: {matchMedia: (q) => ({matches: q.includes('max-width') && narrowWidth})}, navigator: {languages: ['ja']}, localStorage: {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }}};
+  const box = {AbortController, setInterval: () => 0, clearInterval: () => {}, window: {matchMedia: (q) => ({matches: q.includes('max-width') && narrowWidth})}, navigator: {languages: ['ja']}, localStorage: {getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }}};
   vm.runInNewContext(i18nSource, box); vm.runInNewContext(editorSource, box); const E = box.window.IwatoEditor;
   assert.deepEqual(E.dirEntries({entries: [{name: '../x', kind: 'file'}, {name: 'a', kind: 'weird'}, {name: 'ok', kind: 'file', size: 3}], total: 1}).entries.map((e) => e.name), ['ok']);
   const fsTree = {
@@ -2105,11 +2105,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = [], uploads = []; let failDir = null, confirmAnswer = true;
+  const calls = [], searches = [], uploads = []; let failDir = null, confirmAnswer = true, slowStarted, stopNow;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
-    if (url.includes('/editor/upload?')) { uploads.push(url); if (options.body.name === 'bad') throw new Error('権限がありません'); return {}; }
+    if (url.includes('/editor/upload?')) {
+      uploads.push(url); if (options.body.name === 'bad') throw new Error('権限がありません');
+      if (options.body.name === 'stop') { stopNow(); return {}; }
+      if (options.body.name === 'slow') { options.onUploadProgress(3); slowStarted(); return new Promise((_, no) => options.signal.addEventListener('abort', () => no(new Error('時間切れ')))); }
+      return {};
+    }
     if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
     calls.push(url);
@@ -2260,7 +2265,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // agreed, nothing outside the home, a failure said.
   p.setDir('/home/dev/work/iwato'); await flush();
   assert.equal(p.uploadButton.disabled, false);
-  const item = (path) => ({path, file: {name: path.slice(path.lastIndexOf('/') + 1)}});
+  const item = (path, size = 1) => ({path, file: {name: path.slice(path.lastIndexOf('/') + 1), size}});
   p.upload([item('README.md'), item('new.txt'), item('docs/sub/x.md')], p.dir); await p.uploads;
   assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md&replace=1', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fnew.txt', '/api/sandboxes/dev/editor/upload?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2Fdocs%2Fsub%2Fx.md&replace=1'], 'a folder already there takes its files in');
   assert.match(p.status.textContent, /アップロードしました \(3 個\)/);
@@ -2271,6 +2276,15 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(uploads, [], 'declining the replace uploads nothing'); confirmAnswer = true;
   p.upload(Promise.resolve([item('bad'), item('ok.txt')]), '/home/dev/work/iwato/docs'); await p.uploads;
   assert.equal(uploads.splice(0).length, 2); assert.match(p.status.textContent, /\(1\/2 個\): bad: 権限がありません/);
+  // The progress counts the batch's bytes; 中止 stops the batch.
+  const slow = new Promise((ok) => { slowStarted = ok; });
+  p.upload([item('a.txt'), item('slow', 4), item('c.txt')], '/home/dev/work/iwato/docs'); await slow;
+  assert.deepEqual([p.uploadBox.hidden, p.uploadMeter.value, p.uploadMeter.max, p.uploadName.textContent, p.uploadAmount.textContent], [false, 4, 6, 'アップロード中 (2/3): slow', '4 B / 6 B (66%)']);
+  p.uploadStop.click(); await p.uploads;
+  assert.equal(uploads.splice(0).length, 2, 'the files after 中止 are not sent'); assert.equal(p.status.textContent, 'アップロードを中止しました (1/3 個はアップロード済み)'); assert.equal(p.uploadBox.hidden, true);
+  stopNow = () => p.uploadStop.click();
+  p.upload([item('stop'), item('c.txt')], '/home/dev/work/iwato/docs'); await p.uploads;
+  assert.equal(uploads.splice(0).length, 1, '中止 between two files stops the next'); assert.equal(p.status.textContent, 'アップロードを中止しました (1/2 個はアップロード済み)');
   // A drop's folders: the files in them with their paths from the drop.
   const fileEntry = (name) => ({isFile: true, name, file: (ok) => ok({name})});
   const dirEntry = (name, kids) => ({isDirectory: true, name, createReader: () => { let read = false; return {readEntries: (ok) => { ok(read ? [] : kids); read = true; }}; }});

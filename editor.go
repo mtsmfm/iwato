@@ -218,8 +218,9 @@ func editorKind(m fs.FileMode) string {
 }
 
 // readEditorDir lists the directory dir: directories first, then by name
-// (ignoring case), at most limit entries. A link is not followed beyond a
-// Stat to say what it leads to.
+// (ignoring case), at most limit entries, without the temporary files of
+// writes in progress (dav.IsTemp). A link is not followed beyond a Stat to
+// say what it leads to.
 func readEditorDir(c *sftp.Client, dir string, limit int) (*editorDir, error) {
 	fi, err := c.Stat(dir)
 	if err != nil {
@@ -237,7 +238,7 @@ func readEditorDir(c *sftp.Client, dir string, limit int) (*editorDir, error) {
 	}
 	entries := make([]editorEntry, 0, len(infos))
 	for _, e := range infos {
-		if e.Name() == "." || e.Name() == ".." || e.Name() == "" || strings.Contains(e.Name(), "/") {
+		if e.Name() == "." || e.Name() == ".." || e.Name() == "" || strings.Contains(e.Name(), "/") || dav.IsTemp(e.Name()) {
 			continue
 		}
 		v := editorEntry{Name: e.Name(), Kind: editorKind(e.Mode()), MTime: e.ModTime().Unix()}

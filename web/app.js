@@ -516,22 +516,43 @@
     });
   }
 
+  // xhrFetch is fetch through XMLHttpRequest, which reports the upload's
+  // progress (fetch does not): onProgress(bytes sent).
+  function xhrFetch(path, { method, headers, body, signal }, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, path);
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      xhr.responseType = 'blob';
+      xhr.upload.onprogress = (e) => onProgress(e.loaded);
+      xhr.onload = () => resolve(new Response(xhr.response, { status: xhr.status }));
+      xhr.onerror = () => reject(new TypeError('network'));
+      xhr.onabort = () => reject(new DOMException('aborted', 'AbortError'));
+      signal.addEventListener('abort', () => xhr.abort());
+      xhr.send(body);
+    });
+  }
+
+  // options: fetch's, plus timeoutMs and onUploadProgress (xhrFetch).
   async function api(path, options = {}) {
-    const { timeoutMs = 20000, ...requestOptions } = options;
+    const { timeoutMs = 20000, onUploadProgress, ...requestOptions } = options;
     const started = Date.now();
     const logged = path !== '/api/page-log';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    options.signal?.addEventListener('abort', () => controller.abort());
     try {
       const headers = { Accept: 'application/json', ...options.headers };
       if (['POST', 'PUT', 'DELETE'].includes(options.method)) {
         if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
         if (path !== '/api/session') headers['X-CSRF-Token'] = state.csrf;
       }
-      const response = await fetch(path, {
-        ...requestOptions, headers, credentials: 'same-origin', cache: 'no-store',
-        redirect: 'error', signal: controller.signal
-      });
+      const response = await (onUploadProgress
+        ? xhrFetch(path, { ...requestOptions, headers, signal: controller.signal }, onUploadProgress)
+        : fetch(path, {
+          ...requestOptions, headers, credentials: 'same-origin', cache: 'no-store',
+          redirect: 'error', signal: controller.signal
+        }));
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         // Details the page can act on (credential conflicts: the rules named).
