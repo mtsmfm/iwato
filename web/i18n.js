@@ -3066,7 +3066,7 @@
     'preset.packages.label': 'Packages',
     'preset.packages.note': 'Reads npm, PyPI, RubyGems, crates.io and Go modules. Publishing and uploading are refused.',
     'preset.tools.label': 'Tool installs',
-    'preset.tools.note': 'Reads mise, the Node.js, Go, Rust and uv Python runtimes, and GitHub releases and source.',
+    'preset.tools.note': 'Reads mise, the Node.js, Go, Rust and uv Python runtimes, GitHub releases and source, and Playwright\'s browsers.',
     'preset.agents.label': 'Agent CLIs',
     'preset.agents.note': 'Allows installing and updating Claude Code, Grok Build and Codex. Tool installs comes with it.',
     'preset.research.label': 'Reading references',
