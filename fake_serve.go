@@ -8,6 +8,7 @@ import (
 	"flag"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -38,6 +39,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 	latency := f.Duration("fake-latency", 0, "with -fake: added to the terminals' round trip")
 	policy := f.String("fake-policy", "", "with -fake: a YAML file with network_policies, dev's current rules")
 	gatewayLatency := f.Duration("fake-gateway-latency", 0, "with -fake: added to each gateway call")
+	demo := f.Bool("fake-demo", false, "with -fake: for demo videos, without the fake's banner and greeting, proposals, update, outdated sandbox or Tailscale offer")
 	return func() (*fakeRun, error) {
 		if *engineDown && !*fake {
 			return nil, errors.New("-fake-engine-down needs -fake")
@@ -66,7 +68,13 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 				return nil, err
 			}
 		}
-		d.oldRuntime = map[string]bool{"dev": true}
+		d.demo = *demo
+		if *demo {
+			// Tailscale set up (secret below): the page offers it otherwise.
+			c.Ingress = &IngressConfig{Provider: providerTailscale, Tailscale: &TailscaleIngressConfig{Owners: []string{"me@github"}}}
+		} else {
+			d.oldRuntime = map[string]bool{"dev": true}
+		}
 		d.seedVolumes(c)
 		d.seedProviders()
 		// A provider of a profile Iwato no longer offers (retiredProfiles).
@@ -80,6 +88,11 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 			seedFakePresets()
 			s.imageUpdates = &imageUpdates{src: newFakeImages()}
 			s.update = newFakeUpdate()
+			s.demo = *demo
+			if *demo {
+				s.update.current.Commit = strings.Repeat("2", 7) // edge's
+				_ = s.ingress.setSecret("tskey" + "-client-fakedemo00000000")
+			}
 			go s.update.loop(s.ctx)
 			s.autostart = &memoryAutostart{}
 			// The subscriptions' usage as read: Claude and Gemini now, Codex an

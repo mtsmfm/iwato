@@ -57,8 +57,9 @@ type authSession struct {
 type Server struct {
 	config Config
 	rt     Runtime
-	// fake: serve -fake, the fake backend of the browser checks (fake_hooks.go).
-	fake                                bool
+	// fake: serve -fake, the fake backend of the browser checks
+	// (fake_hooks.go); demo: -fake-demo, whose list does not say fake.
+	fake, demo                          bool
 	host, origin, bootstrap, cookieName string
 	bootstrapUntil                      time.Time
 	launchKey                           string // lets Iwato started again ask for a sign-in token (launch.go)
@@ -415,7 +416,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	s.ingress.observe(list)
 	s.resources.observe(list)
 	images, _ := s.imagesReady()
-	body := map[string]any{"fake": s.fake, "sandboxes": list, "images": images, "server": currentBuild()}
+	body := map[string]any{"fake": s.fake && !s.demo, "sandboxes": list, "images": images, "server": currentBuild()}
 	if s.update != nil {
 		b := s.update.currentBuild()
 		body["server"] = b

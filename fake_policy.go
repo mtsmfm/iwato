@@ -199,6 +199,9 @@ func (d *Fake) fakeDraft(name string) []v1.PolicyChunk {
 			chunks[i].RejectionReason = "already covered by approved chunk fake-gh (agent_authored or prior auto-approval)"
 		}
 	}
+	if d.demo {
+		chunks = slices.DeleteFunc(chunks, func(c v1.PolicyChunk) bool { return c.Status == "pending" })
+	}
 	d.drafts[name] = chunks
 	return chunks
 }
