@@ -66,7 +66,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const active = () => page.evaluate(() => { const a = document.activeElement; return a === document.body ? 'body' : a ? a.tagName.toLowerCase() + '.' + a.className : 'null'; });
     const onTerminal = async () => (await active()) === 'textarea.iw-input';
     const screen = card.locator('.iw-screen');
-    const more = card.locator('[aria-label="その他の操作"]');
+    const more = card.getByRole('button', { name: 'その他の操作' });
 
     await card.locator('.iw-input').focus();
     // The sandbox list is polled every 10 s; output comes in meanwhile.

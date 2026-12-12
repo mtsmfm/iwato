@@ -101,7 +101,7 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .iw-input{position:absolute;left:0;top:0;width:1px;pointer-events:none;height:var(--iw-ch);margin:0;padding:0;border:0;outline:none;resize:none;overflow:hidden;opacity:0;background:transparent;color:inherit;caret-color:transparent;font:inherit;line-height:var(--iw-ch);white-space:pre;z-index:2}
 /* The composing text: one background and underline per line, as per-cell ones leave seams at fractional device pixels */
 .iw-preedit{position:absolute;left:0;top:0;pointer-events:none;z-index:3}.iw-preedit-line{position:absolute;left:0;top:0;height:var(--iw-ch);line-height:var(--iw-ch);white-space:pre;background:#111419}.iw-preedit-line::after{content:"";position:absolute;left:0;right:0;bottom:2px;border-top:1px solid}
-.iw-composing .iw-cursor{visibility:hidden}
+.iw-composing .iw-cursor,.iw-hide{visibility:hidden}
 @media(prefers-reduced-motion:reduce){.iw-cursor.iw-blink{animation:none}}
 #create-openshell{display:flex;flex-direction:column;gap:8px}#create-persist{resize:vertical}
 .log-body{width:min(960px,100%)!important;height:min(80vh,100%)}.log-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.log-text{flex:1;min-height:0;margin:0;overflow:auto;background:#0c0f12;border:1px solid #2e3a35;border-radius:6px;padding:8px;font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#c9d2df;white-space:pre-wrap;overflow-wrap:anywhere}
