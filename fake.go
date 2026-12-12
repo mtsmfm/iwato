@@ -76,6 +76,8 @@ type Fake struct {
 	// oldRuntime: sandboxes created with older runtime images, until
 	// deleted (RecreateToUpdate).
 	oldRuntime map[string]bool
+	// demo (-fake-demo): no greeting in the terminals, no pending proposals.
+	demo bool
 }
 
 func NewFake() *Fake {
@@ -175,7 +177,11 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 	go func() {
 		// Not through output: the held screen goes on from what it had, as
 		// Iwato's does across attachments, without the replay.
-		_, _ = io.WriteString(t.p, "\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n"+history+"\r\n"+w.Name+" $ ")
+		hello := "\x1b[36mIWATO · FAKE\x1b[0m\r\n実際のシェルではありません。help / echo / clear を試せます。\r\n"
+		if d.demo {
+			hello = ""
+		}
+		_, _ = io.WriteString(t.p, strings.TrimPrefix(hello+history+"\r\n", "\r\n")+w.Name+" $ ")
 	}()
 	conn := termsync.Wrap(t, func(sz termsync.Size) error { return t.Resize(sz.Cols, sz.Rows) }, cols, rows)
 	if d.latency > 0 {
