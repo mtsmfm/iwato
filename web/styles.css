@@ -394,4 +394,4 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .terminal-surface[data-restarting=true] .terminal-host{visibility:hidden}
 .policy-filter-row{display:flex;align-items:center;gap:8px;flex:0 1 30em;min-width:0}.policy-panel[data-policy-view=yaml] .policy-filter-row{display:none}.policy-filter{min-width:0}.policy-filter-count{margin:0;white-space:nowrap}
 @media(max-width:720px){.policy-bar-row{flex-wrap:wrap}.policy-filter-row{order:1;flex-basis:100%}}
-.policy-dialog{z-index:35}.policy-dialog>.login-body{width:min(880px,100%);overflow:hidden;gap:8px}.policy-dialog-main{overflow:auto;min-height:0}.policy-dialog .panel-title{font-size:14px}
+.policy-dialog{z-index:35}.policy-dialog>.login-body{width:min(880px,100%);overflow:hidden;gap:8px;background:#171c22;border-color:#343b46}.policy-dialog-main{overflow:auto;min-height:0}.policy-dialog .panel-title{font-size:14px}
