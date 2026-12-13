@@ -99,7 +99,7 @@ func TestOpenShellAtlassianE2E(t *testing.T) {
 	}
 	// A provider of the real profile takes the refresh configuration (the
 	// gateway does not call Atlassian before the expiry).
-	if err := o.CreateProvider(ctx, "atlassian-real-e2e", atlassianProfileID, map[string]string{atlassianCredentialKey: "at-SECRET-real"}); err != nil {
+	if err := o.CreateProvider(ctx, "atlassian-real-e2e", atlassianProfileID, map[string]string{atlassianCredentialKey: "at-SECRET-real"}, nil); err != nil {
 		t.Fatal("create:", err)
 	}
 	defer o.DeleteProvider(context.Background(), "atlassian-real-e2e")

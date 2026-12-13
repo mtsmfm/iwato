@@ -135,7 +135,7 @@ func TestOpenShellProvidersE2E(t *testing.T) {
 		profile string
 		creds   map[string]string
 	}{"github-e2e": {"iwato-github", ghCreds}, "github-other": {"iwato-github", ghCreds}, "claude-e2e": {claudeSubscriptionProfileID, clCreds}} {
-		if err := o.CreateProvider(ctx, name, p.profile, p.creds); err != nil {
+		if err := o.CreateProvider(ctx, name, p.profile, p.creds, nil); err != nil {
 			t.Fatal("create provider", name, ":", err)
 		}
 	}
@@ -152,8 +152,12 @@ func TestOpenShellProvidersE2E(t *testing.T) {
 	if i < 0 || list[i].Profile != "iwato-github" || !slices.Equal(list[i].Keys, []string{"GH_TOKEN", "GITHUB_TOKEN"}) {
 		t.Fatalf("listed providers: %+v", list)
 	}
-	if err := o.UpdateProvider(ctx, "github-e2e", ghCreds); err != nil {
+	// The config comes back as it is (the Codex sign-in's account: codex.go).
+	if err := o.UpdateProvider(ctx, "github-e2e", ghCreds, map[string]string{"e2e_config": "v"}); err != nil {
 		t.Fatal("update:", err)
+	}
+	if list, _, err := o.ListProviders(ctx); err != nil || list[slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == "github-e2e" })].Config["e2e_config"] != "v" {
+		t.Fatalf("config: %v %+v", err, list)
 	}
 	if kek := os.Getenv("OPENSHELL_E2E_KEK"); kek != "" {
 		if st, err := os.Stat(kek); err != nil || st.Size() != 32 || st.Mode().Perm() != 0o600 {

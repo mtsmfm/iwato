@@ -186,18 +186,18 @@ func (r *spyRuntime) DeleteRefresh(ctx context.Context, provider, key string) er
 	return r.Fake.DeleteRefresh(ctx, provider, key)
 }
 
-func (r *spyRuntime) UpdateProvider(ctx context.Context, name string, creds map[string]string) error {
+func (r *spyRuntime) UpdateProvider(ctx context.Context, name string, creds, config map[string]string) error {
 	r.mu.Lock()
 	r.calls = append(r.calls, "update "+name+" "+strings.Join(mapKeys(creds), ","))
 	r.mu.Unlock()
-	return r.Fake.UpdateProvider(ctx, name, creds)
+	return r.Fake.UpdateProvider(ctx, name, creds, config)
 }
 
-func (r *spyRuntime) CreateProvider(ctx context.Context, name, profile string, creds map[string]string) error {
+func (r *spyRuntime) CreateProvider(ctx context.Context, name, profile string, creds, config map[string]string) error {
 	r.mu.Lock()
 	r.calls = append(r.calls, "create "+name+" "+profile+" "+strings.Join(mapKeys(creds), ","))
 	r.mu.Unlock()
-	return r.Fake.CreateProvider(ctx, name, profile, creds)
+	return r.Fake.CreateProvider(ctx, name, profile, creds, config)
 }
 
 func (r *spyRuntime) RotateRefresh(ctx context.Context, provider, key string) (RefreshInfo, error) {

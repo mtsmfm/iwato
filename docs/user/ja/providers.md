@@ -17,7 +17,6 @@ Iwato のプロバイダーの種類:
 | 「Claude Code」 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude のアカウントでログイン (下記)。api.anthropic.com に送ります |
 | 「Grok Build」 | `XAI_OAUTH_TOKEN` | xAI のアカウントでログイン (下記) |
 | 「Codex」 | `CODEX_CHATGPT_ACCESS_TOKEN`、`CODEX_CHATGPT_ACCOUNT_ID` | ChatGPT のアカウントでログイン (下記)。chatgpt.com/backend-api/codex と /backend-api/wham に送ります |
-| 「OpenAI API」 | `OPENAI_API_KEY` | api.openai.com/v1 |
 | OpenRouter | `OPENROUTER_API_KEY` | openrouter.ai/api |
 | 「Atlassian」 | `ATLASSIAN_ACCESS_TOKEN` | OAuth (下記)。`claude` が mcp.atlassian.com/v2/mcp に送ります |
 | GitHub | `GH_TOKEN`、`GITHUB_TOKEN` | `gh` と HTTPS の git が使います。読み取りと clone・fetch。書き込みと push は提案の承認で |
@@ -70,7 +69,9 @@ Iwato が `claude auth login` と同じく、Claude Code 自身の公開クラ�
 
 ### Codex の ChatGPT でのログイン
 
-Iwato が auth.openai.com に Codex のデバイスコードのログインでログインします (PC でもスマホでも同じ手順)。ログインには Codex 自身の公開クライアント ID を使います。先に ChatGPT の設定 (セキュリティ) で Codex のデバイスコードのログインを有効にしてください。サンドボックスでは、ターミナルが `~/.codex/auth.json` をプロバイダーのプレースホルダーで書くので (ないとき、または Iwato が書いたものだけ)、`codex` はログインした状態で起動します。トークンはゲートウェイが更新します。このファイルの中身は表示しないでください (エージェントの会話にプレースホルダーが入るとその会話は止まります)。前に `codex login` していたら `codex logout` してから新しいターミナルを開きます。確かめるには `codex exec 'hello'`。Codex のアプリ (コネクター)・プラグイン・テレメトリーはプロバイダーの規則に含まないので、その提案は承認するか拒否します。
+Iwato が auth.openai.com に Codex のデバイスコードのログインでログインします (PC でもスマホでも同じ手順)。ログインには Codex 自身の公開クライアント ID を使います。先に ChatGPT の設定 (セキュリティ) で Codex のデバイスコードのログインを有効にしてください。サンドボックスでは、ターミナルが `~/.codex/auth.json` を、トークンはプロバイダーのプレースホルダー、ChatGPT のアカウント ID は実際の値で書くので (ないとき、または Iwato が書いたものだけ。アカウント ID は秘密ではなく、Codex が自分のワークスペースと照らし合わせます)、`codex` はログインした状態で起動します。前の版でログインした Codex のプロバイダーは、一度「再接続」してから再起動します (それまでは `codex` が `selected workspace missing from routing discovery` で失敗します)。トークンはゲートウェイが更新します。このファイルの中身は表示しないでください (エージェントの会話にプレースホルダーが入るとその会話は止まります)。前に `codex login` していたら `codex logout` してから新しいターミナルを開きます。確かめるには `codex exec 'hello'`。Codex のアプリ (コネクター)・プラグイン・テレメトリーはプロバイダーの規則に含まないので、その提案は承認するか拒否します。
+
+「OpenAI API」の種類はなくなりました。この種類で作ったプロバイダーは「プロバイダー」で消すまで残ります。外してから消してください。API キーを使うときは [カスタムのプロバイダー](#カスタムのプロバイダー) を作ります。
 
 ### Antigravity CLI
 

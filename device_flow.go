@@ -72,8 +72,8 @@ type deviceService struct {
 	refreshCode, refreshHint     string
 	failed                       func(err error) (flowText, bool)
 	// accept checks the tokens and gives the provider's credentials other
-	// than key (nil: none), or refuses them.
-	accept func(oauthTokens) (map[string]string, *flowText)
+	// than key and its config (nil: none), or refuses them.
+	accept func(oauthTokens) (creds, config map[string]string, refused *flowText)
 }
 
 // deviceFlowMax bounds a flow's wait for the owner's approval (the
@@ -369,14 +369,14 @@ func (s *Server) devicePoll(ctx context.Context, f *deviceFlow, svc *deviceServi
 	f.status, f.message = "exchanging", coded("oauth_received", nil, "トークンを受け取りました…")
 	f.device = ""
 	fl.mu.Unlock()
-	extra, refused := svc.accept(tokens)
+	extra, config, refused := svc.accept(tokens)
 	if refused != nil {
 		result("failed", *refused, flowText{}, nil)
 		return
 	}
 	hctx, cancel := context.WithTimeout(f.life, 2*time.Minute)
 	defer cancel()
-	g := oauthGrant{log: svc.log, name: f.name, reconnect: f.reconnect, profile: s.deviceProfile(svc), key: svc.key, clientID: backend.ClientID(), extra: extra,
+	g := oauthGrant{log: svc.log, name: f.name, reconnect: f.reconnect, profile: s.deviceProfile(svc), key: svc.key, clientID: backend.ClientID(), extra: extra, config: config,
 		noRefresh: svc.noRefresh, refreshCode: svc.refreshCode, refreshHint: svc.refreshHint,
 		named: func(name string) {
 			fl.mu.Lock()

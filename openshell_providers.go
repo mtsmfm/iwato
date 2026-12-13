@@ -214,6 +214,7 @@ func (o *OpenShell) ListProviders(ctx context.Context) ([]ProviderInfo, map[stri
 				}
 			}
 			sort.Strings(info.Keys)
+			info.Config = p.GetConfig()
 			list = append(list, info)
 		}
 		if token = resp.GetNextPageToken(); token == "" {
@@ -231,7 +232,7 @@ func (o *OpenShell) ListProviders(ctx context.Context) ([]ProviderInfo, map[stri
 	return list, attached, nil
 }
 
-func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, credentials map[string]string) error {
+func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error {
 	if err := o.profiles(ctx); err != nil {
 		return errCodeEn("profile_import_failed", map[string]any{"detail": safeCLIError(err)}, "プロファイルを取り込めません: "+err.Error(), "cannot import the profile: "+english(err), err)
 	}
@@ -239,13 +240,13 @@ func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, cr
 	if err != nil {
 		return err
 	}
-	_, err = sdk.Providers().Create(ctx, openshellWorkspace, &v1.Provider{Name: name, Type: profile, Spec: v1.ProviderSpec{Credentials: credentials}})
+	_, err = sdk.Providers().Create(ctx, openshellWorkspace, &v1.Provider{Name: name, Type: profile, Spec: v1.ProviderSpec{Credentials: credentials, Config: config}})
 	return err
 }
 
 // UpdateProvider replaces the values (OpenShell merges by key; every key
 // of the profile is given).
-func (o *OpenShell) UpdateProvider(ctx context.Context, name string, credentials map[string]string) error {
+func (o *OpenShell) UpdateProvider(ctx context.Context, name string, credentials, config map[string]string) error {
 	sdk, _, err := o.clients(ctx)
 	if err != nil {
 		return err
@@ -254,7 +255,7 @@ func (o *OpenShell) UpdateProvider(ctx context.Context, name string, credentials
 	if err != nil {
 		return err
 	}
-	_, err = sdk.Providers().Update(ctx, openshellWorkspace, &v1.Provider{ID: p.ID, Name: name, Type: p.Type, ResourceVersion: p.ResourceVersion, Spec: v1.ProviderSpec{Credentials: credentials}})
+	_, err = sdk.Providers().Update(ctx, openshellWorkspace, &v1.Provider{ID: p.ID, Name: name, Type: p.Type, ResourceVersion: p.ResourceVersion, Spec: v1.ProviderSpec{Credentials: credentials, Config: config}})
 	return err
 }
 

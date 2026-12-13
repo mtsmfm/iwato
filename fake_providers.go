@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -115,6 +116,7 @@ func (d *Fake) ListProviders(context.Context) ([]ProviderInfo, map[string][]stri
 	defer d.mu.Unlock()
 	var list []ProviderInfo
 	for _, p := range d.prov.list {
+		p.Config = maps.Clone(p.Config)
 		list = append(list, p)
 	}
 	attached := map[string][]string{}
@@ -124,7 +126,7 @@ func (d *Fake) ListProviders(context.Context) ([]ProviderInfo, map[string][]stri
 	return list, attached, nil
 }
 
-func (d *Fake) CreateProvider(_ context.Context, name, profile string, credentials map[string]string) error {
+func (d *Fake) CreateProvider(_ context.Context, name, profile string, credentials, config map[string]string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.prov.list == nil {
@@ -133,7 +135,7 @@ func (d *Fake) CreateProvider(_ context.Context, name, profile string, credentia
 	if _, ok := d.prov.list[name]; ok {
 		return fmt.Errorf("provider %s already exists", name)
 	}
-	p := ProviderInfo{Name: name, Profile: profile, CreatedAt: time.Now().UTC()}
+	p := ProviderInfo{Name: name, Profile: profile, Config: maps.Clone(config), CreatedAt: time.Now().UTC()}
 	for k := range credentials {
 		p.Keys = append(p.Keys, k)
 	}
@@ -141,11 +143,19 @@ func (d *Fake) CreateProvider(_ context.Context, name, profile string, credentia
 	return nil
 }
 
-func (d *Fake) UpdateProvider(_ context.Context, name string, _ map[string]string) error {
+func (d *Fake) UpdateProvider(_ context.Context, name string, _, config map[string]string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.prov.list[name]; !ok {
+	p, ok := d.prov.list[name]
+	if !ok {
 		return fmt.Errorf("provider %s not found", name)
+	}
+	if len(config) > 0 {
+		if p.Config == nil {
+			p.Config = map[string]string{}
+		}
+		maps.Copy(p.Config, config)
+		d.prov.list[name] = p
 	}
 	return nil
 }

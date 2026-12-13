@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -53,7 +54,8 @@ func newFakeOpenAI(t *testing.T, account string) (*httptest.Server, *int) {
 }
 
 // The ChatGPT sign-in creates the provider with the access token and the
-// account the id token names; a sign-in without an account creates nothing.
+// account the id token names, also in its config (a reconnect adds it to a
+// provider made without); a sign-in without an account creates nothing.
 func TestCodexFlowCreatesTheProvider(t *testing.T) {
 	shortXAIPolls(t)
 	o := newOAuthTest(t)
@@ -77,14 +79,29 @@ func TestCodexFlowCreatesTheProvider(t *testing.T) {
 	if strings.Contains(o.logs.String(), "SECRET") {
 		t.Fatal("a value reached the log")
 	}
+	account := func(name string) string {
+		list, _, _ := o.rt.ListProviders(context.Background())
+		return codexAccountOf(list, []string{name})
+	}
+	if a := account("codex-subscription"); a != "acct-1" {
+		t.Fatalf("config %q", a)
+	}
+	if err := o.rt.Fake.CreateProvider(context.Background(), "codex-old", codexSubscriptionProfileID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	v = x.start(`{"name":"codex-old","reconnect":true}`)
+	if done := x.wait(v.ID, "done", "failed"); done.Status != "done" || account("codex-old") != "acct-1" {
+		t.Fatalf("%+v %q", done, account("codex-old"))
+	}
 
+	calls := len(o.rt.log())
 	srv2, _ := newFakeOpenAI(t, "")
 	o.s.codex.backend = &codexOAuth{Client: srv2.Client(), Issuer: srv2.URL, ID: codexClientID}
 	v = x.start(`{"name":"no-account"}`)
 	if done := x.wait(v.ID, "done", "failed"); done.Status != "failed" || done.MessageCode != "oauth_codex_no_account" {
 		t.Fatalf("%+v", done)
 	}
-	if len(o.rt.log()) != len(want) {
+	if len(o.rt.log()) != calls {
 		t.Fatalf("%q", o.rt.log())
 	}
 }

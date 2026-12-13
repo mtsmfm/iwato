@@ -229,12 +229,6 @@ var providerProfiles = []providerProfile{
 		Hint:        "Iwato がターミナルで ~/.codex/auth.json をこのプロバイダーのプレースホルダーで書きます (中身を表示しないでください)。前に codex login していたら codex logout してから新しいターミナルを開きます。付け外しと再接続は再起動で反映されます。ログインは ChatGPT の設定 (セキュリティ) で Codex のデバイスコードのログインを有効にしてから。確かめるには codex exec 'hello'。",
 	},
 	{
-		ID: "iwato-openai", Label: "OpenAI API", Group: groupAgent,
-		Note:        "OPENAI_API_KEY。api.openai.com/v1 に送ります (推論の POST も可)。",
-		Credentials: []profileCredential{{Name: "api_key", Label: "API キー"}},
-		Hint:        "OpenAI の SDK は OPENAI_API_KEY を読みます。codex を API キーで使うときは printenv OPENAI_API_KEY | codex login --with-api-key (プレースホルダーが ~/.codex/auth.json に入ります)。",
-	},
-	{
 		ID: "iwato-openrouter", Label: "OpenRouter", Group: groupAgent,
 		Note:        "OPENROUTER_API_KEY。openrouter.ai/api に送ります (推論の POST も可)。",
 		Credentials: []profileCredential{{Name: "api_key", Label: "API キー"}},

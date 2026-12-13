@@ -55,7 +55,7 @@ func TestOpenShellPresetsE2E(t *testing.T) {
 	o.profilesDone = true
 	gh, _ := profileByID("iwato-github")
 	creds, _ := profileCredentials(gh, map[string]string{"token": "ghp_e2eSECRETpresets"})
-	if err := o.CreateProvider(ctx, "github-pre", "iwato-github", creds); err != nil {
+	if err := o.CreateProvider(ctx, "github-pre", "iwato-github", creds, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer o.DeleteProvider(context.Background(), "github-pre")
