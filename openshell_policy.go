@@ -48,6 +48,15 @@ type PolicyRuleView struct {
 	// names it from the attached providers).
 	Provider *RuleProvider `json:"provider,omitempty"`
 	Chunks   []ChunkLink   `json:"chunks,omitempty"`
+	// Presets are the sandbox's presets that have a rule of this name
+	// (namePresetRules).
+	Presets []RulePreset `json:"presets,omitempty"`
+}
+
+// RulePreset is a preset behind a rule: its ID and label with parameters.
+type RulePreset struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // RuleProvider is the provider behind a _provider_* rule and its profile.

@@ -644,10 +644,11 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(await provDenied.count() === 0 && (await prov.locator('.policy-src[data-source=provider-host]').innerText()) === 'トークン: github-personal', 'the provider\'s endpoint allows it now, still with the credential');
     await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .apply-badge'), null, { timeout: 30000 });
 
-    // The history: the policy repository's commits, each with its diff
-    // and, but the first, 取り消す.
+    // The history, in a dialog: the policy repository's commits, each
+    // with its diff and, but the first, 取り消す.
     await current.getByRole('button', { name: '履歴' }).click();
-    const history = panel.locator('.policy-history');
+    const policyDialog = page.locator('.policy-dialog');
+    const history = policyDialog.locator('.policy-history');
     await history.locator('.policy-commit').first().waitFor();
     const commits = await history.locator('.policy-commit-what').allInnerTexts();
     check(commits.some((c) => c.startsWith('Approve proposal fake-git as rule allow_github_com_443')) && /^Start from the presets|^Import the policy/.test(commits.at(-1)) && await history.locator('.policy-commit').last().getByRole('button', { name: /を取り消す$/ }).count() === 0, 'the commits, newest first; the first cannot be undone: ' + commits.slice(-2).join(' / '));
@@ -655,8 +656,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await presetCommit.getByRole('button', { name: /の差分を見る$/ }).click();
     await history.locator('.policy-commit-diff .diff-add').first().waitFor();
     check((await history.locator('.policy-commit-diff').innerText()).includes('+'), 'a commit shows its diff');
-    await history.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(dir, 'history.png'), fullPage: true });
+    check(await policyDialog.evaluate((el) => { const r = el.querySelector('.login-body').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }), 'the history dialog fits the window');
+    await page.screenshot({ path: path.join(dir, 'history.png') });
     // Undo the method and path added to the provider's endpoint.
     await presetCommit.getByRole('button', { name: /を取り消す$/ }).click();
     await dialog.waitFor();
@@ -664,8 +665,10 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#confirm-ok');
     await history.locator('.policy-commit-what').first().filter({ hasText: /^Revert / }).waitFor().catch(async () => console.log('error: ' + await panel.locator('.panel-error').innerText().catch(() => '')));
     await prov.locator('.policy-allow', { hasText: 'POST /repos/mtsmfm/iwato/releases' }).waitFor({ state: 'detached' });
-    check(true, 'the revert is a commit of its own, and the rule is as before');
-    await current.getByRole('button', { name: '履歴を閉じる' }).click();
+    check(await policyDialog.locator('.proposal-done', { hasText: '取り消しました。' }).isVisible(), 'the revert is a commit of its own, the rule is as before, and the dialog says it');
+    await page.keyboard.press('Escape');
+    await policyDialog.waitFor({ state: 'detached' });
+    check(await page.evaluate(() => document.activeElement?.textContent === '履歴'), 'Esc closes the history and the focus goes back to its button');
     await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .apply-badge'), null, { timeout: 30000 });
 
     // A change made outside Iwato: a banner with import and overwrite; the
@@ -699,19 +702,18 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     // Network presets: the fake's own one, with a parameter, goes in and
     // out again.
     await current.getByRole('button', { name: 'プリセット', exact: true }).click();
-    const presets = panel.locator('.policy-presets');
+    const presets = policyDialog.locator('.policy-presets');
     const writeRow = presets.locator('.policy-preset-choice', { hasText: '社内のミラーに書き込む' });
     await writeRow.waitFor();
-    check(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the presets do not make the panel scroll sideways');
+    check(await policyDialog.locator('.policy-dialog-main').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the presets do not make the dialog scroll sideways');
     await writeRow.locator('.preset-param').fill('mtsmfm/iwato');
     await writeRow.getByRole('button', { name: '入れる' }).click();
     check((await page.locator('#confirm-text').innerText()).includes('mtsmfm/iwato'), 'putting a preset in asks first, with its parameter');
     await page.click('#confirm-ok');
     await rule('mirror_mtsmfm_iwato').waitFor();
     await presets.locator('.policy-preset', { hasText: '(mtsmfm/iwato)' }).waitFor();
-    check(true, 'the preset\'s rule is in the policy and the preset is listed as in');
-    await presets.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: path.join(dir, 'presets.png'), fullPage: true });
+    check(await rule('mirror_mtsmfm_iwato').locator('.policy-src[data-source=preset]').innerText() === 'プリセット: 社内のミラーに書き込む (mtsmfm/iwato)', 'the preset\'s rule is in the policy, named after it, and the preset is listed as in');
+    await page.screenshot({ path: path.join(dir, 'presets.png') });
     await presets.locator('.policy-preset', { hasText: '(mtsmfm/iwato)' }).getByRole('button', { name: '外す' }).click();
     await page.click('#confirm-ok');
     await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .policy-current')?.innerText.includes('mirror_mtsmfm_iwato'));
@@ -725,7 +727,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await presets.getByRole('button', { name: '保存' }).click();
     await presets.locator('.preset-editor .preset-error', { hasText: 'github.com:443' }).waitFor();
     check(true, 'the editor shows why a preset a provider\'s rule disagrees with is refused');
-    check(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the YAML editor does not make the panel scroll sideways');
+    check(await policyDialog.locator('.policy-dialog-main').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the YAML editor does not make the dialog scroll sideways');
     await presets.locator('.preset-editor').screenshot({ path: path.join(dir, 'preset-editor.png') });
     // CodeMirror, highlighted, and what is typed is what is saved.
     check(await yaml.locator('.cm-editor .cm-lineNumbers').count() === 1 && await yaml.locator('.cm-editor').evaluate((el) => {
@@ -744,9 +746,15 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(reopened.includes('tools.example.com') && reopened.endsWith('# 手で入力\n'), 'the saved file opens again with what was typed');
     await presets.locator('.preset-editor').getByRole('button', { name: '削除' }).click();
     await page.click('#confirm-ok');
-    await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .policy-presets')?.innerText.includes('check-tool.yaml'));
+    await page.waitForFunction(() => !document.querySelector('.policy-dialog .policy-presets')?.innerText.includes('check-tool.yaml'));
     check(true, 'a deleted preset leaves the list');
-    await current.getByRole('button', { name: 'プリセットを閉じる' }).click();
+    await policyDialog.getByRole('button', { name: '閉じる', exact: true }).first().click();
+    await policyDialog.waitFor({ state: 'detached' });
+    // The filter: the rules with every word, kept while the policy changes.
+    const filter = current.locator('.policy-filter');
+    await filter.fill('pypi mirror');
+    check(JSON.stringify(await current.locator('.policy-rule:visible .policy-rule-name').allInnerTexts()) === '["allow_pypi_org_443"]' && await current.locator('.policy-filter-count').innerText() === '1 件', 'the filter shows the rules with every word');
+    await filter.fill('');
     // The policy as YAML: the view replaces the lists and fills the tab, a
     // rule the provider's makes ambiguous is refused, a rule is added after the summary, edits
     // survive switching views, and a save against an older version is refused.

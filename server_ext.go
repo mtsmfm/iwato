@@ -145,6 +145,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 			}
 		}
 		nameProviderRules(v.Policy, providers)
+		namePresetRules(v.Policy, sb.Presets)
 		offerBindings(v.Policy, list, attached)
 		for i := range v.Pending {
 			if p := v.Pending[i].plan; p != nil {
@@ -419,6 +420,30 @@ func nameProviderRules(p *CurrentPolicy, byRule map[string]RuleProvider) {
 	for i, r := range p.Rules {
 		if rp, ok := byRule[r.Name]; ok && r.Source == "provider" {
 			p.Rules[i].Provider = &rp
+		}
+	}
+}
+
+// namePresetRules names, per rule of the sandbox's own, the presets of
+// the sandbox that have a rule of that name.
+func namePresetRules(p *CurrentPolicy, refs []PresetRef) {
+	if p == nil {
+		return
+	}
+	byRule := map[string][]RulePreset{}
+	for _, ref := range refs {
+		rules, err := presetRefRules(ref)
+		if err != nil {
+			continue
+		}
+		preset := RulePreset{ID: ref.ID, Label: ref.label()}
+		for name := range rules {
+			byRule[name] = append(byRule[name], preset)
+		}
+	}
+	for i, r := range p.Rules {
+		if r.Source != "provider" {
+			p.Rules[i].Presets = byRule[r.Name]
 		}
 	}
 }

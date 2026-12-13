@@ -19,7 +19,7 @@ const refusalsSource = fs.readFileSync(root + 'refusals.js', 'utf8');
 const resourcesSource = fs.readFileSync(root + 'resources.js', 'utf8');
 class Element {
   constructor(tag = 'div') {
-    Object.assign(this, {tagName: tag, children: [], hidden: false, disabled: false, className: '', dataset: {}, style: {setProperty(key, value) { this[key] = value; }}, attributes: {}, listeners: {}, textWrites: 0, clientWidth: 520, clientHeight: 320, offsetHeight: 60});
+    Object.assign(this, {tagName: tag, ...(tag === 'input' && {value: ''}), children: [], hidden: false, disabled: false, className: '', dataset: {}, style: {setProperty(key, value) { this[key] = value; }}, attributes: {}, listeners: {}, textWrites: 0, clientWidth: 520, clientHeight: 320, offsetHeight: 60});
     this.classList = {
       add: c => { this.className += ' ' + c; },
       remove: c => { this.className = this.className.split(' ').filter(v => v !== c).join(' '); },
@@ -28,9 +28,10 @@ class Element {
   }
   get textContent() { return this.text || ''; }
   set textContent(value) { this.text = value; this.textWrites++; }
-  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
-  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
-  after(...nodes) { const list = this.parent.children; for (const node of nodes) node.parent = this.parent; list.splice(list.indexOf(this) + 1, 0, ...nodes); }
+  // As in a browser, a node moves from where it was.
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+  replaceChildren(...nodes) { for (const node of this.children) node.parent = null; this.children = []; this.append(...nodes); }
+  after(...nodes) { for (const node of nodes) node.remove(); const list = this.parent.children; for (const node of nodes) node.parent = this.parent; list.splice(list.indexOf(this) + 1, 0, ...nodes); }
   // As in a browser, placeholder and title reflect their attributes.
   setAttribute(key, value) { this.attributes[key] = String(value); if (key === 'placeholder' || key === 'title') this[key] = String(value); }
   getAttribute(key) { return this.attributes[key] ?? null; }
@@ -288,7 +289,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const nodes = (n) => [n, ...n.children.flatMap(nodes)];
   const texts = (n) => nodes(n).map((x) => x.textContent).filter(Boolean).join('\n');
   const find = (n, label) => nodes(n).find((x) => x.tagName === 'button' && (x.textContent === label || x.attributes['aria-label'] === label));
-  // The panel: 0 the header (0 the switch and refresh, 1 status, 2 error, 3 done, 4 drift), 1 the lists (0 waiting, 1 the policy, 2 history, 3 rejected), 2 the YAML.
+  // The panel: 0 the header (0 the switch and refresh, 1 status, 2 error, 3 done, 4 drift; error and done move into an open dialog), 1 the lists (0 waiting, 1 the policy, 2 rejected), 2 the YAML.
+  // The history and the presets open in a dialog on app-shell.
+  const policyDialog = (env) => env.els['app-shell'].children.find((n) => n.className.includes('policy-dialog'));
   const pendingSec = (env) => env.policy().children[1].children[0];
   const pendingItems = (env) => nodes(pendingSec(env)).filter((n) => n.className === 'review-item');
   const review = (env) => nodes(pendingSec(env)).find((n) => n.className === 'review-detail');
@@ -433,10 +436,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       env.setProposalHandler((path) => path.endsWith('/approve') ? response({ok: true}) : path.endsWith('/preview') ? response(preview) : response({...proposalItem, pending: [], rejected: [item], ...more}));
       if (more.host) env.setHostHandler(more.host);
       await readPolicy(env);
-      find(env.policy().children[1].children[3], '承認する').click(); await flush(); await runTimers(env);
+      find(env.policy().children[1].children[2], '承認する').click(); await flush(); await runTimers(env);
       return env;
     };
-    const opened = (env) => nodes(env.policy().children[1].children[3]).find((n) => n.className === 'review-detail');
+    const opened = (env) => nodes(env.policy().children[1].children[2]).find((n) => n.className === 'review-detail');
     const gw = await openRejected(rejectedProposal, {hostGateways: ['host.docker.internal'], listenPort: 17600});
     assert.match(texts(opened(gw)), /host\.docker\.internal は Iwato が動くマシンのループバックに届きます/);
     assert.match(texts(opened(gw)), /ポート 17600 は Iwato 自身のポートです/); assert.match(texts(opened(gw)), /検査せずに許可します \(L4\)/);
@@ -454,7 +457,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     // Closed: the list's button again, nothing sent.
     const closed = await openRejected(fine);
     find(opened(closed), '閉じる').click(); await flush();
-    assert.equal(opened(closed), undefined); assert(find(closed.policy().children[1].children[3], '承認する')); assert.equal(mutations(closed).length, 0);
+    assert.equal(opened(closed), undefined); assert(find(closed.policy().children[1].children[2], '承認する')); assert.equal(mutations(closed).length, 0);
     // The credential it would carry is a checkbox, as for a pending one, and an endpoint left uninspected next to an inspected one still goes as proposed.
     const mixed = {...fine, endpoints: [fine.endpoints[0], {host: 'y.example', ports: [443]}]};
     const tok = await openRejected(mixed, {}, {yaml: 'allow_x:\n  endpoints: []\n', attach: [{provider: 'gh', host: 'x.example', path: '/a'}]});
@@ -514,7 +517,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('approve.js: the rows, the scope (as proposed when nothing was narrowed, the 16 limit), the host warnings, broad writes');
   }
   const withPolicy = {...proposalItem, policy: {version: 3, loaded: false, rules: [{name: 'git', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], inspect: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/o/r.git/**'}, {method: '*', path: '/o/r.git/info/**'}], deny: [{method: 'DELETE', path: '/**'}], allowedIps: ['100.64.0.0/10', 42, '']}]},
-    {name: 'api', binaries: ['/usr/bin/curl', '/usr/bin/wget'], endpoints: [{host: 'api.example.com', ports: [443, 8443], inspect: 'rest', enforcement: 'audit', access: 'read-only', rules: []}, {host: 'example.com', ports: [80], inspect: '', rules: []}]}]}};
+    {name: 'api', presets: [{id: 'packages', label: 'パッケージ'}], binaries: ['/usr/bin/curl', '/usr/bin/wget'], endpoints: [{host: 'api.example.com', ports: [443, 8443], inspect: 'rest', enforcement: 'audit', access: 'read-only', rules: []}, {host: 'example.com', ports: [80], inspect: '', rules: []}]}]}};
   const pol = await environment({fake: false, status: 'running'}); const shaA = '1'.repeat(40), shaB = '2'.repeat(40);
   let drifted = false;
   pol.setProposalHandler((path) => path.endsWith('/policy/commits') ? response({commits: [{sha: shaA, time: 9, subject: 'Approve proposal x <b>', kind: 'approve'}, {sha: shaB, time: 8, subject: 'Start from the presets packages', kind: 'import', root: true}, {sha: 'bad'}]})
@@ -528,6 +531,21 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // The last of a kind goes with its endpoint or rule: no × for it.
   assert.equal(find(current, 'プログラム /usr/bin/git を外す'), undefined); assert.equal(find(current, '宛先 github.com:443 を外す'), undefined);
   assert(find(current, 'プログラム /usr/bin/curl を外す') && find(current, '宛先 example.com:80 を外す'));
+  const srcOf = (rule) => nodes(current.children.find((n) => n.dataset.rule === rule)).filter((n) => n.className === 'policy-src').map((n) => n.textContent);
+  assert.deepEqual(srcOf('git'), ['手で追加']); assert.deepEqual(srcOf('api'), ['プリセット: パッケージ'], 'a preset\'s rule names the preset');
+  {
+    // The filter hides the rules without every word, across renders.
+    const filter = nodes(current).find((n) => n.className === 'text-input policy-filter');
+    const shownRules = () => pol.policy().children[1].children[1].children.filter((n) => n.dataset.rule && !n.hidden).map((n) => n.dataset.rule);
+    const count = () => nodes(pol.policy().children[1].children[1]).find((n) => n.className === 'panel-meta policy-filter-count').textContent;
+    filter.value = 'EXAMPLE.com:80'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api']); assert.equal(count(), '1 件');
+    filter.value = 'github delete'; filter.listeners.input(); assert.deepEqual(shownRules(), ['git'], 'a deny rule and the host');
+    filter.value = 'パッケージ'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api'], 'the preset\'s name');
+    filter.value = 'zzz'; filter.listeners.input(); assert.deepEqual(shownRules(), []); assert.equal(count(), '合う規則はありません');
+    await readPolicy(pol); assert.deepEqual(shownRules(), [], 'kept by a refresh');
+    filter.value = ''; filter.listeners.input(); assert.deepEqual(shownRules(), ['git', 'api']); assert.equal(count(), '');
+  }
+  ok('a preset\'s rule names it, and the filter narrows the rules by name, host, path and preset');
   const posted = (op) => pol.requests.filter((r) => r.path === '/api/sandboxes/api/policy/' + op);
   find(current, '規則「git」を外す').click(); await flush(); assert.equal(posted('remove').length, 0, 'removing asks first');
   pol.setConfirm(true); find(pol.policy().children[1].children[1], '規則「git」を外す').click(); await flush();
@@ -627,7 +645,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('denied requests list under their endpoint; picked ones go into add-allow, a provider\'s into a new rule by hand');
   }
   find(pol.policy().children[1].children[1], '履歴').click(); await flush();
-  const hist = pol.policy().children[1].children[2]; assert.equal(hist.hidden, false);
+  const hist = nodes(policyDialog(pol)).find((n) => n.className === 'policy-history'); assert.equal(hist.hidden, false);
+  assert.equal(policyDialog(pol).attributes['aria-modal'], 'true'); assert.equal(pol.policy().children[0].children.length, 3, 'the error and done lines moved into the dialog');
   assert.equal(pol.requests.at(-1).path, '/api/sandboxes/api/policy/commits');
   assert.match(texts(hist), /1111111\nApprove proposal x <b>/); assert.equal(nodes(hist).filter((x) => x.className === 'policy-commit').length, 2, 'malformed commits are dropped');
   assert.equal(find(hist, '2222222 を取り消す'), undefined, 'the first commit cannot be reverted');
@@ -638,7 +657,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.match(pol.confirmations.at(-1), /「Approve proposal x <b>」を取り消しますか/); assert.equal(pol.requests.filter((r) => r.path.endsWith('/revert')).length, 0, 'cancelled: nothing sent');
   pol.setConfirm(true); find(hist, '1111111 を取り消す').click(); await flush();
   assert.equal(pol.requests.filter((r) => r.path === '/api/sandboxes/api/policy/commits/' + shaA + '/revert').length, 1);
-  ok('the history lists the commits, shows a diff and reverts one after a question');
+  assert.match(texts(policyDialog(pol)), /取り消しました。/, 'what it did shows in the dialog');
+  find(policyDialog(pol), '閉じる').click();
+  assert.equal(policyDialog(pol), undefined); assert.equal(hist.hidden, true); assert.match(pol.policy().children[0].children[3].textContent, /取り消しました。/, 'the done line went back');
+  ok('the history opens in a dialog, lists the commits, shows a diff and reverts one after a question');
   {
     // A change made outside Iwato: the banner, import, overwrite after a question.
     drifted = true; await readPolicy(pol); await flush();
@@ -655,7 +677,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
   ok('a drift shows a banner with import and overwrite');
   find(pol.policy().children[1].children[1], 'プリセット').click(); await flush(); await flush();
-  const presetBox = () => nodes(pol.policy().children[1].children[1]).find((x) => x.className === 'policy-presets');
+  const presetBox = () => nodes(policyDialog(pol)).find((x) => x.className === 'policy-presets');
   assert.match(texts(presetBox()), /パッケージのダウンロード/); assert.match(texts(presetBox()), /読めないプリセット bad\.yaml: field x not found/); assert.match(texts(presetBox()), /読めないプリセット odd\.yaml: 規則 r: \$\{x\} という params はありません/, 'a coded file error is worded by the page');
   assert.equal(nodes(presetBox()).filter((x) => x.textContent === '入れる').length, 2, 'a preset without parameters that is in is not offered again');
   pol.setConfirmHandler(null); pol.setConfirm(true);
@@ -664,8 +686,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(JSON.parse(pol.requests.find((r) => r.path === '/api/sandboxes/api/presets/apply').body), {id: 'user:mirror', params: {repo: 'mtsmfm/iwato'}});
   find(presetBox(), '外す').click(); await flush(); await flush();
   assert.deepEqual(JSON.parse(pol.requests.find((r) => r.path === '/api/sandboxes/api/presets/remove').body), 'packages');
-  assert.match(pol.policy().children[0].children[3].textContent, /allow_x_443 は残しました/);
-  ok('the policy tab puts a preset in with its parameters and takes one out, naming the rules it left');
+  assert.match(texts(policyDialog(pol)), /allow_x_443 は残しました/);
+  find(policyDialog(pol), '閉じる').click(); assert.equal(policyDialog(pol), undefined);
+  ok('the presets dialog puts a preset in with its parameters and takes one out, naming the rules it left');
   const staleEg = await environment({fake: false}); staleEg.setConfirm(true); staleEg.setProposalHandler((path) => path.endsWith('/approve') ? response({error: 'この依頼は決定済みです'}, 409) : response(proposalItem)); await readPolicy(staleEg);
   await approveFirst(staleEg);
   assert.equal(mutations(staleEg).length, 1); assert.equal(staleEg.policy().children[0].children[2].hidden, false); assert.match(staleEg.policy().children[0].children[2].textContent, /決定済み/);
@@ -1731,10 +1754,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.match(texts(lists.policy().children[1].children[1]), /規則なし 1/, 'the folded header counts it');
   ok('an approved proposal without its rule offers to put the rule back and undo');
   // Rejected: newest 10, then the rest; hits since; OpenShell's own.
-  const rejItems = () => lists.policy().children[1].children[3].children.filter((n) => n.className === 'proposal-item');
-  assert.equal(rejItems().length, 10); assert.match(texts(lists.policy().children[1].children[3]), /^却下した提案 \(12\)/);
+  const rejItems = () => lists.policy().children[1].children[2].children.filter((n) => n.className === 'proposal-item');
+  assert.equal(rejItems().length, 10); assert.match(texts(lists.policy().children[1].children[2]), /^却下した提案 \(12\)/);
   assert.match(texts(rejItems()[0]), /に却下 · 却下後も 2 回、最後は \d\d:\d\d/); assert.match(texts(rejItems()[1]), /OpenShell が自動で却下 \(承認済みの提案と同じ宛先\)/); assert.doesNotMatch(texts(rejItems()[2]), /却下後も/);
-  find(lists.policy().children[1].children[3], 'もっと見る (ほか 2 件)').click(); await flush();
+  find(lists.policy().children[1].children[2], 'もっと見る (ほか 2 件)').click(); await flush();
   assert.equal(rejItems().length, 12);
   find(rejItems()[0], '承認する').click(); await flush();
   for (const [id, x] of [...lists.timeouts]) if (x.ms === 250) { lists.timeouts.delete(id); x.fn(); }
