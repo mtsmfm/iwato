@@ -35,6 +35,7 @@ Start with the settings' Startup checks (WSLc or the engine, and the configurati
 - **The Files tab or the network drive shows only the home, not `/tmp` ("Opens the home only")**: the sandbox's daemon (from an older standard image) serves only the home; recreate it with the standard image
 - **A broken terminal screen**: turn on terminal recordings and replay them ([terminals](terminals.md#terminal-recordings))
 - **Windows cannot copy a large file to the drive**: Windows' WebDAV client stops at about 48 MB by default
+- **The Windows disk fills up with `wsl-crash-*.dmp` files**: WSL writes the dump of every program that crashes in a sandbox to `%LOCALAPPDATA%\Temp\wslc-crashes`, whatever its size. Iwato leaves the memory out of these dumps, but not in sandboxes created by an earlier Iwato: recreate them ([sandboxes](sandboxes.md#recreate)). The files can be deleted
 
 ## Published ports
 

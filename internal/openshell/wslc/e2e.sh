@@ -256,9 +256,10 @@ fi
 if [ "${ONLY:-}" != iwato ]; then
 section driver
 free_dns
-out=$(os sandbox create --name once --no-keep -- sh -c 'echo MARK-OK; id -u')
+out=$(os sandbox create --name once --no-keep -- sh -c 'echo MARK-OK; id -u; cat /proc/self/coredump_filter')
 check "a command runs and its output comes back" '[[ $out == *MARK-OK* ]]'
 check "the workload runs as a non-root user" '[[ $out == *$'"'"'\n'"'"'1000* ]]'
+check "the workload's core dumps leave out its memory" '[[ $out == *00000000* ]]'
 
 free_dns
 out=$(os sandbox create --name egress --no-keep -- sh -c 'timeout 5 bash -c "echo > /dev/tcp/1.1.1.1/80" && echo OPEN || echo BLOCKED')

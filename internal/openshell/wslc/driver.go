@@ -108,12 +108,13 @@ type Config struct {
 	// openshell-sandbox is not PID 1 (the kernel drops the signals a PID 1
 	// has no handler for). Off by default.
 	ShellInit bool
-	// LegacyTerm is Iwato's daemon (cmd/iwato-entrypoint), placed at
-	// termd.LegacyPath on each start of a sandbox whose main process runs
-	// from there (one made before the image carried the daemon), or nil for
-	// none. Sandboxes of the image convention (docs/adr/0005) get nothing
-	// from the driver: the image carries the daemon and the Policy Advisor
-	// guide.
+	// LegacyTerm is Iwato's daemon (cmd/iwato-entrypoint), or nil for none.
+	// It starts each new workload (no-core-dumps, from the runtime
+	// directory), and is placed at termd.LegacyPath on each start of a
+	// sandbox whose main process runs from there (one made before the image
+	// carried the daemon). Sandboxes of the image convention
+	// (docs/adr/0005) get the daemon and the Policy Advisor guide from the
+	// image.
 	LegacyTerm []byte
 }
 
@@ -815,12 +816,22 @@ func (d *driver) provisionSteps(ctx context.Context, sb *computev1.DriverSandbox
 	if gpu {
 		workloadLabels[labelGPU] = "true"
 	}
+	cmd := []string{sandboxBinaryPath, "launch-capability-free", fmt.Sprint(id.UID), fmt.Sprint(id.GID), bootstrapPath}
+	if workspace == defaultWorkspace {
+		cmd = append(cmd, defaultWorkspace)
+	}
+	if len(d.cfg.LegacyTerm) > 0 {
+		cmd = append([]string{runtimeDaemonPath, "no-core-dumps"}, cmd...)
+	}
+	if d.cfg.ShellInit {
+		cmd = append([]string{"/bin/sh", "-c", shellInit, "openshell-init"}, cmd...)
+	}
 	flags := append([]string{"--name", name}, labelFlags(workloadLabels)...)
 	flags = append(flags,
 		"--network", "none",
 		"--user", "0:0", // launch-capability-free drops to the identity
 		"--workdir", "/",
-		"--entrypoint", sandboxBinaryPath,
+		"--entrypoint", cmd[0],
 		"--env", "OPENSHELL_LOG_LEVEL="+firstNonEmpty(spec.GetLogLevel(), d.cfg.LogLevel),
 		"--env", "OPENSHELL_TELEMETRY_ENABLED=false",
 		"--mount", "type=volume,source="+channel+",target="+channelMount,
@@ -843,19 +854,7 @@ func (d *driver) provisionSteps(ctx context.Context, sb *computev1.DriverSandbox
 		}
 		flags = append(flags, "--memory", v)
 	}
-	args := []string{"launch-capability-free", fmt.Sprint(id.UID), fmt.Sprint(id.GID), bootstrapPath}
-	if workspace == defaultWorkspace {
-		args = append(args, defaultWorkspace)
-	}
-	if d.cfg.ShellInit {
-		for i, f := range flags {
-			if f == sandboxBinaryPath && i > 0 && flags[i-1] == "--entrypoint" {
-				flags[i] = "/bin/sh"
-			}
-		}
-		args = append([]string{"-c", shellInit, "openshell-init", sandboxBinaryPath}, args...)
-	}
-	cid, err := d.w.create(ctx, flags, img.ID, args...)
+	cid, err := d.w.create(ctx, flags, img.ID, cmd[1:]...)
 	if err != nil {
 		return "ContainerCreateFailed", err
 	}
@@ -1076,6 +1075,9 @@ func (d *driver) stageWorkload(ctx context.Context, cid string, id identity, bin
 	}
 	if defaultWS {
 		entries = append(entries, tarEntry{name: "sandbox", dir: true, mode: 0o700, uid: u, gid: g})
+	}
+	if len(d.cfg.LegacyTerm) > 0 {
+		entries = append(entries, tarEntry{name: strings.TrimPrefix(runtimeDaemonPath, "/"), mode: 0o555, data: d.cfg.LegacyTerm})
 	}
 	archive, err := buildTar(entries)
 	if err != nil {

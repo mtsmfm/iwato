@@ -1,9 +1,10 @@
 // Package termbin carries the iwato-entrypoint binary (cmd/iwato-entrypoint)
 // built for Linux on this exe's architecture. scripts/build-exe.sh puts it
 // in bin/ for the exe's build (go build -overlay). The sandbox image
-// carries its own; this one is what the WSLc driver places, as iwato-term,
-// in sandboxes that run it from the legacy path. Without it (go test, a
-// plain go build) Binary is nil.
+// carries its own; this one is what the WSLc driver starts each new
+// workload with (no-core-dumps) and places, as iwato-term, in sandboxes
+// that run it from the legacy path. Without it (go test, a plain go build)
+// Binary is nil.
 package termbin
 
 import (

@@ -12,6 +12,7 @@
 //	iwato-entrypoint list [-spawn] -key KEY
 //	iwato-entrypoint kill -key KEY NAME
 //	iwato-entrypoint sftp -root DIR [-show PATH:PATH...]
+//	iwato-entrypoint no-core-dumps CMD ARG...
 //
 // serve is the daemon (a new sandbox's main process; -detached: one that
 // attach -spawn started, which leaves when another serves the key); it
@@ -21,7 +22,12 @@
 // stdout, so they never write to stderr. sftp serves DIR (/, or the home
 // for an older Iwato) over SFTP on stdin and stdout, as the exec's user,
 // and writes nothing else; -show lists the folders on the way to those
-// paths when they cannot be read (rootsftp.Serve).
+// paths when they cannot be read (rootsftp.Serve). no-core-dumps execs
+// CMD with a core dump filter of 0, which fork and exec keep: WSLc pipes
+// every core dump to a file on the Windows host whatever RLIMIT_CORE says
+// (one browser's dump filled the disk), and a sandbox cannot set the filter
+// itself (its /proc is read-only). The WSLc driver starts each new
+// workload with it, from its runtime directory.
 package main
 
 import (
@@ -31,6 +37,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"iwato/internal/agentsmd"
 	"iwato/internal/rootsftp"
@@ -42,6 +49,14 @@ func main() {
 		usage()
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "no-core-dumps" && len(args) > 0 {
+		if err := os.WriteFile("/proc/self/coredump_filter", []byte("0"), 0); err != nil {
+			fmt.Fprintln(os.Stderr, "iwato-entrypoint:", err)
+		}
+		err := syscall.Exec(args[0], args, os.Environ())
+		fmt.Fprintln(os.Stderr, "iwato-entrypoint:", err)
+		os.Exit(127)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	key := fs.String("key", "default", "the daemon's key (Iwato's sandbox name)")

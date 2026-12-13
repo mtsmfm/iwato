@@ -40,7 +40,7 @@ func main() {
 	logLevel := flag.String("log-level", "info", "log level passed to sandboxes and supervisors")
 	stateDir := flag.String("state-dir", wslc.DefaultStateDir(), "where each sandbox's boundary files are kept")
 	shellInit := flag.Bool("shell-init", false, "experiment: run the sandbox under /bin/sh so that it is not PID 1")
-	legacyTerm := flag.String("legacy-term", "", "Iwato's daemon, placed at its legacy path in the sandboxes whose main process runs it from there (none when empty)")
+	legacyTerm := flag.String("legacy-term", "", "Iwato's daemon, which starts new workloads and is placed at its legacy path in the sandboxes whose main process runs it from there (none when empty)")
 	flag.Parse()
 	var term []byte
 	if *legacyTerm != "" {
