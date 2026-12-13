@@ -32,6 +32,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Import user presets from a URL
 - [ ] Still unverified against real traffic: pip/uv, `gem install`, `uv python install` through `releases.astral.sh` (where it redirects). yarn's `registry.yarnpkg.com` is in no preset
 - [ ] Taking a preset out of a sandbox created before an update keeps each rule the update changed (`presetRemoval` reports it as kept). The Playwright rules changed the shared `preset_storage_googleapis_com`, so this hits packages, tools and agents alike
+- [ ] A preset with the shared `preset_storage_googleapis_com` (packages, tools, agents; Antigravity CLI through tools) cannot be added to a sandbox that lacks that rule but has another rule with the same storage.googleapis.com:443 endpoint (no path, as an approved host-wide proposal has): OpenShell would fold it there, so Iwato refuses with `preset_would_fold` until that rule is taken out. Tools got it with Playwright's bucket
 
 ## Providers
 
