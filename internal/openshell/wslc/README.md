@@ -81,6 +81,14 @@ Every sandbox, with or without a GPU, gets `--shm-size 1g` (WSLc's 64 MB
 /dev/shm crashes browsers, e.g. the Selkies desktop of the standard image): a
 cap on the tmpfs, not an allocation.
 
+Each new workload starts through Iwato's daemon (`-legacy-term`), staged
+at `/.openshell/runtime/iwato-entrypoint`: `no-core-dumps` sets
+`coredump_filter` to 0 and execs `openshell-sandbox`. WSLc pipes every core
+dump to `%TEMP%\wslc-crashes` on the Windows host, whatever its size or
+RLIMIT_CORE (one browser's dump reached 700 GB); without memory the dumps
+stay small. Without the daemon (`go test`, plain builds) the workload
+starts from `openshell-sandbox` directly.
+
 Not supported: PID limits and resource admission. WSLc has no `--cap-drop` or no-new-privileges, so the workload
 relies on `launch-capability-free` dropping them.
 

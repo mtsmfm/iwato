@@ -26,6 +26,7 @@ const (
 	boundaryCertPath    = "/.openshell/channel/sandbox/server.crt"
 	boundaryKeyPath     = "/.openshell/channel/sandbox/server.key"
 	sandboxBinaryPath   = "/.openshell/runtime/openshell-sandbox"
+	runtimeDaemonPath   = "/.openshell/runtime/iwato-entrypoint"
 	supervisorMount     = "/.openshell/supervisor"
 	supervisorBinary    = "/openshell-supervisor"
 	supervisorHealth    = "/run/openshell/health.sock"
