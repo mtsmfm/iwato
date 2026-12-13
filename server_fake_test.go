@@ -225,3 +225,29 @@ func TestWebSocketPingIsAnswered(t *testing.T) {
 		}
 	}
 }
+
+// restart=1 ends the terminal and attaches a new one, without its history,
+// and the sandbox keeps running.
+func TestWebSocketRestartKeepsTheSandbox(t *testing.T) {
+	s, _ := newTestServer(t)
+	c, csrf := login(t, s)
+	request(t, s, "/api/sandboxes/dev/start", "POST", "", c, csrf)
+	v := viewWS(t, dial(t, s, c, csrf), 80, 24)
+	if e := v.Input([]byte("echo old-marker\r")); e != nil {
+		t.Fatal(e)
+	}
+	waitText(t, v, "\nold-marker\ndev $")
+	h := http.Header{"Origin": {s.origin}, "Cookie": {c.String()}}
+	ws, _, e := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.origin, "http")+"/ws/dev?term=main&restart=1&csrf="+csrf, h)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { ws.Close() })
+	if text := waitText(t, viewWS(t, ws, 80, 24), "dev $"); strings.Contains(text, "old-marker") {
+		t.Fatalf("the restarted terminal shows the old one: %q", text)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if st := s.rt.Status(context.Background(), Sandbox{Name: "dev"}).State; st != "running" {
+		t.Fatalf("the sandbox is %s after the restart", st)
+	}
+}
