@@ -54,7 +54,7 @@ func TestOpenShellPolicyYAMLE2E(t *testing.T) {
 	o.profilesDone = true
 	gh, _ := profileByID("iwato-github")
 	creds, _ := profileCredentials(gh, map[string]string{"token": "ghp_e2eSECRETyaml"})
-	if err := o.CreateProvider(ctx, "github-yaml", "iwato-github", creds); err != nil {
+	if err := o.CreateProvider(ctx, "github-yaml", "iwato-github", creds, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer o.DeleteProvider(context.Background(), "github-yaml")

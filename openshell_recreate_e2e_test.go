@@ -77,7 +77,7 @@ func TestOpenShellRecreateE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	const provider = "github-recreate"
-	if err := o.CreateProvider(ctx, provider, "iwato-github", creds); err != nil {
+	if err := o.CreateProvider(ctx, provider, "iwato-github", creds, nil); err != nil {
 		t.Fatal("create provider:", err)
 	}
 	defer func() { _ = o.DeleteProvider(context.Background(), provider) }()

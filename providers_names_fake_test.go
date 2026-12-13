@@ -27,34 +27,34 @@ func TestCreateProviderNamed(t *testing.T) {
 	d := NewFake()
 	d.seedProviders()
 	// A given name is used as is, and a taken one fails.
-	if n, err := createProviderNamed(ctx, d, "gh", "iwato-github", nil); n != "gh" || err != nil {
+	if n, err := createProviderNamed(ctx, d, "gh", "iwato-github", nil, nil); n != "gh" || err != nil {
 		t.Fatal(n, err)
 	}
-	if _, err := createProviderNamed(ctx, d, "gh", "iwato-github", nil); !isAlreadyExists(err) {
+	if _, err := createProviderNamed(ctx, d, "gh", "iwato-github", nil, nil); !isAlreadyExists(err) {
 		t.Fatal(err)
 	}
 	// None given: the profile's, skipping the names listed.
 	for _, want := range []string{"github", "github-2"} {
-		if n, err := createProviderNamed(ctx, d, "", "iwato-github", nil); n != want || err != nil {
+		if n, err := createProviderNamed(ctx, d, "", "iwato-github", nil, nil); n != want || err != nil {
 			t.Fatal(n, err, want)
 		}
 	}
-	if n, err := createProviderNamed(ctx, d, "", "iwato-openrouter", nil); n != "openrouter-2" || err != nil {
+	if n, err := createProviderNamed(ctx, d, "", "iwato-openrouter", nil, nil); n != "openrouter-2" || err != nil {
 		t.Fatal(n, err)
 	}
 	// Taken meanwhile: the gateway says so and the next is tried.
 	r := &staleList{Fake: d}
-	if n, err := createProviderNamed(ctx, r, "", "iwato-github", nil); n != "github-3" || err != nil || !slices.Equal(r.creates, []string{"github", "github-2", "github-3"}) {
+	if n, err := createProviderNamed(ctx, r, "", "iwato-github", nil, nil); n != "github-3" || err != nil || !slices.Equal(r.creates, []string{"github", "github-2", "github-3"}) {
 		t.Fatal(n, err, r.creates)
 	}
 	// Another error stops at once.
 	r = &staleList{Fake: d, fail: errors.New("gateway down")}
-	if _, err := createProviderNamed(ctx, r, "", "iwato-github", nil); err == nil || err.Error() != "gateway down" || len(r.creates) != 1 {
+	if _, err := createProviderNamed(ctx, r, "", "iwato-github", nil, nil); err == nil || err.Error() != "gateway down" || len(r.creates) != 1 {
 		t.Fatal(err, r.creates)
 	}
 	// All taken: a bounded number of tries.
 	r = &staleList{Fake: d, fail: status.Error(codes.AlreadyExists, "provider already exists")}
-	if _, err := createProviderNamed(ctx, r, "", "iwato-github", nil); err == nil || !strings.Contains(err.Error(), "名前を入力") || len(r.creates) != providerNameRetries {
+	if _, err := createProviderNamed(ctx, r, "", "iwato-github", nil, nil); err == nil || !strings.Contains(err.Error(), "名前を入力") || len(r.creates) != providerNameRetries {
 		t.Fatal(err, len(r.creates))
 	}
 }
@@ -63,19 +63,19 @@ func (r *staleList) ListProviders(context.Context) ([]ProviderInfo, map[string][
 	return nil, nil, nil
 }
 
-func (r *staleList) CreateProvider(ctx context.Context, name, profile string, creds map[string]string) error {
+func (r *staleList) CreateProvider(ctx context.Context, name, profile string, creds, config map[string]string) error {
 	r.creates = append(r.creates, name)
 	if r.fail != nil {
 		return r.fail
 	}
-	return r.Fake.CreateProvider(ctx, name, profile, creds)
+	return r.Fake.CreateProvider(ctx, name, profile, creds, config)
 }
 
 // The API creates a provider without a name and answers with the name.
 func TestProviderAPICreatesWithoutAName(t *testing.T) {
 	_, _, do, _ := providerServerCookie(t)
 	l := listProviders(t, do)
-	if l.Profiles[6].DefaultName != "github" || l.Profiles[5].DefaultName != "atlassian" || l.Profiles[9].DefaultName != "comfy-cloud" || l.Profiles[0].DefaultName != "claude-subscription" || l.Profiles[1].DefaultName != "grok-subscription" || l.Profiles[2].DefaultName != "codex-subscription" {
+	if l.Profiles[5].DefaultName != "github" || l.Profiles[4].DefaultName != "atlassian" || l.Profiles[8].DefaultName != "comfy-cloud" || l.Profiles[0].DefaultName != "claude-subscription" || l.Profiles[1].DefaultName != "grok-subscription" || l.Profiles[2].DefaultName != "codex-subscription" {
 		t.Fatalf("%d profiles", len(l.Profiles))
 	}
 	for _, want := range []string{"github", "github-2"} {

@@ -98,7 +98,7 @@ func TestOpenShellAmbiguityE2E(t *testing.T) {
 	o.profilesDone = true
 	ghProf, _ := profileByID(githubProfileID)
 	creds, _ := profileCredentials(ghProf, map[string]string{"token": "ghp_e2eSECRETambiguity"})
-	if err := o.CreateProvider(ctx, "github-amb", githubProfileID, creds); err != nil {
+	if err := o.CreateProvider(ctx, "github-amb", githubProfileID, creds, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer o.DeleteProvider(context.Background(), "github-amb")
@@ -112,7 +112,7 @@ func TestOpenShellAmbiguityE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer o.DeleteProviderProfile(context.Background(), "amb-e2e")
-	if err := o.CreateProvider(ctx, "amb", "amb-e2e", map[string]string{"AMB_E2E_KEY": "e2eSECRETamb"}); err != nil {
+	if err := o.CreateProvider(ctx, "amb", "amb-e2e", map[string]string{"AMB_E2E_KEY": "e2eSECRETamb"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer o.DeleteProvider(context.Background(), "amb")

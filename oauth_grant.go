@@ -21,8 +21,9 @@ type oauthGrant struct {
 	// gateway refreshes; clientID the OAuth client the refresh uses, and
 	// clientSecret its secret (empty for a public client).
 	profile, key, clientID, clientSecret string
-	// extra are the provider's other credentials (not refreshed).
-	extra map[string]string
+	// extra are the provider's other credentials (not refreshed), config
+	// its non-secret values.
+	extra, config map[string]string
 	// noRefresh is the failure without a refresh token; refreshCode and
 	// refreshHint the warning's code and what it adds when the gateway's
 	// first refresh fails.
@@ -76,7 +77,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 	if g.reconnect {
 		err := ref.DeleteRefresh(ctx, name, g.key)
 		if err == nil {
-			err = rt.UpdateProvider(ctx, name, creds)
+			err = rt.UpdateProvider(ctx, name, creds, g.config)
 		}
 		if err == nil {
 			err = ref.ConfigureRefresh(ctx, name, g.key, material, secretKeys, expiresAt)
@@ -87,7 +88,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 		}
 	} else {
 		var err error
-		name, err = createProviderNamed(ctx, rt, name, g.profile, creds)
+		name, err = createProviderNamed(ctx, rt, name, g.profile, creds, g.config)
 		if err != nil {
 			log.Printf("%s: %s: create: %v", g.log, label, english(err))
 			return "failed", coded("oauth_create_failed", map[string]any{"detail": safeCLIError(err)}, "プロバイダーを作れませんでした: "+safeCLIError(err)), flowText{}, nil

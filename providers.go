@@ -29,7 +29,10 @@ type ProviderInfo struct {
 	Name    string
 	Profile string
 	// Keys are the credentials' names (the environment variables).
-	Keys      []string
+	Keys []string
+	// Config is the provider's non-secret configuration, which the
+	// gateway returns as it is and keeps out of the sandbox.
+	Config    map[string]string
 	CreatedAt time.Time
 }
 
@@ -39,8 +42,9 @@ type providerRuntime interface {
 	// ListProviders lists the providers and, for each sandbox OpenShell
 	// has, the providers attached to it.
 	ListProviders(context.Context) ([]ProviderInfo, map[string][]string, error)
-	CreateProvider(ctx context.Context, name, profile string, credentials map[string]string) error
-	UpdateProvider(ctx context.Context, name string, credentials map[string]string) error
+	CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error
+	// UpdateProvider merges both maps into the provider's by key.
+	UpdateProvider(ctx context.Context, name string, credentials, config map[string]string) error
 	DeleteProvider(ctx context.Context, name string) error
 	// AttachProvider and DetachProvider change a sandbox OpenShell has;
 	// false when it has none of that name (not created yet). They return
@@ -445,7 +449,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			failErr(w, 400, err)
 			return
 		}
-		created, err := createProviderNamed(ctx, rt, body.Name, prof.ID, creds)
+		created, err := createProviderNamed(ctx, rt, body.Name, prof.ID, creds, nil)
 		if err != nil {
 			fail(w, 409, safeCLIError(err))
 			return
@@ -481,7 +485,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			failErr(w, 400, err)
 			return
 		}
-		if err := rt.UpdateProvider(ctx, name, creds); err != nil {
+		if err := rt.UpdateProvider(ctx, name, creds, nil); err != nil {
 			fail(w, 409, safeCLIError(err))
 			return
 		}
@@ -562,7 +566,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 // (docs/TODO.md). Their providers made before stay in the gateway until the
 // owner deletes them: the page says so, they cannot be attached again, and
 // the profile goes from the gateway with the last of them.
-var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true}
+var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true}
 
 // profileOAuth: the gateway refreshes the credential of the profile's
 // providers.

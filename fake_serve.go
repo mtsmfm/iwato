@@ -78,7 +78,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		d.seedVolumes(c)
 		d.seedProviders()
 		// A provider of a profile Iwato no longer offers (retiredProfiles).
-		_ = d.CreateProvider(context.Background(), "antigravity-subscription", "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"})
+		_ = d.CreateProvider(context.Background(), "antigravity-subscription", "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}, nil)
 		return &fakeRun{config: c, rt: d, setup: func(s *Server) {
 			// With -fake-engine-down the engine check fails until the
 			// page checks again (fake_checks.go).

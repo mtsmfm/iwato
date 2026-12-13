@@ -68,9 +68,9 @@ func isAlreadyExists(err error) bool {
 // skips the names listed and, as another client may create one meanwhile,
 // tries the next when the gateway answers that it exists. It returns the
 // name created.
-func createProviderNamed(ctx context.Context, rt providerRuntime, name, profile string, creds map[string]string) (string, error) {
+func createProviderNamed(ctx context.Context, rt providerRuntime, name, profile string, creds, config map[string]string) (string, error) {
 	if name != "" {
-		return name, rt.CreateProvider(ctx, name, profile, creds)
+		return name, rt.CreateProvider(ctx, name, profile, creds, config)
 	}
 	var taken []string
 	if list, _, err := rt.ListProviders(ctx); err == nil {
@@ -84,7 +84,7 @@ func createProviderNamed(ctx context.Context, rt providerRuntime, name, profile 
 		if slices.Contains(taken, n) {
 			continue
 		}
-		err := rt.CreateProvider(ctx, n, profile, creds)
+		err := rt.CreateProvider(ctx, n, profile, creds, config)
 		if !isAlreadyExists(err) {
 			return n, err
 		}

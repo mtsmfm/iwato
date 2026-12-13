@@ -14,8 +14,10 @@
 #                    CODEX_CHATGPT_ACCOUNT_ID (Codex's chatgpt-account-id
 #                    header). Codex takes neither from the environment: it
 #                    reads ~/.codex/auth.json, which Iwato's terminal
-#                    environment writes with their placeholders
-#                    (codexAuthLines, term_env.go).
+#                    environment writes with the access token's placeholder
+#                    and the account id itself, from the provider's config
+#                    (codexAuthLines, term_env.go): Codex compares it with
+#                    the workspaces chatgpt.com lists.
 # Endpoint access:   chatgpt.com/backend-api/codex (inference: POST
 #                    /responses or its WebSocket, GET /models, analytics) and
 #                    /backend-api/wham (usage, rate limits, cloud tasks),

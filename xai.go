@@ -153,12 +153,12 @@ var xaiService = deviceService{
 	// Grok Build's refresh sends the token's principal for team and
 	// organization sign-ins; the gateway's does not, so only personal
 	// accounts are taken.
-	accept: func(t oauthTokens) (map[string]string, *flowText) {
+	accept: func(t oauthTokens) (map[string]string, map[string]string, *flowText) {
 		if p := tokenPrincipal(t.AccessToken); p == "Team" || p == "Organization" {
 			log.Printf("xai oauth: refused a %s sign-in", p)
 			m := coded("oauth_xai_team", map[string]any{"kind": p}, "チームや組織のアカウント ("+p+") には対応していません。xAI の許可の画面で個人のアカウントを選んでください。")
-			return nil, &m
+			return nil, nil, &m
 		}
-		return nil, nil
+		return nil, nil, nil
 	},
 }

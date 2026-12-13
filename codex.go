@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,15 +29,17 @@ import (
 // for the code exchange).
 //
 // In the sandbox Codex reads ~/.codex/auth.json. Iwato's terminal
-// environment (term_env.go, codexAuthLines) writes one with the
-// placeholders of the provider's two credentials: the access token (the
-// bearer) and the ChatGPT account id (Codex's chatgpt-account-id header).
-// The proxy puts the real values in. Its refresh token is a marker, and
-// Codex's own refresh goes to a closed local port.
+// environment (term_env.go, codexAuthLines) writes one with the access
+// token's placeholder (the proxy puts the real value in) and the ChatGPT
+// account id itself, from the provider's config: Codex looks the id up in
+// the workspaces chatgpt.com lists, which a placeholder never matches. The
+// id is not a secret. Its refresh token is a marker, and Codex's own
+// refresh goes to a closed local port.
 const (
 	codexSubscriptionProfileID = "iwato-codex-subscription"
 	codexOAuthCredentialKey    = "CODEX_CHATGPT_ACCESS_TOKEN"
 	codexAccountKey            = "CODEX_CHATGPT_ACCOUNT_ID"
+	codexAccountConfigKey      = "chatgpt_account_id"
 	codexIssuer                = "https://auth.openai.com"
 	codexTokenURL              = codexIssuer + "/oauth/token"
 	codexClientID              = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -184,14 +187,14 @@ var codexService = deviceService{
 	refreshCode: "oauth_first_refresh_codex",
 	refreshHint: "OpenAI が更新をフォームの形で受け付けていないかもしれません。",
 	failed:      func(error) (flowText, bool) { return flowText{}, false },
-	accept: func(t oauthTokens) (map[string]string, *flowText) {
+	accept: func(t oauthTokens) (map[string]string, map[string]string, *flowText) {
 		a := codexAccount(t)
 		if a == "" {
 			log.Printf("codex oauth: the sign-in names no ChatGPT account")
 			m := coded("oauth_codex_no_account", nil, "ChatGPT のアカウント (chatgpt_account_id) がトークンにありません。")
-			return nil, &m
+			return nil, nil, &m
 		}
-		return map[string]string{codexAccountKey: a}, nil
+		return map[string]string{codexAccountKey: a}, map[string]string{codexAccountConfigKey: a}, nil
 	},
 }
 
@@ -202,20 +205,37 @@ var codexIDToken = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","t
 
 // codexAuthLines write ~/.codex/auth.json (or $CODEX_HOME's) in a shell
 // that has the Codex sign-in provider: absent, or Iwato's (the marker), it
-// gets the placeholders of this shell. The placeholders carry a revision
-// that OpenShell keeps resolving to the current credential; an attach or a
-// reconnect gives new ones, so a new shell writes the file again. Codex's
+// gets the access token's placeholder of this shell and account (a
+// codexAccountPattern id; "" writes nothing). The placeholder carries a
+// revision that OpenShell keeps resolving to the current credential; an
+// attach or a reconnect gives a new one, so a new shell writes the file
+// again. Codex's
 // own refresh goes to a closed local port (CODEX_REFRESH_TOKEN_URL_OVERRIDE)
 // instead of auth.openai.com: the gateway refreshes. A last_refresh in the
 // future keeps Codex from refreshing on its 8-day schedule.
-var codexAuthLines = func() string {
+func codexAuthLines(account string) string {
 	format := `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"` + codexIDToken +
 		`","access_token":"%s","refresh_token":"` + codexAuthMarker + `","account_id":"%s"},"last_refresh":"2100-01-01T00:00:00Z"}\n`
 	marker := shellQuote(`"refresh_token":"` + codexAuthMarker + `"`)
-	return `if [ -n "${` + codexOAuthCredentialKey + `-}" ] && [ -n "${` + codexAccountKey + `-}" ]; then` + "\n" +
-		`  (d=${CODEX_HOME:-$HOME/.codex}; f=$d/auth.json; umask 077` + "\n" +
-		`  if [ -L "$f" ] || { [ -e "$f" ] && ! grep -qF ` + marker + ` "$f"; }; then exit 0; fi` + "\n" +
-		`  mkdir -p "$d" && t=$d/.auth.json.iwato.$$ && printf ` + shellQuote(format) + ` "$` + codexOAuthCredentialKey + `" "$` + codexAccountKey + `" >"$t" && { cmp -s "$t" "$f" && rm -f "$t" || mv -f "$t" "$f"; }) 2>/dev/null` + "\n" +
+	write := ""
+	if account != "" {
+		write = `  (d=${CODEX_HOME:-$HOME/.codex}; f=$d/auth.json; umask 077` + "\n" +
+			`  if [ -L "$f" ] || { [ -e "$f" ] && ! grep -qF ` + marker + ` "$f"; }; then exit 0; fi` + "\n" +
+			`  mkdir -p "$d" && t=$d/.auth.json.iwato.$$ && printf ` + shellQuote(format) + ` "$` + codexOAuthCredentialKey + `" ` + shellQuote(account) + ` >"$t" && { cmp -s "$t" "$f" && rm -f "$t" || mv -f "$t" "$f"; }) 2>/dev/null` + "\n"
+	}
+	return `if [ -n "${` + codexOAuthCredentialKey + `-}" ]; then` + "\n" + write +
 		`  if [ -z "${CODEX_REFRESH_TOKEN_URL_OVERRIDE-}" ] && grep -qsF ` + marker + ` "${CODEX_HOME:-$HOME/.codex}/auth.json"; then export CODEX_REFRESH_TOKEN_URL_OVERRIDE=http://127.0.0.1:9/; fi` + "\n" +
 		"fi\n"
-}()
+}
+
+// codexAccountOf is the account of the Codex sign-in provider among the
+// attached ones ("" when none, or when the provider predates the account
+// in its config: a reconnect stores it).
+func codexAccountOf(list []ProviderInfo, attached []string) string {
+	for _, p := range list {
+		if a := p.Config[codexAccountConfigKey]; slices.Contains(attached, p.Name) && providerBase(p) == codexSubscriptionProfileID && codexAccountPattern.MatchString(a) {
+			return a
+		}
+	}
+	return ""
+}

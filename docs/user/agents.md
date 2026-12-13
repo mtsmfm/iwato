@@ -32,7 +32,7 @@ It installs into `~/.local/share/mise/installs/grok/<version>`; grok's own updat
 mise use -g codex
 ```
 
-mise installs it from openai/codex's GitHub releases. codex only tells about new versions and does not update itself (update with `mise use -g codex@latest`). Use the provider Codex for a ChatGPT account, or OpenAI API for an API key. See [providers](providers.md#chatgpt-sign-in-for-codex).
+mise installs it from openai/codex's GitHub releases. codex only tells about new versions and does not update itself (update with `mise use -g codex@latest`). Use the provider Codex (a ChatGPT account). See [providers](providers.md#chatgpt-sign-in-for-codex).
 
 ## Antigravity CLI
 
