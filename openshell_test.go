@@ -117,7 +117,7 @@ func TestSandboxImageHasTheDesktopAndEndsAsDev(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(b)
-	for _, want := range []string{"COPY desktop/iwato-desktop /usr/local/bin/iwato-desktop", "COPY desktop/gpu-env.sh", "Pin-Priority", "command -v selkies "} {
+	for _, want := range []string{"COPY desktop/iwato-desktop /usr/local/bin/iwato-desktop", "COPY desktop/gpu-env.sh", "Pin-Priority", "command -v selkies ", "libegl-dev"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}

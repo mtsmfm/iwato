@@ -69,6 +69,16 @@ linuxserver/webtop is not used. OpenShell runs the workload as the image's user 
 - Delivery: an image's ENV stays in the main process but is lost in exec (`docs/dev/openshell.md`). Terminal shells get it from `/etc/profile.d/iwato-gpu.sh` (login shells) and one line in `/etc/bash.bashrc` (interactive shells); `iwato-desktop` reads that file. Non-interactive execs such as `bash -c` do not get it
 - NVIDIA: at every start, `iwato-desktop` links `/usr/lib/wsl/drivers/nv_dispi.inf_amd64_*/libcuda.so.1.1` (the last glob match) as `libcuda.so.1` and `libcuda.so`, and `libnvidia-encode.so.1` if present, into `$HOME/.local/lib/wsl-nvidia`, and prepends that to `LD_LIBRARY_PATH`. Reason: `/usr/lib/wsl/lib/libcuda.so.1` lacks the CUDA-EGL interop symbols (`cuGraphicsEGLRegisterImage`), so Selkies (pixelflux) refuses NVENC and falls back to x264. The store's hash changes with driver updates, hence every start. Without a GPU (no `/dev/dxg`), or with a non-NVIDIA GPU (no store), this is skipped
 
+### GL, Vulkan and WebGPU outside the desktop
+
+Checked on 2026-12-14 (RTX 3060, driver 621.01, Mesa 25.2.8, npm `webgpu` 0.6.2):
+
+- GL: Mesa's EGL (`/usr/share/glvnd/egl_vendor.d/50_mesa.json`) with `GALLIUM_DRIVER=d3d12` gives OpenGL ES 3.1 on the GPU (`d3d12-nvidia-geforce-rtx-3060`)
+- Vulkan: none on the GPU. `/etc/vulkan/icd.d` is empty. WSL's NVIDIA driver store has only Windows ICDs (`nv-vk64.json` with DLLs), and Ubuntu's `mesa-vulkan-drivers` has no dozen (`libvulkan_dzn.so`). The Linux NVIDIA packages (`libnvidia-gl-*`) need the native kernel driver (`/dev/nvidia*`), which WSL does not have (only `/dev/dxg`). GPU Vulkan would need Mesa built with `-Dvulkan-drivers=microsoft-experimental` (not tried)
+- So WebGPU gets the GPU only in compatibility mode on OpenGL ES. dawn.node: `create(['backend=opengles'])` and `requestAdapter({ featureLevel: 'compatibility' })` (the core level has no adapter). A compute benchmark (4M invocations × 2000 iterations, results checked on the CPU) took 129 ms on the GPU and 2291 ms on llvmpipe
+- Dawn opens `libEGL.so`, not `libEGL.so.1` (the only name in dawn.node's strings), so the image installs `libegl-dev`, which provides it
+- Without an X display, Mesa's EGL uses its build-time default platform x11, `xcb_connect` fails and `eglInitialize` returns `EGL_NOT_INITIALIZED` (`EGL_LOG_LEVEL=debug` shows it). `EGL_PLATFORM=surfaceless` fixes Dawn (`device` finds no display). It is not set in `gpu-env.sh`: with it, headless Chromium 160 (`--use-angle=gl-egl`) loses WebGL on the GPU (`getContext('webgl2')` returns null instead of `ANGLE (…, D3D12 (NVIDIA GeForce RTX 3060), OpenGL ES 3.1)`). The user docs tell people to put it on the command
+
 ### /dev/shm
 
 WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Selkies' docs recommend `--shm-size=2g`). Any sandbox can run the desktop, so the driver gives **every** sandbox `--shm-size 1g` (`memoryDeviceFlags`, `TestMemoryDeviceFlags`); `--gpus all` is added only for a GPU request. `--shm-size` only caps the `/dev/shm` tmpfs (`size=`); it allocates nothing, and only written pages use memory (Docker's meaning; counted within `--memory` if set). WSLc accepts it at container create (`container create` in WSL's `ArgumentDefinitions.h`; the fake wslc takes it as a flag with a value). `iwato-desktop run` warns below 512 MB.

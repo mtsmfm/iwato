@@ -61,11 +61,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash bash-compl
 ARG SELKIES_VERSION=2.2.1
 ARG SELKIES_DEB_SHA256=
 # Mesa's d3d12 driver and VA-API for the WSL GPU; Xvfb, PulseAudio, D-Bus and
-# Xfce for the session; CJK and emoji fonts.
+# Xfce for the session; CJK and emoji fonts. libegl-dev for its libEGL.so:
+# Dawn (dawn.node) opens EGL only under that name, not libEGL.so.1.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         xfce4 xfce4-terminal dbus-x11 dbus-bin xvfb pulseaudio pulseaudio-utils x11-utils x11-xserver-utils xclip \
         adwaita-icon-theme fonts-noto-cjk fonts-noto-color-emoji gnupg \
-        libgl1-mesa-dri mesa-va-drivers mesa-utils vainfo \
+        libgl1-mesa-dri libegl-dev mesa-va-drivers mesa-utils vainfo \
     && rm -rf /var/lib/apt/lists/*
 # Firefox from Mozilla's apt repository (Ubuntu's firefox package is a snap
 # stub). The key's fingerprint is checked against the one Mozilla publishes
