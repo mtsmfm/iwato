@@ -466,7 +466,7 @@ type sandboxOp struct {
 }
 
 // opBusy is the answer to an operation while another one runs.
-var opBusy = map[string]string{"start": "起動処理が進行中です", "stop": "停止処理が進行中です", "delete": "削除処理が進行中です", "recreate": "作り直しの処理が進行中です"}
+var opBusy = map[string]string{"start": "起動処理が進行中です", "stop": "停止処理が進行中です", "delete": "削除処理が進行中です", "recreate": "作り直しの処理が進行中です", "restart": "ターミナルを再起動しています"}
 
 // opStuck is the answer when a start in progress would not stop.
 const opStuck = "起動処理を止められませんでした"
@@ -533,7 +533,7 @@ func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, interrupted 
 		switch {
 		case kind == "start" && cur.kind == "start":
 			return nil, cur, false, ""
-		case kind == "start" || cur.kind != "start":
+		case kind == "start" || kind == "restart" || cur.kind != "start":
 			return nil, nil, false, opBusy[cur.kind]
 		}
 		cur.cancel()
@@ -647,7 +647,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "unknown sandbox")
 		return
 	}
-	ref := TermRef{Name: r.URL.Query().Get("term"), New: r.URL.Query().Get("new") == "1"}
+	restart := r.URL.Query().Get("restart") == "1"
+	ref := TermRef{Name: r.URL.Query().Get("term"), New: r.URL.Query().Get("new") == "1" || restart}
 	if ref.Name == "" {
 		ref.Name = mainTerm
 	}
@@ -675,12 +676,36 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// off, and one already decided ends before the attach.
 		s.autoStop.cancel(name)
 		start := time.Now()
-		t, err := s.rt.Attach(ctx, sb, ref, cols, rows)
+		var t Terminal
+		var err error
+		if restart {
+			t, err = s.restartTerminal(ctx, sb, ref, cols, rows)
+		} else {
+			t, err = s.rt.Attach(ctx, sb, ref, cols, rows)
+		}
 		if d := time.Since(start); d > slowRequest || err != nil {
 			log.Printf("terminal: attach %s/%s for %s took %v (failed: %v)", name, ref.Name, r.RemoteAddr, d.Round(time.Millisecond), err != nil)
 		}
 		return t, err
 	})
+}
+
+// restartTerminal ends the terminal and starts it again as one operation:
+// in between the sandbox has no terminal, which would stop it (autostop.go).
+func (s *Server) restartTerminal(ctx context.Context, sb Sandbox, ref TermRef, cols, rows int) (t Terminal, err error) {
+	rt, ok := s.rt.(terminalsRuntime)
+	if !ok {
+		return nil, errors.New("multiple terminals unavailable")
+	}
+	op, _, _, busy := s.beginOp(sb.Name, "restart")
+	if busy != "" {
+		return nil, errCode(busyCode(busy), nil, busy)
+	}
+	defer func() { s.endOp(sb.Name, op, err) }()
+	if err = rt.KillTerminal(ctx, sb, ref.Name); err != nil {
+		return nil, err
+	}
+	return s.rt.Attach(ctx, sb, ref, cols, rows)
 }
 
 // serveTerm relays the terminal (internal/termsync) between the browser and

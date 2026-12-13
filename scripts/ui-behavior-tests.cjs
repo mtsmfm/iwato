@@ -1345,7 +1345,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   {
   let names = ['main', '2'], outdated = ['2'];
   const up = await environment({savedTerm: '2'}); up.setTermHandler((path, opt) => {
-    if (opt?.method === 'POST') { names = names.filter(n => !path.endsWith('/terminals/' + n + '/kill')); outdated = outdated.filter(n => !path.endsWith('/terminals/' + n + '/kill')); return response({ok: true}); }
     return response({terminals: names, outdated, multi: true});
   });
   up.buttons()[0].click(); await flush(); up.buttons()[2].click(); await flush();
@@ -1355,9 +1354,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const before = up.sockets.at(-1); before.open();
   notice.children[1].click(); await flush(); assert.match(up.confirmations.at(-1), /ターミナル 2 を再起動/); assert.equal(up.requests.filter(r => r.path.endsWith('/kill')).length, 0, 'declined: nothing ends');
   up.setConfirm(true); notice.children[1].click(); await flush();
-  const kill = up.requests.find(r => r.path === '/api/sandboxes/api/terminals/2/kill'); assert.equal(kill.method, 'POST'); assert.equal(kill.headers['X-CSRF-Token'], 'csrf123');
-  assert.equal(before.readyState, 3); assert.match(up.sockets.at(-1).url, /term=2&new=1$/, 'the session starts again'); assert.equal(notice.hidden, true);
-  names = ['main', '2']; up.sockets.at(-1).open(); up.sockets.at(-1).receive('$ '); await flush(); assert.equal(notice.hidden, true); assert.equal(tab('2').children[0].children.length, 0);
+  assert.equal(up.requests.filter(r => r.path.endsWith('/kill')).length, 0, 'the attach itself restarts it');
+  assert.equal(before.readyState, 3); assert.match(up.sockets.at(-1).url, /term=2&new=1&restart=1$/, 'the session starts again'); assert.equal(notice.hidden, true);
+  const surface = up.card().children.find(c => c.className === 'terminal-surface');
+  assert.equal(surface.dataset.restarting, 'true', 'the old screen hides'); assert.equal(surface.children[1].hidden, false); assert.equal(surface.children[1].children[1].textContent, '再起動しています…');
+  names = ['main', '2']; outdated = []; up.sockets.at(-1).open(); up.sockets.at(-1).receive('$ '); await flush(); assert.equal(notice.hidden, true); assert.equal(tab('2').children[0].children.length, 0);
+  assert.equal(surface.dataset.restarting, 'false', 'its first output shows'); assert.equal(surface.children[1].hidden, true);
   tab('1').children[0].click(); await flush(); assert.equal(notice.hidden, true, 'an up-to-date session shows no notice');
   }
   {

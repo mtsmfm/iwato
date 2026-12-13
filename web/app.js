@@ -4984,14 +4984,12 @@
       }
     }
 
+    // The restart shows on the terminal, and a failure in the card.
     async restart() {
-      this.restartBox.hidden = true;
-      this.status.textContent = t('card.providers.restarting');
+      this.close();
+      this.card.selectTab('terminal');
       const failure = await this.card.restart();
-      if (!failure) { this.status.textContent = t('card.providers.restarted'); return; }
-      this.status.textContent = t('card.providers.restartFailed', { message: failure });
-      // Still running with the change pending: the choice stays.
-      if (this.card.sandbox.status === 'running' && this.card.sandbox.restartPending === true) this.restartBox.hidden = false;
+      if (failure) this.card.showError(t('card.providers.restartFailed', { message: failure }));
     }
 
     dispose() { this.root.remove(); }
@@ -5034,6 +5032,8 @@
       this.termName = savedTerm(sandbox.name);
       this.resolved = new Map(); // terminal + '\n' + path → resolvePath's
       this.termNew = false;
+      // 'terminal' or 'sandbox' while one restarts (setRestarting).
+      this.restarting = '';
       // When each stopped terminal stopped, as last seen here (stoppedUnseen).
       this.seenStops = {};
       this.split = savedSplit();
@@ -5510,11 +5510,11 @@
         const select = button('term-select', label, () => this.switchTerm(name));
         select.setAttribute('role', 'tab');
         select.title = t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
-        if (this.termOutdated.includes(name)) {
+        if (!this.restarting && this.termOutdated.includes(name)) {
           select.append(element('span', 'term-outdated', t('term.outdated')));
           select.title += t('term.outdated.title');
         }
-        if (this.providerOutdated.includes(name)) {
+        if (!this.restarting && this.providerOutdated.includes(name)) {
           select.append(element('span', 'term-outdated term-provider', t('card.restartPending')));
           select.title += t('term.providerOutdated.title');
         }
@@ -5544,7 +5544,7 @@
       // A provider change outweighs a version note: it changes what works.
       const providerStale = this.providerOutdated.includes(this.termName);
       const whole = this.sandboxRestart.includes(this.termName);
-      this.termNotice.hidden = this.sandbox.status !== 'running' || (!this.termOutdated.includes(this.termName) && !providerStale);
+      this.termNotice.hidden = !!this.restarting || this.sandbox.status !== 'running' || (!this.termOutdated.includes(this.termName) && !providerStale);
       this.termNotice.dataset.kind = providerStale ? 'provider' : 'version';
       const label = t('term.name', { name: this.termLabel(this.termName) });
       this.termNoticeText.textContent = !providerStale
@@ -5633,20 +5633,11 @@
       if (!state.authorized) return;
       if (!(await askConfirm(t('term.restart.confirm', { name: this.termLabel(name) }), { ok: t('term.restart.ok'), danger: true }))) return;
       if (this.disposed || name !== this.termName) return;
-      this.stopSocket();
-      try {
-        await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/terminals/' + encodeURIComponent(name) + '/kill', { method: 'POST', body: '{}' });
-      } catch (error) {
-        this.showError(t('term.restart.failed', { message: error.message }));
-        if (error.status === 401 || error.status === 403) invalidateSession();
-        return;
-      }
-      if (this.disposed || name !== this.termName) return;
       this.termOutdated = this.termOutdated.filter((n) => n !== name);
       this.providerOutdated = this.providerOutdated.filter((n) => n !== name);
       this.termNew = true;
-      this.renderTermTabs();
-      this.connect();
+      this.setRestarting('terminal');
+      this.connect(false, true);
     }
 
     // After the shown session ended: show its neighbour, or main (which
@@ -5882,8 +5873,9 @@
       this.badge.dataset.state = currentStatus;
       this.recreateBadge.hidden = this.navRecreate.hidden = sandbox.recreateToUpdate !== true;
       const pending = sandbox.status === 'running' && sandbox.restartPending === true;
-      if (pending !== !this.restartBadge.hidden && sandbox.status === 'running') this.termsLoaded = false;
-      this.restartBadge.hidden = !pending;
+      const shownPending = pending && !this.restarting;
+      if (shownPending !== !this.restartBadge.hidden && sandbox.status === 'running') this.termsLoaded = false;
+      this.restartBadge.hidden = !shownPending;
       this.renderResources();
       if (!pending) this.providerOutdated = [];
       this.navDot.style.background = sandbox.status === 'running' ? '#8ddeba' : sandbox.status === 'error' ? '#f39b9b' : '#778497';
@@ -5912,6 +5904,13 @@
         this.placeholderTitle.textContent = t(key + '.title');
         this.placeholderText.textContent = t(key + '.text');
       }
+      if (this.restarting) {
+        this.placeholder.hidden = false;
+        this.placeholderTitle.textContent = t('card.restarting.title');
+        this.placeholderText.textContent = this.restarting === 'terminal'
+          ? t('term.restarting.text', { name: t('term.name', { name: this.termLabel(this.termName) }) })
+          : t(currentStatus === 'stopping' ? 'card.restarting.stopping' : 'card.restarting.starting');
+      } else if (this.terminal) this.placeholder.hidden = true;
       this.updateButtons();
     }
 
@@ -5953,12 +5952,21 @@
     setConnection(kind, label) {
       this.connection = kind;
       // Being connected is the normal state: only the others are shown.
-      this.connectionLabel.hidden = kind === 'connected';
+      this.connectionLabel.hidden = kind === 'connected' || !!this.restarting;
       this.connectionLabel.dataset.state = kind;
       this.connectionText.textContent = label;
       this.connectionText.title = label;
       this.updateButtons();
       summary();
+    }
+
+    // A restart shows on the terminal until the new session's first output
+    // (or the attach fails): the old screen and the connection's state hide.
+    setRestarting(kind) {
+      this.restarting = kind;
+      this.surface.dataset.restarting = String(!!kind);
+      this.connectionLabel.hidden = !!kind || this.connection === 'connected';
+      this.update(this.sandbox);
     }
 
     showError(message) {
@@ -5980,10 +5988,16 @@
       if (this.stopping || this.starting || this.recreating) return t('card.restart.busy');
       if (this.sandbox.status !== 'running') return t('card.restart.notRunning');
       this.opError = '';
-      if (!(await this.stop({ confirmed: true }))) return this.opError || t('card.restart.notStopped');
-      // Stopped: start even when the list could not say so yet.
-      await this.start({ force: true });
-      return this.sandbox.status === 'running' ? '' : this.opError || t('card.restart.notStarted');
+      this.setRestarting('sandbox');
+      try {
+        if (!(await this.stop({ confirmed: true }))) return this.opError || t('card.restart.notStopped');
+        // Stopped: start even when the list could not say so yet.
+        await this.start({ force: true });
+        return this.sandbox.status === 'running' ? '' : this.opError || t('card.restart.notStarted');
+      } finally {
+        // An attach in progress ends it (connect).
+        if (!this.disposed && !this.desired) this.setRestarting('');
+      }
     }
 
     // Stop the sandbox only; start resumes the sandbox.
@@ -6090,7 +6104,7 @@
       });
       this.showTerminal();
       this.host.addEventListener('pointerdown', () => this.claimSize(), true);
-      this.placeholder.hidden = true;
+      this.placeholder.hidden = !this.restarting;
       if (!terminalFont.ready) terminalFont.loading.then(() => {
         if (!terminalFont.ready || !this.terminal || this.disposed) return;
         this.terminal.setFont(terminalFont.family);
@@ -6358,7 +6372,8 @@
       this.probeTimer = null;
     }
 
-    connect(isRetry = false) {
+    // restart: the attach ends the session and starts it again (restartTerm).
+    connect(isRetry = false, restart = false) {
       if (!state.authorized || this.disposed || this.starting) return;
       this.ended = false;
       if (this.sandbox.status !== 'running') {
@@ -6381,6 +6396,7 @@
       url.searchParams.set('csrf', state.csrf);
       url.searchParams.set('term', this.termName);
       if (this.termNew) url.searchParams.set('new', '1');
+      if (restart) url.searchParams.set('restart', '1');
       let socket;
       try { socket = new WebSocket(url); } catch (_) {
         this.desired = false;
@@ -6438,6 +6454,7 @@
           this.disconnect(t('conn.renderError'));
           this.showError(t('conn.renderError.error', { message: error.message }));
         }
+        if (this.restarting) this.setRestarting('');
       };
       socket.onerror = () => {
         if (current()) this.showError(t('conn.unverified'));
@@ -6448,6 +6465,8 @@
         clearTimeout(this.connectTimer);
         this.connectTimer = null;
         this.socket = null;
+        const restarting = this.restarting === 'terminal';
+        if (this.restarting) this.setRestarting('');
         // A server older than the ping refuses it (1008): reconnect as usual.
         const probed = !!this.probeTimer && event.code === 1008;
         if (probed) this.noProbe = true;
@@ -6471,7 +6490,8 @@
         if (event.code === 4500) {
           this.desired = false;
           this.setConnection('error', t('conn.failed'));
-          this.showError(t('conn.failed.error', { reason: closeReasonText(event.reason) || t('conn.failed.unknown') }));
+          const reason = closeReasonText(event.reason) || t('conn.failed.unknown');
+          this.showError(restarting ? t('term.restart.failed', { message: reason }) : t('conn.failed.error', { reason }));
           return;
         }
         if (!probed && [1000, 1008, 4401, 4403].includes(event.code)) {

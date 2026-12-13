@@ -398,30 +398,43 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(true, '再起動待ち survives a reload');
     await shot('restart-pending-reload.png');
 
-    // 今すぐ再起動: a stop the server refuses is said in the panel, with
-    // its error, and the choice stays.
+    // 今すぐ再起動 closes the panel and shows the restart on the terminal;
+    // a stop the server refuses is said on the card, 再起動待ち stays.
     await openPanel();
     await side.locator('.provider-row', { hasText: /^claude(?!-)/ }).getByRole('button', { name: '外す' }).click();
     await side.locator('.restart-choice').waitFor();
     await page.route('**/api/sandboxes/*/stop', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'fake stop refused' }) }), { times: 1 });
     await side.getByRole('button', { name: '今すぐ再起動' }).click();
-    await side.locator('.panel-meta', { hasText: '再起動できませんでした: fake stop refused' }).waitFor({ timeout: 15000 });
-    check(await side.locator('.restart-choice').isVisible() && await badge.isVisible(), 'a failed restart says why and keeps the restart choice');
+    await card.locator('.card-message', { hasText: '再起動できませんでした: fake stop refused' }).waitFor({ timeout: 15000 });
+    check(await side.isHidden() && await badge.isVisible() && (await card.locator('.terminal-surface').getAttribute('data-restarting')) === 'false', 'a failed restart closes the panel, says why on the card and keeps 再起動待ち');
     await shot('restart-failed.png');
-    // Then it goes through stopping and starting to running.
+    // Then it goes through stopping and starting to running, with the old
+    // screen and the connection's state hidden until the terminal is back.
     await card.locator('.badge').first().evaluate((el) => {
       window.badgeStates = [];
-      new MutationObserver(() => window.badgeStates.push(el.dataset.state)).observe(el, { attributes: true, attributeFilter: ['data-state'] });
+      window.restartShown = [];
+      const surface = el.closest('.terminal-card').querySelector('.terminal-surface');
+      new MutationObserver(() => {
+        window.badgeStates.push(el.dataset.state);
+        if (surface.dataset.restarting === 'true') window.restartShown.push(surface.querySelector('.terminal-placeholder').innerText.replace(/\s+/g, ' ') + ' | label hidden: ' + surface.querySelector('.connection-label').hidden);
+      }).observe(el, { attributes: true, attributeFilter: ['data-state'] });
     });
+    await openPanel();
+    await side.locator('.provider-row', { hasText: /^claude(?!-)/ }).getByRole('button', { name: '付ける' }).click();
+    await side.locator('.restart-choice').waitFor();
     await side.getByRole('button', { name: '今すぐ再起動' }).click();
-    await side.locator('.panel-meta', { hasText: '再起動しました' }).waitFor({ timeout: 15000 });
+    check(await side.isHidden(), '今すぐ再起動 closes the panel');
+    await card.locator('.connection-label[data-state=connected]').waitFor({ state: 'attached', timeout: 15000 });
+    await card.locator('.terminal-surface[data-restarting=false]').waitFor({ timeout: 15000 });
     await badge.waitFor({ state: 'hidden' });
-    const states = (await page.evaluate(() => window.badgeStates)).filter((v, i, a) => v !== a[i - 1]);
+    const all = (await page.evaluate(() => window.badgeStates)).filter((v, i, a) => v !== a[i - 1]);
+    const states = all.slice(all.indexOf('stopping'));
     const order = ['stopping', 'starting', 'running'].map((v) => states.indexOf(v));
-    check(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), '今すぐ再起動 goes through stopping, starting, running (' + states.join(' → ') + ')');
-    check(!(await badge.isVisible()) && await card.locator('.badge[data-state=running]').isVisible(), '今すぐ再起動 restarts and clears 再起動待ち');
+    check(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), '今すぐ再起動 goes through stopping, starting, running (' + all.join(' → ') + ')');
+    const shown = await page.evaluate(() => window.restartShown);
+    check(shown.length > 0 && shown.every((v) => v.includes('再起動しています') && v.endsWith('label hidden: true')), 'the terminal says it restarts, without the connection state (' + shown.join(' / ') + ')');
+    check(!(await badge.isVisible()) && await card.locator('.badge[data-state=running]').isVisible() && await card.locator('.terminal-placeholder').isHidden(), '今すぐ再起動 restarts, clears 再起動待ち and shows the terminal');
     await shot('restarted.png');
-    await side.getByRole('button', { name: '閉じる' }).click();
     await card.getByRole('button', { name: '新しいターミナル' }).click();
     await page.waitForTimeout(800);
     check(await card.locator('.term-tab .term-provider').count() === 0 && !(await card.locator('.term-notice[data-kind=provider]').isVisible()), 'after the restart no terminal lacks the change');
