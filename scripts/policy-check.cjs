@@ -751,9 +751,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await policyDialog.getByRole('button', { name: '閉じる', exact: true }).first().click();
     await policyDialog.waitFor({ state: 'detached' });
     // The filter: the rules with every word, kept while the policy changes.
-    const filter = current.locator('.policy-filter');
+    const filter = panel.locator('.policy-bar .policy-filter');
     await filter.fill('pypi mirror');
-    check(JSON.stringify(await current.locator('.policy-rule:visible .policy-rule-name').allInnerTexts()) === '["allow_pypi_org_443"]' && await current.locator('.policy-filter-count').innerText() === '1 件', 'the filter shows the rules with every word');
+    check(JSON.stringify(await current.locator('.policy-rule:visible .policy-rule-name').allInnerTexts()) === '["allow_pypi_org_443"]' && await panel.locator('.policy-filter-count').innerText() === '1 件', 'the filter shows the rules with every word');
     await filter.fill('');
     // The policy as YAML: the view replaces the lists and fills the tab, a
     // rule the provider's makes ambiguous is refused, a rule is added after the summary, edits

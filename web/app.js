@@ -2298,7 +2298,8 @@
       this.done.hidden = true;
       // The effective policy: its rules, editable piece by piece.
       this.current = element('section', 'policy-sec policy-current');
-      // Narrows the effective policy's rules (applyFilter).
+      // Narrows the effective policy's rules (applyFilter); in the header,
+      // which is never rebuilt, so typing in it goes on through renders.
       this.filter = element('input', 'text-input policy-filter');
       this.filter.type = 'search';
       this.filter.autocomplete = 'off';
@@ -2309,7 +2310,6 @@
       this.filterCount = element('span', 'panel-meta policy-filter-count');
       this.filterBox = element('div', 'policy-filter-row');
       this.filterBox.append(this.filter, this.filterCount);
-      this.current.append(this.filterBox);
       // The history and the presets open in a dialog (openDialog).
       this.dialog = null;
       // Its revisions (opened on demand), and one of them shown.
@@ -2364,7 +2364,7 @@
       bindAttribute(group, 'aria-label', 'policy.view.label');
       group.append(this.segments.list, this.segments.yaml);
       const row = element('div', 'policy-bar-row');
-      row.append(group, this.refreshButton);
+      row.append(group, this.filterBox, this.refreshButton);
       this.bar = element('div', 'policy-bar');
       this.bar.append(row, this.status, this.error, this.done, this.drift);
       this.root.append(this.bar, this.list, this.yamlBox);
@@ -3232,6 +3232,7 @@
     }
 
     renderPolicy(policy) {
+      this.filterBox.hidden = !policy?.rules.length && !this.snapshot?.unlinked?.length;
       // A large policy takes long to build, and the tab re-reads it every
       // few seconds: rebuilt only when what it shows changed.
       const changes = this.snapshot?.changes || [];
@@ -3248,10 +3249,7 @@
       }
       this.policyKey = key;
       this.fading = [];
-      // The filter stays in place, so typing in it (an IME, a phone's
-      // keyboard) goes on through a render.
-      for (const n of [...this.current.children]) if (n !== this.filterBox) n.remove();
-      this.filterBox.hidden = true;
+      this.current.replaceChildren();
       if (!policy) return;
       const loadState = policy.loadError ? t('policy.load.failed', { error: policy.loadError }) : policy.loaded ? t('policy.load.loaded') : this.sandbox.status === 'running' ? t('policy.load.waiting') : t('policy.load.onStart');
       const head = element('div', 'policy-current-head');
@@ -3270,8 +3268,7 @@
       const waiting = (this.snapshot?.changes || []).filter((c) => ['pending', 'on-start'].includes(this.changeState(c, policy))).length;
       counts.textContent = [waiting && t('policy.counts.waiting', { count: waiting }), unlinked.length && t('policy.counts.unlinked', { count: unlinked.length })].filter(Boolean).join(' · ');
       counts.hidden = !counts.textContent;
-      this.current.prepend(head, meta, counts);
-      this.filterBox.hidden = !policy.rules.length && !unlinked.length;
+      this.current.append(head, meta, counts);
       this.current.append(...this.ruleNodes(policy, true));
       for (const u of unlinked) this.current.append(this.unlinkedNode(u));
       this.applyFilter();

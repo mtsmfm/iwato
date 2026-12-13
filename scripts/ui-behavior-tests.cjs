@@ -31,7 +31,6 @@ class Element {
   // As in a browser, a node moves from where it was.
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
   replaceChildren(...nodes) { for (const node of this.children) node.parent = null; this.children = []; this.append(...nodes); }
-  prepend(...nodes) { for (const node of nodes) node.remove(); for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
   after(...nodes) { for (const node of nodes) node.remove(); const list = this.parent.children; for (const node of nodes) node.parent = this.parent; list.splice(list.indexOf(this) + 1, 0, ...nodes); }
   // As in a browser, placeholder and title reflect their attributes.
   setAttribute(key, value) { this.attributes[key] = String(value); if (key === 'placeholder' || key === 'title') this[key] = String(value); }
@@ -284,7 +283,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const proposal = {id: 'a'.repeat(32), digest: 'd'.repeat(64), state: 'pending-approval', summary: '/usr/bin/git → github.com:443 <img src=x onerror=alert(1)>', createdAt: 1791036300, intent: 'push <b>it</b>', hits: 2,
     binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/o/r.git/info/refs'}, {method: 'POST', path: '/o/r.git/git-receive-pack'}]}]};
   const proposalItem = {available: true, pending: [proposal, {id: 'bad', state: 'pending-approval', summary: 'x'}], recent: [{decision: 'rejected', host: 'evil.example', summary: '/usr/bin/curl → evil.example:443 <b>x</b>', at: 1}, {decision: 'approved', host: 'pypi.org', summary: '', at: 2}]};
-  const policyRefresh = (env) => env.policy().children[0].children[0].children[1];
+  const policyRefresh = (env) => env.policy().children[0].children[0].children[2];
   // The policy as the tab reads it (hidden, it follows the list's pending proposals only).
   const readPolicy = async (env) => { policyRefresh(env).click(); await flush(); };
   const nodes = (n) => [n, ...n.children.flatMap(nodes)];
@@ -536,9 +535,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(srcOf('git'), ['手で追加']); assert.deepEqual(srcOf('api'), ['プリセット: パッケージ'], 'a preset\'s rule names the preset');
   {
     // The filter hides the rules without every word, across renders.
-    const filter = nodes(current).find((n) => n.className === 'text-input policy-filter');
+    const header = pol.policy().children[0];
+    const filter = nodes(header).find((n) => n.className === 'text-input policy-filter'); assert.equal(filter.parent.hidden, false, 'shown with rules');
     const shownRules = () => pol.policy().children[1].children[1].children.filter((n) => n.dataset.rule && !n.hidden).map((n) => n.dataset.rule);
-    const count = () => nodes(pol.policy().children[1].children[1]).find((n) => n.className === 'panel-meta policy-filter-count').textContent;
+    const count = () => nodes(header).find((n) => n.className === 'panel-meta policy-filter-count').textContent;
     filter.value = 'EXAMPLE.com:80'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api']); assert.equal(count(), '1 件');
     filter.value = 'github delete'; filter.listeners.input(); assert.deepEqual(shownRules(), ['git'], 'a deny rule and the host');
     filter.value = 'パッケージ'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api'], 'the preset\'s name');
@@ -546,7 +546,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const gitRow = () => pol.policy().children[1].children[1].children.find((n) => n.dataset.rule === 'git'); const row = gitRow();
     drifted = true; await readPolicy(pol); drifted = false; await readPolicy(pol);
     assert.notEqual(gitRow(), row, 'rendered again'); assert.deepEqual(shownRules(), [], 'kept by a render');
-    assert.equal(pol.policy().children[1].children[1].children.filter((n) => n === filter.parent).length, 1, 'the filter stays in place: typing goes on');
+    assert(nodes(pol.policy().children[0]).includes(filter), 'the filter stays in the header: typing goes on');
     filter.value = ''; filter.listeners.input(); assert.deepEqual(shownRules(), ['git', 'api']); assert.equal(count(), '');
   }
   ok('a preset\'s rule names it, and the filter narrows the rules by name, host, path and preset');
