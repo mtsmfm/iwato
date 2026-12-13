@@ -1686,6 +1686,8 @@
     '    binaries: ["/**"]',
     ''].join('\n');
   const builtinText = (p, field, value) => p.source === 'user' ? value : window.IwatoI18n.localized('preset.' + text(p.id, 60) + '.' + field, value);
+  // A sandbox's preset as the server names it ({id, label}).
+  const presetName = (p) => p.id.startsWith('user:') ? p.label : window.IwatoI18n.localized('preset.' + p.id + '.label', p.label);
   async function loadPresets() {
     const data = await api('/api/presets');
     const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : [];
@@ -2296,13 +2298,27 @@
       this.done.hidden = true;
       // The effective policy: its rules, editable piece by piece.
       this.current = element('section', 'policy-sec policy-current');
+      // Narrows the effective policy's rules (applyFilter); in the header,
+      // which is never rebuilt, so typing in it goes on through renders.
+      this.filter = element('input', 'text-input policy-filter');
+      this.filter.type = 'search';
+      this.filter.autocomplete = 'off';
+      this.filter.spellcheck = false;
+      bindAttribute(this.filter, 'placeholder', 'policy.filter.placeholder');
+      bindAttribute(this.filter, 'aria-label', 'policy.filter.label');
+      this.filter.addEventListener('input', () => this.applyFilter());
+      this.filterCount = element('span', 'panel-meta policy-filter-count');
+      this.filterBox = element('div', 'policy-filter-row');
+      this.filterBox.append(this.filter, this.filterCount);
+      // The history and the presets open in a dialog (openDialog).
+      this.dialog = null;
       // Its revisions (opened on demand), and one of them shown.
       this.history = element('div', 'policy-history');
       this.history.hidden = true;
       this.revisions = null;
       this.revision = null;
-      // The network presets (opened on demand, shown under the rules):
-      // the sandbox's, and the ones to put in.
+      // The network presets (opened on demand): the sandbox's, and the
+      // ones to put in.
       this.presets = element('div', 'policy-presets');
       this.presets.hidden = true;
       this.presetData = null;
@@ -2333,7 +2349,7 @@
       // The views, 一覧 (the lists) and YAML, switched in the header that
       // stays at the top while the lists scroll.
       this.list = element('div', 'policy-list');
-      this.list.append(this.pending, this.current, this.history, this.rejected);
+      this.list.append(this.pending, this.current, this.rejected);
       const seg = (key) => {
         const b = button('policy-view-seg', '', () => this.showView(key));
         b.dataset.seg = key;
@@ -2348,7 +2364,7 @@
       bindAttribute(group, 'aria-label', 'policy.view.label');
       group.append(this.segments.list, this.segments.yaml);
       const row = element('div', 'policy-bar-row');
-      row.append(group, this.refreshButton);
+      row.append(group, this.filterBox, this.refreshButton);
       this.bar = element('div', 'policy-bar');
       this.bar.append(row, this.status, this.error, this.done, this.drift);
       this.root.append(this.bar, this.list, this.yamlBox);
@@ -2425,6 +2441,7 @@
           chunks: list(r.chunks, 20).filter((c) => c && /^[a-f0-9]{32}$/.test(c.id)).map((c) => ({ id: c.id, binary: text(c.binary, 512), binaries: strings(c.binaries, 8, 512),
             source: c.source === 'auto' ? 'auto' : 'agent', intent: text(c.intent, 600), decidedAt: Number(c.decidedAt) || 0,
             removesRule: c.removesRule === true, drops: strings(c.drops, 20, 300) })),
+          presets: list(r.presets, 8).filter((x) => x && typeof x.id === 'string').map((x) => ({ id: text(x.id, 60), label: text(x.label, 400) })),
           binaries: list(r.binaries, 20).filter((b) => typeof b === 'string').map((b) => text(b, 300)),
           endpoints: list(r.endpoints, 20).filter((e) => e && typeof e.host === 'string').map((e) => ({
             host: text(e.host, 253), ports: list(e.ports, 16).map(Number).filter((n) => n > 0 && n < 65536), path: text(e.path, 512),
@@ -3215,6 +3232,7 @@
     }
 
     renderPolicy(policy) {
+      this.filterBox.hidden = !policy?.rules.length && !this.snapshot?.unlinked?.length;
       // A large policy takes long to build, and the tab re-reads it every
       // few seconds: rebuilt only when what it shows changed.
       const changes = this.snapshot?.changes || [];
@@ -3224,7 +3242,7 @@
         return st === 'applied' ? (seen === undefined || Date.now() - seen <= 9000 ? 'fading' : 'gone') : st;
       });
       const key = policy ? JSON.stringify([policy, changes, shown, this.snapshot?.unlinked, this.mutating, state.authorized, [...this.opened],
-        this.history.hidden, this.presets.hidden, this.sandbox.status, window.IwatoI18n.language(), formatTime(0)]) : '';
+        this.sandbox.status, window.IwatoI18n.language(), formatTime(0)]) : '';
       if (key === this.policyKey) {
         for (const [b, version] of this.fading) b.style.opacity = this.appliedOpacity(version);
         return;
@@ -3236,8 +3254,10 @@
       const loadState = policy.loadError ? t('policy.load.failed', { error: policy.loadError }) : policy.loaded ? t('policy.load.loaded') : this.sandbox.status === 'running' ? t('policy.load.waiting') : t('policy.load.onStart');
       const head = element('div', 'policy-current-head');
       const add = button('button-subtle', t('policy.addRule'), () => this.addEndpoint(null));
-      const history = button('button-subtle', this.history.hidden ? t('policy.history') : t('policy.history.close'), () => this.toggleHistory());
-      const presets = button('button-subtle policy-presets-toggle', this.presets.hidden ? t('policy.presets') : t('policy.presets.close'), () => this.togglePresets());
+      const history = button('button-subtle', t('policy.history'), () => this.openHistory());
+      const presets = button('button-subtle', t('policy.presets'), () => this.openPresets());
+      for (const b of [history, presets]) b.setAttribute('aria-haspopup', 'dialog');
+      this.dialogOpeners = new Map([[this.history, history], [this.presets, presets]]);
       add.disabled = this.mutating || !state.authorized;
       const unlinked = this.snapshot?.unlinked || [];
       const title = element('h4', 'policy-sec-title policy-current-title', t('policy.current.title', { count: policy.rules.length }));
@@ -3251,8 +3271,7 @@
       this.current.append(head, meta, counts);
       this.current.append(...this.ruleNodes(policy, true));
       for (const u of unlinked) this.current.append(this.unlinkedNode(u));
-      // The presets (opened from the header) under the rules.
-      this.current.append(this.presets);
+      this.applyFilter();
       // A change whose rule is gone (or unknown) shows on the header.
       const names = new Set(policy.rules.map((r) => r.name));
       for (const c of this.snapshot?.changes || []) {
@@ -3272,6 +3291,7 @@
       restore.disabled = this.mutating || !state.authorized;
       head.append(restore);
       const what = (u.binaries[0] || '') + ' → ' + u.endpoints.map((e) => e.host + ':' + e.ports.join(',')).join(', ');
+      row.searchText = (u.rule + '\n' + what).toLowerCase();
       row.append(head, element('p', 'panel-meta policy-unlinked-text', t('policy.unlinked.text', { what, time: clockTime(u.decidedAt, true) })));
       return row;
     }
@@ -3302,6 +3322,8 @@
         const row = element('div', 'policy-rule');
         row.dataset.rule = r.name;
         row.dataset.source = r.source || 'hand';
+        row.searchText = [r.name, r.provider?.name, ...r.presets.map(presetName), ...r.binaries, ...r.endpoints.flatMap((e) =>
+          [e.host + ':' + e.ports.join(','), e.path, e.credential, ...e.rules.concat(e.deny).map((x) => x.method + ' ' + x.path)])].filter(Boolean).join('\n').toLowerCase();
         row.dataset.open = String(this.opened.has(r.name));
         const head = element('div', 'policy-current-head');
         // The name, where it came from, and the latest change made to it
@@ -3311,6 +3333,10 @@
         if (r.source === 'provider') {
           const tag = element('span', 'policy-src', r.provider ? t('policy.src.providerNamed', { name: r.provider.name + (r.provider.label ? ' (' + r.provider.label + ')' : '') }) : t('policy.src.provider'));
           tag.dataset.source = 'provider';
+          title.append(tag);
+        } else if (r.presets.length) {
+          const tag = element('span', 'policy-src', t('policy.src.preset', { name: window.IwatoI18n.list(r.presets.map(presetName)) }));
+          tag.dataset.source = 'preset';
           title.append(tag);
         } else if (editable && !chunks.length) {
           const tag = element('span', 'policy-src', t('policy.src.hand'));
@@ -3607,12 +3633,43 @@
       return failed;
     }
 
-    togglePresets() {
-      this.presets.hidden = !this.presets.hidden;
+    // A dialog over the page for the history or the presets (body). The
+    // tab's error and done lines move into it while it is open.
+    openDialog(body, key) {
+      if (this.dialog) return;
+      const root = element('section', 'banner banner-pair confirm-panel policy-dialog');
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-modal', 'true');
+      bindAttribute(root, 'aria-label', key);
+      root.addEventListener('click', (event) => { if (event.target === root) this.closeDialog(); });
+      const inner = element('div', 'login-body');
+      const close = bind(button('button-subtle', '', () => this.closeDialog()), 'common.close');
+      const main = element('div', 'policy-dialog-main');
+      main.append(body);
+      inner.append(panelHeader({ key }, close), this.error, this.done, main);
+      root.append(inner);
+      this.dialog = { root, body, opener: document.activeElement };
+      body.hidden = false;
+      $('app-shell').append(root);
+      close.focus({ preventScroll: true });
+    }
+
+    closeDialog() {
+      const d = this.dialog;
+      if (!d) return;
+      this.dialog = null;
+      d.body.hidden = true;
+      d.root.remove();
+      this.status.after(this.error, this.done);
+      // The header is rebuilt when the policy changes: its new button then.
+      (d.opener?.isConnected ? d.opener : this.dialogOpeners?.get(d.body))?.focus({ preventScroll: true });
+    }
+
+    openPresets() {
       this.presetData = null;
-      this.render();
+      this.openDialog(this.presets, 'presets.title');
       this.renderPresets();
-      if (!this.presets.hidden) this.loadPresets();
+      this.loadPresets();
     }
 
     async loadPresets() {
@@ -3622,7 +3679,7 @@
         if (this.disposed || epoch !== this.generation || this.presets.hidden) return;
         const list = Array.isArray(mine?.presets) ? mine.presets.slice(0, 50) : [];
         this.presetData = list.filter((p) => p && typeof p.id === 'string').map((p) => ({
-          id: text(p.id, 60), label: text(p.label, 400), missing: p.missing === true,
+          id: text(p.id, 60), label: presetName({ id: text(p.id, 60), label: text(p.label, 400) }), missing: p.missing === true,
           params: p.params && typeof p.params === 'object' ? Object.fromEntries(Object.entries(p.params).slice(0, 4).map(([k, v]) => [text(k, 20), text(v, 200)])) : null
         }));
       } catch (error) {
@@ -3635,9 +3692,9 @@
     renderPresets() {
       this.presets.replaceChildren();
       if (this.presets.hidden) return;
-      this.presets.append(element('h5', 'policy-sub-title', t('presets.title')));
       if (!this.presetData) { this.presets.append(element('p', 'panel-meta', t('common.loading'))); return; }
       const busy = this.mutating || !state.authorized;
+      this.presets.append(element('h4', 'policy-sub-title', t('presets.applied')));
       if (this.presetData.length) {
         for (const p of this.presetData) {
           const row = element('div', 'policy-preset');
@@ -3650,6 +3707,7 @@
         this.presets.append(element('p', 'panel-meta', t('presets.none')));
       }
       const applied = (preset) => this.presetData.some((p) => p.id === preset.id && !preset.params.length);
+      this.presets.append(element('h4', 'policy-sub-title', t('presets.available')));
       for (const preset of presetView.presets) {
         if (applied(preset)) continue;
         const row = element('div', 'policy-preset policy-preset-choice');
@@ -3909,14 +3967,13 @@
       }
     }
 
-    toggleHistory() {
-      this.history.hidden = !this.history.hidden;
+    openHistory() {
       this.commits = null;
       this.commitShown = null;
       this.historyAt = this.snapshot?.policy?.version;
-      if (!this.history.hidden) this.loadHistory();
-      this.render();
+      this.openDialog(this.history, 'history.title');
       this.renderHistory();
+      this.loadHistory();
     }
 
     // The policy's history: the commits of its repository (policy_store.go).
@@ -3959,8 +4016,8 @@
     renderHistory() {
       this.history.replaceChildren();
       if (this.history.hidden) return;
-      this.history.append(element('h4', 'policy-current-title', t('history.title')));
       if (!this.commits) { this.history.append(element('p', 'panel-meta', t('common.loading'))); return; }
+      if (!this.commits.length) this.history.append(element('p', 'panel-meta', t('history.none')));
       const off = this.mutating || !state.authorized;
       for (const c of this.commits) {
         const row = element('div', 'policy-commit');
@@ -4028,6 +4085,16 @@
       this.paintError();
     }
 
+    // Shows the rules (and approved proposals without one) whose text has
+    // every word of the filter.
+    applyFilter() {
+      const words = this.filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const rows = [...this.current.children].filter((n) => typeof n.searchText === 'string');
+      for (const row of rows) row.hidden = !words.every((w) => row.searchText.includes(w));
+      const count = rows.filter((row) => !row.hidden).length;
+      this.filterCount.textContent = !words.length ? '' : count ? t('policy.filter.count', { count }) : t('policy.filter.none');
+    }
+
     paintError() {
       const message = [this.actionError, this.statusError].filter(Boolean).join('\n');
       const key = message + '\0' + (this.actionRaw || '');
@@ -4091,6 +4158,8 @@
     focusRule(name, note) {
       this.opened.add(name);
       this.focusing = name;
+      this.filter.value = '';
+      this.applyFilter();
       if (this.view !== 'list') { this.view = 'list'; this.applyView(); }
       this.done.textContent = note;
       this.done.hidden = !note;
@@ -4100,6 +4169,7 @@
 
     dispose() {
       this.disposed = true;
+      this.closeDialog();
       this.clear();
       for (const key of ['yamlCode', 'yamlFixed', 'presetCode']) keepCode(this, key, null);
     }
@@ -6615,6 +6685,7 @@
       [$('confirm-panel'), () => answerConfirm(false)],
       [updateDialog.root, () => updateDialog.close()],
       [resetSection?.dialog, () => resetSection.close()],
+      ...[...cards.values()].map((c) => [c.policy.dialog?.root, () => c.policy.closeDialog()]),
       ...[...cards.values()].map((c) => [c.actionMenu, () => { c.closeActionMenu(); c.restoreFocus(); }])
     ];
     if ($('menu-button').getAttribute('aria-expanded') === 'true') first.push([$('sidebar-actions'), closeMenu]);
