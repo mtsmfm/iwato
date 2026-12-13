@@ -555,8 +555,11 @@ func (s *Server) endOp(name string, op *sandboxOp, err error) {
 		delete(s.ops, name)
 	}
 	s.mu.Unlock()
-	s.filesChanged(name)
-	s.ingress.kick()
+	// A terminal restart leaves the sandbox's files and ports as they are.
+	if op.kind != "restart" {
+		s.filesChanged(name)
+		s.ingress.kick()
+	}
 	close(op.done)
 }
 

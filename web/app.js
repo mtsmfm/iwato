@@ -5636,7 +5636,6 @@
       this.termOutdated = this.termOutdated.filter((n) => n !== name);
       this.providerOutdated = this.providerOutdated.filter((n) => n !== name);
       this.termNew = true;
-      this.setRestarting('terminal');
       this.connect(false, true);
     }
 
@@ -6406,6 +6405,7 @@
       }
       socket.binaryType = 'arraybuffer';
       this.socket = socket;
+      if (restart) this.setRestarting('terminal');
       const logName = `${this.sandbox.name}/${this.termName}`, opened = Date.now();
       logEvent('ws-connect', `${logName} retry=${!!isRetry} attempt=${this.attempt}`);
       this.setConnection('connecting', isRetry ? t('conn.reconnecting') : t('conn.connecting'));
