@@ -2309,6 +2309,7 @@
       this.filterCount = element('span', 'panel-meta policy-filter-count');
       this.filterBox = element('div', 'policy-filter-row');
       this.filterBox.append(this.filter, this.filterCount);
+      this.current.append(this.filterBox);
       // The history and the presets open in a dialog (openDialog).
       this.dialog = null;
       // Its revisions (opened on demand), and one of them shown.
@@ -3247,9 +3248,10 @@
       }
       this.policyKey = key;
       this.fading = [];
-      // The filter is kept across renders, and so is typing in it.
-      const typing = document.activeElement === this.filter && [this.filter.selectionStart, this.filter.selectionEnd];
-      this.current.replaceChildren();
+      // The filter stays in place, so typing in it (an IME, a phone's
+      // keyboard) goes on through a render.
+      for (const n of [...this.current.children]) if (n !== this.filterBox) n.remove();
+      this.filterBox.hidden = true;
       if (!policy) return;
       const loadState = policy.loadError ? t('policy.load.failed', { error: policy.loadError }) : policy.loaded ? t('policy.load.loaded') : this.sandbox.status === 'running' ? t('policy.load.waiting') : t('policy.load.onStart');
       const head = element('div', 'policy-current-head');
@@ -3268,12 +3270,11 @@
       const waiting = (this.snapshot?.changes || []).filter((c) => ['pending', 'on-start'].includes(this.changeState(c, policy))).length;
       counts.textContent = [waiting && t('policy.counts.waiting', { count: waiting }), unlinked.length && t('policy.counts.unlinked', { count: unlinked.length })].filter(Boolean).join(' · ');
       counts.hidden = !counts.textContent;
-      this.current.append(head, meta, counts);
-      if (policy.rules.length || unlinked.length) this.current.append(this.filterBox);
+      this.current.prepend(head, meta, counts);
+      this.filterBox.hidden = !policy.rules.length && !unlinked.length;
       this.current.append(...this.ruleNodes(policy, true));
       for (const u of unlinked) this.current.append(this.unlinkedNode(u));
       this.applyFilter();
-      if (typing) { this.filter.focus({ preventScroll: true }); this.filter.setSelectionRange(...typing); }
       // A change whose rule is gone (or unknown) shows on the header.
       const names = new Set(policy.rules.map((r) => r.name));
       for (const c of this.snapshot?.changes || []) {
@@ -4160,6 +4161,8 @@
     focusRule(name, note) {
       this.opened.add(name);
       this.focusing = name;
+      this.filter.value = '';
+      this.applyFilter();
       if (this.view !== 'list') { this.view = 'list'; this.applyView(); }
       this.done.textContent = note;
       this.done.hidden = !note;

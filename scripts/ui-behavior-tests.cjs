@@ -31,6 +31,7 @@ class Element {
   // As in a browser, a node moves from where it was.
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
   replaceChildren(...nodes) { for (const node of this.children) node.parent = null; this.children = []; this.append(...nodes); }
+  prepend(...nodes) { for (const node of nodes) node.remove(); for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
   after(...nodes) { for (const node of nodes) node.remove(); const list = this.parent.children; for (const node of nodes) node.parent = this.parent; list.splice(list.indexOf(this) + 1, 0, ...nodes); }
   // As in a browser, placeholder and title reflect their attributes.
   setAttribute(key, value) { this.attributes[key] = String(value); if (key === 'placeholder' || key === 'title') this[key] = String(value); }
@@ -542,7 +543,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     filter.value = 'github delete'; filter.listeners.input(); assert.deepEqual(shownRules(), ['git'], 'a deny rule and the host');
     filter.value = 'パッケージ'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api'], 'the preset\'s name');
     filter.value = 'zzz'; filter.listeners.input(); assert.deepEqual(shownRules(), []); assert.equal(count(), '合う規則はありません');
-    await readPolicy(pol); assert.deepEqual(shownRules(), [], 'kept by a refresh');
+    const gitRow = () => pol.policy().children[1].children[1].children.find((n) => n.dataset.rule === 'git'); const row = gitRow();
+    drifted = true; await readPolicy(pol); drifted = false; await readPolicy(pol);
+    assert.notEqual(gitRow(), row, 'rendered again'); assert.deepEqual(shownRules(), [], 'kept by a render');
+    assert.equal(pol.policy().children[1].children[1].children.filter((n) => n === filter.parent).length, 1, 'the filter stays in place: typing goes on');
     filter.value = ''; filter.listeners.input(); assert.deepEqual(shownRules(), ['git', 'api']); assert.equal(count(), '');
   }
   ok('a preset\'s rule names it, and the filter narrows the rules by name, host, path and preset');
