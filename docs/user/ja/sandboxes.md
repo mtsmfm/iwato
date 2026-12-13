@@ -61,7 +61,7 @@ Iwato の標準イメージ (`ghcr.io/mtsmfm/iwato-sandbox`、`sandboximage/` �
 - mise (ツールは何も指定していません) と starship、Omarchy の bash の既定をもとにしたシェルの設定
 - ビルドのツールチェーン (build-essential、pkg-config、cmake、autoconf、automake、libtool、bison) と、mise が Ruby・Python をビルドするのと、よく使う native の gem・wheel に要る開発用ヘッダー (OpenSSL、zlib、libyaml、libffi、readline、GMP、GDBM、SQLite、bzip2、liblzma、ncurses、uuid、libpq、MySQL のクライアント、libxml2、libxslt、libcurl)
 - クライアントと CLI: sqlite3、postgresql-client、MySQL のクライアント、unzip、zip、xz-utils、zstd、rsync、openssh-client、imagemagick、ffmpeg、procps、file、patch、tzdata、locales (en_US.UTF-8 と ja_JP.UTF-8)
-- Playwright の Chromium と Firefox の動作に要るシステムのライブラリ (ブラウザ自体は `npx playwright install chromium` などでホームに入れます)
+- Playwright の Chromium と Firefox の動作に要るシステムのライブラリ (ブラウザ自体は `npx playwright install chromium` などでホームに入れます)。Chromium は `--no-sandbox --no-zygote` を付けないと起動しません (Playwright は前者を自分で付けるので、後者を `launchOptions: { args: ['--no-zygote'] }` で足します)。Chromium が使うユーザー名前空間と `capset` をサンドボックスが拒否するためです
 - デスクトップ (Xfce、Firefox、Selkies) と Mesa の d3d12 ([デスクトップと GPU](desktop.md))
 - `/AGENTS.md`: エージェント向けの環境の説明 (通信と提案、残るもの、認証情報が置き換え用の値であること、git)。[エージェント](agents.md)
 - Iwato のサンドボックスの決まり (下記)

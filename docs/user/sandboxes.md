@@ -61,7 +61,7 @@ Iwato's standard image (`ghcr.io/mtsmfm/iwato-sandbox`, built from `sandboximage
 - mise (with no tools chosen) and starship, with a shell setup based on Omarchy's bash defaults
 - A build toolchain (build-essential, pkg-config, cmake, autoconf, automake, libtool, bison) and the development headers mise needs to build Ruby and Python and common native gems and wheels (OpenSSL, zlib, libyaml, libffi, readline, GMP, GDBM, SQLite, bzip2, liblzma, ncurses, uuid, libpq, MySQL client, libxml2, libxslt, libcurl)
 - Clients and CLIs: sqlite3, postgresql-client, a MySQL client, unzip, zip, xz-utils, zstd, rsync, openssh-client, imagemagick, ffmpeg, procps, file, patch, tzdata, locales (en_US.UTF-8 and ja_JP.UTF-8)
-- The system libraries Playwright's Chromium and Firefox need (install the browsers themselves into the home, for example `npx playwright install chromium`)
+- The system libraries Playwright's Chromium and Firefox need (install the browsers themselves into the home, for example `npx playwright install chromium`). Chromium starts only with `--no-sandbox --no-zygote` (Playwright adds the first; add the second with `launchOptions: { args: ['--no-zygote'] }`): the sandbox refuses the user namespaces and the `capset` Chromium uses
 - A desktop (Xfce, Firefox, Selkies) and Mesa's d3d12 driver ([desktop and GPU](desktop.md))
 - `/AGENTS.md`: instructions for agents about the environment (network and proposals, what persists, placeholder credentials, git). See [agents](agents.md)
 - Iwato's sandbox convention (below)

@@ -66,7 +66,7 @@ Iwato's presets:
 | Preset | What it allows |
 |---|---|
 | Packages (on by default) | read-only (GET, HEAD, OPTIONS, and the POSTs npm's audit needs) from any program: npm (with `allow_encoded_slash`, for scoped packages' `%2F`), PyPI, RubyGems, crates.io, Go modules. No publishing or uploads |
-| Tool installs (on by default) | read-only from any program: mise, the Node.js, Go and Rust toolchains, uv's Python builds, GitHub (github.com, api.github.com, release and archive downloads, raw files) |
+| Tool installs (on by default) | read-only from any program: mise, the Node.js, Go and Rust toolchains, uv's Python builds, GitHub (github.com, api.github.com, release and archive downloads, raw files), Playwright's browsers (`npx playwright install`) |
 | Agent CLIs (on by default; brings Tool installs) | installing and updating Claude Code, Grok Build and Codex |
 | Reading references | read-only (GET, HEAD) from any program: Wikipedia (English, Japanese, images), arXiv (and export.arxiv.org), MDN, docs.python.org, go.dev and pkg.go.dev, doc.rust-lang.org and docs.rs, nodejs.org, docs.ruby-lang.org and ruby-doc.org, GitHub Docs, man7.org, rfc-editor.org, `*.readthedocs.io`, Stack Overflow, Hacker News |
 | Antigravity CLI (brings Tool installs) | the Antigravity CLI's (agy's) sign-in and API, from any program: Google's token endpoint and user info, Cloud Code (`daily-cloudcode-pa`, `aicode`). Not agy's own updater |

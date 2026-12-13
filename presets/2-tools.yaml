@@ -1,10 +1,11 @@
-# Iwato's network preset for installing tools with mise (ADR 0022): runtimes
-# and GitHub's releases, read only. github.com and api.github.com are read
-# without a credential here; with the GitHub provider attached, its initial
-# rule (/** endpoints, more specific than these) reads them with its token.
+# Iwato's network preset for installing tools with mise (ADR 0022): runtimes,
+# GitHub's releases and Playwright's browsers, read only. github.com and
+# api.github.com are read without a credential here; with the GitHub
+# provider attached, its initial rule (/** endpoints, more specific than
+# these) reads them with its token.
 id: tools
 label: ツールのインストール
-note: mise と Node.js・Go・Rust・uv の Python の本体、GitHub のリリースとソースを読み取りだけで取得できます
+note: mise と Node.js・Go・Rust・uv の Python の本体、GitHub のリリースとソース、Playwright のブラウザを読み取りだけで取得できます
 default: true
 network_policies:
   # mise asks for claude's version by POST.
@@ -93,4 +94,36 @@ network_policies:
   preset_tools_raw_githubusercontent_com:
     endpoints:
       - { host: raw.githubusercontent.com, port: 443, protocol: rest, enforcement: enforce, access: read-only }
+    binaries: ["/**"]
+  # npx playwright install: Chromium (Chrome for Testing) redirects to
+  # Google's bucket below; Firefox, WebKit and FFmpeg come from
+  # cdn.playwright.dev or redirect to its Microsoft mirror.
+  preset_tools_cdn_playwright_dev:
+    endpoints:
+      - host: cdn.playwright.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/builds/**" }
+          - allow: { method: GET, path: "/dbazure/download/playwright/builds/**" }
+    binaries: ["/**"]
+  preset_tools_playwright_download_prss_microsoft_com:
+    endpoints:
+      - host: playwright.download.prss.microsoft.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/dbazure/download/playwright/builds/**" }
+    binaries: ["/**"]
+  # Chrome for Testing's bucket; the rule is shared with packages (see there).
+  preset_storage_googleapis_com:
+    endpoints:
+      - host: storage.googleapis.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/chrome-for-testing-public/**" }
     binaries: ["/**"]
