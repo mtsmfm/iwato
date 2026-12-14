@@ -90,7 +90,8 @@ func TestSandboxImageIsAgentNeutral(t *testing.T) {
 
 // /AGENTS.md is read in every session, so it stays short and points to the
 // topic files (COPY etc/ puts them in /etc/iwato/agents): every topic file is
-// named in it, and every /etc/iwato/agents/ path the texts name exists.
+// named in it, and every /etc/iwato/agents/ path the texts (and OpenShell's
+// guide) name exists.
 func TestAgentsMDIndexesTheTopicFiles(t *testing.T) {
 	const dir = "/etc/iwato/agents/"
 	index, _ := imageFiles.ReadFile("sandboximage/AGENTS.md")
@@ -102,7 +103,7 @@ func TestAgentsMDIndexesTheTopicFiles(t *testing.T) {
 		t.Fatal("no topic files in sandboximage/etc/agents")
 	}
 	named := regexp.MustCompile(regexp.QuoteMeta(dir) + `[a-z-]+\.md`)
-	for _, p := range append([]string{"sandboximage/AGENTS.md"}, topics...) {
+	for _, p := range append([]string{"sandboximage/AGENTS.md", "sandboximage/openshell-skills/policy_advisor.md"}, topics...) {
 		b, _ := imageFiles.ReadFile(p)
 		for _, ref := range named.FindAllString(string(b), -1) {
 			if _, err := imageFiles.ReadFile("sandboximage/etc/agents/" + strings.TrimPrefix(ref, dir)); err != nil {

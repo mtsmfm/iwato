@@ -281,8 +281,8 @@ Not part of OpenShell's guide. The owner reviews every proposal in Iwato.
   denial that says "binary integrity check failed" or "executable changed"
   means a file at a pinned path was rebuilt or replaced; no rule allows it
   until the sandbox restarts. Do not retry it or propose a broader rule. For a
-  program you rebuild, follow "Programs you rebuild" in `/AGENTS.md` (build
-  each version to a new path).
+  program you rebuild, follow "Programs you rebuild" in
+  `/etc/iwato/agents/network.md` (build each version to a new path).
 
 ## Local logs (read-only)
 
