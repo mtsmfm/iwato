@@ -7,6 +7,7 @@ You are running in an isolated OpenShell sandbox managed by Iwato.
 - **Installing software**: there is no `sudo` and no root. Install runtimes and tools with `mise` (for example `mise use node@22`), `pip install --user` or `npm` with a mise Node. npm, uv and Bundler skip versions released in the last 7 days, and npm runs no install scripts. Install from the project's lockfile when it has one (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --frozen`, not `--locked`, `BUNDLE_FROZEN=true bundle install`). Read `/etc/iwato/agents/install.md` before installing an agent CLI, installing or launching a browser (Playwright), when a download is blocked, and when a package needs its install script or a newer release. If the project needs OS packages, tell the owner which ones: they belong in the sandbox image.
 - **Desktop**: GUI apps run on a desktop shown in a browser (`iwato-desktop`, port 6080). Read `/etc/iwato/agents/desktop.md` before starting it or opening links from it.
 - **GPU**: read `/etc/iwato/agents/gpu.md` before GPU or browser graphics work (WebGL, WebGPU).
+- **Git**: use HTTPS remotes (SSH is unavailable; `git@github.com:` URLs are rewritten automatically).
 
 ## What persists
 

@@ -63,7 +63,7 @@ Iwato's standard image (`ghcr.io/mtsmfm/iwato-sandbox`, built from `sandboximage
 - Clients and CLIs: sqlite3, postgresql-client, a MySQL client, unzip, zip, xz-utils, zstd, rsync, openssh-client, imagemagick, ffmpeg, procps, file, patch, tzdata, locales (en_US.UTF-8 and ja_JP.UTF-8)
 - The system libraries Playwright's Chromium and Firefox need (install the browsers themselves into the home, for example `npx playwright install chromium`). Chromium starts only with `--no-sandbox --no-zygote` (Playwright adds the first; add the second with `launchOptions: { args: ['--no-zygote'] }`): the sandbox refuses the user namespaces and the `capset` Chromium uses
 - A desktop (Xfce, Firefox, Selkies) and Mesa's d3d12 driver ([desktop and GPU](desktop.md))
-- `/AGENTS.md`: instructions for agents about the environment (network and proposals, what persists, placeholder credentials). See [agents](agents.md)
+- `/AGENTS.md`: instructions for agents about the environment (network and proposals, what persists, placeholder credentials, git). See [agents](agents.md)
 - Iwato's sandbox convention (below)
 
 No language runtimes (Node, Python, Go, Ruby, Java, …) and no agent CLIs are included: install them in the sandbox with mise ([agents](agents.md)).
