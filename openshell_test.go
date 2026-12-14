@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,7 +40,12 @@ func TestSandboxPolicyAllowsNoNetworkAndWritesTheHome(t *testing.T) {
 // The sandbox image gives no sudo and assumes no egress proxy: OpenShell's
 // policy is the network boundary.
 func TestSandboxImageHasNoSudoOrEgressProxy(t *testing.T) {
-	for _, name := range []string{"Dockerfile", "AGENTS.md", "etc/shell/envs", "etc/gitconfig", "desktop/iwato-desktop", "desktop/gpu-env.sh"} {
+	names := []string{"Dockerfile", "AGENTS.md", "etc/shell/envs", "etc/gitconfig", "desktop/iwato-desktop", "desktop/gpu-env.sh"}
+	topics, _ := fs.Glob(imageFiles, "sandboximage/etc/agents/*.md")
+	for _, p := range topics {
+		names = append(names, strings.TrimPrefix(p, "sandboximage/"))
+	}
+	for _, name := range names {
 		b, err := imageFiles.ReadFile("sandboximage/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -54,11 +60,12 @@ func TestSandboxImageHasNoSudoOrEgressProxy(t *testing.T) {
 
 // The image is generic: no agent CLI or agent settings, and its
 // environment instructions are /AGENTS.md (which OpenShell then keeps
-// instead of installing its own). OpenShell's Policy Advisor guide
-// (openshell-skills) is OpenShell's text.
+// instead of installing its own) and the topic files it points to
+// (etc/agents). OpenShell's Policy Advisor guide (openshell-skills) is
+// OpenShell's text.
 func TestSandboxImageIsAgentNeutral(t *testing.T) {
 	err := fs.WalkDir(imageFiles, "sandboximage", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || p == "sandboximage/AGENTS.md" || strings.HasPrefix(p, "sandboximage/openshell-skills/") {
+		if err != nil || d.IsDir() || p == "sandboximage/AGENTS.md" || strings.HasPrefix(p, "sandboximage/etc/agents/") || strings.HasPrefix(p, "sandboximage/openshell-skills/") {
 			return err
 		}
 		b, err := imageFiles.ReadFile(p)
@@ -78,6 +85,36 @@ func TestSandboxImageIsAgentNeutral(t *testing.T) {
 	b, _ := imageFiles.ReadFile("sandboximage/Dockerfile")
 	if !strings.Contains(string(b), "ln -s "+agentsmd.Generated+" /AGENTS.md") {
 		t.Error("the image does not install /AGENTS.md")
+	}
+}
+
+// /AGENTS.md is read in every session, so it stays short and points to the
+// topic files (COPY etc/ puts them in /etc/iwato/agents): every topic file is
+// named in it, and every /etc/iwato/agents/ path the texts (and OpenShell's
+// guide) name exists.
+func TestAgentsMDIndexesTheTopicFiles(t *testing.T) {
+	const dir = "/etc/iwato/agents/"
+	index, _ := imageFiles.ReadFile("sandboximage/AGENTS.md")
+	if len(index) > 6000 {
+		t.Errorf("sandboximage/AGENTS.md has %d bytes; move details to a topic file", len(index))
+	}
+	topics, _ := fs.Glob(imageFiles, "sandboximage/etc/agents/*.md")
+	if len(topics) == 0 {
+		t.Fatal("no topic files in sandboximage/etc/agents")
+	}
+	named := regexp.MustCompile(regexp.QuoteMeta(dir) + `[a-z-]+\.md`)
+	for _, p := range append([]string{"sandboximage/AGENTS.md", "sandboximage/openshell-skills/policy_advisor.md"}, topics...) {
+		b, _ := imageFiles.ReadFile(p)
+		for _, ref := range named.FindAllString(string(b), -1) {
+			if _, err := imageFiles.ReadFile("sandboximage/etc/agents/" + strings.TrimPrefix(ref, dir)); err != nil {
+				t.Errorf("%s names %s, which the image does not have", p, ref)
+			}
+		}
+	}
+	for _, p := range topics {
+		if !strings.Contains(string(index), dir+path.Base(p)) {
+			t.Errorf("sandboximage/AGENTS.md does not name %s", dir+path.Base(p))
+		}
 	}
 }
 
@@ -159,11 +196,11 @@ func TestSandboxImageHasTheDesktopAndEndsAsDev(t *testing.T) {
 	if strings.Contains(text, "ENV GALLIUM_DRIVER") || strings.Contains(text, "ENV LIBVA_DRIVER_NAME") {
 		t.Error("GALLIUM_DRIVER/LIBVA_DRIVER_NAME must not be set unconditionally")
 	}
-	// The sandbox AGENTS.md tells agents about the desktop.
-	a, _ := imageFiles.ReadFile("sandboximage/AGENTS.md")
+	// The agents' desktop topic (named in AGENTS.md) tells them about it.
+	a, _ := imageFiles.ReadFile("sandboximage/etc/agents/desktop.md")
 	for _, want := range []string{"iwato-desktop", "6080", "「ポート」"} {
 		if !strings.Contains(string(a), want) {
-			t.Errorf("sandboximage/AGENTS.md lacks %q", want)
+			t.Errorf("sandboximage/etc/agents/desktop.md lacks %q", want)
 		}
 	}
 }

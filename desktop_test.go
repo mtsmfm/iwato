@@ -573,10 +573,10 @@ func TestSandboxImageSetsFirefoxAsTheDefaultBrowser(t *testing.T) {
 	if !strings.Contains(strings.Join(sandboxPolicy(w).Filesystem.ReadWrite, " "), "/dev/shm") {
 		t.Error("/dev/shm is not writable")
 	}
-	a, _ := imageFiles.ReadFile("sandboximage/AGENTS.md")
+	a, _ := imageFiles.ReadFile("sandboximage/etc/agents/desktop.md")
 	for _, want := range []string{"iwato-browser", "Firefox"} {
 		if !strings.Contains(string(a), want) {
-			t.Errorf("sandboximage/AGENTS.md lacks %q", want)
+			t.Errorf("sandboximage/etc/agents/desktop.md lacks %q", want)
 		}
 	}
 }

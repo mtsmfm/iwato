@@ -1,0 +1,3 @@
+# Desktop
+
+The image has a desktop for GUI apps (Xfce and Firefox, shown in a browser). It is not started automatically: run `iwato-desktop` (it starts in the background; `iwato-desktop status` and `iwato-desktop stop` manage it, the log is `~/.cache/iwato-desktop.log`). To open it, give the owner the URL of port 6080 ("Your URLs" in `/AGENTS.md`; also a link in Iwato's 「ポート」 (Ports) tab). It runs without a GPU too, on the CPU. In the desktop, links open in the desktop's Firefox (`BROWSER=firefox` there; Firefox's own sandbox is off because the OpenShell sandbox is the boundary). In a terminal outside it, `BROWSER=iwato-browser` still opens the link in a new tab of Iwato's web terminal. `iwato-desktop-doctor` prints what a link click would use.
