@@ -20,6 +20,6 @@ Not chosen:
 
 ## Consequences
 
-- Every session reads about 4.4 KB instead of 12.5 KB
+- Every session reads about 4.5 KB instead of 12.5 KB
 - An agent that does not read a topic file in its situation misses the detail; the line in `/AGENTS.md` names the situation to make that less likely. A new detail goes into a topic file unless an agent would get it wrong without knowing to look
 - Sandboxes get the change when they are recreated with a newer image; an older image keeps its long `/AGENTS.md`
