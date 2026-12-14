@@ -69,7 +69,7 @@ linuxserver/webtop is not used. OpenShell runs the workload as the image's user 
 - Delivery: an image's ENV stays in the main process but is lost in exec (`docs/dev/openshell.md`). Terminal shells get it from `/etc/profile.d/iwato-gpu.sh` (login shells) and one line in `/etc/bash.bashrc` (interactive shells); `iwato-desktop` reads that file. Non-interactive execs such as `bash -c` do not get it
 - NVIDIA: at every start, `iwato-desktop` links `/usr/lib/wsl/drivers/nv_dispi.inf_amd64_*/libcuda.so.1.1` (the last glob match) as `libcuda.so.1` and `libcuda.so`, and `libnvidia-encode.so.1` if present, into `$HOME/.local/lib/wsl-nvidia`, and prepends that to `LD_LIBRARY_PATH`. Reason: `/usr/lib/wsl/lib/libcuda.so.1` lacks the CUDA-EGL interop symbols (`cuGraphicsEGLRegisterImage`), so Selkies (pixelflux) refuses NVENC and falls back to x264. The store's hash changes with driver updates, hence every start. Without a GPU (no `/dev/dxg`), or with a non-NVIDIA GPU (no store), this is skipped
 
-### GL, Vulkan and WebGPU outside the desktop
+### GL, Vulkan and WebGPU
 
 Checked on 2026-12-14 (RTX 3060, driver 621.01, Mesa 25.2.8, npm `webgpu` 0.6.2):
 
@@ -78,6 +78,22 @@ Checked on 2026-12-14 (RTX 3060, driver 621.01, Mesa 25.2.8, npm `webgpu` 0.6.2)
 - So WebGPU gets the GPU only in compatibility mode on OpenGL ES. dawn.node: `create(['backend=opengles'])` and `requestAdapter({ featureLevel: 'compatibility' })` (the core level has no adapter). A compute benchmark (4M invocations × 2000 iterations, results checked on the CPU) took 129 ms on the GPU and 2291 ms on llvmpipe
 - Dawn opens `libEGL.so`, not `libEGL.so.1` (the only name in dawn.node's strings), so the image installs `libegl-dev`, which provides it
 - Without an X display, Mesa's EGL uses its build-time default platform x11, `xcb_connect` fails and `eglInitialize` returns `EGL_NOT_INITIALIZED` (`EGL_LOG_LEVEL=debug` shows it). `EGL_PLATFORM=surfaceless` fixes Dawn (`device` finds no display). It is not set in `gpu-env.sh`: with it, headless Chromium 160 (`--use-angle=gl-egl`) loses WebGL on the GPU (`getContext('webgl2')` returns null instead of `ANGLE (…, D3D12 (NVIDIA GeForce RTX 3060), OpenGL ES 3.1)`). The user docs tell people to put it on the command
+
+Chromium 160 (Playwright 1.66's `chromium-1259` and `chromium_headless_shell-1259`, `--no-zygote`; the two binaries gave the same results headless), checked on 2026-12-14 on a page served from `127.0.0.1` (WebGPU needs a secure context) with `--enable-webgpu-developer-features` to read the adapter's name. "WebGPU" is `--enable-unsafe-webgpu --use-webgpu-adapter=opengles`. Each adapter ran a compute shader (4M invocations × 2000 iterations, results checked): 120–190 ms on the GPU (about 35 ms for a second device in the same page), 1900–2800 ms on SwiftShader:
+
+| Flags | Headless: WebGL | Headless: `requestAdapter()` / compatibility | Desktop (`:0`): WebGL | Desktop: `requestAdapter()` / compatibility |
+|---|---|---|---|---|
+| none | SwiftShader | none / none | GPU (OpenGL 4.6) | none / none |
+| `--use-angle=gl-egl` or `gles-egl` | GPU (OpenGL ES 3.1) | none / none | GPU (OpenGL ES 3.1) | none / none |
+| `--use-gl=egl` | SwiftShader | – | – | – |
+| WebGPU | SwiftShader | SwiftShader / SwiftShader | GPU (OpenGL 4.6) | SwiftShader / GPU |
+| WebGPU + `--force-webgpu-compat` | SwiftShader | SwiftShader / SwiftShader | GPU (OpenGL 4.6) | GPU / GPU |
+| `--use-angle=gl-egl` + WebGPU | GPU | SwiftShader / GPU | GPU | none / GPU |
+| `--use-angle=gl-egl` + WebGPU + `--force-webgpu-compat` | GPU | GPU / GPU | GPU | none / GPU |
+
+- `--use-gl=angle --ignore-gpu-blocklist --enable-gpu` change nothing next to `--use-angle=gl-egl`
+- On the desktop Chromium's default ANGLE backend is GL through Xvfb's GLX, which Mesa's d3d12 also runs on the GPU
+- The one combination that gets WebGPU onto the GPU in both places is `--use-angle=gl-egl` + WebGPU with `featureLevel: 'compatibility'`, which the user docs and the sandbox's AGENTS.md give. Why `--force-webgpu-compat` finds no adapter on the desktop with `--use-angle=gl-egl` was not looked into (the same in two runs)
 
 ### /dev/shm
 
