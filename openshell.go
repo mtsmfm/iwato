@@ -621,10 +621,18 @@ func (o *OpenShell) Start(ctx context.Context, w Sandbox) error {
 	o.forgetDaemon(w.Name)
 	sb, err := api.Get(ctx, openshellWorkspace, w.Name)
 	providers := w.Providers
+	var kept map[string]v1.NetworkPolicyRule
 	if err == nil && sb.Status.Phase == v1.SandboxError && !mainExited(sb) && !provisioningTimedOut(sb) {
-		// A failed sandbox is made again, with its providers; the volumes
-		// keep the data.
+		// A failed sandbox is made again, with its providers and its
+		// network policy (the approvals', whose provider rules are bound
+		// already; one that failed before its supervisor stored a revision
+		// gets the presets'); the volumes keep the data.
 		providers = sb.Spec.Providers
+		if latest, err := o.latestPolicy(ctx, w); err == nil {
+			kept = revisionRulesOf(latest)
+		} else if !notFound(err) {
+			return err
+		}
 		if err := o.Delete(ctx, w, false); err != nil {
 			return err
 		}
@@ -642,7 +650,9 @@ func (o *OpenShell) Start(ctx context.Context, w Sandbox) error {
 			image = sandboxImage
 		}
 		policy := sandboxPolicy(w)
-		if len(providers) > 0 {
+		if kept != nil {
+			policy.NetworkPolicies = kept
+		} else if len(providers) > 0 {
 			// The providers' initial rules, bound to them (ADR 0022): the
 			// gateway checks the bindings against the providers created
 			// with the sandbox.
