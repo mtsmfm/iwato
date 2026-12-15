@@ -1075,6 +1075,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
   ok('recreate shows the CPU and memory limits on sliders up to the engine\'s, all of it being none, and sends them only when changed');
   {
+    const rm = await environment({fake: false, status: 'running'}); rm.setSandboxHandler(() => response({fake: false, sandboxes: [{...rm.sandbox, memoryGiB: 16}], gpu: false, cpus: 16, memoryGiB: 15})); await rm.tickPoll();
+    rm.buttons()[7].click(); await flush(); const [, , , , , , , , rmForm] = rm.side('recreate-panel').children;
+    rmForm.children[0].value = 'api'; rmForm.listeners.submit({preventDefault() {}}); await flush();
+    assert.deepEqual(JSON.parse(rm.requests.find(r => r.path.endsWith('/recreate')).body), {confirm: 'api'});
+  }
+  ok('recreate keeps a memory limit the slider cannot show (the engine\'s memory shrank) unless it is moved');
+  {
   // 最新のイメージを取得してから作り直す: the pull goes first; a failed one recreates nothing.
   const rp = await environment({fake: false, status: 'running'}); let phase = 'updated'; const order = [];
   rp.setImagesHandler((path, opt) => { if (opt?.method === 'POST') { order.push('pull'); return response({ok: true}); } return response({available: true, image: 'ghcr.io/mtsmfm/iwato-sandbox:edge', moves: true, present: true, update: order.length ? {phase, message: phase === 'failed' ? 'pull <b>failed</b>' : '新しいイメージを取得しました'} : {}}); });

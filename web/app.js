@@ -4806,6 +4806,9 @@
         if (!this.cpus.hidden) setLimit('cpus', this.cpusInput, this.cpusValue, state.cpus, this.card.sandbox.cpus);
         this.memory.hidden = !(state.memory > 1);
         if (!this.memory.hidden) setLimit('memory', this.memoryInput, this.memoryValue, state.memory, this.card.sandbox.memoryGiB);
+        // Sent only when moved: a limit at or above the engine's memory (a
+        // smaller VM now) shows as none.
+        this.memoryShown = limitChoice(this.memoryInput);
         this.root.hidden = false;
         if (!touchScreen()) this.input.focus();
         api('/api/images').then((d) => { this.pull.hidden = !imageView(d).moves; }, () => {});
@@ -4830,7 +4833,7 @@
       const cpus = limitChoice(this.cpusInput);
       if (!this.cpus.hidden && cpus !== (card.sandbox.cpus || 0)) body.cpus = cpus;
       const memory = limitChoice(this.memoryInput);
-      if (!this.memory.hidden && memory !== (card.sandbox.memoryGiB || 0)) body.memoryGiB = memory;
+      if (!this.memory.hidden && memory !== this.memoryShown) body.memoryGiB = memory;
       this.busy = true;
       this.submit.disabled = true;
       // The pull comes first; when it fails, nothing is recreated.
