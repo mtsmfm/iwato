@@ -109,20 +109,20 @@ func (c *checkState) engine() *check {
 	return engineDown(c.last)
 }
 
-// engineCPUs is the engine's CPU count as `docker info` gave it; 0
-// without one (WSLc tells none).
-func (c *checkState) engineCPUs() int {
+// engineVM is a parameter of the engine's VM as `docker info` gave it
+// (cpus, an int; memory, GiB as text); nil without one (WSLc tells none).
+func (c *checkState) engineVM(key string) any {
 	if c == nil {
-		return 0
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, k := range c.last {
-		if n, ok := k.Params["cpus"].(int); ok && k.Name == "engine" && k.Detail == "engine_vm" {
-			return n
+		if k.Name == "engine" && k.Detail == "engine_vm" {
+			return k.Params[key]
 		}
 	}
-	return 0
+	return nil
 }
 
 // engineErr is the error of operations refused while the engine is

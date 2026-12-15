@@ -320,6 +320,10 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await cpus.press('End');
     check(await cpusShown() === '制限なし', 'all the CPUs is no limit');
     await shot('create-form-cpus-none.png');
+    // The memory limit starts at three quarters of the engine's (the fake's: 32 GB).
+    const memory = page.locator('#create-panel').getByLabel('メモリの上限');
+    const memoryShown = await page.locator('#create-memory-value').innerText();
+    check(await memory.isVisible() && await memory.getAttribute('max') === '32' && await memory.inputValue() === '24' && memoryShown === '24 / 32 GB', 'the create form offers the memory limit at three quarters of the engine\'s (' + memoryShown + ')');
     await page.locator('#create-presets .create-preset-more').first().click();
     const allowed = await details.innerText();
     check(await details.isVisible() && /registry\.npmjs\.org:443/.test(allowed) && /POST \/-\/npm\/v1\/security\/advisories\/bulk/.test(allowed), 'the details list the rules: ' + allowed.slice(0, 80));

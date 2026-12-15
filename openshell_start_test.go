@@ -196,19 +196,25 @@ func TestStartRemakesAFailedSandboxWithItsPersistedPaths(t *testing.T) {
 	}
 }
 
-// The CPU limit goes as a string quantity under limits: the gateway passes
+// The limits go as string quantities under limits: the gateway passes
 // anything else on as platform_config, which both drivers refuse.
-func TestStartCreatesWithTheCPULimit(t *testing.T) {
-	for _, cpus := range []int{0, 4} {
+func TestStartCreatesWithTheLimits(t *testing.T) {
+	for _, c := range []struct {
+		cpus, memory int
+		want         map[string]any
+	}{
+		{0, 0, nil},
+		{4, 0, map[string]any{"limits": map[string]any{"cpu": "4"}}},
+		{4, 12, map[string]any{"limits": map[string]any{"cpu": "4", "memory": "12Gi"}}},
+	} {
 		api := &fakeSandboxes{states: []*v1.Sandbox{nil, sandboxIn(v1.SandboxReady)}}
 		w := newSandbox("dev")
-		w.CPUs = cpus
+		w.CPUs, w.MemoryGiB = c.cpus, c.memory
 		if err := testOpenShell(api).Start(context.Background(), w); err != nil {
 			t.Fatal(err)
 		}
-		got := api.specs[0].Template.Resources
-		if want := map[string]any{"limits": map[string]any{"cpu": "4"}}; cpus == 0 && got != nil || cpus > 0 && !reflect.DeepEqual(got, want) {
-			t.Errorf("cpus %d: resources %v", cpus, got)
+		if got := api.specs[0].Template.Resources; !reflect.DeepEqual(got, c.want) {
+			t.Errorf("cpus %d, memory %d: resources %v", c.cpus, c.memory, got)
 		}
 	}
 }

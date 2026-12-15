@@ -405,7 +405,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 					list[i].State, list[i].Detail = "starting", "作り直しています…"
 				}
 			}
-			list[i].GPU, list[i].CPUs = sb.GPU, sb.CPUs
+			list[i].GPU, list[i].CPUs, list[i].MemoryGiB = sb.GPU, sb.CPUs, sb.MemoryGiB
 			list[i].Stopped = s.notifier.stopped(sb.Name)
 			list[i].RestartPending = list[i].State == "running" && s.restartPending(sb)
 			s.autoStopStatus(&list[i], sb)
@@ -427,7 +427,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	if down := s.checks.engine(); down != nil {
 		body["engine"] = down
 	} else {
-		body["gpu"], body["cpus"] = s.gpuAvailable(ctx), s.engineCPUs()
+		body["gpu"], body["cpus"], body["memoryGiB"] = s.gpuAvailable(ctx), s.engineCPUs(), s.engineMemoryGiB()
 	}
 	jsonResponse(w, 200, body)
 }

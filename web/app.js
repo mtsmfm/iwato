@@ -1883,29 +1883,48 @@
     renderCreateNote();
   }
 
-  // The CPU limit is a slider from 1 to the engine's CPUs (the list's
-  // cpus), all of them meaning no limit; hidden with nothing to choose.
-  function renderCreateCpus(max) {
-    const input = $('create-cpus');
-    $('create-cpus-label').hidden = !(max > 1);
-    if (max > 1 && String(max) !== input.max) setCpus(input, $('create-cpus-value'), max, cpusChoice(input));
+  // A limit (kind: cpus or memory) is a slider from 1 to the engine's CPUs
+  // or GiB (the list's cpus and memoryGiB), all of them meaning no limit;
+  // hidden with nothing to choose. It starts at first.
+  function renderCreateLimit(kind, max, first) {
+    const input = $('create-' + kind);
+    $('create-' + kind + '-label').hidden = !(max > 1);
+    if (max > 1 && String(max) !== input.max) setLimit(kind, input, $('create-' + kind + '-value'), max, input.max ? limitChoice(input) : first);
     renderCreateNote();
   }
-  // 「作り直す」で変えられます is about the GPU and the CPU limit.
-  function renderCreateNote() { $('create-recreate-note').hidden = $('create-gpu-label').hidden && $('create-cpus-label').hidden; }
-  function setCpus(input, out, max, cpus) {
+  // A new sandbox's memory starts at three quarters of the engine's: one
+  // that fills it leaves the others room.
+  function memoryDefault(max) { return Math.max(1, Math.floor(max * 3 / 4)); }
+  // 「作り直す」で変えられます is about the GPU and the limits.
+  function renderCreateNote() { $('create-recreate-note').hidden = $('create-gpu-label').hidden && $('create-cpus-label').hidden && $('create-memory-label').hidden; }
+  function setLimit(kind, input, out, max, value) {
     input.max = String(max);
-    input.value = String(cpus > 0 && cpus < max ? cpus : max);
-    showCpus(input, out);
+    input.value = String(value > 0 && value < max ? value : max);
+    showLimit(kind, input, out);
   }
-  function showCpus(input, out) {
-    const cpus = cpusChoice(input);
-    const [key, params] = cpus ? ['create.cpus.of', { cpus, max: Number(input.max) }] : ['create.cpus.none', {}];
+  function showLimit(kind, input, out) {
+    const value = limitChoice(input);
+    const [key, params] = value ? ['create.' + kind + '.of', { value, max: Number(input.max) }] : ['create.' + kind + '.none', {}];
     bind(out, key, params);
     bindAttribute(input, 'aria-valuetext', key, params);
   }
-  // The slider's limit: 0 (none) at all the CPUs.
-  function cpusChoice(input) { const n = Number(input.value); return n > 0 && n < Number(input.max) ? n : 0; }
+  // The slider's limit: 0 (none) at all of them.
+  function limitChoice(input) { const n = Number(input.value); return n > 0 && n < Number(input.max) ? n : 0; }
+  // The recreate dialog's slider (the create form's are in index.html).
+  function limitRow(kind) {
+    const row = element('label', 'limit-choice recreate-limit');
+    const head = element('span', 'limit-head');
+    const out = element('span', 'limit-value');
+    out.setAttribute('aria-hidden', 'true');
+    head.append(bind(element('span'), 'create.' + kind), out);
+    const input = element('input');
+    input.type = 'range';
+    input.min = '1';
+    input.step = '1';
+    input.addEventListener('input', () => showLimit(kind, input, out));
+    row.append(head, input);
+    return [row, input, out];
+  }
 
   async function createSandbox() {
     const name = String($('create-name').value || '').trim();
@@ -1921,14 +1940,18 @@
         providers: createProviderChoice(),
         gpu: !$('create-gpu-label').hidden && $('create-gpu').checked
       };
-      const cpus = $('create-cpus-label').hidden ? 0 : cpusChoice($('create-cpus'));
+      const cpus = $('create-cpus-label').hidden ? 0 : limitChoice($('create-cpus'));
       if (cpus) body.cpus = cpus;
+      const memory = $('create-memory-label').hidden ? 0 : limitChoice($('create-memory'));
+      if (memory) body.memoryGiB = memory;
       await api('/api/sandboxes', { method: 'POST', body: JSON.stringify(body) });
       $('create-name').value = '';
       $('create-image').value = '';
       $('create-gpu').checked = false;
       $('create-cpus').value = $('create-cpus').max;
-      showCpus($('create-cpus'), $('create-cpus-value'));
+      showLimit('cpus', $('create-cpus'), $('create-cpus-value'));
+      $('create-memory').value = String(memoryDefault(Number($('create-memory').max)));
+      showLimit('memory', $('create-memory'), $('create-memory-value'));
       $('create-providers').replaceChildren();
       $('create-providers').hidden = true;
       $('create-presets').replaceChildren();
@@ -2017,6 +2040,7 @@
         recreateToUpdate: item.recreateToUpdate === true,
         gpu: item.gpu === true,
         cpus: Number.isInteger(item.cpus) && item.cpus > 0 ? item.cpus : 0,
+        memoryGiB: Number.isInteger(item.memoryGiB) && item.memoryGiB > 0 ? item.memoryGiB : 0,
         // When it stops after its terminals ended (autostop.go).
         autoStopAt: Number.isFinite(item.autoStopAt) ? item.autoStopAt : 0,
         // Terminals that stopped changing (notifier.go): name → when.
@@ -2110,7 +2134,9 @@
         state.gpu = data.gpu !== false;
         renderCreateGpu(state.gpu);
         state.cpus = Number.isInteger(data.cpus) && data.cpus > 0 ? data.cpus : 0;
-        renderCreateCpus(state.cpus);
+        renderCreateLimit('cpus', state.cpus, 0);
+        state.memory = Number.isInteger(data.memoryGiB) && data.memoryGiB > 0 ? data.memoryGiB : 0;
+        renderCreateLimit('memory', state.memory, memoryDefault(state.memory));
         renderBuild(data.server);
         renderUpdate(data.update);
         const names = new Set(sandboxes.map((item) => item.name));
@@ -4753,17 +4779,8 @@
       this.gpuBox = element('input');
       this.gpuBox.type = 'checkbox';
       this.gpu.append(this.gpuBox, bind(element('span'), 'create.gpu'));
-      this.cpus = element('label', 'cpus-choice recreate-cpus');
-      const cpusHead = element('span', 'cpus-head');
-      this.cpusValue = element('span', 'cpus-value');
-      this.cpusValue.setAttribute('aria-hidden', 'true');
-      cpusHead.append(bind(element('span'), 'create.cpus'), this.cpusValue);
-      this.cpusInput = element('input');
-      this.cpusInput.type = 'range';
-      this.cpusInput.min = '1';
-      this.cpusInput.step = '1';
-      this.cpusInput.addEventListener('input', () => showCpus(this.cpusInput, this.cpusValue));
-      this.cpus.append(cpusHead, this.cpusInput);
+      [this.cpus, this.cpusInput, this.cpusValue] = limitRow('cpus');
+      [this.memory, this.memoryInput, this.memoryValue] = limitRow('memory');
       this.form = element('form', 'login-form');
       this.input = element('input', 'text-input');
       this.input.type = 'text';
@@ -4776,7 +4793,7 @@
       this.status = element('p', 'panel-meta', '');
       this.status.setAttribute('role', 'status');
       this.closeButton = bind(button('button-subtle', '', () => { this.close(); this.card.restoreFocus(); }), 'common.close');
-      this.root.append(panelHeader({ key: 'recreate.title' }, this.closeButton), this.note, this.kept, this.lost, this.pull, this.gpu, this.cpus, this.form, this.status);
+      this.root.append(panelHeader({ key: 'recreate.title' }, this.closeButton), this.note, this.kept, this.lost, this.pull, this.gpu, this.cpus, this.memory, this.form, this.status);
     }
 
     toggle() {
@@ -4786,7 +4803,9 @@
         this.gpuBox.checked = this.card.sandbox.gpu === true;
         this.gpu.hidden = state.gpu === false && !this.gpuBox.checked;
         this.cpus.hidden = !(state.cpus > 1);
-        if (!this.cpus.hidden) setCpus(this.cpusInput, this.cpusValue, state.cpus, this.card.sandbox.cpus);
+        if (!this.cpus.hidden) setLimit('cpus', this.cpusInput, this.cpusValue, state.cpus, this.card.sandbox.cpus);
+        this.memory.hidden = !(state.memory > 1);
+        if (!this.memory.hidden) setLimit('memory', this.memoryInput, this.memoryValue, state.memory, this.card.sandbox.memoryGiB);
         this.root.hidden = false;
         if (!touchScreen()) this.input.focus();
         api('/api/images').then((d) => { this.pull.hidden = !imageView(d).moves; }, () => {});
@@ -4808,8 +4827,10 @@
       if (String(this.input.value || '').trim() !== name) { this.status.textContent = t('delete.mismatch'); return; }
       const body = { confirm: name };
       if (!this.gpu.hidden) body.gpu = this.gpuBox.checked;
-      const cpus = cpusChoice(this.cpusInput);
+      const cpus = limitChoice(this.cpusInput);
       if (!this.cpus.hidden && cpus !== (card.sandbox.cpus || 0)) body.cpus = cpus;
+      const memory = limitChoice(this.memoryInput);
+      if (!this.memory.hidden && memory !== (card.sandbox.memoryGiB || 0)) body.memoryGiB = memory;
       this.busy = true;
       this.submit.disabled = true;
       // The pull comes first; when it fails, nothing is recreated.
@@ -6657,7 +6678,8 @@
   $('provider-form').addEventListener('submit', (event) => { event.preventDefault(); createProvider(); });
   $('create-close').addEventListener('click', () => { $('create-panel').hidden = true; });
   $('create-form').addEventListener('submit', (event) => { event.preventDefault(); createSandbox(); });
-  $('create-cpus').addEventListener('input', () => showCpus($('create-cpus'), $('create-cpus-value')));
+  $('create-cpus').addEventListener('input', () => showLimit('cpus', $('create-cpus'), $('create-cpus-value')));
+  $('create-memory').addEventListener('input', () => showLimit('memory', $('create-memory'), $('create-memory-value')));
   $('pair-close').addEventListener('click', closePair);
   $('pair-copy').addEventListener('click', () => {
     const url = $('pair-url').textContent;
