@@ -170,6 +170,9 @@ func TestStartRemakesAFailedSandboxWithItsPersistedPaths(t *testing.T) {
 	failed := sandboxIn(v1.SandboxError, v1.SandboxCondition{Type: "Ready", Status: "False", Reason: "ContainerStartFailed", Message: "gone"})
 	api := &fakeSandboxes{states: []*v1.Sandbox{failed, nil, nil, sandboxIn(v1.SandboxReady)}}
 	o := testOpenShell(api)
+	g := &storeGateway{}
+	g.add(nil, nil)
+	o.pol = g
 	w := newSandbox("dev")
 	w.LegacyPersist = []string{"/sandbox/data"}
 	if err := o.Start(context.Background(), w); err != nil {
@@ -210,6 +213,27 @@ func TestStartCreatesWithTheCPULimit(t *testing.T) {
 		if want := map[string]any{"limits": map[string]any{"cpu": "4"}}; cpus == 0 && got != nil || cpus > 0 && !reflect.DeepEqual(got, want) {
 			t.Errorf("cpus %d: resources %v", cpus, got)
 		}
+	}
+}
+
+// A failed sandbox made again keeps its network policy: OpenShell keeps
+// no revision of the one it deletes, and the presets' would lose the
+// approvals.
+func TestStartRemakeKeepsThePolicy(t *testing.T) {
+	g := &storeGateway{}
+	g.add(map[string]v1.NetworkPolicyRule{"preset": storeRule("preset.example"), "push": storeRule("github.com")}, nil)
+	failed := sandboxIn(v1.SandboxError, v1.SandboxCondition{Type: "Ready", Status: "False", Reason: "ContainerExited", Message: "gone"})
+	api := &fakeSandboxes{states: []*v1.Sandbox{failed, nil, nil, sandboxIn(v1.SandboxReady)}}
+	o := testOpenShell(api)
+	o.pol = g
+	if err := o.Start(context.Background(), newSandbox("dev")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(api.calls, ",") != "delete,create" {
+		t.Fatal(api.calls)
+	}
+	if rules := api.specs[0].Policy.NetworkPolicies; len(rules) != 2 || len(rules["push"].Endpoints) != 1 {
+		t.Fatalf("%+v", rules)
 	}
 }
 
