@@ -33,7 +33,7 @@ func (g *storeGateway) GetStatus(_ context.Context, _, _ string, opts ...v1.GetS
 		v = uint32(len(g.revs))
 	}
 	if v == 0 || int(v) > len(g.revs) {
-		return nil, errors.New("not found")
+		return nil, &v1.StatusError{Code: v1.ErrorNotFound, Message: "no policy revision found for this sandbox"}
 	}
 	return &v1.PolicyStatusResult{Revision: g.revs[v-1]}, nil
 }

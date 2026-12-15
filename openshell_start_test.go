@@ -170,11 +170,10 @@ func TestStartRemakesAFailedSandboxWithItsPersistedPaths(t *testing.T) {
 	failed := sandboxIn(v1.SandboxError, v1.SandboxCondition{Type: "Ready", Status: "False", Reason: "ContainerStartFailed", Message: "gone"})
 	api := &fakeSandboxes{states: []*v1.Sandbox{failed, nil, nil, sandboxIn(v1.SandboxReady)}}
 	o := testOpenShell(api)
-	g := &storeGateway{}
-	g.add(nil, nil)
-	o.pol = g
+	o.pol = &storeGateway{} // no revision yet: the presets'
 	w := newSandbox("dev")
 	w.LegacyPersist = []string{"/sandbox/data"}
+	w.Presets = []PresetRef{{ID: "agents"}}
 	if err := o.Start(context.Background(), w); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +181,9 @@ func TestStartRemakesAFailedSandboxWithItsPersistedPaths(t *testing.T) {
 		t.Fatal(api.calls)
 	}
 	spec := api.specs[0]
+	if rules := spec.Policy.NetworkPolicies; len(rules) == 0 || !reflect.DeepEqual(rules, presetRules(w.Presets)) {
+		t.Errorf("rules: %v", rules)
+	}
 	var targets []string
 	for _, m := range spec.Template.DriverConfig["wslc"].(map[string]any)["mounts"].([]any) {
 		mm := m.(map[string]any)

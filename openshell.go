@@ -625,13 +625,14 @@ func (o *OpenShell) Start(ctx context.Context, w Sandbox) error {
 	if err == nil && sb.Status.Phase == v1.SandboxError && !mainExited(sb) && !provisioningTimedOut(sb) {
 		// A failed sandbox is made again, with its providers and its
 		// network policy (the approvals', whose provider rules are bound
-		// already); the volumes keep the data.
+		// already; one that failed before its supervisor stored a revision
+		// gets the presets'); the volumes keep the data.
 		providers = sb.Spec.Providers
-		var latest *v1.PolicyStatusResult
-		if latest, err = o.latestPolicy(ctx, w); err != nil {
+		if latest, err := o.latestPolicy(ctx, w); err == nil {
+			kept = revisionRulesOf(latest)
+		} else if !notFound(err) {
 			return err
 		}
-		kept = revisionRulesOf(latest)
 		if err := o.Delete(ctx, w, false); err != nil {
 			return err
 		}
