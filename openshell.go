@@ -768,6 +768,7 @@ func (o *OpenShell) Status(ctx context.Context, w Sandbox) Status {
 		}
 		if s.State == "running" || s.State == "stopped" {
 			s.RecreateToUpdate = o.recreateToUpdate(ctx, sb.ID)
+			s.ImageOutdated = w.Image == "" && o.imageOutdated(ctx, sb.ID)
 		}
 	}
 	return s

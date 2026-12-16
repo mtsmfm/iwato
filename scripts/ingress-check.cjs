@@ -210,6 +210,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const recreateBadge = card.locator('.badge-recreate');
     check(await recreateBadge.isVisible() && (await recreateBadge.innerText()) === '作り直しで更新', 'a sandbox with an older supervisor shows 作り直しで更新');
     check(await page.locator('#sandbox-nav .recreate-mark:not([hidden])').count() === 1, 'the sidebar marks it too');
+    check((await recreateBadge.getAttribute('title')).startsWith('Iwato のサンドボックスイメージと OpenShell'), 'its title names the sandbox image and the supervisor');
     await shot('recreate-to-update.png');
     // Recreate, pulling the latest image first.
     await recreateBadge.click();

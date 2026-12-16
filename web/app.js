@@ -2038,6 +2038,7 @@
         detail: typeof item.detail === 'string' ? item.detail : '',
         restartPending: item.restartPending === true,
         recreateToUpdate: item.recreateToUpdate === true,
+        imageOutdated: item.imageOutdated === true,
         gpu: item.gpu === true,
         cpus: Number.isInteger(item.cpus) && item.cpus > 0 ? item.cpus : 0,
         memoryGiB: Number.isInteger(item.memoryGiB) && item.memoryGiB > 0 ? item.memoryGiB : 0,
@@ -5169,7 +5170,7 @@
       header.append(titleWrap, this.badge, this.restartBadge, this.resRow.root);
       this.detail = element('p', 'card-detail');
       const toolbar = element('div', 'card-toolbar');
-      // Made with an older supervisor than new sandboxes get: recreating updates it.
+      // Made with an older supervisor or sandbox image than new sandboxes get: recreating updates them.
       this.recreateBadge = bind(button('badge badge-recreate', '', () => { if (this.recreation.root.hidden) this.toggleSide(this.recreation); }), 'card.recreateToUpdate');
       bindAttribute(this.recreateBadge, 'title', 'card.recreateToUpdate.title');
       this.recreateBadge.hidden = true;
@@ -5964,7 +5965,10 @@
       this.filesShown = sandbox.status;
       this.badge.textContent = statusKeys[currentStatus] ? t(statusKeys[currentStatus]) : currentStatus;
       this.badge.dataset.state = currentStatus;
-      this.recreateBadge.hidden = this.navRecreate.hidden = sandbox.recreateToUpdate !== true;
+      this.recreateBadge.hidden = this.navRecreate.hidden = !sandbox.recreateToUpdate && !sandbox.imageOutdated;
+      const recreateTitle = !sandbox.imageOutdated ? 'card.recreateToUpdate.title' : sandbox.recreateToUpdate ? 'card.recreateToUpdate.both' : 'card.imageOutdated.title';
+      bindAttribute(this.recreateBadge, 'title', recreateTitle);
+      bindAttribute(this.navRecreate, 'title', recreateTitle);
       const pending = sandbox.status === 'running' && sandbox.restartPending === true;
       const shownPending = pending && !this.restarting;
       if (shownPending !== !this.restartBadge.hidden && sandbox.status === 'running') this.termsLoaded = false;

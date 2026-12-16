@@ -53,6 +53,7 @@ A sandbox keeps the image it was created from. To move it to a newer image (for 
 - "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one), and "CPU limit" and "Memory limit" change its limits
 - Tick "Pull the latest image first" to fetch a newer standard image before recreating (development builds, see below)
 - On Windows a sandbox also keeps the OpenShell supervisor (its network checks) it was created with. When Iwato brings a new one, the card shows **Recreate to update** (↻ in the sidebar); click it to open Recreate
+- The same mark shows on Windows when a sandbox made from the standard image runs an older one than new sandboxes get: after an Iwato update that brings a new image, or **Update the standard image**. Its tooltip says which was updated
 
 ## The standard image
 
