@@ -813,8 +813,10 @@
       // the URL text found in the output.
       const url = g.slice(1);
       const pieces = (row) => [...row.querySelectorAll('[data-link], .iw-url')].filter((p) => p.matches('[data-link]') ? this.links.get(Number(p.dataset.link)) === url : p.dataset.url === url);
-      // The history's rows (a line's segments), then the screen's.
-      const rows = [...this.histEl.querySelectorAll('.iw-seg'), ...this.rowEls];
+      // The history's rows (a line's segments; a gap of lines not fetched
+      // shows no URL, so the rows either side are not next to each other),
+      // then the screen's.
+      const rows = [...this.histEl.querySelectorAll('.iw-seg, .iw-gap'), ...this.rowEls];
       const at = rows.indexOf(this.hotRow);
       if (at < 0 || !pieces(rows[at]).length) return;
       let from = at, to = at;
