@@ -1376,6 +1376,14 @@
       // while one has unsaved changes.
       openUnder(p) { return this.docs.filter((d) => d.path === p || d.path.startsWith(p + '/')); }
 
+      // busy refuses a change while another runs (a big folder's delete
+      // takes minutes), saying which.
+      busy() {
+        if (!this.changing) return false;
+        this.status.textContent = t('editor.busy', { name: this.changing });
+        return true;
+      }
+
       unsavedUnder(p) {
         if (!this.openUnder(p).some((d) => this.dirty(d))) return false;
         this.status.textContent = t('editor.unsavedUnder', { name: baseName(p) });
@@ -1396,16 +1404,20 @@
 
       // create makes a file (opened) or a folder in the folder shown.
       async create(folder) {
+        if (this.busy()) return;
         const dir = this.dir;
         const name = await this.askName(t(folder ? 'editor.new.folderPrompt' : 'editor.new.filePrompt', { dir: tilde(dir) }), '', t('editor.new.create'));
         if (name === null) return;
         const p = join(dir, name);
+        this.changing = name;
         try {
           if (folder) await this.editorChange('mkdir', p);
           else await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(p), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: '' });
         } catch (error) {
           this.status.textContent = error.message;
           return;
+        } finally {
+          this.changing = null;
         }
         this.changed(dir, p, p);
         this.status.textContent = t('editor.new.done', { name });
@@ -1415,15 +1427,18 @@
       // rename gives p another name in its folder; its open files close
       // (the shown one opens again under the new name).
       async rename(p) {
-        if (this.unsavedUnder(p)) return;
+        if (this.busy() || this.unsavedUnder(p)) return;
         const name = await this.askName(t('editor.rename.prompt', { name: baseName(p) }), baseName(p), t('editor.rename'));
         if (name === null || name === baseName(p)) return;
         const to = join(dirOf(p), name);
+        this.changing = baseName(p);
         try {
           await this.editorChange('rename', p, to);
         } catch (error) {
           this.status.textContent = error.message;
           return;
+        } finally {
+          this.changing = null;
         }
         const open = this.openUnder(p);
         const again = open.includes(this.current) ? to + this.current.path.slice(p.length) : null;
@@ -1438,14 +1453,18 @@
 
       // remove deletes p, a folder with what is in it, once confirmed.
       async remove(p, folder) {
-        if (this.unsavedUnder(p)) return;
+        if (this.busy() || this.unsavedUnder(p)) return;
         const name = baseName(p);
         if (!await askConfirm(t(folder ? 'editor.delete.folderConfirm' : 'editor.delete.confirm', { name }), { ok: t('editor.delete'), danger: true })) return;
+        this.changing = name;
+        this.status.textContent = t('editor.delete.progress', { name });
         try {
           await this.editorChange('delete', p);
         } catch (error) {
           this.status.textContent = error.message;
           return;
+        } finally {
+          this.changing = null;
         }
         const listed = this.listOpen;
         for (const doc of this.openUnder(p)) await this.closeDoc(doc);

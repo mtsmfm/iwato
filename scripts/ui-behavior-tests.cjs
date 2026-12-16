@@ -2135,7 +2135,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, changeTimeout, slowStarted, stopNow;
+  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, changeTimeout, changeHeld = null, slowStarted, stopNow;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
@@ -2147,7 +2147,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
     if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
-    if (/\/editor\/(mkdir|delete|rename)\?/.test(url)) { changes.push(url); changeTimeout = options.timeoutMs; return {}; }
+    if (/\/editor\/(mkdir|delete|rename)\?/.test(url)) { changes.push(url); changeTimeout = options.timeoutMs; return changeHeld || {}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2354,6 +2354,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   await p.remove('/home/dev/work/iwato/docs', true);
   assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/delete?path=' + q('docs')]); assert(!p.pins.includes('/home/dev/work/iwato/docs/sub'), 'a pin under it goes');
   assert(changeTimeout >= 3600 * 1000, 'a big folder\'s delete is waited for, not given up after the usual 20 s');
+  // While it runs, the status says so and other changes wait.
+  let release; changeHeld = new Promise((ok) => { release = () => ok({}); });
+  const deleting = p.remove('/home/dev/work/iwato/web', true); await flush();
+  assert.equal(p.status.textContent, 'web を削除しています…');
+  await p.remove('/home/dev/work/iwato/web', true); await p.rename('/home/dev/work/iwato/README.md'); await p.create(false);
+  assert.equal(changes.splice(0).length, 1, 'one change at a time'); assert.match(p.status.textContent, /web の操作が終わるまで/);
+  changeHeld = null; release(); await deleting;
+  assert.equal(p.status.textContent, 'web を削除しました');
   nameAnswer = null;
   p.setDir('/'); await flush();
   assert.equal(p.newButton.disabled, true, 'nothing new outside the home');
