@@ -681,11 +681,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     driftDetails = {iwatoOnly: ['agy', 'git_push'], openshellOnly: ['outside'], changed: ['git'], revisions: [
       {version: 7, at: '2026-12-16T10:00:00Z', added: ['outside'], removed: ['agy', 'git_push'], changed: ['git']},
       {version: 6, at: '2026-12-16T09:00:00Z', added: [], removed: [], changed: []},
-      {version: 5, at: '2026-12-16T08:00:00Z', commit: shaA, added: ['agy'], removed: [], changed: []}]};
+      {version: 5, at: '2026-12-16T08:00:00Z', unknown: true, added: [], removed: [], changed: []},
+      {version: 4, at: '2026-12-16T07:00:00Z', commit: shaA, base: true, added: ['agy'], removed: [], changed: []}]};
     drifted = false; await readPolicy(pol); await flush(); drifted = true; await readPolicy(pol); await flush();
     const shown = texts(pol.policy().children[0].children[4]);
     for (const want of ['取り込むと消え、上書きすると戻る規則: agy, git_push', '取り込むと加わり、上書きすると消える規則: outside', '中身が違う規則 (取り込むと OpenShell の、上書きすると Iwato の中身になります): git',
-      'Iwato の最後の版以降の OpenShell の版 (新しい順)', 'Iwato 以外): 追加 outside / 削除 agy, git_push / 変更 git', 'Iwato 以外): ネットワークの規則は前の版と同じ', 'Iwato の版 1111111): 追加 agy']) {
+      'Iwato の版と同じ規則だった版以降の OpenShell の版 (新しい順)', 'Iwato 以外): 追加 outside / 削除 agy, git_push / 変更 git', 'Iwato 以外): ネットワークの規則は前の版と同じ', 'Iwato 以外): 前の版と比べられません',
+      'Iwato の版 1111111・Iwato の版と同じ規則): 追加 agy']) {
       assert.ok(shown.includes(want), want + ' in ' + shown);
     }
     pol.setConfirm(false); find(pol.policy().children[0].children[4], '取り込む').click(); await flush();

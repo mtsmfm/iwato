@@ -4081,7 +4081,7 @@
         const drift = d && {
           openshellOnly: names(d.openshellOnly), iwatoOnly: names(d.iwatoOnly), changed: names(d.changed),
           revisions: (Array.isArray(d.revisions) ? d.revisions : []).filter((r) => r && typeof r === 'object').slice(0, 10).map((r) => ({
-            version: Number(r.version) || 0, at: text(r.at, 40), commit: /^[0-9a-f]{40}$/.test(r.commit) ? r.commit : '',
+            version: Number(r.version) || 0, at: text(r.at, 40), commit: /^[0-9a-f]{40}$/.test(r.commit) ? r.commit : '', base: r.base === true, unknown: r.unknown === true,
             added: names(r.added), removed: names(r.removed), changed: names(r.changed)
           }))
         };
@@ -4108,12 +4108,15 @@
           if (rules.length) details.append(element('div', '', t(key, { rules: rules.join(', ') })));
         }
         if (d.revisions.length) {
+          // Open as the owner left it: the panel draws again while it follows.
           const box = element('details', 'policy-drift-revisions');
+          box.open = this.driftOpen === true;
+          box.addEventListener('toggle', () => { this.driftOpen = box.open; });
           const list = element('ul');
           for (const r of d.revisions) {
-            const what = [['drift.revision.added', r.added], ['drift.revision.removed', r.removed], ['drift.revision.changed', r.changed]]
+            const what = r.unknown ? t('drift.revision.unknown') : [['drift.revision.added', r.added], ['drift.revision.removed', r.removed], ['drift.revision.changed', r.changed]]
               .filter(([, rules]) => rules.length).map(([key, rules]) => t(key, { rules: rules.join(', ') })).join(' / ') || t('drift.revision.same');
-            const who = r.commit ? t('drift.revision.iwato', { sha: r.commit.slice(0, 7) }) : t('drift.revision.other');
+            const who = (r.commit ? t('drift.revision.iwato', { sha: r.commit.slice(0, 7) }) : t('drift.revision.other')) + (r.base ? t('drift.revision.base') : '');
             list.append(element('li', '', t('drift.revision', { version: r.version, time: shortTime(r.at), who, what })));
           }
           box.append(element('summary', '', t('drift.revisions')), list);

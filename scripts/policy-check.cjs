@@ -688,7 +688,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await drift.innerText()).includes('取り込むと加わり、上書きすると消える規則: outside_change'), 'the banner says what import and overwrite do (' + await drift.innerText() + ')');
     await drift.locator('summary').click();
     await drift.screenshot({ path: path.join(dir, 'drift-versions.png') });
-    check(/版 \d+ \(.+、Iwato 以外\): 追加 outside_change/.test(await drift.innerText()) && /Iwato の版 [0-9a-f]{7}\)/.test(await drift.innerText()), 'and lists OpenShell\'s versions since Iwato\'s last one');
+    check(/版 \d+ \(.+、Iwato 以外\): 追加 outside_change/.test(await drift.innerText()) && /Iwato の版 [0-9a-f]{7}・Iwato の版と同じ規則\)/.test(await drift.innerText()), 'and lists OpenShell\'s versions since the one with Iwato\'s rules');
+    await page.waitForTimeout(4500);
+    check(await drift.locator('details').evaluate((d) => d.open), 'the list stays open while the panel draws again');
     await page.screenshot({ path: path.join(dir, 'drift.png') });
     await open('allow_pypi_org_443');
     await rule('allow_pypi_org_443').getByRole('button', { name: '宛先 mirror.example.org:443 を外す' }).click();
