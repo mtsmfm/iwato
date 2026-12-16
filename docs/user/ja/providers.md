@@ -27,6 +27,7 @@ Iwato のプロバイダーの種類:
 | RunPod | `RUNPOD_API_KEY` | 読み取りだけ (api.runpod.io、rest.runpod.io、api.runpod.ai、hapi.runpod.net)。Pod の作成・起動とサーバーレスの実行は提案の承認で |
 | Modal | `MODAL_TOKEN_ID`、`MODAL_TOKEN_SECRET` | `modal` CLI と Python クライアント (api.modal.com と api.modal2.com、関数の呼び出し先 input-plane.*.modal.com への HTTP/2 の gRPC)。アプリの実行やデプロイ (費用がかかる) もできます。**注意:** これを付けたサンドボックスは Modal でコードを実行できます。Modal からはインターネットに自由に出られるので、データの行き先はサンドボックスのネットワークポリシーで制限できなくなり、そのコードはワークスペースの Modal Secrets も読めます |
 | Cloudflare | `CLOUDFLARE_API_TOKEN` | 読み取りだけ (api.cloudflare.com/client/v4)。デプロイや DNS の変更は提案の承認で。`CLOUDFLARE_ACCOUNT_ID` は秘密ではないので自分で設定 |
+| Backblaze B2 | `B2_APPLICATION_KEY_ID`、`B2_APPLICATION_KEY` (と `RCLONE_B2_ACCOUNT`、`RCLONE_B2_KEY`) | B2 のネイティブ API (`b2` CLI、b2sdk、rclone の b2)。キーは api.backblazeb2.com の認証にだけ送ります。読み取りとダウンロードだけで、アップロード・削除・バケットの変更は提案の承認で (アップロード先の `pod-*.backblaze.com` にはキーを送りません)。認証で 24 時間有効なトークンが返り、サンドボックスから見えます。キーは使うバケットと権限に絞って作ってください。S3 互換 API には使えません |
 
 実機で確かめたのは今のところ GitHub と「Atlassian」だけです。
 

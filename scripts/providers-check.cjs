@@ -145,6 +145,11 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await yamlValue(yamlBox.locator('.provider-yaml-view'))).includes('HUGGING_FACE_HUB_TOKEN'), 'the Hugging Face profile is shown as YAML');
     await yamlBox.getByRole('button', { name: '閉じる' }).click();
     check((await group('Hugging Face').innerText()).includes('HF_TOKEN, HUGGING_FACE_HUB_TOKEN'), 'the fake Hugging Face provider is listed with its variables');
+    // Backblaze B2: under ストレージ, two values (key ID and key).
+    await page.selectOption('#provider-profile', 'iwato-backblaze');
+    const b2 = { group: await page.locator('#provider-profile option[value=iwato-backblaze]').evaluate((o) => o.parentElement.label), values: await page.locator('#provider-values input').evaluateAll((l) => l.map((i) => i.type + ':' + i.placeholder)), note: await page.locator('#provider-note').innerText() };
+    check(b2.group === 'ストレージ' && b2.values.join(',') === 'password:アプリケーションキー ID (keyID),password:アプリケーションキー (applicationKey)' && b2.note.includes('RCLONE_B2_KEY') && (await page.locator('#provider-hint').innerText()).includes('b2 ls'), 'Backblaze B2 is under ストレージ with its two values (' + JSON.stringify(b2) + ')');
+    await page.locator('#provider-form').screenshot({ path: path.join(dir, 'providers-backblaze.png') });
     await page.selectOption('#provider-profile', 'iwato-github');
 
     // GitHub: what the proxy cannot narrow, and a provider made with a

@@ -1,0 +1,42 @@
+# The initial rule of a provider of profiles/iwato-backblaze.yaml (ADR 0022): attaching
+# the provider adds it to the sandbox's policy, every endpoint bound to the
+# provider (credential_binding), and detaching removes the endpoints bound
+# to it. The format is a network preset's (presets.go) with the parameter
+# provider, the provider's name.
+id: iwato-backblaze
+label: Backblaze B2
+params:
+  - { name: provider, label: provider, pattern: "[a-z][a-z0-9-]*" }
+network_policies:
+  provider_${provider}:
+    binaries: ["/**"]
+    endpoints:
+      # The API: b2_authorize_account at api.backblazeb2.com (the key), the
+      # rest at the apiNNN host it names (its token). Reads only.
+      - host: "api*.backblazeb2.com"
+        port: 443
+        path: /b2api/**
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/b2api/*/b2_authorize_account" }
+          - allow: { method: POST, path: "/b2api/*/b2_authorize_account" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_buckets" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_file_names" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_file_versions" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_unfinished_large_files" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_parts" }
+          - allow: { method: POST, path: "/b2api/*/b2_list_keys" }
+          - allow: { method: POST, path: "/b2api/*/b2_get_file_info" }
+          - allow: { method: GET, path: "/b2api/*/b2_get_bucket_notification_rules" }
+      # Downloads, at the fNNN host b2_authorize_account names (its token).
+      - host: "f*.backblazeb2.com"
+        port: 443
+        path: "/**"
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/file/**" }
+          - allow: { method: HEAD, path: "/file/**" }
+          - allow: { method: GET, path: "/b2api/*/b2_download_file_by_id" }
+          - allow: { method: HEAD, path: "/b2api/*/b2_download_file_by_id" }
