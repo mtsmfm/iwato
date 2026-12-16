@@ -23,10 +23,10 @@ import (
 //     sandbox's name and the path (persistVolume), so the new sandbox
 //     mounts the same one;
 //   - the creation settings: the configuration entry (image, presets,
-//     ingress) stays as it is, except the GPU and the CPU limit, which the
-//     request may change; the paths outside the home that a sandbox made
-//     before the image convention kept (LegacyPersist) are dropped: only
-//     the home persists, and their volumes stay unused;
+//     ingress) stays as it is, except the GPU and the CPU and memory
+//     limits, which the request may change; the paths outside the home
+//     that a sandbox made before the image convention kept (LegacyPersist)
+//     are dropped: only the home persists, and their volumes stay unused;
 //   - the providers: OpenShell's list for the sandbox goes into the
 //     configuration, which the new sandbox is created with;
 //   - the network rules: the latest policy revision (the effective policy
@@ -217,10 +217,10 @@ type recreateRuntime interface {
 }
 
 // recreateSandbox recreates the sandbox and starts it: see the top of this
-// file, with the GPU and the CPU limit set to gpu and cpus. A previous
-// carry-over that did not finish is applied first. The error says what
-// state the sandbox was left in.
-func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus int) ([]CarryFailure, error) {
+// file, with the GPU and the limits set to gpu, cpus and memoryGiB. A
+// previous carry-over that did not finish is applied first. The error says
+// what state the sandbox was left in.
+func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus, memoryGiB int) ([]CarryFailure, error) {
 	rt, ok := s.rt.(recreateRuntime)
 	if !ok {
 		return nil, errors.New("recreate unavailable")
@@ -266,7 +266,7 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			if len(providers) == 0 {
 				providers = nil
 			}
-			list[i].Providers, list[i].Carry, list[i].GPU, list[i].CPUs = providers, carry, gpu, cpus
+			list[i].Providers, list[i].Carry, list[i].GPU, list[i].CPUs, list[i].MemoryGiB = providers, carry, gpu, cpus, memoryGiB
 			// Only the home persists: the new sandbox does not mount the
 			// volumes of the paths an older one kept outside it, which
 			// stay in the volumes screen, no longer in use.
@@ -282,10 +282,10 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			return nil, fmt.Errorf("サンドボックスを削除できませんでした: %s。ボリュームと設定は残っています。もう一度「作り直す」を試してください", safeCLIError(err))
 		}
 		s.forgetSandboxSessions(sb.Name)
-	} else if sb.GPU != gpu || sb.CPUs != cpus {
+	} else if sb.GPU != gpu || sb.CPUs != cpus || sb.MemoryGiB != memoryGiB {
 		err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
 			if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
-				list[i].GPU, list[i].CPUs = gpu, cpus
+				list[i].GPU, list[i].CPUs, list[i].MemoryGiB = gpu, cpus, memoryGiB
 			}
 			return list, nil
 		})
@@ -405,8 +405,8 @@ func (s *Server) clearCarry(name string) {
 
 // handleRecreate recreates the sandbox (POST .../recreate); the body
 // repeats its name as confirmation, as a delete's does, and may set the
-// GPU and the CPU limit (absent: kept). It answers once the new sandbox
-// runs, with the rules that could not be carried over.
+// GPU and the limits (absent: kept). It answers once the new sandbox runs,
+// with the rules that could not be carried over.
 func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []string) {
 	if r.Method != http.MethodPost {
 		fail(w, 405, "method not allowed")
@@ -417,15 +417,16 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	var body struct {
-		Confirm string `json:"confirm"`
-		GPU     *bool  `json:"gpu"`
-		CPUs    *int   `json:"cpus"`
+		Confirm   string `json:"confirm"`
+		GPU       *bool  `json:"gpu"`
+		CPUs      *int   `json:"cpus"`
+		MemoryGiB *int   `json:"memoryGiB"`
 	}
 	if decode(w, r, &body) != nil || body.Confirm != sb.Name {
 		fail(w, 400, "confirm must equal the sandbox name")
 		return
 	}
-	gpu, cpus := sb.GPU, sb.CPUs
+	gpu, cpus, memoryGiB := sb.GPU, sb.CPUs, sb.MemoryGiB
 	if body.GPU != nil {
 		gpu = *body.GPU
 	}
@@ -436,6 +437,13 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 	if body.CPUs != nil {
 		cpus = *body.CPUs
 		if err := s.checkCPUs(cpus); cpus != sb.CPUs && err != nil {
+			failErr(w, 400, err)
+			return
+		}
+	}
+	if body.MemoryGiB != nil {
+		memoryGiB = *body.MemoryGiB
+		if err := s.checkMemory(memoryGiB); memoryGiB != sb.MemoryGiB && err != nil {
 			failErr(w, 400, err)
 			return
 		}
@@ -452,7 +460,7 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 	}
 	var e error
 	defer func() { s.endOp(sb.Name, op, e) }()
-	failed, e := s.recreateSandbox(op.ctx, sb, gpu, cpus)
+	failed, e := s.recreateSandbox(op.ctx, sb, gpu, cpus, memoryGiB)
 	if failed == nil {
 		failed = []CarryFailure{}
 	}

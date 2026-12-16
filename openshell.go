@@ -438,10 +438,17 @@ func (o *OpenShell) sandboxMounts(w Sandbox) []any {
 // gateway takes only string quantities as limits; anything else goes into
 // platform_config, which both drivers refuse.
 func templateResources(w Sandbox) map[string]any {
-	if w.CPUs <= 0 {
+	limits := map[string]any{}
+	if w.CPUs > 0 {
+		limits["cpu"] = strconv.Itoa(w.CPUs)
+	}
+	if w.MemoryGiB > 0 {
+		limits["memory"] = strconv.Itoa(w.MemoryGiB) + "Gi"
+	}
+	if len(limits) == 0 {
 		return nil
 	}
-	return map[string]any{"limits": map[string]any{"cpu": strconv.Itoa(w.CPUs)}}
+	return map[string]any{"limits": limits}
 }
 
 // driverConfig is the sandbox's driver_config: its volumes, for the WSLc

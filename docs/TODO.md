@@ -17,6 +17,8 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - [ ] Verify on real hardware: whether the WSLc session's VHDX shrinks after deleting images and volumes and pruning; whether memory returns to Windows when all sandboxes are stopped
 - [ ] If the VHDX does not shrink, consider documenting how to shrink it (WSLc session settings, or Optimize-VHD etc.)
+- [ ] Verify on real hardware: a sandbox with a memory limit (`--memory`) that fills it has its largest program ended while the other sandboxes keep running, and whether WSLc gives it swap besides, as Docker does (as much again)
+- [ ] The memory limit's slider (and its default of three quarters of the VM) shows only once a running sandbox's resources were read: read the VM's memory another way (the gateway container's `/proc/meminfo`) if creating the first sandbox without a limit matters
 
 ## Image convention (ADR 0005)
 

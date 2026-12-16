@@ -417,12 +417,18 @@ func (m *resourceMonitor) observe(list []Status) {
 	}
 }
 
-// hostCPUs is the engine's CPU count as a sandbox last saw it; 0 before any
-// was read.
+// hostCPUs and hostMemory are the engine's as a sandbox last saw them; 0
+// before any was read.
 func (m *resourceMonitor) hostCPUs() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.host.cpus
+}
+
+func (m *resourceMonitor) hostMemory() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.host.memory
 }
 
 func (m *resourceMonitor) settings() *ResourceSettings {

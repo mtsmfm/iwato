@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 
 	"iwato/internal/openshell/wslc"
@@ -25,7 +26,7 @@ func newFakeChecks(down bool) *checkState {
 		}
 		return []check{
 			{Level: "ok", Name: "docker", Detail: "docker_version_context", Params: map[string]any{"version": "28.3.0", "api": "1.51", "context": "colima"}},
-			{Level: "ok", Name: "engine", Detail: "engine_vm", Hint: "engine_resources", Params: map[string]any{"os": "Ubuntu 24.04 LTS", "arch": "aarch64", "cpus": fakeHostCPUs, "memory": "7.7"}},
+			{Level: "ok", Name: "engine", Detail: "engine_vm", Hint: "engine_resources", Params: map[string]any{"os": "Ubuntu 24.04 LTS", "arch": "aarch64", "cpus": fakeHostCPUs, "memory": fmt.Sprintf("%.1f", float64(fakeHostMemory)/(1<<30))}},
 			{Level: "warn", Name: "engine_config", Detail: "docker_desktop", Hint: "host_networking"},
 			{Level: "ok", Name: "config", Detail: "config", Params: map[string]any{"path": "/fake/iwato.json", "count": 2}},
 			{Level: "ok", Name: "openshell", Detail: "version", Params: map[string]any{"version": wslc.OpenShellVersion}},
