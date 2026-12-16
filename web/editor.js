@@ -1365,9 +1365,11 @@
         return name;
       }
 
-      // editorChange asks the server to make a folder, delete or rename.
+      // editorChange asks the server to make a folder, delete or rename,
+      // waiting as long as it takes (a folder such as node_modules is
+      // deleted one entry at a time, and the server goes on regardless).
       editorChange(what, p, to = '') {
-        return api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/' + what + '?path=' + encodeURIComponent(p) + (to ? '&to=' + encodeURIComponent(to) : ''), { method: 'POST' });
+        return api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/' + what + '?path=' + encodeURIComponent(p) + (to ? '&to=' + encodeURIComponent(to) : ''), { method: 'POST', timeoutMs: 24 * 3600 * 1000 });
       }
 
       // openUnder is the open files at p or under it; changing p is refused
