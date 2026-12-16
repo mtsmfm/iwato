@@ -285,6 +285,52 @@ func TestApprovalInheritsTheShadowedEndpoint(t *testing.T) {
 	}
 }
 
+// A drift says what it is made of: the rules only OpenShell's latest
+// revision has, only Iwato's has, and both have but differ, and OpenShell's
+// revisions since Iwato's last one with what each changed. It is worked out
+// once while it stays, and again when OpenShell moves on.
+func TestPolicyDriftDetails(t *testing.T) {
+	g := &storeGateway{}
+	g.add(map[string]v1.NetworkPolicyRule{"a": storeRule("a.example")}, nil)
+	o := &OpenShell{pol: g, updateConfig: g.update, sandboxConfig: g.config}
+	w, ctx := newSandbox("dev"), context.Background()
+	if _, err := o.applyOps(ctx, w, append(addRule("b", "b.example"), addRule("c", "c.example")...)); err != nil {
+		t.Fatal(err)
+	}
+	// Outside Iwato: a revision with the same rules (the supervisor adding
+	// paths), then one without b and c, with a changed and d added.
+	g.add(g.revs[len(g.revs)-1].Policy.NetworkPolicies, nil)
+	g.add(map[string]v1.NetworkPolicyRule{"a": storeRule("a2.example"), "d": storeRule("d.example")}, nil)
+	st, err := o.PolicyStore(ctx, w)
+	if err != nil || st.State != "drift" || st.Drift == nil {
+		t.Fatal(err, st)
+	}
+	d := st.Drift
+	if !slices.Equal(d.OpenShellOnly, []string{"d"}) || !slices.Equal(d.IwatoOnly, []string{"b", "c"}) || !slices.Equal(d.Changed, []string{"a"}) {
+		t.Fatalf("%+v", d)
+	}
+	r := d.Revisions
+	if len(r) != 3 || r[0].Version != 4 || r[0].Commit != "" || !slices.Equal(r[0].Added, []string{"d"}) || !slices.Equal(r[0].Removed, []string{"b", "c"}) || !slices.Equal(r[0].Changed, []string{"a"}) ||
+		r[1].Version != 3 || r[1].Commit != "" || len(r[1].Added)+len(r[1].Removed)+len(r[1].Changed) != 0 ||
+		r[2].Version != 2 || r[2].Commit != st.Head.SHA || !slices.Equal(r[2].Added, []string{"b", "c"}) {
+		t.Fatalf("%+v", r)
+	}
+	if again, _ := o.PolicyStore(ctx, w); again.Drift != d {
+		t.Fatal("worked out again while the drift stays")
+	}
+	g.add(g.revs[len(g.revs)-1].Policy.NetworkPolicies, nil)
+	if again, _ := o.PolicyStore(ctx, w); again.Drift == d || len(again.Drift.Revisions) != 4 || again.Drift.Revisions[0].Version != 5 {
+		t.Fatalf("%+v", again.Drift)
+	}
+	// Overwritten: no drift, nothing to say.
+	if _, err := o.OverwritePolicy(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := o.PolicyStore(ctx, w); st.State != "synced" || st.Drift != nil {
+		t.Fatalf("%+v", st)
+	}
+}
+
 // A read of the store between OpenShell taking a write and the write
 // moving the branch neither moves the branch nor fails the write, and
 // reports the commit OpenShell took as the head.

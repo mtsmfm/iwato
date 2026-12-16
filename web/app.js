@@ -4076,7 +4076,16 @@
       try {
         const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/policy/store');
         if (this.disposed) return;
-        this.store = { state: text(data?.state, 20), version: Number(data?.version) || 0, head: /^[0-9a-f]{40}$/.test(data?.head?.sha) ? data.head.sha : '' };
+        const names = (l) => (Array.isArray(l) ? l : []).filter((n) => typeof n === 'string').slice(0, 200).map((n) => n.slice(0, 200));
+        const d = data?.drift && typeof data.drift === 'object' ? data.drift : null;
+        const drift = d && {
+          openshellOnly: names(d.openshellOnly), iwatoOnly: names(d.iwatoOnly), changed: names(d.changed),
+          revisions: (Array.isArray(d.revisions) ? d.revisions : []).filter((r) => r && typeof r === 'object').slice(0, 10).map((r) => ({
+            version: Number(r.version) || 0, at: text(r.at, 40), commit: /^[0-9a-f]{40}$/.test(r.commit) ? r.commit : '',
+            added: names(r.added), removed: names(r.removed), changed: names(r.changed)
+          }))
+        };
+        this.store = { state: text(data?.state, 20), version: Number(data?.version) || 0, head: /^[0-9a-f]{40}$/.test(data?.head?.sha) ? data.head.sha : '', drift };
       } catch (_) {
         this.store = null;
       }
@@ -4090,13 +4099,38 @@
       const off = this.mutating || !state.authorized;
       const words = element('span', 'policy-drift-text');
       words.append(element('strong', '', t('drift.title')), element('span', '', ' ' + t('drift.text', { version: this.store.version, sha: this.store.head.slice(0, 7) })));
-      const take = button('button-subtle', t('drift.import'), () => this.post('/policy/store/import', {}, t('drift.import.done')));
+      // What each choice does, and OpenShell's versions since Iwato's last
+      // one: who changed what, and when.
+      const d = this.store.drift;
+      const details = element('div', 'policy-drift-details');
+      if (d) {
+        for (const [key, rules] of [['drift.iwatoOnly', d.iwatoOnly], ['drift.openshellOnly', d.openshellOnly], ['drift.changed', d.changed]]) {
+          if (rules.length) details.append(element('div', '', t(key, { rules: rules.join(', ') })));
+        }
+        if (d.revisions.length) {
+          const box = element('details', 'policy-drift-revisions');
+          const list = element('ul');
+          for (const r of d.revisions) {
+            const what = [['drift.revision.added', r.added], ['drift.revision.removed', r.removed], ['drift.revision.changed', r.changed]]
+              .filter(([, rules]) => rules.length).map(([key, rules]) => t(key, { rules: rules.join(', ') })).join(' / ') || t('drift.revision.same');
+            const who = r.commit ? t('drift.revision.iwato', { sha: r.commit.slice(0, 7) }) : t('drift.revision.other');
+            list.append(element('li', '', t('drift.revision', { version: r.version, time: shortTime(r.at), who, what })));
+          }
+          box.append(element('summary', '', t('drift.revisions')), list);
+          details.append(box);
+        }
+      }
+      const take = button('button-subtle', t('drift.import'), async () => {
+        const lost = this.store?.drift?.iwatoOnly || [];
+        if (lost.length && !(await askConfirm(t('drift.import.confirm', { sandbox: JSON.stringify(this.sandbox.name), rules: lost.join(', ') }), { ok: t('drift.import'), danger: true }))) return;
+        this.post('/policy/store/import', {}, t('drift.import.done'));
+      });
       const overwrite = button('button-subtle', t('drift.overwrite'), async () => {
         if (!(await askConfirm(t('drift.overwrite.confirm', { sandbox: JSON.stringify(this.sandbox.name) }), { ok: t('drift.overwrite'), danger: true }))) return;
         this.post('/policy/store/overwrite', {}, t('drift.overwrite.done'));
       });
       take.disabled = overwrite.disabled = off;
-      this.drift.replaceChildren(words, take, overwrite);
+      this.drift.replaceChildren(words, take, overwrite, ...(details.children.length ? [details] : []));
     }
 
     // Status errors come with each refresh; an owner action's error stays

@@ -91,6 +91,9 @@ type OpenShell struct {
 	logCache map[string]cachedLogLines
 	// drafts keeps each sandbox's decided proposals (openshell_draft.go).
 	drafts draftCache
+	// drifts keeps the drift last worked out per sandbox (driftOf).
+	driftMu sync.Mutex
+	drifts  map[string]driftEntry
 	// sandboxConfig replaces reading the sandbox's effective config
 	// (GetSandboxConfig) in tests.
 	sandboxConfig func(context.Context, Sandbox) (*v1.SandboxConfig, error)
