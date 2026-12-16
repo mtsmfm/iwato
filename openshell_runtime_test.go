@@ -56,3 +56,43 @@ func TestRecreateToUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestImageOutdated(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		docker           bool
+		created, current string // "": not recorded, not pulled
+		want             bool
+	}{
+		{"same", false, "sha256:a", "sha256:a", false},
+		{"updated", false, "sha256:old", "sha256:a", true},
+		{"nothing recorded", false, "", "sha256:a", false},
+		{"current not pulled", false, "sha256:old", "", false},
+		{"docker", true, "sha256:old", "sha256:a", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "sandboxes", "personal", "sb-1")
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if c.created != "" {
+				desc := fmt.Sprintf(`{"resource_claims":{"wslc.container_id":"c1","wslc.image_identity":%q}}`, c.created)
+				if err := os.WriteFile(filepath.Join(state, "runtime-descriptor.json"), []byte(desc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := &Engine{config: Config{Namespace: "personal"}, docker: c.docker}
+			e.run = func(_ context.Context, a ...string) ([]byte, error) {
+				if c.current == "" || a[len(a)-1] != sandboxImage {
+					return []byte("[]"), nil
+				}
+				return []byte(fmt.Sprintf(`[{"Id":%q}]`, c.current)), nil
+			}
+			o := &OpenShell{e: e, dir: dir}
+			if got := o.imageOutdated(context.Background(), "sb-1"); got != c.want {
+				t.Fatalf("imageOutdated = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

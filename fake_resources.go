@@ -41,7 +41,11 @@ func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {
 	used := uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+seed)))
 	var b strings.Builder
 	fmt.Fprintf(&b, "== cpu.stat\nusage_usec %d\nuser_usec 1\n== cpu.max\n%d 100000\n", uint64(load*1e6), cores*100000)
-	fmt.Fprintf(&b, "== memory.current\n%d\n== memory.max\n%d\n", used+(900<<20), uint64(8<<30))
+	limit := uint64(8 << 30)
+	if sb.MemoryGiB > 0 {
+		limit = uint64(sb.MemoryGiB) << 30
+	}
+	fmt.Fprintf(&b, "== memory.current\n%d\n== memory.max\n%d\n", used+(900<<20), limit)
 	fmt.Fprintf(&b, "== memory.stat\nanon %d\nfile %d\ninactive_file %d\n", used-(300<<20), uint64(1200<<20), uint64(900<<20))
 	fmt.Fprintf(&b, "== meminfo\nMemTotal:       %d kB\n== cpus\n%d\n", fakeHostMemory>>10, fakeHostCPUs)
 	if sb.GPU {

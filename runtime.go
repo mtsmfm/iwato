@@ -20,10 +20,15 @@ type Status struct {
 	// RecreateToUpdate: it runs older runtime images (the supervisor) than
 	// new sandboxes get, until recreated (openshell_runtime.go).
 	RecreateToUpdate bool `json:"recreateToUpdate,omitempty"`
+	// ImageOutdated: made from Iwato's sandbox image, it runs an older one
+	// than new sandboxes get, until recreated.
+	ImageOutdated bool `json:"imageOutdated,omitempty"`
 	// GPU: the sandbox is configured with a GPU (the card shows a marker).
 	GPU bool `json:"gpu,omitempty"`
 	// CPUs: its CPU limit (Sandbox.CPUs).
 	CPUs int `json:"cpus,omitempty"`
+	// MemoryGiB: its memory limit (Sandbox.MemoryGiB).
+	MemoryGiB int `json:"memoryGiB,omitempty"`
 	// Stopped: the terminals that stopped changing (notifier.go), by name,
 	// with when (Unix seconds); the page marks them until viewed.
 	Stopped map[string]int64 `json:"stopped,omitempty"`

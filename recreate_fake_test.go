@@ -159,27 +159,29 @@ func TestRecreateGPUFake(t *testing.T) {
 	recreate(`{"confirm":"dev","gpu":false}`, 200, false)
 }
 
-// A recreate changes the CPU limit (absent: kept; 0: none), up to the
-// engine's CPUs.
-func TestRecreateCPUsFake(t *testing.T) {
+// A recreate changes the limits (absent: kept; 0: none), up to the engine's
+// CPUs and memory.
+func TestRecreateLimitsFake(t *testing.T) {
 	s, _ := newTestServer(t)
-	s.resources.host.cpus = fakeHostCPUs
+	s.resources.host.cpus, s.resources.host.memory = fakeHostCPUs, fakeHostMemory
 	cookie, csrf := login(t, s)
 	if res, b := request(t, s, "/api/sandboxes/dev/start", "POST", `{}`, cookie, csrf); res.StatusCode != 200 {
 		t.Fatalf("start: %d %s", res.StatusCode, b)
 	}
-	recreate := func(body string, want, cpus int) {
+	recreate := func(body string, want, cpus, memory int) {
 		t.Helper()
-		if res, b := request(t, s, "/api/sandboxes/dev/recreate", "POST", body, cookie, csrf); res.StatusCode != want || want == 400 && !strings.Contains(string(b), "cpus_invalid") {
+		if res, b := request(t, s, "/api/sandboxes/dev/recreate", "POST", body, cookie, csrf); res.StatusCode != want || want == 400 && !strings.Contains(string(b), "_invalid") {
 			t.Fatalf("%s: %d %s", body, res.StatusCode, b)
 		}
-		if sb, _ := s.lookupSandbox("dev"); sb.CPUs != cpus {
-			t.Fatalf("%s: cpus %d", body, sb.CPUs)
+		if sb, _ := s.lookupSandbox("dev"); sb.CPUs != cpus || sb.MemoryGiB != memory {
+			t.Fatalf("%s: cpus %d, memory %d", body, sb.CPUs, sb.MemoryGiB)
 		}
 	}
-	recreate(`{"confirm":"dev","cpus":4}`, 200, 4)
-	recreate(`{"confirm":"dev"}`, 200, 4)
-	recreate(`{"confirm":"dev","cpus":-1}`, 400, 4)
-	recreate(fmt.Sprintf(`{"confirm":"dev","cpus":%d}`, fakeHostCPUs+1), 400, 4)
-	recreate(`{"confirm":"dev","cpus":0}`, 200, 0)
+	recreate(`{"confirm":"dev","cpus":4}`, 200, 4, 0)
+	recreate(`{"confirm":"dev","memoryGiB":24}`, 200, 4, 24)
+	recreate(`{"confirm":"dev"}`, 200, 4, 24)
+	recreate(`{"confirm":"dev","cpus":-1}`, 400, 4, 24)
+	recreate(fmt.Sprintf(`{"confirm":"dev","cpus":%d}`, fakeHostCPUs+1), 400, 4, 24)
+	recreate(fmt.Sprintf(`{"confirm":"dev","memoryGiB":%d}`, fakeHostMemory>>30+1), 400, 4, 24)
+	recreate(`{"confirm":"dev","cpus":0,"memoryGiB":0}`, 200, 0, 0)
 }

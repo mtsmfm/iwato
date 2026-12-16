@@ -12,6 +12,7 @@ Create a sandbox with **Create a sandbox** in the sidebar:
 - **Image**: empty for Iwato's standard image (below), or any image, as with `openshell sandbox create --from` (for example `ubuntu:24.04`)
 - **Use the GPU**: passes this PC's GPU into the sandbox (WSL's GPU; no choice of model or count). It can be changed later by **Recreate**, and appears only where a GPU is available. See [desktop and GPU](desktop.md)
 - **CPU limit**: a slider up to the CPUs the sandboxes' engine has: the most the sandbox may use, as `docker run --cpus`. All of them (the default) is no limit. It limits CPU time, so programs inside may still see all the CPUs (`nproc`). It can be changed later by **Recreate**
+- **Memory limit**: a slider up to the memory of the engine's VM, in GB: the most the sandbox may use, as `docker run --memory`. It starts at three quarters of the VM, so that a sandbox that fills its memory leaves the others room: past the limit, the kernel ends the largest program in that sandbox only. All of it is no limit. The slider shows once Iwato knows the VM's memory (from a running sandbox's resources, or Docker's `docker info`); until then sandboxes are created without a limit. It can be changed later by **Recreate**; a sandbox made without a limit keeps none until then
 - **Network presets**: the first network rules. Packages, Tool installs and Agent CLIs start checked; Reading references and Antigravity CLI do not. Details shows what each allows ([network policy](network-policy.md#presets))
 - **Providers**: credentials to attach ([providers](providers.md))
 
@@ -46,12 +47,13 @@ A sandbox stops as soon as its last terminal exits. Stopping also ends processes
 
 A sandbox keeps the image it was created from. To move it to a newer image (for example a new standard image), use **Recreate**: Iwato deletes it and creates it again with the same name and settings from the current image, then starts it. This takes a few minutes and ends running processes and terminals.
 
-- Kept: the home volume, the attached providers, the policy's rules and their history, and the creation settings (image, presets, GPU, CPU limit, publishing settings)
+- Kept: the home volume, the attached providers, the policy's rules and their history, and the creation settings (image, presets, GPU, CPU and memory limits, publishing settings)
 - Lost: files outside the home, and pending and rejected proposals (OpenShell keeps those per sandbox)
 - Rules OpenShell no longer accepts are not restored; Iwato tells you which
-- "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one), and "CPU limit" changes its limit
+- "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one), and "CPU limit" and "Memory limit" change its limits
 - Tick "Pull the latest image first" to fetch a newer standard image before recreating (development builds, see below)
 - On Windows a sandbox also keeps the OpenShell supervisor (its network checks) it was created with. When Iwato brings a new one, the card shows **Recreate to update** (↻ in the sidebar); click it to open Recreate
+- The same mark shows on Windows when a sandbox made from the standard image runs an older one than new sandboxes get: after an Iwato update that brings a new image, or **Update the standard image**. Its tooltip says which was updated
 
 ## The standard image
 

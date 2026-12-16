@@ -209,18 +209,18 @@ func TestCreateSandboxTakesTheSandboxImageButNoPersist(t *testing.T) {
 	if g, _ := s.lookupSandbox("gpubox"); !g.GPU {
 		t.Fatalf("%+v", g)
 	}
-	if box.GPU || box.CPUs != 0 {
-		t.Fatalf("a sandbox created without gpu or cpus has them: %+v", box)
+	if box.GPU || box.CPUs != 0 || box.MemoryGiB != 0 {
+		t.Fatalf("a sandbox created without gpu or limits has them: %+v", box)
 	}
-	s.resources.host.cpus = fakeHostCPUs
-	if c := post(`{"name":"cpubox","cpus":4}`); c != 200 {
+	s.resources.host.cpus, s.resources.host.memory = fakeHostCPUs, fakeHostMemory
+	if c := post(`{"name":"limitbox","cpus":4,"memoryGiB":24}`); c != 200 {
 		t.Fatal(c)
 	}
-	if c, _ := s.lookupSandbox("cpubox"); c.CPUs != 4 {
+	if c, _ := s.lookupSandbox("limitbox"); c.CPUs != 4 || c.MemoryGiB != 24 {
 		t.Fatalf("%+v", c)
 	}
 	// Only the home persists: paths to persist are refused.
-	for _, body := range []string{`{"name":"b1","persist":["/sandbox/work"]}`, `{"name":"b2","persist":["/work","/work/x"]}`, `{"name":"b3","image":"bad image"}`, `{"name":"b4","cpus":-1}`, `{"name":"b5","cpus":1.5}`} {
+	for _, body := range []string{`{"name":"b1","persist":["/sandbox/work"]}`, `{"name":"b2","persist":["/work","/work/x"]}`, `{"name":"b3","image":"bad image"}`, `{"name":"b4","cpus":-1}`, `{"name":"b5","cpus":1.5}`, `{"name":"b6","memoryGiB":-1}`, `{"name":"b7","memoryGiB":33}`} {
 		if c := post(body); c != 400 {
 			t.Errorf("%s: %d", body, c)
 		}

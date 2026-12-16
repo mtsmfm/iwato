@@ -73,7 +73,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 			// Tailscale set up (secret below): the page offers it otherwise.
 			c.Ingress = &IngressConfig{Provider: providerTailscale, Tailscale: &TailscaleIngressConfig{Owners: []string{"me@github"}}}
 		} else {
-			d.oldRuntime = map[string]bool{"dev": true}
+			d.oldRuntime, d.oldImage = map[string]bool{"dev": true}, map[string]bool{"dev": true}
 		}
 		d.seedVolumes(c)
 		d.seedProviders()

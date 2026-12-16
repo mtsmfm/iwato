@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -133,10 +134,21 @@ func (s *Server) engineCPUs() int {
 	if n := s.resources.hostCPUs(); n > 0 {
 		return n
 	}
-	if n := s.checks.engineCPUs(); n > 0 {
+	if n, _ := s.checks.engineVM("cpus").(int); n > 0 {
 		return n
 	}
 	return runtime.NumCPU()
+}
+
+// engineMemoryGiB is the engine's memory in whole GiB: as a running sandbox
+// read it, else as `docker info` said; 0 before either (WSLc tells none).
+func (s *Server) engineMemoryGiB() int {
+	if b := s.resources.hostMemory(); b > 0 {
+		return int(b >> 30)
+	}
+	gib, _ := s.checks.engineVM("memory").(string)
+	f, _ := strconv.ParseFloat(gib, 64)
+	return int(f)
 }
 
 // checkCPUs refuses a CPU limit above the engine's CPUs, which Docker
@@ -145,6 +157,15 @@ func (s *Server) checkCPUs(n int) error {
 	limit := s.engineCPUs()
 	if n < 0 || n > limit {
 		return errCode("cpus_invalid", map[string]any{"max": limit}, fmt.Sprintf("CPU の上限は 1〜%d コアにしてください", limit))
+	}
+	return nil
+}
+
+// checkMemory refuses a memory limit above the engine's memory, once known.
+func (s *Server) checkMemory(gib int) error {
+	limit := s.engineMemoryGiB()
+	if gib < 0 || limit > 0 && gib > limit {
+		return errCode("memory_invalid", map[string]any{"max": limit}, fmt.Sprintf("メモリの上限は 1〜%d GB にしてください", limit))
 	}
 	return nil
 }
@@ -167,8 +188,9 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		Providers []string `json:"providers"`
 		// GPU requests the machine's GPU (resources.gpu).
 		GPU bool `json:"gpu"`
-		// CPUs is the CPU limit; 0 is none.
-		CPUs int `json:"cpus"`
+		// CPUs and MemoryGiB are the limits; 0 is none.
+		CPUs      int `json:"cpus"`
+		MemoryGiB int `json:"memoryGiB"`
 	}
 	if decode(w, r, &body) != nil {
 		fail(w, 400, "invalid request")
@@ -193,6 +215,10 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkCPUs(body.CPUs); err != nil {
+		failErr(w, 400, err)
+		return
+	}
+	if err := s.checkMemory(body.MemoryGiB); err != nil {
 		failErr(w, 400, err)
 		return
 	}
@@ -272,7 +298,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sb := newSandbox(body.Name)
-		sb.Image, sb.Providers, sb.Presets, sb.GPU, sb.CPUs = body.Image, body.Providers, body.Presets, body.GPU, body.CPUs
+		sb.Image, sb.Providers, sb.Presets, sb.GPU, sb.CPUs, sb.MemoryGiB = body.Image, body.Providers, body.Presets, body.GPU, body.CPUs, body.MemoryGiB
 		return append(list, sb), nil
 	})
 	if errors.Is(err, errSandboxExists) {
