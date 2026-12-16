@@ -583,3 +583,34 @@ func TestGPUClaimSurvivesRotate(t *testing.T) {
 		}
 	}
 }
+
+// The descriptor keeps the image the sandbox was created from, a start's
+// rotate included: Iwato reads it to mark a sandbox of an older image.
+func TestCreatedImageReadsTheDescriptor(t *testing.T) {
+	a, err := decodeLaunchAuth(launchAuthJSON(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := buildBoundary("sb-1", a, "cid", "sha256:img", identity{UID: 1000, GID: 1000, SupplementaryGIDs: []uint32{}, Source: "image"}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	d := newDriver(Config{StateDir: dir, Namespace: "personal"}, okRunner{})
+	if err := d.writeState("sb-1", map[string][]byte{"boundary-bootstrap.json": f.Bootstrap, "runtime-descriptor.json": f.Descriptor, "identity": []byte("1000:1000")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := CreatedImage(dir, "personal", "sb-1"); got != "sha256:img" {
+		t.Fatalf("created: %q", got)
+	}
+	next := bytes.Replace(launchAuthJSON(t), []byte(`"gen-1"`), []byte(`"gen-2"`), 1)
+	if err := d.rotate(context.Background(), &containerInfo{ID: "cid", Labels: map[string]string{labelID: "sb-1"}}, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := CreatedImage(dir, "personal", "sb-1"); got != "sha256:img" {
+		t.Fatalf("after rotate: %q", got)
+	}
+	if got := CreatedImage(dir, "personal", "sb-2"); got != "" {
+		t.Fatalf("none: %q", got)
+	}
+}

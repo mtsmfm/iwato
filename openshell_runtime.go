@@ -96,6 +96,18 @@ func (o *OpenShell) recreateToUpdate(ctx context.Context, id string) bool {
 	return runtimeChanged(created, current)
 }
 
+// imageOutdated reports whether the sandbox (OpenShell's id) was created
+// from another image than Iwato's sandbox image here now (an update of
+// Iwato or of the image brought a new one).
+func (o *OpenShell) imageOutdated(ctx context.Context, id string) bool {
+	if o.e.docker || id == "" {
+		return false
+	}
+	created := wslc.CreatedImage(filepath.Join(o.dir, "sandboxes"), o.e.config.Namespace, id)
+	current := o.e.imageID(ctx, sandboxImage)
+	return created != "" && current != "" && created != current
+}
+
 // PinsRuntime: sandboxes keep the supervisor they were created with
 // (update.go).
 func (o *OpenShell) PinsRuntime() bool { return !o.e.docker }

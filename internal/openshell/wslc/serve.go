@@ -2,6 +2,7 @@ package wslc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +72,18 @@ func CreatedImages(stateDir, namespace, id string) (supervisor, sandbox string) 
 		return strings.TrimSpace(string(b))
 	}
 	return read("supervisor-image"), read("sandbox-image")
+}
+
+// CreatedImage is the ID of the image the sandbox id was created from (its
+// descriptor's image claim), "" when not recorded.
+func CreatedImage(stateDir, namespace, id string) string {
+	dir := (&driver{cfg: Config{StateDir: stateDir, Namespace: namespace}}).stateDir(id)
+	b, _ := os.ReadFile(filepath.Join(dir, "runtime-descriptor.json"))
+	var d struct {
+		Claims map[string]string `json:"resource_claims"`
+	}
+	_ = json.Unmarshal(b, &d)
+	return d.Claims[claimImageIdentity]
 }
 
 // ImageID is the ID of the local image ref, "" when there is none.

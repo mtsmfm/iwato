@@ -76,6 +76,9 @@ type Fake struct {
 	// oldRuntime: sandboxes created with older runtime images, until
 	// deleted (RecreateToUpdate).
 	oldRuntime map[string]bool
+	// oldImage: sandboxes made from an older sandbox image, until deleted
+	// (ImageOutdated).
+	oldImage map[string]bool
 	// demo (-fake-demo): no greeting in the terminals, no pending proposals.
 	demo bool
 }
@@ -93,7 +96,7 @@ func (d *Fake) Status(_ context.Context, w Sandbox) Status {
 	} else if d.stopped[w.Name] {
 		s = "stopped"
 	}
-	return Status{Name: w.Name, State: s, RecreateToUpdate: s != "not-created" && d.oldRuntime[w.Name]}
+	return Status{Name: w.Name, State: s, RecreateToUpdate: s != "not-created" && d.oldRuntime[w.Name], ImageOutdated: s != "not-created" && d.oldImage[w.Name]}
 }
 
 // PinsRuntime: as the WSLc driver.
@@ -677,6 +680,7 @@ func (d *Fake) Delete(_ context.Context, w Sandbox, purge bool) error {
 	delete(d.prov.attached, w.Name)
 	delete(d.files, w.Name)
 	delete(d.oldRuntime, w.Name)
+	delete(d.oldImage, w.Name)
 	if purge {
 		delete(d.history, w.Name)
 		for _, p := range w.volumePaths() {
