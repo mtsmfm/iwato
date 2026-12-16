@@ -446,3 +446,81 @@ func TestEditorUploadDownload(t *testing.T) {
 		t.Errorf("zip entries: %v", got)
 	}
 }
+
+// Make a folder, rename, delete: only in the home, never over another
+// name, a link deleted without what it leads to; POST with the CSRF token.
+func TestEditorMkdirRenameDelete(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	do := func(what, p, to, token string) (int, string) {
+		u := "/api/sandboxes/dev/editor/" + what + "?path=" + url.QueryEscape(p)
+		if to != "" {
+			u += "&to=" + url.QueryEscape(to)
+		}
+		res, b := request(t, s, u, "POST", "", c, token)
+		return res.StatusCode, string(b)
+	}
+	read := func(p string) (int, string) {
+		res, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape(p), "GET", "", c, "")
+		return res.StatusCode, string(b)
+	}
+	if code, b := do("mkdir", "/home/dev/new/deep", "", csrf); code != 200 || !strings.Contains(b, `"/home/dev/new/deep"`) {
+		t.Fatalf("mkdir: %d %s", code, b)
+	}
+	if code, b := do("mkdir", "/home/dev/new/deep", "", csrf); code != 409 || !strings.Contains(b, "editor_exists") {
+		t.Errorf("mkdir again: %d %s", code, b)
+	}
+	// A new file is an empty upload.
+	for p, body := range map[string]string{"/home/dev/new/deep/a.txt": "a", "/home/dev/empty.txt": ""} {
+		if res, b := request(t, s, "/api/sandboxes/dev/editor/upload?path="+url.QueryEscape(p), "POST", body, c, csrf); res.StatusCode != 200 {
+			t.Fatalf("upload %s: %d %s", p, res.StatusCode, b)
+		}
+	}
+	if code, b := do("rename", "/home/dev/new", "/home/dev/renamed", csrf); code != 200 || !strings.Contains(b, `"/home/dev/renamed"`) {
+		t.Fatalf("rename: %d %s", code, b)
+	}
+	if code, b := read("/home/dev/renamed/deep/a.txt"); code != 200 || b != "a" {
+		t.Errorf("renamed folder's file: %d %q", code, b)
+	}
+	if code, _ := read("/home/dev/new/deep/a.txt"); code != 404 {
+		t.Errorf("the old path: %d", code)
+	}
+	for _, c := range []struct {
+		what, p, to string
+		want        int
+	}{
+		{"rename", "/home/dev/empty.txt", "/home/dev/renamed", 409}, // over another
+		{"rename", "/home/dev/empty.txt", "/tmp/empty.txt", 403},
+		{"rename", "/tmp", "/home/dev/tmp", 403},
+		{"rename", "/home/dev/nope", "/home/dev/nope2", 404},
+		{"mkdir", "/tmp/x", "", 403},
+		{"delete", "/home/dev", "", 403},
+		{"delete", "/tmp", "", 403},
+		{"delete", "/", "", 400},
+		{"delete", "home/dev/empty.txt", "", 400},
+	} {
+		if code, b := do(c.what, c.p, c.to, csrf); code != c.want {
+			t.Errorf("%s %s %s: %d %s", c.what, c.p, c.to, code, b)
+		}
+	}
+	if code, _ := do("delete", "/home/dev/empty.txt", "", ""); code != 403 {
+		t.Errorf("without CSRF: %d", code)
+	}
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/delete?path=/home/dev/empty.txt", "GET", "", c, ""); res.StatusCode != 405 {
+		t.Errorf("GET delete: %d", res.StatusCode)
+	}
+	for _, p := range []string{"/home/dev/renamed", "/home/dev/empty.txt", "/home/dev/iwato"} { // the last: a link to work/iwato
+		if code, b := do("delete", p, "", csrf); code != 200 {
+			t.Fatalf("delete %s: %d %s", p, code, b)
+		}
+	}
+	if code, _ := read("/home/dev/renamed/deep/a.txt"); code != 404 {
+		t.Errorf("deleted folder's file: %d", code)
+	}
+	if code, _ := read("/home/dev/work/iwato/README.md"); code != 200 {
+		t.Errorf("what the deleted link led to: %d", code)
+	}
+	res, b := request(t, s, "/api/sandboxes/dev/editor/dir?path=/home/dev", "GET", "", c, "")
+	if res.StatusCode != 200 || strings.Contains(string(b), `"iwato"`) || strings.Contains(string(b), `"empty.txt"`) {
+		t.Errorf("the home after: %d %s", res.StatusCode, b)
+	}
+}

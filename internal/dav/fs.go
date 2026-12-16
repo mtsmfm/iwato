@@ -311,12 +311,12 @@ func (f *sftpFS) RemoveAll(ctx context.Context, name string) error {
 		return os.ErrPermission
 	}
 	f.changed()
-	return removeAll(l.c, p)
+	return RemoveAll(l.c, p)
 }
 
-// removeAll removes p and what is under it. Unlike sftp.Client.RemoveAll it
+// RemoveAll removes p and what is under it. Unlike sftp.Client.RemoveAll it
 // does not follow a symbolic link to a directory: it removes the link.
-func removeAll(c *sftp.Client, p string) error {
+func RemoveAll(c *sftp.Client, p string) error {
 	fi, err := c.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -332,7 +332,7 @@ func removeAll(c *sftp.Client, p string) error {
 		return err
 	}
 	for _, e := range entries {
-		if err := removeAll(c, path.Join(p, e.Name())); err != nil {
+		if err := RemoveAll(c, path.Join(p, e.Name())); err != nil {
 			return err
 		}
 	}

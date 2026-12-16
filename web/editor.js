@@ -1,6 +1,7 @@
 // The files tab (ファイル): list the sandbox's files (the SFTP root: / with
 // the standard image; paths are absolute), open a text file, edit it, save
-// it, upload files and folders (dropped on the list) or files (picked),
+// it, make, rename and delete files and folders (the + button, a row's
+// menu: a PC's right click), upload files and folders (dropped on the list) or files (picked),
 // download a file, or a folder as a zip (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
@@ -686,14 +687,24 @@
           this.uploadInput.value = '';
         });
         this.uploadButton = navButton('editor-upload', '', 'editor.upload', () => this.uploadInput.click());
+        // A new file or folder in the folder shown.
+        const newItems = () => [
+          { label: t('editor.new.file'), run: () => this.create(false), disabled: !this.writable(this.dir) },
+          { label: t('editor.new.folder'), run: () => this.create(true), disabled: !this.writable(this.dir) }
+        ];
+        this.newButton = navButton('editor-new', '+', 'editor.new', () => {
+          const r = this.newButton.getBoundingClientRect();
+          this.openMenu(tilde(this.dir), newItems(), this.newButton, { x: r.left, y: r.bottom + 2 });
+        });
         // A phone keeps back, up and the breadcrumbs; the rest of the bar is
         // in this menu, and uploads in a button over the list.
         this.navMore = navButton('editor-nav-more', '⋯', 'editor.more', () => this.openMenu(tilde(this.dir), [
           { label: t('editor.menu.forward'), run: () => this.go(1), disabled: !this.forward.length },
           { label: t('editor.folder.edit'), run: () => this.editDir(true) },
-          { label: t(this.pins.includes(this.dir) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(this.dir) }
+          { label: t(this.pins.includes(this.dir) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(this.dir) },
+          ...newItems()
         ], this.navMore));
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.uploadButton, this.uploadInput, this.navMore);
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.newButton, this.uploadButton, this.uploadInput, this.navMore);
         this.pinBar = element('div', 'editor-pins');
         this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
@@ -1202,6 +1213,8 @@
         this.uploadButton.disabled = !this.writable(this.dir);
         this.uploadFab.hidden = this.uploadButton.disabled;
         this.uploadButton.title = t(this.uploadButton.disabled ? 'error.editor_read_only' : 'editor.upload');
+        this.newButton.disabled = this.uploadButton.disabled;
+        this.newButton.title = t(this.newButton.disabled ? 'error.editor_read_only' : 'editor.new');
         this.renderCrumbs();
         this.renderPins();
         if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; }
@@ -1322,10 +1335,128 @@
             : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
       }
 
+      // askName asks for a name in the confirm dialog (Enter answers it):
+      // the name typed, or null. A file's name is selected without its
+      // extension.
+      async askName(text, value, ok) {
+        const input = element('input', 'text-input');
+        input.type = 'text';
+        input.value = value;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', text);
+        input.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' || event.isComposing) return;
+          event.preventDefault();
+          document.getElementById('confirm-ok')?.click();
+        });
+        const answer = askConfirm(text, { ok, details: input });
+        input.focus();
+        const dot = value.lastIndexOf('.');
+        input.setSelectionRange(0, dot > 0 ? dot : value.length);
+        if (!await answer) return null;
+        const name = input.value.trim();
+        // One name in the folder: no path, not . or .. (the server takes
+        // any path, so the page keeps to its folder).
+        if (!name || name === '.' || name === '..' || name.includes('/')) {
+          this.status.textContent = t('editor.name.invalid');
+          return null;
+        }
+        return name;
+      }
+
+      // editorChange asks the server to make a folder, delete or rename.
+      editorChange(what, p, to = '') {
+        return api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/' + what + '?path=' + encodeURIComponent(p) + (to ? '&to=' + encodeURIComponent(to) : ''), { method: 'POST' });
+      }
+
+      // openUnder is the open files at p or under it; changing p is refused
+      // while one has unsaved changes.
+      openUnder(p) { return this.docs.filter((d) => d.path === p || d.path.startsWith(p + '/')); }
+
+      unsavedUnder(p) {
+        if (!this.openUnder(p).some((d) => this.dirty(d))) return false;
+        this.status.textContent = t('editor.unsavedUnder', { name: baseName(p) });
+        return true;
+      }
+
+      // changed refreshes the folder and moves (to) or drops (to null) the
+      // pins at p or under it.
+      changed(dir, p, to) {
+        const under = (x) => x === p || x.startsWith(p + '/');
+        if (this.pins.some(under)) {
+          this.pins = this.pins.flatMap((x) => !under(x) ? [x] : to ? [to + x.slice(p.length)] : []);
+          try { localStorage.setItem(pinKey(this.sandbox.name), JSON.stringify(this.pins)); } catch (_) { /* storage unavailable */ }
+        }
+        if (this.dirs[dir]) this.dirs[dir].stale = true;
+        this.renderList();
+      }
+
+      // create makes a file (opened) or a folder in the folder shown.
+      async create(folder) {
+        const dir = this.dir;
+        const name = await this.askName(t(folder ? 'editor.new.folderPrompt' : 'editor.new.filePrompt', { dir: tilde(dir) }), '', t('editor.new.create'));
+        if (name === null) return;
+        const p = join(dir, name);
+        try {
+          if (folder) await this.editorChange('mkdir', p);
+          else await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(p), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: '' });
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        }
+        this.changed(dir, p, p);
+        this.status.textContent = t('editor.new.done', { name });
+        if (!folder) this.open(p);
+      }
+
+      // rename gives p another name in its folder; its open files close
+      // (the shown one opens again under the new name).
+      async rename(p) {
+        if (this.unsavedUnder(p)) return;
+        const name = await this.askName(t('editor.rename.prompt', { name: baseName(p) }), baseName(p), t('editor.rename'));
+        if (name === null || name === baseName(p)) return;
+        const to = join(dirOf(p), name);
+        try {
+          await this.editorChange('rename', p, to);
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        }
+        const open = this.openUnder(p);
+        const again = open.includes(this.current) ? to + this.current.path.slice(p.length) : null;
+        // A phone stays in the list it was in (showing a file closes it).
+        const listed = this.listOpen;
+        for (const doc of open) await this.closeDoc(doc);
+        if (again) await this.open(again);
+        this.listOpen = listed;
+        this.changed(dirOf(p), p, to);
+        this.status.textContent = t('editor.rename.done', { name: baseName(p), to: name });
+      }
+
+      // remove deletes p, a folder with what is in it, once confirmed.
+      async remove(p, folder) {
+        if (this.unsavedUnder(p)) return;
+        const name = baseName(p);
+        if (!await askConfirm(t(folder ? 'editor.delete.folderConfirm' : 'editor.delete.confirm', { name }), { ok: t('editor.delete'), danger: true })) return;
+        try {
+          await this.editorChange('delete', p);
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        }
+        const listed = this.listOpen;
+        for (const doc of this.openUnder(p)) await this.closeDoc(doc);
+        this.listOpen = listed;
+        this.changed(dirOf(p), p, null);
+        this.status.textContent = t('editor.delete.done', { name });
+      }
+
       // openMenu shows items ({label, run, disabled} or {label, href,
-      // download}) as a sheet from the bottom; a tap outside or Esc closes
-      // it, giving the keyboard back to opener.
-      openMenu(title, items, opener) {
+      // download}) as a sheet from the bottom, or with at ({x, y}: a PC's
+      // right click, the new button) as a small menu there; a tap or click
+      // outside or Esc closes it, giving the keyboard back to opener.
+      openMenu(title, items, opener, at = null) {
         this.menuTitle.textContent = title;
         this.menuItems.replaceChildren(...[...items, { label: t('common.close') }].map((item) => {
           const b = item.href ? element('a', 'button button-subtle editor-menu-item', item.label) : button('button-subtle editor-menu-item', item.label, () => {});
@@ -1342,7 +1473,16 @@
           return b;
         }));
         this.menuOpener = opener;
+        if (at) this.menuBox.dataset.at = 'point';
+        else delete this.menuBox.dataset.at;
+        this.menu.style.left = this.menu.style.top = '';
         this.menuBox.hidden = false;
+        if (at) {
+          // Inside the window, as a browser places its own.
+          const r = this.menu.getBoundingClientRect();
+          this.menu.style.left = Math.max(4, Math.min(at.x, window.innerWidth - r.width - 4)) + 'px';
+          this.menu.style.top = Math.max(4, Math.min(at.y, window.innerHeight - r.height - 4)) + 'px';
+        }
         this.menuItems.children[0]?.disabled ? this.menuItems.children[1]?.focus() : this.menuItems.children[0]?.focus();
       }
 
@@ -1389,23 +1529,44 @@
         }
         row.title = title;
         li.append(row);
+        // Renaming and deleting change the folder it is in (with the root
+        // at /, only in the home); a link is renamed or deleted itself.
+        const changes = this.writable(dirOf(p));
+        const items = () => [
+          ...file || folder ? [
+            { label: t('editor.menu.open'), run: () => row.click() },
+            { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: this.downloadURL(p), download: folder ? e.name + '.zip' : e.name },
+            ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
+          ] : [],
+          { label: t('editor.rename'), run: () => this.rename(p), disabled: !changes },
+          { label: t('editor.delete'), run: () => this.remove(p, e.kind === 'dir'), disabled: !changes }
+        ];
+        // A PC's right click (or the menu key) opens the menu where it is.
+        li.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          const r = row.getBoundingClientRect();
+          this.openMenu(e.name, items(), row, coarse() ? null : event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: r.left + 24, y: r.bottom });
+        });
+        row.addEventListener('keydown', (event) => {
+          if (!changes || (event.key !== 'F2' && event.key !== 'Delete')) return;
+          event.preventDefault();
+          if (event.key === 'F2') this.rename(p);
+          else this.remove(p, e.kind === 'dir');
+        });
         if (file || folder) {
           const down = element('a', 'editor-download');
           down.href = this.downloadURL(p);
           down.download = folder ? e.name + '.zip' : e.name;
           down.title = t(folder ? 'editor.downloadZipOf' : 'editor.downloadOf', { name: e.name });
           down.setAttribute('aria-label', down.title);
-          // On a phone the row's buttons are in its menu instead.
-          const more = button('editor-more', '⋯', () => this.openMenu(e.name, [
-            { label: t('editor.menu.open'), run: () => row.click() },
-            { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: down.href, download: down.download },
-            ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
-          ], more));
-          more.title = t('editor.menu.of', { name: e.name });
-          more.setAttribute('aria-label', more.title);
-          more.setAttribute('aria-haspopup', 'menu');
-          li.append(down, more);
+          li.append(down);
         }
+        // On a phone the row's buttons are in its menu instead.
+        const more = button('editor-more', '⋯', () => this.openMenu(e.name, items(), more));
+        more.title = t('editor.menu.of', { name: e.name });
+        more.setAttribute('aria-label', more.title);
+        more.setAttribute('aria-haspopup', 'menu');
+        li.append(more);
         if (folder) {
           const pinned = this.pins.includes(p);
           const star = button('editor-pin', '', () => this.togglePin(p));

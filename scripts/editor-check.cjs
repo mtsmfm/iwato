@@ -319,7 +319,64 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(zip.suggestedFilename() === 'docs.zip' && zipped.subarray(0, 2).toString() === 'PK' && zipped.includes('up2.bin') && zipped.includes('editor.md'), 'a folder\'s row downloads it as a zip (' + zip.suggestedFilename() + ', ' + zipped.length + ' bytes)');
       await typeDir('/tmp');
       check(phone ? await page.isHidden(panelSel + ' .editor-upload-fab') : await page.isDisabled(panelSel + ' .editor-upload'), 'no upload outside the home');
+      if (!phone) check(await page.isDisabled(panelSel + ' .editor-new'), 'nothing new outside the home');
       await typeDir('~/work/iwato');
+    }
+    {
+      // New, rename, delete: the + button (a phone's in the bar's ⋯), a
+      // name typed into the dialog and Enter; a row's right click (a
+      // phone's ⋯, a PC's Delete key) renames and deletes.
+      const stat = (p) => page.evaluate(async (p) => (await fetch('/api/sandboxes/dev/editor/stat?path=' + encodeURIComponent(p))).status, p);
+      const shown = (p, state = 'visible') => page.waitForSelector(item(p), { state, timeout: 5000 }).then(() => true, () => false);
+      const tabs = () => page.evaluate((sel) => [...document.querySelectorAll(sel)].map((t) => t.textContent).join(' '), panelSel + ' .editor-tab');
+      const answer = async (name) => {
+        await page.locator('#confirm-details input').waitFor();
+        await page.fill('#confirm-details input', name);
+        await page.keyboard.press('Enter');
+      };
+      const newItem = (label) => pick(panelSel + (phone ? ' .editor-nav-more' : ' .editor-new'), label);
+      const rowMenu = async (p, label) => {
+        if (phone) return pick(rowSel(p, '.editor-more'), label);
+        await page.click(item(p), { button: 'right' });
+        await page.locator(panelSel + ' .editor-menu-item', { hasText: label }).click();
+      };
+      await newItem('新しいフォルダー');
+      await answer('made');
+      check(await shown('/home/dev/work/iwato/made'), 'a new folder shows in the list');
+      await newItem('新しいファイル');
+      await answer('made.txt');
+      check(await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.textContent.includes('made.txt')), panelSel + ' .editor-tab', { timeout: 5000 }).then(() => true, () => false) && await read('/home/dev/work/iwato/made.txt') === '', 'a new file is made empty and opens');
+      if (phone && await page.isHidden(listSel)) await listButton(); // the new file shows instead
+      if (!phone) {
+        await page.click(item('/home/dev/work/iwato/made.txt'), { button: 'right' });
+        const box = await page.locator(panelSel + ' .editor-menu').boundingBox();
+        const row = await page.locator(item('/home/dev/work/iwato/made.txt')).boundingBox();
+        check(await page.getAttribute(panelSel + ' .editor-menu-backdrop', 'data-at') === 'point' && box.width < 400 && Math.abs(box.y - (row.y + row.height / 2)) < 30, 'a right click opens the menu where it is');
+        await shot('editor-context-menu.png');
+        await page.keyboard.press('Escape');
+      }
+      await rowMenu('/home/dev/work/iwato/made.txt', '名前を変更');
+      await page.locator('#confirm-details input').waitFor();
+      check(await page.inputValue('#confirm-details input') === 'made.txt' && await page.evaluate(() => { const i = document.querySelector('#confirm-details input'); return i.selectionStart === 0 && i.selectionEnd === 4 && document.activeElement === i; }), 'the dialog has the name, its stem selected');
+      await shot('editor-rename.png');
+      await answer('renamed.txt');
+      check(await shown('/home/dev/work/iwato/renamed.txt') && await stat('/home/dev/work/iwato/made.txt') === 404, 'a rename shows under the new name, the list still shown');
+      check(/renamed\.txt/.test(await tabs()) && !/made\.txt/.test(await tabs()), 'the open file follows the rename');
+      await rowMenu('/home/dev/work/iwato/renamed.txt', '削除');
+      await page.locator('#confirm-panel').waitFor();
+      check(/renamed\.txt/.test(await page.innerText('#confirm-text')), 'a delete asks first');
+      await page.click('#confirm-ok');
+      const gone = [await shown('/home/dev/work/iwato/renamed.txt', 'detached'), await stat('/home/dev/work/iwato/renamed.txt'), await tabs()];
+      check(gone[0] && gone[1] === 404 && !/renamed\.txt/.test(gone[2]), 'a delete removes it and closes its tab (' + gone.join(', ') + ')');
+      if (phone) await rowMenu('/home/dev/work/iwato/made', '削除');
+      else {
+        await page.focus(item('/home/dev/work/iwato/made'));
+        await page.keyboard.press('Delete');
+      }
+      await page.locator('#confirm-panel').waitFor();
+      check(/フォルダー made/.test(await page.innerText('#confirm-text')), 'deleting a folder says what is in it goes too');
+      await page.click('#confirm-ok');
+      check(await shown('/home/dev/work/iwato/made', 'detached') && await stat('/home/dev/work/iwato/made') === 404, 'the folder is deleted');
     }
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the list does not make the page scroll sideways');
     await listButton();

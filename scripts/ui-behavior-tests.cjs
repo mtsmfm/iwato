@@ -41,6 +41,7 @@ class Element {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
   querySelector(selector) { return this.children.find(node => node.className.split(' ').includes(selector.slice(1))) || null; }
   focus() { this.focused = true; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   contains(node) { for (; node; node = node.parent) if (node === this) return true; return false; }
   scrollIntoView() {}
   click() { const event = {prevented: false, preventDefault() { this.prevented = true; }}; if (!this.disabled) this.listeners.click?.(event); return event; }
@@ -2134,7 +2135,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = [], uploads = []; let failDir = null, confirmAnswer = true, slowStarted, stopNow;
+  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, slowStarted, stopNow;
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
@@ -2146,6 +2147,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
     if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
+    if (/\/editor\/(mkdir|delete|rename)\?/.test(url)) { changes.push(url); return {}; }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2155,7 +2157,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const element = (tag, className, text) => { const n = new Element(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; };
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };
   const panelHeader = (title, ...controls) => { const h = element('div', 'panel-header'); h.append(element('h3', 'panel-title', title), ...controls); return h; };
-  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => confirmAnswer});
+  // A name asked for (askName) is typed into the dialog's input.
+  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async (_, opts) => { if (opts?.details && nameAnswer !== null) opts.details.value = nameAnswer; return confirmAnswer; }});
   store['iwato-editor-dir:dev'] = 'work/iwato'; // relative: taken from the home
   const sandbox = {name: 'dev', status: 'running'};
   const p = new Panel(sandbox);
@@ -2279,13 +2282,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const items = () => r.menuItems.children.map((b) => b.textContent);
   r.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/notes.md').children.find((n) => n.className.split(' ').includes('editor-more')).click();
   assert.equal(r.menuBox.hidden, false); assert.equal(r.menuTitle.textContent, 'notes.md');
-  assert.deepEqual([...items()], ['開く', 'ダウンロード', '閉じる']);
+  assert.deepEqual([...items()], ['開く', 'ダウンロード', '名前を変更', '削除', '閉じる']);
   assert.match(r.menuItems.children[1].href, /editor\/download\?path=%2Fhome%2Fdev%2Fnotes\.md$/);
   r.menuItems.children[0].click(); await flush();
   assert.equal(r.menuBox.hidden, true); assert.equal(r.main.dataset.list, 'closed', 'open from the menu shows the file');
   r.listButton.click(); await flush();
   r.navMore.click();
-  assert.deepEqual([...items()], ['進む', 'パスを入力', 'このフォルダーをピン留め', '閉じる']);
+  assert.deepEqual([...items()], ['進む', 'パスを入力', 'このフォルダーをピン留め', '新しいファイル', '新しいフォルダー', '閉じる']);
   assert.equal(r.menuItems.children[0].disabled, true, 'nothing to go forward to');
   r.menuItems.children[2].click();
   assert.deepEqual([...r.pins], ['/home/dev']); assert.equal(r.menuBox.hidden, true);
@@ -2314,6 +2317,46 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   stopNow = () => p.uploadStop.click();
   p.upload([item('stop'), item('c.txt')], '/home/dev/work/iwato/docs'); await p.uploads;
   assert.equal(uploads.splice(0).length, 1, '中止 between two files stops the next'); assert.equal(p.status.textContent, 'アップロードを中止しました (1/2 個はアップロード済み)');
+  // New, rename, delete: the server's routes, then the list read again;
+  // the open file follows a rename and closes with a delete, a pin goes
+  // with its folder; nothing with unsaved changes under it, no name with
+  // a slash, nothing new outside the home.
+  const q = (s) => encodeURIComponent('/home/dev/work/iwato/' + s);
+  p.newButton.click();
+  assert.deepEqual([...p.menuItems.children.map((b) => b.textContent)], ['新しいファイル', '新しいフォルダー', '閉じる']);
+  assert.equal(p.menuBox.dataset.at, 'point', 'at the button');
+  nameAnswer = 'new.txt';
+  p.menuItems.children[0].click(); await flush();
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=' + q('new.txt')], 'a new file is an empty upload');
+  assert.equal(p.current?.path, '/home/dev/work/iwato/new.txt', 'and opens');
+  nameAnswer = 'lib';
+  await p.create(true);
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/mkdir?path=' + q('lib')]); assert.equal(p.status.textContent, 'lib を作りました');
+  nameAnswer = 'a/b';
+  await p.create(true);
+  assert.deepEqual(changes, [], 'a name with a slash'); assert.match(p.status.textContent, /\/ を含められません/);
+  nameAnswer = 'renamed.txt';
+  await p.rename('/home/dev/work/iwato/new.txt'); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('new.txt') + '&to=' + q('renamed.txt')]);
+  assert.equal(p.current?.path, '/home/dev/work/iwato/renamed.txt', 'the open file follows the rename');
+  assert(!p.docs.some((d) => d.path.endsWith('/new.txt')));
+  p.text.dom.value = p.current.content + ' edited'; // typed
+  await p.remove('/home/dev/work/iwato/renamed.txt', false);
+  assert.deepEqual(changes, [], 'not with unsaved changes'); assert.match(p.status.textContent, /保存していない変更/);
+  p.text.dom.value = p.current.content;
+  confirmAnswer = false;
+  await p.remove('/home/dev/work/iwato/renamed.txt', false);
+  assert.deepEqual(changes, [], 'not without the owner\'s yes'); confirmAnswer = true;
+  await p.remove('/home/dev/work/iwato/renamed.txt', false); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/delete?path=' + q('renamed.txt')]);
+  assert(!p.docs.some((d) => d.path.endsWith('/renamed.txt')), 'its tab closes');
+  p.togglePin('/home/dev/work/iwato/docs/sub');
+  await p.remove('/home/dev/work/iwato/docs', true);
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/delete?path=' + q('docs')]); assert(!p.pins.includes('/home/dev/work/iwato/docs/sub'), 'a pin under it goes');
+  nameAnswer = null;
+  p.setDir('/'); await flush();
+  assert.equal(p.newButton.disabled, true, 'nothing new outside the home');
+  p.setDir('/home/dev/work/iwato'); await flush();
   // A drop's folders: the files in them with their paths from the drop.
   const fileEntry = (name) => ({isFile: true, name, file: (ok) => ok({name})});
   const dirEntry = (name, kids) => ({isDirectory: true, name, createReader: () => { let read = false; return {readEntries: (ok) => { ok(read ? [] : kids); read = true; }}; }});

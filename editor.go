@@ -43,7 +43,10 @@ import (
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
 //	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range), a folder as a zip
 //	POST /api/sandboxes/NAME/editor/file                         save {path, content, base, force}
-//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file (its folders made)
+//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file (its folders made; empty: a new file)
+//	POST /api/sandboxes/NAME/editor/mkdir?path=PATH             make a folder (and the missing ones above it)
+//	POST /api/sandboxes/NAME/editor/delete?path=PATH            delete a file, a link (not what it leads to) or a folder with what is in it
+//	POST /api/sandboxes/NAME/editor/rename?path=PATH&to=PATH    rename or move a file or folder, never over another
 //
 // Paths are absolute (resolve's is as the terminal printed it), under the
 // SFTP root (FilesRoot: / with the daemon's SFTP server). A version is the
@@ -429,12 +432,13 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 
 // handleEditor serves the editor's routes (parts: NAME, "editor", what).
 func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) != 3 || !slices.Contains([]string{"search", "file", "dir", "raw", "stat", "media", "root", "resolve", "download", "upload"}, parts[2]) {
+	if len(parts) != 3 || !slices.Contains([]string{"search", "file", "dir", "raw", "stat", "media", "root", "resolve", "download", "upload", "mkdir", "delete", "rename"}, parts[2]) {
 		fail(w, 404, "unknown sandbox route")
 		return
 	}
-	write := r.Method == http.MethodPost && (parts[2] == "file" || parts[2] == "upload")
-	if !write && (r.Method != http.MethodGet || parts[2] == "upload") {
+	change := slices.Contains([]string{"upload", "mkdir", "delete", "rename"}, parts[2]) // POST only
+	write := r.Method == http.MethodPost && (parts[2] == "file" || change)
+	if !write && (r.Method != http.MethodGet || change) {
 		fail(w, 405, "method not allowed")
 		return
 	}
@@ -481,6 +485,8 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		s.editorDownload(w, r, sb, root)
 	case parts[2] == "upload":
 		s.editorUpload(w, r, sb, root)
+	case change:
+		s.editorChange(w, r, sb, root, parts[2])
 	case write:
 		s.editorSave(w, r, sb, root)
 	default:
@@ -882,6 +888,55 @@ func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox
 		return
 	}
 	jsonResponse(w, 200, map[string]string{"path": root.abs(p)})
+}
+
+// editorChange makes a folder, deletes, or renames (what), each path
+// judged in the area first (with the root at /, only the home changes).
+func (s *Server) editorChange(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot, what string) {
+	q := r.URL.Query()
+	p, err := root.sftpPath(q.Get("path"), false)
+	to := p
+	if err == nil && what == "rename" {
+		to, err = root.sftpPath(q.Get("to"), false)
+	}
+	if err != nil {
+		failErr(w, 400, err)
+		return
+	}
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor "+what+" "+p, func(c *sftp.Client) error {
+		inArea := func(p string) bool {
+			area, limited := root.area()
+			return !limited || dav.InArea(c, p, area, root.Path, false)
+		}
+		if what != "delete" {
+			// SFTP v3 tells no "exists"; a rename must not replace one.
+			if _, err := c.Lstat(to); err == nil {
+				return errEditorExists
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		switch what {
+		case "mkdir":
+			return mkdirs(c, p, inArea)
+		case "delete":
+			if !inArea(p) {
+				return errEditorReadOnly
+			}
+			return dav.RemoveAll(c, p)
+		}
+		if !inArea(p) || !inArea(to) {
+			return errEditorReadOnly
+		}
+		return c.Rename(p, to)
+	})
+	if err != nil {
+		editorFail(w, sb.Name, what+" "+p, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"path": root.abs(to)})
 }
 
 // mkdirs makes the folder dir and the missing ones above it, each judged
