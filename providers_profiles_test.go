@@ -235,6 +235,31 @@ func TestServiceProfiles(t *testing.T) {
 	if !slices.Equal(modalHosts, []string{"api.modal.com", "api.modal2.com", "input-plane.*.modal.com"}) {
 		t.Error("modal hosts", modalHosts)
 	}
+	// Backblaze B2: the key ID and the key in Basic (b2_authorize_account),
+	// for the b2 CLI and rclone; reads and downloads only.
+	b := mustProfile(t, "iwato-backblaze").proto()
+	if len(b.Credentials) != 2 || b.Credentials[0].AuthStyle != "basic" || !slices.Equal(b.Credentials[0].EnvVars, []string{"B2_APPLICATION_KEY_ID", "RCLONE_B2_ACCOUNT"}) ||
+		b.Credentials[1].AuthStyle != "basic" || !slices.Equal(b.Credentials[1].EnvVars, []string{"B2_APPLICATION_KEY", "RCLONE_B2_KEY"}) ||
+		!b.Credentials[0].Required || !b.Credentials[1].Required || b.Discovery == nil || len(b.Discovery.Credentials) != 2 {
+		t.Error("backblaze credentials", b.Credentials, b.Discovery)
+	}
+	reads := []string{"GET /b2api/*/b2_authorize_account", "POST /b2api/*/b2_authorize_account", "POST /b2api/*/b2_list_buckets", "POST /b2api/*/b2_list_file_names",
+		"POST /b2api/*/b2_list_file_versions", "POST /b2api/*/b2_list_unfinished_large_files", "POST /b2api/*/b2_list_parts", "POST /b2api/*/b2_list_keys",
+		"POST /b2api/*/b2_get_file_info", "GET /b2api/*/b2_get_bucket_notification_rules",
+		"GET /file/**", "HEAD /file/**", "GET /b2api/*/b2_download_file_by_id", "HEAD /b2api/*/b2_download_file_by_id"}
+	var b2Hosts, b2Allowed []string
+	for _, e := range initialEndpoints(t, "iwato-backblaze") {
+		b2Hosts = append(b2Hosts, e.Host+e.Path)
+		if e.Protocol != "rest" || e.Port != 443 || e.Access != v1.NetworkAccessPresetUnspecified || e.CredentialSigning != "" || e.RequestBodyCredentialRewrite {
+			t.Error("backblaze", e.Host, e.Protocol, e.Access)
+		}
+		for _, r := range e.Rules {
+			b2Allowed = append(b2Allowed, r.Allow.Method+" "+r.Allow.Path)
+		}
+	}
+	if !slices.Equal(b2Hosts, []string{"api*.backblazeb2.com/b2api/**", "f*.backblazeb2.com/**"}) || !slices.Equal(b2Allowed, reads) {
+		t.Error("backblaze", b2Hosts, b2Allowed)
+	}
 	// OpenRouter: inference is POST.
 	if e := initialEndpoints(t, "iwato-openrouter"); e[0].Access != v1.NetworkAccessPresetReadWrite || !mustProfile(t, "iwato-openrouter").proto().InferenceCapable {
 		t.Error("openrouter", e[0].Access)

@@ -864,6 +864,7 @@
     'providers.group.models': 'モデル配布',
     'providers.group.cloud': '生成・GPU クラウド',
     'providers.group.hosting': 'ホスティング・デプロイ',
+    'providers.group.storage': 'ストレージ',
     'providers.group.custom': 'カスタム',
     // Iwato's provider profiles in other languages: the server sends the
     // Japanese (providers_profiles.go), so these keys have no ja entry
@@ -2586,6 +2587,7 @@
     'providers.group.models': 'Model hubs',
     'providers.group.cloud': 'Generation and GPU clouds',
     'providers.group.hosting': 'Hosting and deployment',
+    'providers.group.storage': 'Storage',
     'providers.group.custom': 'Custom',
     'profile.iwato-claude-subscription.label': 'Claude Code',
     'profile.iwato-claude-subscription.note': 'CLAUDE_CODE_OAUTH_TOKEN. Signs in with your Claude account; the sandbox\'s claude sends it to api.anthropic.com.',
@@ -2629,6 +2631,10 @@
     'profile.iwato-cloudflare.note': 'CLOUDFLARE_API_TOKEN, sent to api.cloudflare.com/client/v4. Reads only; deploys and DNS changes are allowed through policy proposals.',
     'profile.iwato-cloudflare.credential.api_token': 'API token',
     'profile.iwato-cloudflare.hint': 'wrangler (mise use -g npm:wrangler) reads CLOUDFLARE_API_TOKEN (no wrangler login needed). The account ID is not a secret: set CLOUDFLARE_ACCOUNT_ID or account_id in wrangler\'s config yourself. For wrangler deploy, approve its proposal with the credential attached. To check: wrangler whoami.',
+    'profile.iwato-backblaze.note': 'B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY (and RCLONE_B2_ACCOUNT and RCLONE_B2_KEY for rclone). B2\'s native API: the key is sent only to sign in at api.backblazeb2.com. Reads and downloads only; uploads and deletes are allowed through policy proposals. The token the sign-in returns (valid 24 hours) is real and visible in the sandbox. Not for the S3-compatible API.',
+    'profile.iwato-backblaze.credential.key_id': 'Application key ID (keyID)',
+    'profile.iwato-backblaze.credential.application_key': 'Application key (applicationKey)',
+    'profile.iwato-backblaze.hint': 'b2 (uv tool install b2) reads B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY and signs in on each run (no b2 account authorize needed). rclone (mise use -g rclone) reads RCLONE_B2_ACCOUNT and RCLONE_B2_KEY, so rclone ls :b2:BUCKET works without a remote. Make the key in Backblaze for only the buckets and capabilities you need. Uploads go to pod-*.backblaze.com, which gets no key: approve its proposal without the credential. To check: b2 ls.',
     'files.ago.unused': 'never used',
     'files.ago.now': 'just now',
     'files.ago.minutes': '{count} min ago',

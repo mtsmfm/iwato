@@ -111,7 +111,7 @@ func credentialConflicts(rules map[string]v1.NetworkPolicyRule, scopes []credSco
 			}
 			ports := endpointPorts(e)
 			for _, sc := range scopes {
-				if !hostPatternMatches(e.Host, sc.Host) || (len(ports) > 0 && !slices.Contains(ports, sc.Port)) || !scopePathCovers(sc.Path, e.Path) {
+				if !hostPatternsOverlap(e.Host, sc.Host) || (len(ports) > 0 && !slices.Contains(ports, sc.Port)) || !scopePathCovers(sc.Path, e.Path) {
 					continue
 				}
 				c := CredentialConflict{Rule: name, Host: e.Host, Ports: ports, Mode: mode, Provider: sc.Provider, Label: sc.Label, Profile: sc.Profile, Binaries: []string{}}
@@ -130,33 +130,6 @@ func credentialConflicts(rules map[string]v1.NetworkPolicyRule, scopes []credSco
 		return out[i].Host < out[j].Host
 	})
 	return out
-}
-
-// hostPatternMatches: an endpoint host (maybe a pattern: * within a label,
-// ** as the whole first label) admits the literal host.
-func hostPatternMatches(pattern, host string) bool {
-	pattern, host = strings.ToLower(pattern), strings.ToLower(host)
-	if pattern == "" || pattern == host {
-		return true
-	}
-	if !strings.Contains(pattern, "*") {
-		return false
-	}
-	var b strings.Builder
-	b.WriteString("^")
-	for i, label := range strings.Split(pattern, ".") {
-		if i > 0 {
-			b.WriteString(`\.`)
-		}
-		if i == 0 && label == "**" {
-			b.WriteString(`[^.]+(\.[^.]+)*`)
-			continue
-		}
-		b.WriteString(strings.ReplaceAll(regexp.QuoteMeta(label), `\*`, `[^.]*`))
-	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	return err == nil && re.MatchString(host)
 }
 
 // scopePathCovers: the provider's endpoint path covers the policy

@@ -19,6 +19,7 @@ func TestCredentialConflicts(t *testing.T) {
 	claude := scopes("claude", claudeSubscriptionProfileID)
 	atl := scopes("atl", atlassianProfileID)
 	gh := scopes("gh", "iwato-github")
+	b2 := scopes("b2", "iwato-backblaze")
 	if len(claude) != 1 || claude[0].Host != "api.anthropic.com" || len(gh) != 4 || len(atl) != 1 || atl[0].Path != "/v2/mcp/**" {
 		t.Fatal(claude, gh, atl)
 	}
@@ -49,6 +50,10 @@ func TestCredentialConflicts(t *testing.T) {
 		{"another host", rule(ep("anthropic.com", []uint32{443}, "")), claude, ""},
 		{"explicit opt-in", rule(optIn), claude, ""},
 		{"git over L4 with a GitHub provider", rule(ep("github.com", []uint32{443}, "")), gh, "L4-only"},
+		// Backblaze binds host patterns (f*.backblazeb2.com): a host
+		// under one is covered.
+		{"L4 on one of Backblaze's download hosts", rule(ep("f004.backblazeb2.com", []uint32{443}, "")), b2, "L4-only"},
+		{"L4 on Backblaze's S3 host", rule(ep("s3.us-west-004.backblazeb2.com", []uint32{443}, "")), b2, ""},
 		// The Atlassian credential is bound to /v2/mcp/**: a host-wide
 		// endpoint is not covered (OpenShell's path_pattern_covers).
 		{"Atlassian, host-wide", rule(ep("mcp.atlassian.com", []uint32{443}, "")), atl, ""},

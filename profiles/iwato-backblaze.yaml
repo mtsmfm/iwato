@@ -1,0 +1,79 @@
+# Iwato's Backblaze profile: B2's native API (b2api), which the b2 CLI,
+# b2sdk and rclone's b2 backend use. Iwato imports it into the gateway
+# (platform scope) when it prepares OpenShell. Lint it with:
+#   openshell provider profile lint -f profiles/iwato-backblaze.yaml
+#
+# Client binaries:   python3 (the image's, mise's and uv's interpreters: the
+#                    b2 CLI is b2sdk, a Python script; `uv tool install
+#                    b2`), mise's rclone (aqua: installs/rclone/VERSION/
+#                    rclone-vVERSION-linux-ARCH/rclone), curl and wget. Rules
+#                    allow every program (ADR 0022).
+# Credential scope:  the application key ID and the application key, read
+#                    by the b2 CLI from B2_APPLICATION_KEY_ID and
+#                    B2_APPLICATION_KEY (_cli/const.py; with both set it
+#                    authorizes in memory on each run: console_tool.py
+#                    _initialize_b2_api) and by rclone from RCLONE_B2_ACCOUNT
+#                    and RCLONE_B2_KEY (its account and key options). Both
+#                    send them only to b2_authorize_account at
+#                    api.backblazeb2.com (b2sdk raw_api.py REALM_URLS,
+#                    rclone b2.go defaultEndpoint), as Basic authorization of
+#                    "ID:KEY" (b2sdk POST /b2api/v4, rclone GET /b2api/v4);
+#                    OpenShell decodes Basic and replaces both placeholders.
+#                    The answer is an authorization token (valid 24 hours),
+#                    the API host (apiNNN.backblazeb2.com) and the download
+#                    host (fNNN.backblazeb2.com): every later call sends that
+#                    token, not the key. The token is real and the sandbox
+#                    sees it; the policy still limits where it can go.
+# Endpoint access:   reads only: b2_authorize_account, listing buckets, file
+#                    names, versions, unfinished large files, parts and
+#                    keys, file info (all POST, as b2sdk's _post_json and
+#                    rclone send them), bucket notification rules (GET), and
+#                    downloads (GET and HEAD of /file/BUCKET/NAME and
+#                    b2_download_file_by_id on the download host). Uploads
+#                    (b2_get_upload_url, then pod-*.backblaze.com), deletes,
+#                    hides, copies, buckets, keys and download
+#                    authorizations take a policy proposal (ADR 0022).
+#                    Not covered: B2's S3-compatible API
+#                    (s3.REGION.backblazeb2.com, SigV4 over AWS_* variables).
+# Verified:          from Backblaze/b2-sdk-python (master, ab0b1875b3f4,
+#                    2026-12-10), Backblaze/B2_Command_Line_Tool (master,
+#                    0f11aea06fd0, 2026-12-10), rclone/rclone (master,
+#                    ef60470c51e7, 2026-12-11) and aquaproj/aqua-registry
+#                    (rclone), via GitHub; OpenShell v0.1.10's Basic
+#                    rewriting (openshell-core secrets.rs
+#                    rewrite_basic_auth_token). Not verified against
+#                    Backblaze's servers.
+# Endpoints:         none (ADR 0022): the credential goes only to the sandbox
+#                    policy's endpoints bound to the provider
+#                    (credential_binding). Attaching adds presets/providers/
+#                    iwato-backblaze.yaml; iwato/credential-hosts names the
+#                    hosts the credential is meant for: the rule's, B2's API
+#                    and download hosts (the key itself goes only to
+#                    api.backblazeb2.com).
+
+id: iwato-backblaze
+display_name: Backblaze B2 (Iwato)
+description: Backblaze B2 native API for Iwato's sandbox image
+category: data
+annotations:
+  iwato/credential-hosts: "api*.backblazeb2.com:443,f*.backblazeb2.com:443"
+credentials:
+  - name: key_id
+    description: Backblaze application key ID
+    env_vars: [B2_APPLICATION_KEY_ID, RCLONE_B2_ACCOUNT]
+    required: true
+    auth_style: basic
+  - name: application_key
+    description: Backblaze application key
+    env_vars: [B2_APPLICATION_KEY, RCLONE_B2_KEY]
+    required: true
+    auth_style: basic
+discovery:
+  credentials: [key_id, application_key]
+binaries:
+  - /usr/bin/curl
+  - /usr/bin/wget
+  - /usr/bin/python3*
+  - /home/dev/.local/share/mise/installs/python/*/bin/python3*
+  - /home/dev/.local/share/uv/python/*/bin/python3*
+  - /home/dev/.local/share/mise/installs/rclone/*/rclone-*/rclone

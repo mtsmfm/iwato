@@ -197,9 +197,10 @@ const (
 	groupModels  = "models"
 	groupCloud   = "cloud"
 	groupHosting = "hosting"
+	groupStorage = "storage"
 )
 
-var profileGroups = []string{groupAgent, groupSource, groupModels, groupCloud, groupHosting}
+var profileGroups = []string{groupAgent, groupSource, groupModels, groupCloud, groupHosting, groupStorage}
 
 // providerProfiles are Iwato's profiles, in the page's order (by
 // profileGroups: TestProfileMetadata).
@@ -288,6 +289,12 @@ var providerProfiles = []providerProfile{
 		Note:        "CLOUDFLARE_API_TOKEN。api.cloudflare.com/client/v4 に送ります。読み取りだけで、デプロイや DNS の変更はポリシーの提案で許可します。",
 		Credentials: []profileCredential{{Name: "api_token", Label: "API トークン"}},
 		Hint:        "wrangler (mise use -g npm:wrangler) は CLOUDFLARE_API_TOKEN を読みます (wrangler login は不要)。アカウント ID は秘密ではないので、CLOUDFLARE_ACCOUNT_ID か wrangler の設定の account_id に自分で書きます。wrangler deploy にはその提案を、認証情報を付けて承認します。確かめるには wrangler whoami。",
+	},
+	{
+		ID: "iwato-backblaze", Label: "Backblaze B2", Group: groupStorage,
+		Note:        "B2_APPLICATION_KEY_ID と B2_APPLICATION_KEY (rclone 用に RCLONE_B2_ACCOUNT と RCLONE_B2_KEY も)。B2 のネイティブ API で、キーは api.backblazeb2.com の認証にだけ送ります。読み取りとダウンロードだけで、アップロードや削除はポリシーの提案で許可します。認証で返る 24 時間有効なトークンは本物で、サンドボックスから見えます。S3 互換 API には使えません。",
+		Credentials: []profileCredential{{Name: "key_id", Label: "アプリケーションキー ID (keyID)"}, {Name: "application_key", Label: "アプリケーションキー (applicationKey)"}},
+		Hint:        "b2 (uv tool install b2) は B2_APPLICATION_KEY_ID と B2_APPLICATION_KEY を読み、実行のたびに認証します (b2 account authorize は不要)。rclone (mise use -g rclone) は RCLONE_B2_ACCOUNT と RCLONE_B2_KEY を読むので、リモートを作らずに rclone ls :b2:BUCKET で使えます。キーは Backblaze で使うバケットと権限に絞って作ってください。アップロードの先 (pod-*.backblaze.com) にはキーを送らないので、その提案は認証情報を付けずに承認します。確かめるには b2 ls。",
 	},
 }
 
