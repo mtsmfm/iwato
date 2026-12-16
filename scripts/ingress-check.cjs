@@ -222,11 +222,13 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await gpu.isVisible() && !(await gpu.isChecked()), 'the recreate dialog offers the GPU, preset to the sandbox\'s');
     await gpu.check();
     const cpus = recreate.getByLabel('CPU の上限');
-    const cpusShown = () => recreate.locator('.cpus-value').innerText();
+    const cpusShown = () => recreate.locator('.limit-value').first().innerText();
     check(await cpus.isVisible() && await cpus.inputValue() === '16' && await cpusShown() === '制限なし', 'the recreate dialog offers the CPU limit, none for a sandbox without one');
     await cpus.press('Home');
     await cpus.press('ArrowRight');
     check(await cpusShown() === '2 / 16 コア', 'the slider sets 2 cores (' + await cpusShown() + ')');
+    const memory = recreate.getByLabel('メモリの上限');
+    check(await memory.isVisible() && await memory.inputValue() === '32' && await recreate.locator('.limit-value').nth(1).innerText() === '制限なし', 'the recreate dialog offers the memory limit, none for a sandbox without one');
     check(await noSideScroll(recreate), 'the recreate dialog does not scroll sideways');
     await shot('recreate-pull.png');
     await recreate.getByLabel('確認のためサンドボックス名を入力').fill('dev');

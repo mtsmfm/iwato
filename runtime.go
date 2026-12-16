@@ -27,6 +27,8 @@ type Status struct {
 	GPU bool `json:"gpu,omitempty"`
 	// CPUs: its CPU limit (Sandbox.CPUs).
 	CPUs int `json:"cpus,omitempty"`
+	// MemoryGiB: its memory limit (Sandbox.MemoryGiB).
+	MemoryGiB int `json:"memoryGiB,omitempty"`
 	// Stopped: the terminals that stopped changing (notifier.go), by name,
 	// with when (Unix seconds); the page marks them until viewed.
 	Stopped map[string]int64 `json:"stopped,omitempty"`

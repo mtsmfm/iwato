@@ -128,6 +128,20 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(await card.locator('.iw-screen .iw-url-hot').count() >= 2, 'the whole URL stays lit while the screen redraws');
       await page.keyboard.press('Backspace');
     }
+    if (!phone) {
+      // The same URL further away is another link: only the rows next to
+      // the hovered one light up (here the command line and its output).
+      for (const line of ['echo https://example.com/twice', 'echo -', 'echo https://example.com/twice']) {
+        await page.keyboard.type(line);
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForTimeout(400);
+      const twice = card.locator('.iw-screen .iw-url[data-url="https://example.com/twice"]');
+      await twice.last().hover();
+      const lit = await twice.evaluateAll((els) => els.map((e) => e.classList.contains('iw-url-hot')));
+      check(lit.length === 4 && lit.join() === 'false,false,true,true', 'the same URL a few rows away does not light up (' + lit.join() + ')');
+      await page.mouse.move(0, 0);
+    }
     await page.keyboard.type('osc8');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(400);

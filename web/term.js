@@ -802,16 +802,27 @@
       if (this.cursorMoved) { this.cursorMoved = false; this.options.onCursor?.(); }
     }
 
-    // Lights up every piece of the hovered link.
+    // Lights up every piece of the hovered link: the pieces showing its URL
+    // on the hovered row and on the rows next to it that show it too (a
+    // wrapped URL), not the same URL further away.
     lightLink() {
       for (const p of this.root.querySelectorAll('.iw-url-hot')) p.classList.remove('iw-url-hot');
       const g = this.hotGroup;
       if (!g) return;
-      // Every piece showing the URL: an application's hyperlinks to it and
+      // The pieces showing the URL: an application's hyperlinks to it and
       // the URL text found in the output.
       const url = g.slice(1);
-      for (const p of this.root.querySelectorAll('[data-link]')) if (this.links.get(Number(p.dataset.link)) === url) p.classList.add('iw-url-hot');
-      for (const p of this.root.querySelectorAll('.iw-url')) if (p.dataset.url === url) p.classList.add('iw-url-hot');
+      const pieces = (row) => [...row.querySelectorAll('[data-link], .iw-url')].filter((p) => p.matches('[data-link]') ? this.links.get(Number(p.dataset.link)) === url : p.dataset.url === url);
+      // The history's rows (a line's segments; a gap of lines not fetched
+      // shows no URL, so the rows either side are not next to each other),
+      // then the screen's.
+      const rows = [...this.histEl.querySelectorAll('.iw-seg, .iw-gap'), ...this.rowEls];
+      const at = rows.indexOf(this.hotRow);
+      if (at < 0 || !pieces(rows[at]).length) return;
+      let from = at, to = at;
+      while (from > 0 && pieces(rows[from - 1]).length) from--;
+      while (to < rows.length - 1 && pieces(rows[to + 1]).length) to++;
+      for (const row of rows.slice(from, to + 1)) for (const p of pieces(row)) p.classList.add('iw-url-hot');
     }
 
     // Rows from..to-1 of the screen as links.js reads them.
@@ -1473,9 +1484,13 @@
       const hot = (event, on) => {
         // A tap's mouseover would leave the URL lit: touch has no hover.
         if (touchOnly) return;
-        const next = on ? groupOf(event.target) : groupOf(event.relatedTarget);
-        if (next === this.hotGroup) return;
+        const node = on ? event.target : event.relatedTarget;
+        const next = groupOf(node);
+        // The row it is on: the same URL lights up only on the rows next to it.
+        const row = next ? node.closest('.iw-row, .iw-seg') : null;
+        if (next === this.hotGroup && row === this.hotRow) return;
         this.hotGroup = next;
+        this.hotRow = row;
         this.lightLink();
       };
       this.root.addEventListener('mouseover', (event) => hot(event, true));
