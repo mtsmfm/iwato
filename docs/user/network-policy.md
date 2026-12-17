@@ -18,7 +18,7 @@ The switch at the top of the tab, which stays in place while you scroll, chooses
 
 The tab also has: **Add a rule** (for every program, like approvals), adding a host or a method and path to a rule (**Add a destination**, **Add methods and paths**), removing parts of a rule, attaching or removing a provider's token on an endpoint whose host the provider's credential is meant for (**Attach / Remove NAME's token**), **History** (each change with its reason and diff; **Revert** undoes one as a new change, except the first), and **Presets**. History and Presets open in a dialog.
 
-When the policy was changed outside Iwato (with the `openshell` CLI, for example), a banner says so: **Import** keeps that change in Iwato's policy, **Overwrite with Iwato's** puts Iwato's back. Changes in the policy tab wait until you choose; changes made elsewhere (attaching a provider, a recreate) import it first.
+When the policy was changed outside Iwato (with the `openshell` CLI, for example), a banner says so: **Import** keeps that change in Iwato's policy, **Overwrite with Iwato's** puts Iwato's back. The banner says which rules each removes, adds or changes (Import asks first when it removes rules), and lists OpenShell's versions since the last one with Iwato's rules: when each was made, whether Iwato made it, and what it changed. Iwato's log has the same. Changes in the policy tab wait until you choose; changes made elsewhere (attaching a provider, a recreate) import it first.
 
 Decisions made elsewhere (for example with the `openshell` CLI) show up within a minute.
 

@@ -519,10 +519,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const withPolicy = {...proposalItem, policy: {version: 3, loaded: false, rules: [{name: 'git', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], inspect: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/o/r.git/**'}, {method: '*', path: '/o/r.git/info/**'}], deny: [{method: 'DELETE', path: '/**'}], allowedIps: ['100.64.0.0/10', 42, '']}]},
     {name: 'api', presets: [{id: 'packages', label: 'パッケージ'}], binaries: ['/usr/bin/curl', '/usr/bin/wget'], endpoints: [{host: 'api.example.com', ports: [443, 8443], inspect: 'rest', enforcement: 'audit', access: 'read-only', rules: []}, {host: 'example.com', ports: [80], inspect: '', rules: []}]}]}};
   const pol = await environment({fake: false, status: 'running'}); const shaA = '1'.repeat(40), shaB = '2'.repeat(40);
-  let drifted = false;
+  let drifted = false, driftDetails;
   pol.setProposalHandler((path) => path.endsWith('/policy/commits') ? response({commits: [{sha: shaA, time: 9, subject: 'Approve proposal x <b>', kind: 'approve'}, {sha: shaB, time: 8, subject: 'Start from the presets packages', kind: 'import', root: true}, {sha: 'bad'}]})
     : path.endsWith('/policy/commits/' + shaA) ? response({commit: {sha: shaA}, diff: '--- a/policy.yaml\n+++ b/policy.yaml\n@@ -1 +1,2 @@\n network_policies:\n+  x: {}\n-  y: {}'})
-    : path.endsWith('/policy/store') ? response(drifted ? {state: 'drift', version: 7, head: {sha: shaA}} : {state: 'synced', version: 3})
+    : path.endsWith('/policy/store') ? response(drifted ? {state: 'drift', version: 7, head: {sha: shaA}, drift: driftDetails} : {state: 'synced', version: 3})
     : /\/policy\/[a-z-]+$/.test(path) || path.endsWith('/revert') || path.endsWith('/import') || path.endsWith('/overwrite') ? response({ok: true}) : response(drifted ? {...withPolicy, policy: {...withPolicy.policy, version: 7}} : withPolicy));
   await readPolicy(pol);
   const current = pol.policy().children[1].children[1];
@@ -676,10 +676,28 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.match(pol.confirmations.at(-1), /Iwato の外での変更は消えます/); assert.equal(pol.requests.filter((r) => r.path.endsWith('/overwrite')).length, 0);
     pol.setConfirm(true); find(pol.policy().children[0].children[4], 'Iwato の版で上書き').click(); await flush();
     assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/overwrite')).length, 1);
+    // What each choice does and OpenShell's versions since Iwato's; an
+    // import that removes rules asks first, naming them.
+    driftDetails = {iwatoOnly: ['agy', 'git_push'], openshellOnly: ['outside'], changed: ['git'], revisions: [
+      {version: 7, at: '2026-12-16T10:00:00Z', added: ['outside'], removed: ['agy', 'git_push'], changed: ['git']},
+      {version: 6, at: '2026-12-16T09:00:00Z', added: [], removed: [], changed: []},
+      {version: 5, at: '2026-12-16T08:00:00Z', unknown: true, added: [], removed: [], changed: []},
+      {version: 4, at: '2026-12-16T07:00:00Z', commit: shaA, base: true, added: ['agy'], removed: [], changed: []}]};
+    drifted = false; await readPolicy(pol); await flush(); drifted = true; await readPolicy(pol); await flush();
+    const shown = texts(pol.policy().children[0].children[4]);
+    for (const want of ['取り込むと消え、上書きすると戻る規則: agy, git_push', '取り込むと加わり、上書きすると消える規則: outside', '中身が違う規則 (取り込むと OpenShell の、上書きすると Iwato の中身になります): git',
+      'Iwato の版と同じ規則だった版以降の OpenShell の版 (新しい順)', 'Iwato 以外): 追加 outside / 削除 agy, git_push / 変更 git', 'Iwato 以外): ネットワークの規則は前の版と同じ', 'Iwato 以外): 前の版と比べられません',
+      'Iwato の版 1111111・Iwato の版と同じ規則): 追加 agy']) {
+      assert.ok(shown.includes(want), want + ' in ' + shown);
+    }
+    pol.setConfirm(false); find(pol.policy().children[0].children[4], '取り込む').click(); await flush();
+    assert.match(pol.confirmations.at(-1), /規則 agy, git_push が消えます/); assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/import')).length, 1);
+    pol.setConfirm(true); find(pol.policy().children[0].children[4], '取り込む').click(); await flush();
+    assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/import')).length, 2);
     drifted = false; await readPolicy(pol); await flush();
     assert.equal(pol.policy().children[0].children[4].hidden, true, 'synced: no banner');
   }
-  ok('a drift shows a banner with import and overwrite');
+  ok('a drift shows a banner with what import and overwrite do, OpenShell\'s versions since Iwato\'s, and asks before an import removes rules');
   find(pol.policy().children[1].children[1], 'プリセット').click(); await flush(); await flush();
   const presetBox = () => nodes(policyDialog(pol)).find((x) => x.className === 'policy-presets');
   assert.match(texts(presetBox()), /パッケージのダウンロード/); assert.match(texts(presetBox()), /読めないプリセット bad\.yaml: field x not found/); assert.match(texts(presetBox()), /読めないプリセット odd\.yaml: 規則 r: \$\{x\} という params はありません/, 'a coded file error is worded by the page');

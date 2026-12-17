@@ -19,6 +19,8 @@ type storeGateway struct {
 	revs []v1.SandboxPolicyRevision
 	fail error
 	sent []*v1.ConfigUpdate
+	// failRead makes reading that version fail.
+	failRead uint32
 }
 
 func (g *storeGateway) add(rules map[string]v1.NetworkPolicyRule, provenance map[string]string) {
@@ -34,6 +36,9 @@ func (g *storeGateway) GetStatus(_ context.Context, _, _ string, opts ...v1.GetS
 	}
 	if v == 0 || int(v) > len(g.revs) {
 		return nil, &v1.StatusError{Code: v1.ErrorNotFound, Message: "no policy revision found for this sandbox"}
+	}
+	if v == g.failRead {
+		return nil, errors.New("unavailable")
 	}
 	return &v1.PolicyStatusResult{Revision: g.revs[v-1]}, nil
 }
@@ -282,6 +287,73 @@ func TestApprovalInheritsTheShadowedEndpoint(t *testing.T) {
 	rules["l4"] = v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{{Host: "api.github.com", Port: 443}}}
 	if e := inheritShadowed(approvedRule("pr", proposed), rules, nil).Endpoints[0]; len(e.Rules) != 2 || e.Rules[1].Allow.Method != "*" || e.Rules[1].Allow.Path != "/repos/o/r/pulls" {
 		t.Fatalf("%+v", e)
+	}
+}
+
+// A drift says what it is made of: the rules only OpenShell's latest
+// revision has, only Iwato's has, and both have but differ, and OpenShell's
+// revisions back to the one with Iwato's rules (made or imported by Iwato)
+// with what each changed, or that it could not be compared. It is worked
+// out once while it stays, and again when OpenShell moves on or a read
+// failed.
+func TestPolicyDriftDetails(t *testing.T) {
+	g := &storeGateway{}
+	g.add(map[string]v1.NetworkPolicyRule{"a": storeRule("a.example")}, nil)
+	o := &OpenShell{pol: g, updateConfig: g.update, sandboxConfig: g.config}
+	w, ctx := newSandbox("dev"), context.Background()
+	if _, err := o.applyOps(ctx, w, append(addRule("b", "b.example"), addRule("c", "c.example")...)); err != nil {
+		t.Fatal(err)
+	}
+	// Outside Iwato: a revision with the same rules (the supervisor adding
+	// paths), then one without b and c, with a changed and d added.
+	g.add(g.revs[len(g.revs)-1].Policy.NetworkPolicies, nil)
+	g.add(map[string]v1.NetworkPolicyRule{"a": storeRule("a2.example"), "d": storeRule("d.example")}, nil)
+	st, err := o.PolicyStore(ctx, w)
+	if err != nil || st.State != "drift" || st.Drift == nil {
+		t.Fatal(err, st)
+	}
+	d := st.Drift
+	if !slices.Equal(d.OpenShellOnly, []string{"d"}) || !slices.Equal(d.IwatoOnly, []string{"b", "c"}) || !slices.Equal(d.Changed, []string{"a"}) {
+		t.Fatalf("%+v", d)
+	}
+	// Back to version 3, which has Iwato's rules.
+	r := d.Revisions
+	if len(r) != 2 || r[0].Version != 4 || r[0].Commit != "" || r[0].Base || r[0].Unknown || !slices.Equal(r[0].Added, []string{"d"}) || !slices.Equal(r[0].Removed, []string{"b", "c"}) || !slices.Equal(r[0].Changed, []string{"a"}) ||
+		r[1].Version != 3 || r[1].Commit != "" || !r[1].Base || len(r[1].Added)+len(r[1].Removed)+len(r[1].Changed) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if again, _ := o.PolicyStore(ctx, w); again.Drift != d {
+		t.Fatal("worked out again while the drift stays")
+	}
+	// A version that cannot be read: the one after it says so, and it is
+	// read again the next time.
+	g.add(g.revs[len(g.revs)-1].Policy.NetworkPolicies, nil)
+	g.failRead = 4
+	if again, _ := o.PolicyStore(ctx, w); len(again.Drift.Revisions) != 1 || again.Drift.Revisions[0].Version != 5 || !again.Drift.Revisions[0].Unknown {
+		t.Fatalf("%+v", again.Drift)
+	}
+	g.failRead = 0
+	if again, _ := o.PolicyStore(ctx, w); len(again.Drift.Revisions) != 3 || again.Drift.Revisions[0].Unknown || !again.Drift.Revisions[2].Base {
+		t.Fatalf("%+v", again.Drift)
+	}
+	// Imported, then changed outside again: back to the version imported.
+	if _, err := o.ImportPolicy(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	g.add(map[string]v1.NetworkPolicyRule{"a": storeRule("a2.example")}, nil)
+	if st, _ := o.PolicyStore(ctx, w); len(st.Drift.Revisions) != 2 || !slices.Equal(st.Drift.Revisions[0].Removed, []string{"d"}) || st.Drift.Revisions[1].Version != 5 || !st.Drift.Revisions[1].Base || st.Drift.Revisions[1].Commit != "" {
+		t.Fatalf("%+v", st.Drift)
+	}
+	// Only the first version has none before it.
+	if first := o.driftOf(ctx, w, &storeSync{latest: &v1.PolicyStatusResult{Revision: g.revs[0]}, rules: map[string]v1.NetworkPolicyRule{}}); len(first.Revisions) != 1 || !first.Revisions[0].Unknown {
+		t.Fatalf("%+v", first)
+	}
+	// Overwritten: no drift, nothing to say.
+	if _, err := o.OverwritePolicy(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := o.PolicyStore(ctx, w); st.State != "synced" || st.Drift != nil {
+		t.Fatalf("%+v", st)
 	}
 }
 

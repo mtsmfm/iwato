@@ -685,6 +685,12 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const drift = panel.locator('.policy-drift');
     await drift.waitFor();
     check((await drift.innerText()).includes('Iwato の外でポリシーが変更されました。') && await drift.getByRole('button', { name: '取り込む' }).isVisible(), 'the drift banner shows in the header');
+    check((await drift.innerText()).includes('取り込むと加わり、上書きすると消える規則: outside_change'), 'the banner says what import and overwrite do (' + await drift.innerText() + ')');
+    await drift.locator('summary').click();
+    await drift.screenshot({ path: path.join(dir, 'drift-versions.png') });
+    check(/版 \d+ \(.+、Iwato 以外\): 追加 outside_change/.test(await drift.innerText()) && /Iwato の版 [0-9a-f]{7}・Iwato の版と同じ規則\)/.test(await drift.innerText()), 'and lists OpenShell\'s versions since the one with Iwato\'s rules');
+    await page.waitForTimeout(4500);
+    check(await drift.locator('details').evaluate((d) => d.open), 'the list stays open while the panel draws again');
     await page.screenshot({ path: path.join(dir, 'drift.png') });
     await open('allow_pypi_org_443');
     await rule('allow_pypi_org_443').getByRole('button', { name: '宛先 mirror.example.org:443 を外す' }).click();
@@ -698,6 +704,29 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await drift.waitFor({ state: 'hidden' });
     await rule('outside_change').waitFor();
     check(true, 'imported: the banner goes, the change outside is in the policy');
+    // A change outside that removes a rule: importing asks first, naming
+    // it; overwriting puts it back.
+    await term.click();
+    await card.locator('.iw-input').focus();
+    await page.keyboard.type('drift outside_change');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    await page.keyboard.type('propose later2.example');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    await card.locator('.card-tab', { hasText: 'ポリシー' }).click();
+    await drift.waitFor();
+    check((await drift.innerText()).includes('取り込むと消え、上書きすると戻る規則: outside_change'), 'a removed rule shows as one import removes');
+    await page.screenshot({ path: path.join(dir, 'drift-removed.png') });
+    await drift.getByRole('button', { name: '取り込む' }).click();
+    await dialog.waitFor();
+    check((await page.locator('#confirm-text').innerText()).includes('規則 outside_change が消えます'), 'importing asks first, naming the rule it removes');
+    await page.click('#confirm-cancel');
+    await drift.getByRole('button', { name: 'Iwato の版で上書き' }).click();
+    await page.click('#confirm-ok');
+    await drift.waitFor({ state: 'hidden' });
+    await rule('outside_change').waitFor();
+    check(true, 'overwritten: the rule is back');
     await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .apply-badge'), null, { timeout: 30000 });
     // Network presets: the fake's own one, with a parameter, goes in and
     // out again.
