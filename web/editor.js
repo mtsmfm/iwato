@@ -1,7 +1,10 @@
 // The files tab (ファイル): list the sandbox's files (the SFTP root: / with
 // the standard image; paths are absolute), open a text file, edit it, save
 // it, make, rename and delete files and folders (the + button, a row's
-// menu: a PC's right click), upload files and folders (dropped on the list) or files (picked),
+// menu: a PC's right click), move and copy them (the row's menu or Ctrl+X
+// and Ctrl+C, then a bar that puts them in the folder shown, or Ctrl+V; a
+// PC also drags a row onto a folder, Ctrl or Alt held copying), copy a
+// path, upload files and folders (dropped on the list) or files (picked),
 // download a file, or a folder as a zip (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
@@ -26,6 +29,8 @@
   'use strict';
   // The UI's strings (web/i18n.js), looked up when used.
   const t = (key, params) => window.IwatoI18n.t(key, params);
+  // A row dragged within the list (not files from elsewhere).
+  const dragType = 'application/x-iwato-path';
 
   // marks gives the indexes of path that the search's words matched (A-Z in
   // any case, as the server folds them): each word's last occurrence, which
@@ -707,6 +712,14 @@
         nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.newButton, this.uploadButton, this.uploadInput, this.navMore);
         this.pinBar = element('div', 'editor-pins');
         this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
+        // Move or copy: the row's menu (or Ctrl+X, Ctrl+C) holds a file or
+        // folder, and this bar puts it in the folder shown (or Ctrl+V).
+        this.clipBar = element('div', 'editor-clip');
+        this.clipBar.setAttribute('role', 'status');
+        this.clipBar.hidden = true;
+        this.clipText = element('span', 'editor-clip-text');
+        this.clipHere = button('button-primary', '', () => this.paste());
+        this.clipBar.append(this.clipText, this.clipHere, button('button-subtle', t('common.cancel'), () => this.setClip(null)));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
 
@@ -861,7 +874,7 @@
         };
         const files = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
         this.list.addEventListener('dragover', (event) => {
-          if (!files(event)) return;
+          if (this.dragOver(event, dropDir(event)) || !files(event)) return;
           event.preventDefault();
           const dir = dropDir(event);
           event.dataTransfer.dropEffect = this.writable(dir) ? 'copy' : 'none';
@@ -869,7 +882,7 @@
         });
         this.list.addEventListener('dragleave', (event) => { if (!this.list.contains(event.relatedTarget)) this.markDrop(null); });
         this.list.addEventListener('drop', (event) => {
-          if (!files(event)) return;
+          if (this.dragDrop(event, dropDir(event)) || !files(event)) return;
           event.preventDefault();
           this.markDrop(null);
           // A folder is read through its entry, taken while the event lasts.
@@ -880,7 +893,7 @@
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
         this.main.append(this.list, side, this.quick);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.uploadBox, this.status, this.menuBox);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.clipBar, this.rootNote, this.main, this.uploadBox, this.status, this.menuBox);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -1131,6 +1144,7 @@
           remove.title = t('editor.pin.removeOf', { path: tilde(p) });
           remove.setAttribute('aria-label', remove.title);
           chip.append(go, remove);
+          this.dropOn(chip, p);
           return chip;
         }));
         const pinned = this.pins.includes(this.dir);
@@ -1170,10 +1184,13 @@
       entries() { return [...this.listRows.children].map((li) => li.children[0]).filter((b) => b?.dataset?.path && !b.disabled); }
 
       // listKey: arrows move between the rows; Backspace or Alt+↑ goes up,
-      // Alt+← and Alt+→ back and forward.
+      // Alt+← and Alt+→ back and forward; Ctrl+V (⌘V) puts what is held in
+      // the folder shown, Esc lets go of it.
       listKey(event) {
         const k = event.key;
-        if (event.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) this.go(k === 'ArrowLeft' ? -1 : 1);
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(k).toLowerCase() === 'v' && this.clip) this.paste();
+        else if (k === 'Escape' && this.clip) this.setClip(null);
+        else if (event.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) this.go(k === 'ArrowLeft' ? -1 : 1);
         else if ((event.altKey && k === 'ArrowUp') || (k === 'Backspace' && !event.altKey)) this.up();
         else if (!event.altKey && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End')) {
           const rows = this.entries();
@@ -1197,6 +1214,7 @@
         this.crumbs.replaceChildren(...parts.flatMap(([label, p], i) => {
           const b = button('editor-crumb', label, () => this.setDir(p));
           b.title = tilde(p);
+          this.dropOn(b, p);
           if (i === parts.length - 1) b.setAttribute('aria-current', 'location');
           return i ? [element('span', 'editor-crumb-sep', '›'), b] : [b];
         }));
@@ -1217,6 +1235,7 @@
         this.newButton.title = t(this.newButton.disabled ? 'error.editor_read_only' : 'editor.new');
         this.renderCrumbs();
         this.renderPins();
+        this.renderClip();
         if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; }
         const dir = this.dir;
         if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
@@ -1261,6 +1280,41 @@
       markDrop(dir) {
         this.list.classList.toggle('editor-drop', dir === this.dir);
         for (const b of this.entries()) b.classList.toggle('editor-drop', !!dir && dir !== this.dir && b.dataset.path === dir);
+      }
+
+      // dragOver and dragDrop take a row dragged in this list (not files
+      // from elsewhere) into dir: moved, or copied with Ctrl or Alt held
+      // (Windows' Ctrl, the Mac's Option). el is the target to mark (else
+      // the list's rows, markDrop). They answer whether it was such a drag.
+      dragged(event) { return !!this.dragging && [...(event.dataTransfer?.types || [])].includes(dragType); }
+
+      dragOver(event, dir, el) {
+        if (!this.dragged(event)) return false;
+        event.preventDefault();
+        const op = event.ctrlKey || event.altKey ? 'copy' : 'move';
+        const ok = !this.pasteRefusal(dir, { op, path: this.dragging });
+        event.dataTransfer.dropEffect = ok ? op : 'none';
+        if (el) el.classList.toggle('editor-drop', ok);
+        else this.markDrop(ok ? dir : null);
+        return true;
+      }
+
+      dragDrop(event, dir, el) {
+        if (!this.dragged(event)) return false;
+        event.preventDefault();
+        if (el) el.classList.remove('editor-drop');
+        else this.markDrop(null);
+        const p = this.dragging;
+        this.dragging = null;
+        this.transfer(event.ctrlKey || event.altKey ? 'copy' : 'move', p, dir);
+        return true;
+      }
+
+      // dropOn makes el (a breadcrumb, a pin) take a dragged row into dir.
+      dropOn(el, dir) {
+        el.addEventListener('dragover', (event) => this.dragOver(event, dir, el));
+        el.addEventListener('dragleave', () => el.classList.remove('editor-drop'));
+        el.addEventListener('drop', (event) => this.dragDrop(event, dir, el));
       }
 
       // upload writes items ({path: relative, with /; file}, or a promise
@@ -1391,9 +1445,10 @@
       }
 
       // changed refreshes the folder and moves (to) or drops (to null) the
-      // pins at p or under it.
+      // pins and what is held at p or under it.
       changed(dir, p, to) {
         const under = (x) => x === p || x.startsWith(p + '/');
+        if (this.clip && under(this.clip.path)) this.clip = to ? { ...this.clip, path: to + this.clip.path.slice(p.length) } : null;
         if (this.pins.some(under)) {
           this.pins = this.pins.flatMap((x) => !under(x) ? [x] : to ? [to + x.slice(p.length)] : []);
           try { localStorage.setItem(pinKey(this.sandbox.name), JSON.stringify(this.pins)); } catch (_) { /* storage unavailable */ }
@@ -1440,6 +1495,13 @@
         } finally {
           this.changing = null;
         }
+        await this.moved(p, to);
+        this.status.textContent = t('editor.rename.done', { name: baseName(p), to: name });
+      }
+
+      // moved follows p's move or rename to to: its open files close (the
+      // one shown opens again there), pins and what is held follow.
+      async moved(p, to) {
         const open = this.openUnder(p);
         const again = open.includes(this.current) ? to + this.current.path.slice(p.length) : null;
         // A phone stays in the list it was in (showing a file closes it).
@@ -1448,7 +1510,84 @@
         if (again) await this.open(again);
         this.listOpen = listed;
         this.changed(dirOf(p), p, to);
-        this.status.textContent = t('editor.rename.done', { name: baseName(p), to: name });
+      }
+
+      // setClip holds p to move or copy (op) until it is put somewhere,
+      // or lets go of it (op null).
+      setClip(op, p) {
+        this.clip = op ? { op, path: p } : null;
+        this.renderClip();
+      }
+
+      renderClip() {
+        const clip = this.clip;
+        this.clipBar.hidden = !clip;
+        if (!clip) return;
+        const move = clip.op === 'move';
+        this.clipText.textContent = t(move ? 'editor.clip.move' : 'editor.clip.copy', { name: baseName(clip.path) });
+        this.clipHere.textContent = t(move ? 'editor.clip.moveHere' : 'editor.clip.copyHere');
+        const why = this.pasteRefusal(this.dir, clip);
+        this.clipHere.disabled = !!why;
+        this.clipHere.title = why;
+      }
+
+      // pasteRefusal says why clip ({op, path}) cannot go into dir, '' when
+      // it can: not into itself, a move not out of or into where nothing
+      // changes, nor to where it is.
+      pasteRefusal(dir, clip) {
+        const p = clip.path;
+        if (dir === p || dir.startsWith(p + '/')) return t('error.editor_into_itself');
+        if (!this.writable(dir) || (clip.op === 'move' && !this.writable(dirOf(p)))) return t('error.editor_read_only');
+        if (clip.op === 'move' && dir === dirOf(p)) return t('editor.move.same', { name: baseName(p) });
+        return '';
+      }
+
+      paste() {
+        if (this.clip) this.transfer(this.clip.op, this.clip.path, this.dir);
+      }
+
+      // transfer moves or copies (op) p into dir. A move is a rename there,
+      // never over another name, and the status offers to move it back; a
+      // copy of a name taken there gets " (2)" (the server's), and stays
+      // held to be put elsewhere too, as a file explorer's.
+      async transfer(op, p, dir) {
+        if (this.busy() || (op === 'move' && this.unsavedUnder(p))) return;
+        const why = this.pasteRefusal(dir, { op, path: p });
+        if (why) { this.status.textContent = why; return; }
+        const name = baseName(p);
+        this.changing = name;
+        this.status.textContent = t(op === 'move' ? 'editor.move.progress' : 'editor.copy.progress', { name });
+        let res;
+        try {
+          res = await this.editorChange(op === 'move' ? 'rename' : 'copy', p, join(dir, name));
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        } finally {
+          this.changing = null;
+        }
+        const to = typeof res?.path === 'string' && res.path.startsWith('/') ? res.path : join(dir, name);
+        if (this.dirs[dir]) this.dirs[dir].stale = true;
+        if (op === 'copy') {
+          this.renderList();
+          this.status.textContent = t('editor.copy.done', { name, path: tilde(to) });
+          return;
+        }
+        if (this.clip?.path === p) this.clip = null;
+        await this.moved(p, to);
+        this.status.replaceChildren(element('span', '', t('editor.move.done', { name, dir: tilde(dir) }) + ' '),
+          button('button-subtle editor-undo', t('editor.undo'), () => this.transfer('move', to, dirOf(p))));
+      }
+
+      // copyPath puts p on the clipboard (shown when the browser refuses,
+      // to copy by hand).
+      async copyPath(p) {
+        try {
+          await navigator.clipboard.writeText(p);
+          this.status.textContent = t('editor.path.copied', { path: p });
+        } catch (_) {
+          this.status.textContent = t('editor.path.copyFailed', { path: p });
+        }
       }
 
       // remove deletes p, a folder with what is in it, once confirmed.
@@ -1553,14 +1692,21 @@
         // Renaming and deleting change the folder it is in (with the root
         // at /, only in the home); a link is renamed or deleted itself.
         const changes = this.writable(dirOf(p));
+        // A link is moved or copied as a link.
+        const copyable = file || folder || e.kind === 'symlink';
         const items = () => [
           ...file || folder ? [
             { label: t('editor.menu.open'), run: () => row.click() },
             { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: this.downloadURL(p), download: folder ? e.name + '.zip' : e.name },
             ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
           ] : [],
+          ...copyable ? [
+            { label: t('editor.menu.move'), run: () => this.setClip('move', p), disabled: !changes },
+            { label: t('editor.menu.copy'), run: () => this.setClip('copy', p) }
+          ] : [],
           { label: t('editor.rename'), run: () => this.rename(p), disabled: !changes },
-          { label: t('editor.delete'), run: () => this.remove(p, e.kind === 'dir'), disabled: !changes }
+          { label: t('editor.delete'), run: () => this.remove(p, e.kind === 'dir'), disabled: !changes },
+          { label: t('editor.menu.copyPath'), run: () => this.copyPath(p) }
         ];
         // A PC's right click (or the menu key) opens the menu where it is.
         li.addEventListener('contextmenu', (event) => {
@@ -1569,11 +1715,25 @@
           this.openMenu(e.name, items(), row, coarse() ? null : event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: r.left + 24, y: r.bottom });
         });
         row.addEventListener('keydown', (event) => {
-          if (!changes || (event.key !== 'F2' && event.key !== 'Delete')) return;
+          const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+          const k = String(event.key || '').toLowerCase();
+          if (mod && k === 'c' && copyable) this.setClip('copy', p);
+          else if (mod && k === 'x' && copyable && changes) this.setClip('move', p);
+          else if (changes && event.key === 'F2') this.rename(p);
+          else if (changes && event.key === 'Delete') this.remove(p, e.kind === 'dir');
+          else return;
           event.preventDefault();
-          if (event.key === 'F2') this.rename(p);
-          else this.remove(p, e.kind === 'dir');
         });
+        // A PC drags it onto a folder: a row, a breadcrumb, a pin.
+        if (copyable && !coarse()) {
+          li.draggable = true;
+          li.addEventListener('dragstart', (event) => {
+            this.dragging = p;
+            event.dataTransfer.setData(dragType, p);
+            event.dataTransfer.effectAllowed = changes ? 'copyMove' : 'copy';
+          });
+          li.addEventListener('dragend', () => { this.dragging = null; this.markDrop(null); });
+        }
         if (file || folder) {
           const down = element('a', 'editor-download');
           down.href = this.downloadURL(p);

@@ -2171,7 +2171,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, changeTimeout, changeHeld = null, slowStarted, stopNow;
+  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, changeTimeout, changeHeld = null, slowStarted, stopNow, copyAnswer = {};
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
@@ -2183,7 +2183,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
     if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
-    if (/\/editor\/(mkdir|delete|rename)\?/.test(url)) { changes.push(url); changeTimeout = options.timeoutMs; return changeHeld || {}; }
+    if (/\/editor\/(mkdir|delete|rename|copy)\?/.test(url)) { changes.push(url); changeTimeout = options.timeoutMs; return changeHeld || (url.includes('/copy?') ? copyAnswer : {}); }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2318,7 +2318,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const items = () => r.menuItems.children.map((b) => b.textContent);
   r.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/notes.md').children.find((n) => n.className.split(' ').includes('editor-more')).click();
   assert.equal(r.menuBox.hidden, false); assert.equal(r.menuTitle.textContent, 'notes.md');
-  assert.deepEqual([...items()], ['開く', 'ダウンロード', '名前を変更', '削除', '閉じる']);
+  assert.deepEqual([...items()], ['開く', 'ダウンロード', '移動', 'コピー', '名前を変更', '削除', 'パスをコピー', '閉じる']);
   assert.match(r.menuItems.children[1].href, /editor\/download\?path=%2Fhome%2Fdev%2Fnotes\.md$/);
   r.menuItems.children[0].click(); await flush();
   assert.equal(r.menuBox.hidden, true); assert.equal(r.main.dataset.list, 'closed', 'open from the menu shows the file');
@@ -2398,6 +2398,53 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(changes.splice(0).length, 1, 'one change at a time'); assert.match(p.status.textContent, /web の操作が終わるまで/);
   changeHeld = null; release(); await deleting;
   assert.equal(p.status.textContent, 'web を削除しました');
+  // Move and copy: the row's menu holds it and the bar (or Ctrl+V) puts
+  // it in the folder shown; a move follows the open file, lets go, and is
+  // moved back from the status; a copy takes the server's name and stays
+  // held; nothing into itself or where it already is. A row dragged onto
+  // a folder moves, or copies with Ctrl or Alt; files from elsewhere are
+  // uploads.
+  await p.open('/home/dev/work/iwato/README.md'); await flush();
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const rowOf = (name) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/work/iwato/' + name);
+  rowOf('README.md').children.find((c) => c.className.includes('editor-more')).click();
+  assert.deepEqual([...p.menuItems.children.map((b) => b.textContent)], ['開く', 'ダウンロード', '移動', 'コピー', '名前を変更', '削除', 'パスをコピー', '閉じる']);
+  p.menuItems.children[2].click(); await flush();
+  assert.equal(p.clipBar.hidden, false); assert.equal(p.clipText.textContent, 'README.md を移動します。移動先のフォルダーを開いて「ここに移動」を押してください');
+  assert.equal(p.clipHere.disabled, true, 'not where it already is'); assert.equal(p.clipHere.title, 'README.md はもうこのフォルダーにあります');
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
+  assert.equal(p.clipHere.disabled, false);
+  p.clipHere.click(); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('README.md') + '&to=' + q('docs/README.md')]);
+  assert.equal(p.current?.path, '/home/dev/work/iwato/docs/README.md', 'the open file follows the move');
+  assert.equal(p.clipBar.hidden, true, 'a move lets go');
+  assert.equal(p.status.children[0].textContent, 'README.md を ~/work/iwato/docs に移動しました ');
+  p.status.children[1].click(); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('docs/README.md') + '&to=' + q('README.md')], 'moved back');
+  p.setClip('copy', '/home/dev/work/iwato/web');
+  assert.equal(p.clipHere.textContent, 'ここにコピー');
+  p.setDir('/home/dev/work/iwato'); await flush();
+  copyAnswer = {path: '/home/dev/work/iwato/web (2)'};
+  p.listKey({key: 'v', ctrlKey: true, preventDefault() {}}); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/copy?path=' + q('web') + '&to=' + q('web')]);
+  assert.equal(p.status.textContent, 'web を ~/work/iwato/web (2) にコピーしました'); assert.equal(p.clipBar.hidden, false, 'a copy stays held');
+  p.setDir('/home/dev/work/iwato/web'); await flush();
+  assert.equal(p.clipHere.disabled, true); assert.equal(p.clipHere.title, 'フォルダーをその中へは移動もコピーもできません');
+  p.listKey({key: 'Escape', preventDefault() {}});
+  assert.equal(p.clipBar.hidden, true, 'Esc lets go');
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const drag = (extra) => ({dataTransfer: {types: [extra.files ? 'Files' : 'application/x-iwato-path'], dropEffect: ''}, ctrlKey: false, altKey: false, preventDefault() {}, ...extra});
+  p.dragging = '/home/dev/work/iwato/README.md';
+  const over = (ev, dir) => [p.dragOver(ev, dir), ev.dataTransfer.dropEffect];
+  assert.deepEqual(over(drag({}), '/home/dev/work/iwato/docs'), [true, 'move']);
+  assert.deepEqual(over(drag({ctrlKey: true}), '/home/dev/work/iwato/docs'), [true, 'copy']);
+  assert.deepEqual(over(drag({}), '/home/dev/work/iwato'), [true, 'none'], 'a move where it already is');
+  assert.deepEqual(over(drag({altKey: true}), '/home/dev/work/iwato'), [true, 'copy'], 'a copy beside it');
+  assert.deepEqual(over(drag({}), '/etc'), [true, 'none'], 'not outside the home');
+  assert.deepEqual(over(drag({files: true}), '/home/dev/work/iwato/docs'), [false, ''], 'files from elsewhere are uploads');
+  assert.equal(p.dragDrop(drag({}), '/home/dev/work/iwato/docs'), true); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('README.md') + '&to=' + q('docs/README.md')]);
+  assert.equal(p.dragging, null);
   nameAnswer = null;
   p.setDir('/'); await flush();
   assert.equal(p.newButton.disabled, true, 'nothing new outside the home');
