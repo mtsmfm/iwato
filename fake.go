@@ -340,7 +340,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift [RULE...], echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
 			case line == "agent":
 				// An agent that reports its state (OSC 7501): it works,
 				// waits quietly on background work, asks for an approval,
@@ -506,9 +506,10 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				}
 				t.d.dirs[t.key] = path.Clean(dir)
 				t.d.mu.Unlock()
-			case line == "drift":
-				// A policy change made outside Iwato (openshell policy set).
-				response = t.d.fakeDrift(t.sandbox)
+			case line == "drift" || strings.HasPrefix(line, "drift "):
+				// A policy change made outside Iwato (openshell policy set):
+				// a rule added, or the rules named removed.
+				response = t.d.fakeDrift(t.sandbox, strings.Fields(strings.TrimPrefix(line, "drift"))...)
 			case strings.HasPrefix(line, "proposews "):
 				response = t.d.fakeProposeWS(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "proposews ")))
 			case strings.HasPrefix(line, "propose "):

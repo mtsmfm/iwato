@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -83,6 +84,141 @@ type PolicyStoreState struct {
 	Version uint32        `json:"version"`
 	// Commit is the latest revision's provenance (empty: not Iwato's).
 	Commit string `json:"commit,omitempty"`
+	// Drift is what a drift is made of (driftOf).
+	Drift *PolicyDrift `json:"drift,omitempty"`
+}
+
+// PolicyDrift is what a drift is made of: the rules only OpenShell's
+// latest revision has (Import keeps them, Overwrite removes them), those
+// only the head has (Import removes them, Overwrite puts them back), those
+// both have with different contents, and OpenShell's revisions since
+// Iwato's last one (back to the one with the head's rules), newest first,
+// which tell who changed what and when.
+type PolicyDrift struct {
+	OpenShellOnly []string        `json:"openshellOnly"`
+	IwatoOnly     []string        `json:"iwatoOnly"`
+	Changed       []string        `json:"changed"`
+	Revisions     []DriftRevision `json:"revisions"`
+}
+
+// DriftRevision is one of OpenShell's revisions: when it was made, the
+// commit and kind of change of Iwato's that made it (none: not Iwato's),
+// whether its rules are the head's (Base: Iwato made or imported it), and
+// the rules it added, removed and changed from the one before it (Unknown:
+// that one is missing or could not be read).
+type DriftRevision struct {
+	Version uint32    `json:"version"`
+	At      time.Time `json:"at"`
+	Commit  string    `json:"commit,omitempty"`
+	Change  string    `json:"change,omitempty"`
+	Base    bool      `json:"base,omitempty"`
+	Unknown bool      `json:"unknown,omitempty"`
+	Added   []string  `json:"added"`
+	Removed []string  `json:"removed"`
+	Changed []string  `json:"changed"`
+}
+
+// policyDriftRevisions is how many of OpenShell's revisions a drift lists
+// at most.
+const policyDriftRevisions = 10
+
+type driftEntry struct {
+	version uint32
+	head    plumbing.Hash
+	drift   *PolicyDrift
+}
+
+// ruleChanges are the names of the rules only to has, only from has, and
+// both have with different contents.
+func ruleChanges(from, to map[string]v1.NetworkPolicyRule) (added, removed, changed []string) {
+	added, removed, changed = []string{}, []string{}, []string{}
+	key := func(name string, r v1.NetworkPolicyRule) string {
+		return rulesKey(map[string]v1.NetworkPolicyRule{name: r})
+	}
+	for _, name := range slices.Sorted(maps.Keys(to)) {
+		if r, ok := from[name]; !ok {
+			added = append(added, name)
+		} else if key(name, r) != key(name, to[name]) {
+			changed = append(changed, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(from)) {
+		if _, ok := to[name]; !ok {
+			removed = append(removed, name)
+		}
+	}
+	return added, removed, changed
+}
+
+// driftOf works out what the drift between the head and OpenShell's
+// latest revision is made of, once for each pair of the two (the policy
+// screen reads the state while the drift stays) unless a revision could
+// not be read, and logs it then.
+func (o *OpenShell) driftOf(ctx context.Context, w Sandbox, sync *storeSync) *PolicyDrift {
+	version := sync.latest.Revision.Version
+	o.driftMu.Lock()
+	e, ok := o.drifts[w.Name]
+	o.driftMu.Unlock()
+	if ok && e.version == version && e.head == sync.head {
+		return e.drift
+	}
+	d := &PolicyDrift{Revisions: []DriftRevision{}}
+	d.OpenShellOnly, d.IwatoOnly, d.Changed = ruleChanges(sync.rules, revisionRulesOf(sync.latest))
+	head, complete := rulesKey(sync.rules), true
+	for cur := sync.latest; cur != nil && len(d.Revisions) < policyDriftRevisions; {
+		rev := cur.Revision
+		r := DriftRevision{Version: rev.Version, At: rev.CreatedAt, Commit: rev.Provenance[provenanceCommit], Change: rev.Provenance[provenanceChange],
+			Base: rulesKey(revisionRulesOf(cur)) == head, Added: []string{}, Removed: []string{}, Changed: []string{}}
+		var prev *v1.PolicyStatusResult
+		if rev.Version > 1 {
+			var err error
+			if prev, err = o.latestPolicy(ctx, w, v1.WithVersion(rev.Version-1)); err != nil {
+				prev, complete = nil, false
+			}
+		}
+		if prev != nil {
+			r.Added, r.Removed, r.Changed = ruleChanges(revisionRulesOf(prev), revisionRulesOf(cur))
+		} else {
+			r.Unknown = true
+		}
+		d.Revisions = append(d.Revisions, r)
+		if r.Commit != "" || r.Base {
+			break
+		}
+		cur = prev
+	}
+	var revs []string
+	for _, r := range d.Revisions {
+		who := "not Iwato's"
+		if r.Commit != "" {
+			who = "Iwato's " + shortSHA(r.Commit) + " " + r.Change
+		}
+		if r.Base {
+			who += ", the head's rules"
+		}
+		what := fmt.Sprintf("added %v, removed %v, changed %v", r.Added, r.Removed, r.Changed)
+		if r.Unknown {
+			what = "not compared with the one before"
+		}
+		revs = append(revs, fmt.Sprintf("%d at %s %s (%s)", r.Version, r.At.UTC().Format(time.RFC3339), who, what))
+	}
+	log.Printf("sandbox %s: policy drift: OpenShell version %d differs from Iwato's %s: only in OpenShell %v, only in Iwato %v, changed %v; revisions, newest first: %s",
+		w.Name, version, shortSHA(sync.head.String()), d.OpenShellOnly, d.IwatoOnly, d.Changed, strings.Join(revs, "; "))
+	if !complete {
+		return d
+	}
+	o.driftMu.Lock()
+	if o.drifts == nil {
+		o.drifts = map[string]driftEntry{}
+	}
+	o.drifts[w.Name] = driftEntry{version: version, head: sync.head, drift: d}
+	o.driftMu.Unlock()
+	return d
+}
+
+// shortSHA is a commit's first 7 digits.
+func shortSHA(sha string) string {
+	return sha[:min(7, len(sha))]
 }
 
 // storeSync is the repository after syncing: its head and rules, and the
@@ -213,6 +349,10 @@ func (o *OpenShell) syncStore(ctx context.Context, w Sandbox) (*storeSync, error
 	case "drift":
 		if ctx.Value(refuseDriftKey{}) != nil {
 			return nil, errCode("policy_drift", nil, "Iwato の外でポリシーが変更されました。取り込むか Iwato の版で上書きしてから、もう一度試してください")
+		}
+		// Logged: the change that imports it removes what only Iwato had.
+		if d := o.driftOf(ctx, w, sync); len(d.IwatoOnly) > 0 {
+			log.Printf("sandbox %s: importing OpenShell version %d before a change removes rules %v", w.Name, st.Version, d.IwatoOnly)
 		}
 		return o.importPolicy(ctx, w, sync, fmt.Sprintf("Import changes made outside Iwato (OpenShell version %d)", st.Version))
 	}
@@ -679,7 +819,10 @@ func (o *OpenShell) checkWithProviders(ctx context.Context, w Sandbox, before, a
 
 // PolicyStore says how the repository compares with OpenShell.
 func (o *OpenShell) PolicyStore(ctx context.Context, w Sandbox) (PolicyStoreState, error) {
-	_, st, err := o.policyCompare(ctx, w, false)
+	sync, st, err := o.policyCompare(ctx, w, false)
+	if err == nil && st.State == "drift" {
+		st.Drift = o.driftOf(ctx, w, sync)
+	}
 	return st, err
 }
 

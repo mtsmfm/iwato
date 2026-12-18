@@ -27,6 +27,7 @@ Iwato's provider types:
 | RunPod | `RUNPOD_API_KEY` | read only (api.runpod.io, rest.runpod.io, api.runpod.ai, hapi.runpod.net); creating and starting pods and serverless runs need approved proposals |
 | Modal | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | the `modal` CLI and Python client (gRPC over HTTP/2 to api.modal.com and api.modal2.com, and function calls to input-plane.*.modal.com); also runs and deploys apps (costs money). **Caution:** a sandbox with it can run code on Modal, which has open internet access, so the sandbox's network policy no longer limits where data can go, and that code can read the workspace's Modal Secrets |
 | Cloudflare | `CLOUDFLARE_API_TOKEN` | read only (api.cloudflare.com/client/v4); deploys and DNS changes need approved proposals. Set `CLOUDFLARE_ACCOUNT_ID` yourself (it is not a secret) |
+| Backblaze B2 | `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY` (also `RCLONE_B2_ACCOUNT`, `RCLONE_B2_KEY`) | B2's native API (the `b2` CLI, b2sdk, rclone's b2): the key goes only to the sign-in at api.backblazeb2.com. Reads and downloads only; uploads, deletes and bucket changes need approved proposals (uploads go to `pod-*.backblaze.com`, which gets no key). The sign-in returns a token valid 24 hours that the sandbox sees; make the key for only the buckets and capabilities you need. Not for the S3-compatible API |
 
 Only GitHub and Atlassian were tried on real hardware so far.
 

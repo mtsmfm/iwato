@@ -495,13 +495,18 @@ func (d *Fake) fakeDeny(sandbox, host string) string {
 }
 
 // fakeDrift changes the policy as OpenShell's CLI would: a revision with a
-// rule of its own and no provenance of Iwato's.
-func (d *Fake) fakeDrift(sandbox string) string {
+// rule of its own (or without the rules named) and no provenance of Iwato's.
+func (d *Fake) fakeDrift(sandbox string, drop ...string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	revs := d.fakePolicy(sandbox)
 	rules := cloneRules(revs[len(revs)-1].rules)
-	rules["outside_change"] = v1.NetworkPolicyRule{Name: "outside_change", Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []v1.PolicyNetworkEndpoint{l4Endpoint("outside.example", 443)}}
+	for _, name := range drop {
+		delete(rules, name)
+	}
+	if len(drop) == 0 {
+		rules["outside_change"] = v1.NetworkPolicyRule{Name: "outside_change", Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []v1.PolicyNetworkEndpoint{l4Endpoint("outside.example", 443)}}
+	}
 	d.policies[sandbox] = append(revs, fakeRevision{at: time.Now(), rules: rules})
 	return "policy changed outside Iwato"
 }
