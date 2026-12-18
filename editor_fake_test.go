@@ -581,7 +581,6 @@ func TestEditorCopyMove(t *testing.T) {
 		want        int
 	}{
 		{"copy", "/home/dev/src", "/home/dev/src/sub/src", 400},         // into itself
-		{"copy", "/home/dev/src", "/home/dev/sublink/src", 400},         // into itself through a link
 		{"copy", "/home/dev/sublink", "/home/dev/src/sub/sublink", 200}, // a link is copied as a link
 		{"rename", "/home/dev/src", "/home/dev/src/sub/src", 400},
 		{"copy", "/home/dev/src/a.txt", "/tmp/a.txt", 403},

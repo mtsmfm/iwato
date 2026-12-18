@@ -925,13 +925,6 @@ func (s *Server) editorChange(w http.ResponseWriter, r *http.Request, sb Sandbox
 			if err != nil {
 				return err
 			}
-			// Not into itself through a link either: the copy would be
-			// listed and copied again, endlessly.
-			if src, ok := dav.RealDir(c, p, root.Path); ok && fi.IsDir() {
-				if dst, ok := dav.RealDir(c, path.Dir(to), root.Path); ok && (dst == src || strings.HasPrefix(dst, src+"/")) {
-					return errEditorIntoItself
-				}
-			}
 			if to, err = freeName(c, to, fi.IsDir()); err != nil {
 				return err
 			}
@@ -990,52 +983,78 @@ func freeName(c *sftp.Client, to string, dir bool) (string, error) {
 }
 
 // copyTree copies from (fi, as Lstat gives it) to to, which does not
-// exist and is not under from (editorChange): a folder with what is in
-// it, a link as a link (not what it leads to), a file with its
-// permissions. Other kinds (sockets, devices) are left out; a copy that
-// fails midway leaves what it copied.
+// exist: a folder with what is in it, a link as a link (not what it leads
+// to), a file with its permissions. The whole tree is listed before
+// anything is written, so a copy that lands inside from through a link is
+// copied once, not listed and copied again. Other kinds (sockets, devices)
+// are left out; a copy that fails midway leaves what it copied.
 func copyTree(c *sftp.Client, from, to string, fi fs.FileInfo) error {
-	switch {
-	case fi.Mode()&fs.ModeSymlink != 0:
-		target, err := c.ReadLink(from)
+	type entry struct {
+		rel string // under from; "" for from itself
+		fi  fs.FileInfo
+	}
+	tree := []entry{{"", fi}}
+	for i := 0; i < len(tree); i++ { // each folder before what is in it
+		if !tree[i].fi.IsDir() {
+			continue
+		}
+		list, err := c.ReadDir(path.Join(from, tree[i].rel))
 		if err != nil {
 			return err
 		}
-		return c.Symlink(target, to)
-	case fi.IsDir():
-		entries, err := c.ReadDir(from)
+		for _, e := range list {
+			tree = append(tree, entry{path.Join(tree[i].rel, e.Name()), e})
+		}
+	}
+	for _, e := range tree {
+		src, dst, perm := path.Join(from, e.rel), path.Join(to, e.rel), e.fi.Mode().Perm()
+		var err error
+		switch {
+		case e.fi.Mode()&fs.ModeSymlink != 0:
+			var target string
+			if target, err = c.ReadLink(src); err == nil {
+				err = c.Symlink(target, dst)
+			}
+		case e.fi.IsDir():
+			err = c.Mkdir(dst)
+		case e.fi.Mode().IsRegular():
+			err = copySFTPFile(c, src, dst, perm)
+		}
 		if err != nil {
 			return err
 		}
-		if err := c.Mkdir(to); err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := copyTree(c, path.Join(from, e.Name()), path.Join(to, e.Name()), e); err != nil {
+	}
+	// A folder's permissions once it is filled (a read-only one too).
+	for i := len(tree) - 1; i >= 0; i-- {
+		if e := tree[i]; e.fi.IsDir() {
+			if err := c.Chmod(path.Join(to, e.rel), e.fi.Mode().Perm()); err != nil {
 				return err
 			}
 		}
-		return c.Chmod(to, fi.Mode().Perm())
-	case fi.Mode().IsRegular():
-		src, err := c.Open(from)
-		if err != nil {
-			return err
-		}
-		defer src.Close()
-		dst, err := c.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(dst, src); err != nil {
-			dst.Close()
-			return err
-		}
-		if err := dst.Close(); err != nil {
-			return err
-		}
-		return c.Chmod(to, fi.Mode().Perm())
 	}
 	return nil
+}
+
+// copySFTPFile copies the file from to to, which it makes (never over another
+// file), with the permissions perm.
+func copySFTPFile(c *sftp.Client, from, to string, perm fs.FileMode) error {
+	src, err := c.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := c.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	return c.Chmod(to, perm)
 }
 
 // mkdirs makes the folder dir and the missing ones above it, each judged

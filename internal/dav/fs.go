@@ -183,9 +183,6 @@ func (f *sftpFS) allowed(r *http.Request, prefix string) (bool, error) {
 	return true, nil
 }
 
-// RealDir is realDir, for the editor's copy (editor.go).
-func RealDir(c *sftp.Client, dir, root string) (string, bool) { return realDir(c, dir, root) }
-
 // realDir is dir with its links followed, relative to the root ("." for
 // it; root is its absolute path in the sandbox, which an absolute target
 // starts with); false when a link cannot be read, leads out of the root
