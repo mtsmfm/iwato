@@ -566,6 +566,9 @@ func TestEditorCopyMove(t *testing.T) {
 	if res.StatusCode != 200 || !strings.Contains(string(b), `"name":"iwato-link","kind":"symlink"`) {
 		t.Errorf("the copied link: %d %s", res.StatusCode, b)
 	}
+	if err := s.rt.(*Fake).files["dev"].Symlink("src/sub", "/home/dev/sublink"); err != nil {
+		t.Fatal(err)
+	}
 	// Move into another folder (a rename with another folder).
 	if code, b := do("rename", "/home/dev/src/a (2).txt", "/home/dev/dst/sub/a (2).txt"); code != 200 {
 		t.Errorf("move: %d %s", code, b)
@@ -577,7 +580,9 @@ func TestEditorCopyMove(t *testing.T) {
 		what, p, to string
 		want        int
 	}{
-		{"copy", "/home/dev/src", "/home/dev/src/sub/src", 400}, // into itself
+		{"copy", "/home/dev/src", "/home/dev/src/sub/src", 400},         // into itself
+		{"copy", "/home/dev/src", "/home/dev/sublink/src", 400},         // into itself through a link
+		{"copy", "/home/dev/sublink", "/home/dev/src/sub/sublink", 200}, // a link is copied as a link
 		{"rename", "/home/dev/src", "/home/dev/src/sub/src", 400},
 		{"copy", "/home/dev/src/a.txt", "/tmp/a.txt", 403},
 		{"copy", "/home/dev/nope", "/home/dev/nope2", 404},

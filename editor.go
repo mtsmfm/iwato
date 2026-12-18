@@ -925,6 +925,13 @@ func (s *Server) editorChange(w http.ResponseWriter, r *http.Request, sb Sandbox
 			if err != nil {
 				return err
 			}
+			// Not into itself through a link either: the copy would be
+			// listed and copied again, endlessly.
+			if src, ok := dav.RealDir(c, p, root.Path); ok && fi.IsDir() {
+				if dst, ok := dav.RealDir(c, path.Dir(to), root.Path); ok && (dst == src || strings.HasPrefix(dst, src+"/")) {
+					return errEditorIntoItself
+				}
+			}
 			if to, err = freeName(c, to, fi.IsDir()); err != nil {
 				return err
 			}
@@ -983,10 +990,10 @@ func freeName(c *sftp.Client, to string, dir bool) (string, error) {
 }
 
 // copyTree copies from (fi, as Lstat gives it) to to, which does not
-// exist: a folder with what is in it, a link as a link (not what it leads
-// to), a file with its permissions. A folder's entries are read before its
-// copy is made, so a copy under from (through a link) is not copied again.
-// Other kinds (sockets, devices) are left out.
+// exist and is not under from (editorChange): a folder with what is in
+// it, a link as a link (not what it leads to), a file with its
+// permissions. Other kinds (sockets, devices) are left out; a copy that
+// fails midway leaves what it copied.
 func copyTree(c *sftp.Client, from, to string, fi fs.FileInfo) error {
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:

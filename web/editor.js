@@ -1562,6 +1562,8 @@
           res = await this.editorChange(op === 'move' ? 'rename' : 'copy', p, join(dir, name));
         } catch (error) {
           this.status.textContent = error.message;
+          // A copy that failed midway leaves what it copied: list it.
+          if (op === 'copy' && this.dirs[dir]) { this.dirs[dir].stale = true; this.renderList(); }
           return;
         } finally {
           this.changing = null;

@@ -2445,6 +2445,15 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(p.dragDrop(drag({}), '/home/dev/work/iwato/docs'), true); await flush();
   assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('README.md') + '&to=' + q('docs/README.md')]);
   assert.equal(p.dragging, null);
+  // A copy that fails midway: the folder is read again, showing what it
+  // copied.
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const readBefore = calls.length;
+  changeHeld = Promise.reject(Object.assign(new Error('権限がありません'), {status: 403})); changeHeld.catch(() => {});
+  await p.transfer('copy', '/home/dev/work/iwato/web', '/home/dev/work/iwato'); await flush();
+  changeHeld = null; changes.splice(0);
+  assert.equal(p.status.textContent, '権限がありません');
+  assert(calls.slice(readBefore).includes('/api/sandboxes/dev/editor/dir?path=' + encodeURIComponent('/home/dev/work/iwato')), 'the folder is read again');
   nameAnswer = null;
   p.setDir('/'); await flush();
   assert.equal(p.newButton.disabled, true, 'nothing new outside the home');
