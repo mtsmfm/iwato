@@ -119,7 +119,7 @@
     else typingCard?.restoreFocus();
     done(value);
   }
-  function askConfirm(text, { ok = t('confirm.ok'), danger = false, details = null } = {}) {
+  function askConfirm(text, { ok = t('confirm.ok'), danger = false, details = null, cancel = true } = {}) {
     // One question at a time; the page behind is inert until it is answered.
     if (pendingConfirm) return Promise.resolve(false);
     $('confirm-text').textContent = text;
@@ -127,11 +127,12 @@
     $('confirm-details').hidden = !details;
     $('confirm-ok').textContent = ok;
     $('confirm-ok').className = 'button ' + (danger ? 'button-disconnect' : 'button-primary');
+    $('confirm-cancel').hidden = !cancel;
     confirmReturn = document.activeElement;
     $('confirm-panel').hidden = false;
     $('app-shell').inert = true;
     // Cancel has the focus, so a stray Enter does not approve.
-    $('confirm-cancel').focus();
+    (cancel ? $('confirm-cancel') : $('confirm-ok')).focus();
     return new Promise((resolve) => { pendingConfirm = resolve; });
   }
   // The add and allow dialogs narrow an endpoint: an access preset, or
@@ -1181,8 +1182,8 @@
   // page never sees a token; it polls the flow's state.
   const oauthFlow = { id: '', timer: 0, device: '', code: '', poll: 0 };
   // An MCP server's tools: those allowed from the start, the rest.
-  // provider: in the list, the other tools are checkboxes the owner
-  // allows them by (a policy proposal cannot name an MCP tool).
+  // provider: in the list, their counts, and a dialog where the owner
+  // allows the rest (a policy proposal cannot name an MCP tool).
   // mcpAllowNotes: the last save's result by provider, and openFolds the
   // list's open folds, kept as the list is drawn again.
   const mcpAllowNotes = {};
@@ -1201,15 +1202,36 @@
       box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
       return box;
     }
-    const tools = [element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })),
-      provider && m.otherTools.length ? mcpAllowForm(m, provider) : element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') }))];
-    // Folded in the list: a server can list dozens of tools.
-    if (!provider) box.append(...tools);
-    else box.append(fold('tools:' + provider, m.otherTools.length ? t('providers.mcp.toolsSummary', { read: m.readTools.length, other: m.otherTools.length, allowed: m.allowedTools.length }) : t('providers.mcp.toolsSummaryRead', { read: m.readTools.length }), ...tools));
+    const readTools = element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') }));
+    if (!provider) {
+      box.append(readTools, element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') })));
+      return box;
+    }
+    // In the list, only the counts: a server can list dozens of tools.
+    const allow = element('div', 'provider-mcp-allow');
+    const note = element('p', 'panel-meta provider-mcp-allow-note', mcpAllowNotes[provider] || '');
+    note.hidden = !mcpAllowNotes[provider];
+    const open = button('button-subtle', t(m.otherTools.length ? 'providers.mcp.allowOpen' : 'providers.mcp.toolsView'), async () => {
+      const tools = await chooseMCPTools(m, provider, readTools);
+      if (!tools || !state.authorized) return;
+      open.disabled = true;
+      note.hidden = false;
+      note.textContent = t('providers.mcp.allowSaving', { name: provider });
+      allowMCPTools(provider, tools);
+    });
+    allow.append(element('p', 'panel-meta', m.otherTools.length ? t('providers.mcp.toolsSummary', { read: m.readTools.length, other: m.otherTools.length, allowed: m.allowedTools.length }) : t('providers.mcp.toolsSummaryRead', { read: m.readTools.length })), open, note);
+    box.append(allow);
     return box;
   }
-  function mcpAllowForm(m, provider) {
-    const form = element('form', 'provider-mcp-allow');
+  // The tools in a dialog: the other ones checked as allowed. The choice,
+  // or null when cancelled (or when there is nothing to choose).
+  async function chooseMCPTools(m, provider, readTools) {
+    const body = element('div', 'provider-mcp-dialog');
+    body.append(readTools);
+    if (!m.otherTools.length) {
+      await askConfirm(t('providers.mcp.toolsTitle', { name: provider }), { ok: t('common.close'), details: body, cancel: false });
+      return null;
+    }
     const list = element('div', 'provider-scopes');
     const inputs = m.otherTools.map((name) => {
       const label = element('label', 'provider-scope');
@@ -1223,20 +1245,9 @@
       list.append(label);
       return input;
     });
-    const save = element('button', 'button button-subtle', t('providers.mcp.allowSave'));
-    save.type = 'submit';
-    const note = element('p', 'panel-meta provider-mcp-allow-note', mcpAllowNotes[provider] || '');
-    note.hidden = !mcpAllowNotes[provider];
-    form.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')), list, save, note);
-    // Not drawn again until saved: the list would show the old checks.
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      save.disabled = true;
-      note.hidden = false;
-      note.textContent = t('providers.mcp.allowSaving', { name: provider });
-      allowMCPTools(provider, inputs.filter((x) => x.checked).map((x) => x.value));
-    });
-    return form;
+    body.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')), list);
+    if (!await askConfirm(t('providers.mcp.toolsTitle', { name: provider }), { ok: t('providers.mcp.allowSave'), details: body })) return null;
+    return inputs.filter((x) => x.checked).map((x) => x.value);
   }
   const mcpHost = (url) => { try { return new URL(url).host; } catch { return url; } };
   function oauthBox(title) {

@@ -197,24 +197,33 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
-    // The other tools are allowed here: a policy proposal cannot name an MCP tool.
+    // The other tools are allowed in a dialog: a policy proposal cannot name an MCP tool.
     {
       const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
-      const tool = work.locator('.provider-mcp-allow input[value=createJiraIssue]');
-      check(!(await tool.isChecked()), 'a tool that is not read-only starts unchecked');
-      const summary = work.locator('.provider-fold > summary');
-      check(!(await tool.isVisible()) && (await summary.innerText()) === 'ツール: 読み取り 2 個 (許可済み) · ほか 1 個のうち 0 個を許可', 'the tools are folded under their counts');
-      await summary.click();
+      const counts = work.locator('.provider-mcp-allow > p').first();
+      check(!(await work.innerText()).includes('getJiraIssue') && (await counts.innerText()) === 'ツール: 読み取り 2 個 (許可済み) · ほか 1 個のうち 0 個を許可', 'the row counts the tools instead of listing them');
+      const choose = work.getByRole('button', { name: '許可するツールを選ぶ' });
+      const dialog = page.locator('#confirm-panel');
+      const tool = dialog.locator('input[value=createJiraIssue]');
+      await choose.click();
+      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.innerText()).includes('getJiraIssue') && !(await tool.isChecked()), 'the dialog lists the read tools and the others, unchecked');
+      await shot('mcp-tools-dialog.png');
       await tool.check();
-      const save = work.getByRole('button', { name: '許可を保存' });
-      await save.scrollIntoViewIfNeeded();
+      await dialog.getByRole('button', { name: 'キャンセル' }).click();
+      await choose.click();
+      check(!(await tool.isChecked()), 'a cancelled choice is not kept');
+      await tool.check();
+      await choose.scrollIntoViewIfNeeded().catch(() => {});
       const top = (await work.boundingBox()).y;
-      await save.click();
+      await dialog.getByRole('button', { name: '許可を保存' }).click();
       await work.locator('.provider-mcp-allow-note', { hasText: 'atlassian-work の許可するツールを保存しました' }).waitFor();
       await shot('mcp-allowed.png');
       check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
-      check(await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).locator('.provider-mcp-allow input[value=createJiraIssue]').isChecked(), 'the allowed tool stays checked after the list is read again');
-      check((await summary.innerText()).endsWith('ほか 1 個のうち 1 個を許可'), 'the count of allowed tools follows');
+      check((await counts.innerText()).endsWith('ほか 1 個のうち 1 個を許可'), 'the count of allowed tools follows');
+      await choose.click();
+      check(await tool.isChecked(), 'the allowed tool is checked when the dialog opens again');
+      await dialog.getByRole('button', { name: 'キャンセル' }).click();
+      await dialog.waitFor({ state: 'hidden' });
     }
     // variable: the one the server's command names.
     const authorize = async (expect, variable) => {
