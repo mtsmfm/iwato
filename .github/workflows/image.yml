@@ -10,7 +10,11 @@
 # Releases publish their own, tagged with the version (release.yml).
 # Each image and architecture builds natively on its own runner (no QEMU)
 # with a BuildKit cache per image and architecture, pushes by digest, and
-# the merge job puts the two architectures under the tags.
+# the merge job puts the two architectures under the tags. The cache is
+# buildcache-<arch> in ghcr.io, written by every build that publishes (the
+# last one wins): main seldom builds, as merging only retags a pull
+# request's src- images, and the Actions cache keeps a pull request's
+# cache to that pull request. A build that does not publish writes there.
 name: image
 on:
   push:
@@ -116,8 +120,10 @@ jobs:
           build-args: OPENSHELL_TAG=v${{ steps.openshell.outputs.version }}
           platforms: linux/${{ matrix.arch }}
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
-          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
+            type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: ${{ env.PUBLISH == 'true' && format('type=registry,ref={0}:buildcache-{1},mode=max', env.IMAGE, matrix.arch) || format('type=gha,mode=max,scope={0}-{1}', matrix.name, matrix.arch) }}
       - if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
