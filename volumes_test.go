@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// A new volume carries the sandbox and the path; WSLc splits a label at
-// its first "=", so the path's slashes are kept as they are.
+// A new volume is a 1 TiB VHD volume carrying the sandbox and the path; WSLc
+// splits a label at its first "=", so the path's slashes are kept as they are.
 func TestVolumeLabels(t *testing.T) {
 	e := &Engine{config: testConfig()}
 	var created []string
@@ -22,7 +22,7 @@ func TestVolumeLabels(t *testing.T) {
 			return nil, nil
 		case "inspect":
 			if exists {
-				return []byte(`[{"Name":"v","Driver":"guest","Labels":{"iwato.owner":"` + e.config.Instance + `"}}]`), nil
+				return []byte(`[{"Name":"v","Driver":"vhd","Options":{"SizeBytes":"1099511627776"},"Labels":{"iwato.owner":"` + e.config.Instance + `"}}]`), nil
 			}
 			return []byte("[]"), exitStatus1(t)
 		}
@@ -31,7 +31,7 @@ func TestVolumeLabels(t *testing.T) {
 	if err := e.volume(context.Background(), "v", map[string]string{sandboxKey: "dev", pathKey: "/sandbox/work"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "volume create --label iwato.owner=" + e.config.Instance + " --label iwato.path=/sandbox/work --label iwato.sandbox=dev v"
+	want := "volume create --label iwato.owner=" + e.config.Instance + " --driver vhd --opt SizeBytes=1099511627776 --label iwato.path=/sandbox/work --label iwato.sandbox=dev v"
 	if got := strings.Join(created, " "); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

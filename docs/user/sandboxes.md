@@ -33,6 +33,7 @@ A sandbox stops as soon as its last terminal exits. Stopping also ends processes
 ## Only the home persists
 
 - The home `/home/dev` (`$HOME`) is always a volume. It survives deleting and recreating the sandbox
+- On Windows each home is a virtual disk (VHDX) of its own, up to 1 TiB, that grows as data is written. Deleting the volume deletes the file and frees its space. Homes made by earlier versions are in WSLc's shared VHDX
 - Everything outside the home (the working directory `/sandbox`, `/usr/local`, `/var`, …) is kept while the sandbox is stopped and started, but is gone when the sandbox is deleted or recreated
 - Work in `~/work`: terminals start there
 - Agents, tools installed with mise, and their settings and logins live in the home, so they survive too. Tools that store data outside the home by default (a database under `/var/lib`) should be pointed at a directory under the home

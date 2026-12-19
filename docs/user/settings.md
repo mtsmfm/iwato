@@ -53,6 +53,6 @@ Deleted:
 
 Kept: `iwato.exe`, the logs, the WSLc session (its VHDX) itself, other images you gave sandboxes, OpenShell's runtime images. Your own presets and provider profiles (`presets/`, `profiles/`) and the settings in `iwato.json` (publishing and so on) are also kept by default; a checkbox in the dialog deletes them too.
 
-The VHDX is the virtual disk WSLc keeps the sandboxes in. It may not shrink after the reset, so data from the deleted volumes may still be recoverable from it. To be sure, remove the WSLc session (or compact its VHDX) after the reset.
+The VHDX is the virtual disk WSLc keeps the sandboxes in. It may not shrink after the reset, so data from the deleted volumes kept in it (the gateway's state, and homes made by earlier versions; newer homes are VHDX files of their own, deleted with them) may still be recoverable from it. To be sure, remove the WSLc session (or compact its VHDX) after the reset.
 
 When it ends, every device is signed out. Sign in again with **Open Iwato** in the tray menu (Windows) or the new sign-in URL the console prints; Iwato prepares the gateway and the images again, which takes a few minutes. It cannot run while the images or the gateway are being prepared.
