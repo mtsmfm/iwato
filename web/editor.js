@@ -856,6 +856,9 @@
         this.menu.append(this.menuTitle, this.menuItems);
         this.menuBox.append(this.menu);
         this.menuBox.addEventListener('click', (event) => { if (event.target === this.menuBox) this.closeMenu(true); });
+        // A row's menu at a point lets the pointer through (openMenu): a
+        // press or the wheel elsewhere closes it.
+        this.menuOutside = (event) => { if (!this.menu.contains(event.target)) this.closeMenu(); };
         this.menuBox.addEventListener('keydown', (event) => {
           if (event.key !== 'Escape') return;
           event.preventDefault();
@@ -1620,6 +1623,7 @@
       // right click, the new button) as a small menu there; a tap or click
       // outside or Esc closes it, giving the keyboard back to opener.
       openMenu(title, items, opener, at = null) {
+        this.closeMenu();
         this.menuTitle.textContent = title;
         this.menuItems.replaceChildren(...[...items, { label: t('common.close') }].map((item) => {
           const b = item.href ? element('a', 'button button-subtle editor-menu-item', item.label) : button('button-subtle editor-menu-item', item.label, () => {});
@@ -1639,8 +1643,11 @@
         // The row it is for stays marked while it is open.
         this.menuRow = opener.closest('.editor-list-row');
         this.menuRow?.classList.add('editor-menu-for');
-        if (at) this.menuBox.dataset.at = 'point';
+        // A row's (data-at row) lets other rows hover and open their own
+        // with a right click.
+        if (at) this.menuBox.dataset.at = this.menuRow ? 'row' : 'point';
         else delete this.menuBox.dataset.at;
+        if (at && this.menuRow && typeof document !== 'undefined') for (const n of ['pointerdown', 'wheel']) document.addEventListener(n, this.menuOutside, true);
         this.menu.style.left = this.menu.style.top = '';
         this.menuBox.hidden = false;
         if (at) {
@@ -1656,6 +1663,7 @@
         if (this.menuBox.hidden) return;
         this.menuBox.hidden = true;
         this.menuRow?.classList.remove('editor-menu-for');
+        if (typeof document !== 'undefined') for (const n of ['pointerdown', 'wheel']) document.removeEventListener(n, this.menuOutside, true);
         if (refocus) this.menuOpener?.focus();
       }
 

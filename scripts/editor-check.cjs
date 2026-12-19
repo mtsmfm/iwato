@@ -351,12 +351,22 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
         await page.click(item('/home/dev/work/iwato/made.txt'), { button: 'right' });
         const box = await page.locator(panelSel + ' .editor-menu').boundingBox();
         const row = await page.locator(item('/home/dev/work/iwato/made.txt')).boundingBox();
-        check(await page.getAttribute(panelSel + ' .editor-menu-backdrop', 'data-at') === 'point' && box.width < 400 && Math.abs(box.y - (row.y + row.height / 2)) < 30, 'a right click opens the menu where it is');
+        check(await page.getAttribute(panelSel + ' .editor-menu-backdrop', 'data-at') === 'row' && box.width < 400 && Math.abs(box.y - (row.y + row.height / 2)) < 30, 'a right click opens the menu where it is');
         const marked = () => page.locator(listSel + ' .editor-list-row.editor-menu-for').evaluateAll((rows) => rows.map((r) => r.firstChild.dataset.path).join(' '));
         check(await marked() === '/home/dev/work/iwato/made.txt', 'the row the menu is for is marked');
         await shot('editor-context-menu.png');
         await page.keyboard.press('Escape');
         check(await marked() === '', 'and no longer once it closes');
+        // While it is open, the other rows still hover, and a right click
+        // on one opens its menu instead; a press elsewhere closes it.
+        const menuShown = () => page.isVisible(panelSel + ' .editor-menu');
+        await page.click(item('/home/dev/work/iwato/made.txt'), { button: 'right' });
+        await page.hover(item('/home/dev/work/iwato/docs'));
+        check(await page.evaluate((sel) => document.querySelector(sel).matches(':hover'), item('/home/dev/work/iwato/docs')), 'another row hovers while the menu is open');
+        await page.click(item('/home/dev/work/iwato/docs'), { button: 'right' });
+        check(await marked() === '/home/dev/work/iwato/docs' && await menuShown(), 'a right click on it opens its menu instead');
+        await page.click(panelSel + ' .editor-list-head');
+        check(await marked() === '' && !await menuShown(), 'a press elsewhere closes it');
       }
       await rowMenu('/home/dev/work/iwato/made.txt', '名前を変更');
       await page.locator('#confirm-details input').waitFor();
