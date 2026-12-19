@@ -66,7 +66,10 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - [ ] Distribute the Windows exe unsigned through winget and/or scoop (no code-signing certificate)
 
+## OpenShell
+
+- [ ] Past v0.1.12: v0.1.13 no longer publishes the Docker driver (moved to ai-openshell/desktop, no release yet). Bump once a driver release matches the version. Until then `OPENSHELL_TAG=dev` (the gateway's Dockerfile) has no Docker driver to download
+
 ## On hold
 
 - [ ] Fix zoxide changing `$?` in the prompt
-- [ ] Upstream OpenShell issue: reloading the policy drops all live connections

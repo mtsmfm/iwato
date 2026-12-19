@@ -659,7 +659,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Optional application-endpoint resolution on the same driver endpoint.
+// Experimental: optional application-endpoint resolution on the same driver endpoint.
 // Drivers without this service return UNIMPLEMENTED; the baseline trait is unchanged.
 type ComputeDriverAppEndpointsClient interface {
 	// Resolve the current supervisor application listener independently of sandbox
@@ -690,7 +690,7 @@ func (c *computeDriverAppEndpointsClient) ResolveSupervisorAppEndpoint(ctx conte
 // All implementations must embed UnimplementedComputeDriverAppEndpointsServer
 // for forward compatibility.
 //
-// Optional application-endpoint resolution on the same driver endpoint.
+// Experimental: optional application-endpoint resolution on the same driver endpoint.
 // Drivers without this service return UNIMPLEMENTED; the baseline trait is unchanged.
 type ComputeDriverAppEndpointsServer interface {
 	// Resolve the current supervisor application listener independently of sandbox

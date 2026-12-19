@@ -2,19 +2,20 @@
 # driver runs on Windows; socat relays the gateway's driver socket to it
 # over mutual TLS through host.wslc.internal (Windows' loopback, as WSLc
 # relays it). On a Docker-compatible engine (COMPUTE_DRIVER=docker) the
-# gateway runs upstream's Docker driver itself (gateway-docker.toml).
+# gateway launches upstream's Docker driver (gateway-docker.toml), a binary of
+# its own in /usr/libexec/openshell, where the gateway looks for drivers.
 #
-# OPENSHELL_TAG picks the release: v0.1.10, or dev for OpenShell's rolling
+# OPENSHELL_TAG picks the release: v0.1.12, or dev for OpenShell's rolling
 # build of main. For dev the sandbox and supervisor images are built here
 # too (--target sandbox / supervisor), as the official images of main are
 # not tagged.
 #
 # OPENSHELL_PATCH picks the supervisor: release (the release's binary), or
-# patched (v0.1.10's source with openshell.patch, built here with Rust; only
-# for v0.1.10). The gateway image carries the same supervisor at
+# patched (v0.1.12's source with openshell.patch, built here with Rust; only
+# for v0.1.12). The gateway image carries the same supervisor at
 # /openshell-supervisor, so it serves as the sandboxes' supervisor image too
 # (gateway.PatchedSupervisor).
-ARG OPENSHELL_TAG=v0.1.10
+ARG OPENSHELL_TAG=v0.1.12
 ARG OPENSHELL_PATCH=patched
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
@@ -31,17 +32,19 @@ ARG OPENSHELL_TAG
 # rolling build with nothing to pin: it is checked only against the checksum
 # files published with it (a broken download, not a replaced release).
 RUN set -e; base=https://github.com/ai-openshell/openshell/releases/download/${OPENSHELL_TAG}; mkdir /out /dl; cd /dl; a=$(uname -m); \
-    files="openshell-gateway-$a-unknown-linux-gnu openshell-$a-unknown-linux-musl openshell-sandbox-$a-unknown-linux-musl openshell-supervisor-$a-unknown-linux-gnu"; \
+    files="openshell-gateway-$a-unknown-linux-gnu openshell-driver-docker-$a-unknown-linux-gnu openshell-$a-unknown-linux-musl openshell-sandbox-$a-unknown-linux-musl openshell-supervisor-$a-unknown-linux-gnu"; \
     case "$OPENSHELL_TAG" in \
-      v0.1.10) printf '%s\n' \
-        '2d609a3fa586aacdd29834f66379bb6ec565549a6dc572285115d2c129d078ac  openshell-gateway-x86_64-unknown-linux-gnu.tar.gz' \
-        'd8ec5fd2646e482856d64fdac36940c7345314ada1ffd752b67aed3e440b2c5d  openshell-gateway-aarch64-unknown-linux-gnu.tar.gz' \
-        '2467a09d839bb9af43bf1d649d72e77e596578cbd8e567b6e55a0c504c222f5f  openshell-x86_64-unknown-linux-musl.tar.gz' \
-        'a6ad4833ca22a077d844e8405eae4092b32c9ae1e53b1b2151d77374117ff4c0  openshell-aarch64-unknown-linux-musl.tar.gz' \
-        '4ee38fbf38a9d3f383f958f868f1eefabb31f1e095d4e08f44a1394ab0a0b95c  openshell-sandbox-x86_64-unknown-linux-musl.tar.gz' \
-        'dcdded7d582ac004e552196958c39dbb8360b802ae3b062e6325c1b90ac83ebe  openshell-sandbox-aarch64-unknown-linux-musl.tar.gz' \
-        'd7aa20027d37ec828969fc9179082aa99578ba270d617116ac348c008c7a6ef6  openshell-supervisor-x86_64-unknown-linux-gnu.tar.gz' \
-        'ff524d9f2c2ee770523a5c8d021c5de4a14fdc39d265ec550fc72d7ff78ab584  openshell-supervisor-aarch64-unknown-linux-gnu.tar.gz' \
+      v0.1.12) printf '%s\n' \
+        '7bc66d05fce1f374f5d1b3a03b85ffb3feeb89a90c3caec60fed597b7577b6b5  openshell-gateway-x86_64-unknown-linux-gnu.tar.gz' \
+        'bff0f1361bcf15a30f87785aff6ae8882ed9a087662b0a57edb7fd008fdc1599  openshell-gateway-aarch64-unknown-linux-gnu.tar.gz' \
+        'ac78851c1913aebde0fa952266f8cdd77515b67941ed3abaa165e81fd4733efc  openshell-driver-docker-x86_64-unknown-linux-gnu.tar.gz' \
+        '4e9e7d5cf543296038d632f5d9b785417246a631b7d93c766fc61215632632de  openshell-driver-docker-aarch64-unknown-linux-gnu.tar.gz' \
+        'c7a405a031cd2900d04a6489980a01653b6adac003b821dba0d5cc0e46240b5d  openshell-x86_64-unknown-linux-musl.tar.gz' \
+        '8eb74835466f39ca82d053462441680704b858410eacc42a9d5d9b735ea9f6bd  openshell-aarch64-unknown-linux-musl.tar.gz' \
+        '7e6c96f67a13edbbc6f2c7e15ba449301e8279757e22c9c0bc8c94735d3a994e  openshell-sandbox-x86_64-unknown-linux-musl.tar.gz' \
+        '07843e91676a078374b538fea167e7b2617215a7fb13426b10b3329718d43314  openshell-sandbox-aarch64-unknown-linux-musl.tar.gz' \
+        'a1030aa09f95ef680d671233cf2d7e5e5288eccdde06230855b047de270c095e  openshell-supervisor-x86_64-unknown-linux-gnu.tar.gz' \
+        '7f7fdc9a2766c9cdc49bd993f85b387c0f00788057379817482c6bd7b8122f3b  openshell-supervisor-aarch64-unknown-linux-gnu.tar.gz' \
         > pinned.sha256 ;; \
       dev) echo "WARNING: OpenShell dev is not pinned; checking it against the checksums published with it"; \
         for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do curl -fsSL --retry 5 --retry-all-errors "$base/$p-checksums-sha256.txt"; done > pinned.sha256 ;; \
@@ -57,21 +60,21 @@ RUN set -e; base=https://github.com/ai-openshell/openshell/releases/download/${O
 
 FROM fetch AS supervisor-release
 
-# v0.1.10's source (the tag's commit) with openshell.patch applied, built as
+# v0.1.12's source (the tag's commit) with openshell.patch applied, built as
 # the release builds openshell-supervisor (crates' version set to the
 # release's, default features, glibc) with the repository's toolchain, 1.95.0.
 # rustup-init is pinned by SHA-256 per architecture; rustup checks the
 # toolchain itself.
-# openshell.patch is the diff of the iwato/v0.1.10 branch of
-# github.com/mtsmfm/openshell (26134607e7ee) from v0.1.10, regenerated with
-#   git diff v0.1.10 26134607e7ee93bc1a75dc6a070e793e42fcda88
+# openshell.patch is the diff of the iwato/v0.1.12 branch of
+# github.com/mtsmfm/openshell (178e851a07c7) from v0.1.12, regenerated with
+#   git diff v0.1.12 178e851a07c7044603c0b54dd9f9d07a2863c257
 # (HTTP/2 for opted-in endpoints, a 64 MiB gRPC receive limit in the
-# supervisor's client, relays kept open across policy reloads).
+# supervisor's client).
 FROM base AS supervisor-patched
 ARG OPENSHELL_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential clang cmake pkg-config \
     && rm -rf /var/lib/apt/lists/*
-RUN set -e; [ "$OPENSHELL_TAG" = v0.1.10 ] || { echo "openshell.patch is for OpenShell v0.1.10, not $OPENSHELL_TAG" >&2; exit 1; }; \
+RUN set -e; [ "$OPENSHELL_TAG" = v0.1.12 ] || { echo "openshell.patch is for OpenShell v0.1.12, not $OPENSHELL_TAG" >&2; exit 1; }; \
     a=$(uname -m); case "$a" in \
       x86_64) want=5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4 ;; \
       aarch64) want=a9c168dbea81a84671c6b7a5c1795cb0eb699020110d107ddfca427bd797e697 ;; \
@@ -84,9 +87,9 @@ ENV PATH=/root/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.95.0
 WORKDIR /src
 # The version is set in Cargo.lock too (only the workspace's crates are at
 # 0.0.0), so --locked holds.
-RUN git init -q . && git fetch -q --depth 1 https://github.com/ai-openshell/openshell.git 152c59d3178039e3fbb4a5595f9fff7216a6be92 \
+RUN git init -q . && git fetch -q --depth 1 https://github.com/ai-openshell/openshell.git 2b9b535669d7348d109ca3193a8114eb30d53435 \
     && git checkout -q FETCH_HEAD \
-    && sed -i 's/^version = "0\.0\.0"$/version = "0.1.10"/' Cargo.toml Cargo.lock \
+    && sed -i 's/^version = "0\.0\.0"$/version = "0.1.12"/' Cargo.toml Cargo.lock \
     && cargo fetch --locked
 # The unpatched build, in a layer the patch does not invalidate: a change to
 # the patch rebuilds only the crates it touches and those depending on them.
@@ -110,10 +113,14 @@ ENTRYPOINT ["/openshell-sandbox"]
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS supervisor
 COPY --from=supervisor-bin --chmod=0555 /out/openshell-supervisor /openshell-supervisor
+USER 65534:65534
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/openshell-supervisor", "health", "--socket", "/run/openshell/health.sock"]
 ENTRYPOINT ["/openshell-supervisor"]
 
 FROM base AS gateway
 COPY --from=fetch /out/openshell-gateway /out/openshell /usr/local/bin/
+COPY --from=fetch /out/openshell-driver-docker /usr/libexec/openshell/
 COPY --from=supervisor-bin --chmod=0555 /out/openshell-supervisor /openshell-supervisor
 COPY gateway.toml gateway-docker.toml entrypoint.sh /etc/openshell/
 RUN chmod 0755 /etc/openshell/entrypoint.sh

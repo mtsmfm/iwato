@@ -420,9 +420,12 @@ func (x *GetCapabilitiesResponse) GetResourceAdmissionPolicy() string {
 type AuthenticateSandboxRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Opaque credential whose format and verification are owned by the driver.
-	Credential    string `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Credential string `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
+	// Authenticate only a physical warm supervisor, never a logical sandbox.
+	// Used exclusively by the private deferred RegisterSupervisor exchange.
+	SupervisorRegistration bool `protobuf:"varint,2,opt,name=supervisor_registration,json=supervisorRegistration,proto3" json:"supervisor_registration,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *AuthenticateSandboxRequest) Reset() {
@@ -462,6 +465,13 @@ func (x *AuthenticateSandboxRequest) GetCredential() string {
 	return ""
 }
 
+func (x *AuthenticateSandboxRequest) GetSupervisorRegistration() bool {
+	if x != nil {
+		return x.SupervisorRegistration
+	}
+	return false
+}
+
 type AuthenticateSandboxResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Stable gateway-assigned sandbox ID authenticated by the driver.
@@ -470,8 +480,11 @@ type AuthenticateSandboxResponse struct {
 	// The gateway compares this with the identity recorded when the sandbox was
 	// created to authorize the bootstrap exchange.
 	RuntimeIdentity string `protobuf:"bytes,2,opt,name=runtime_identity,json=runtimeIdentity,proto3" json:"runtime_identity,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Present only for supervisor_registration requests. No sandbox authority
+	// is granted by this binding, even after the physical runtime is claimed.
+	SupervisorRegistration *SupervisorRegistrationIdentity `protobuf:"bytes,3,opt,name=supervisor_registration,json=supervisorRegistration,proto3" json:"supervisor_registration,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *AuthenticateSandboxResponse) Reset() {
@@ -518,6 +531,81 @@ func (x *AuthenticateSandboxResponse) GetRuntimeIdentity() string {
 	return ""
 }
 
+func (x *AuthenticateSandboxResponse) GetSupervisorRegistration() *SupervisorRegistrationIdentity {
+	if x != nil {
+		return x.SupervisorRegistration
+	}
+	return nil
+}
+
+type SupervisorRegistrationIdentity struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Route          string                 `protobuf:"bytes,1,opt,name=route,proto3" json:"route,omitempty"`
+	Generation     string                 `protobuf:"bytes,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	SessionId      string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ResourceClaims map[string]string      `protobuf:"bytes,4,rep,name=resource_claims,json=resourceClaims,proto3" json:"resource_claims,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SupervisorRegistrationIdentity) Reset() {
+	*x = SupervisorRegistrationIdentity{}
+	mi := &file_compute_driver_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SupervisorRegistrationIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SupervisorRegistrationIdentity) ProtoMessage() {}
+
+func (x *SupervisorRegistrationIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_compute_driver_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SupervisorRegistrationIdentity.ProtoReflect.Descriptor instead.
+func (*SupervisorRegistrationIdentity) Descriptor() ([]byte, []int) {
+	return file_compute_driver_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *SupervisorRegistrationIdentity) GetRoute() string {
+	if x != nil {
+		return x.Route
+	}
+	return ""
+}
+
+func (x *SupervisorRegistrationIdentity) GetGeneration() string {
+	if x != nil {
+		return x.Generation
+	}
+	return ""
+}
+
+func (x *SupervisorRegistrationIdentity) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SupervisorRegistrationIdentity) GetResourceClaims() map[string]string {
+	if x != nil {
+		return x.ResourceClaims
+	}
+	return nil
+}
+
 // Static portable resource request forms supported by a compute driver.
 // An omitted domain means the driver does not report that domain.
 type ResourceCapabilities struct {
@@ -531,7 +619,7 @@ type ResourceCapabilities struct {
 
 func (x *ResourceCapabilities) Reset() {
 	*x = ResourceCapabilities{}
-	mi := &file_compute_driver_proto_msgTypes[8]
+	mi := &file_compute_driver_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +631,7 @@ func (x *ResourceCapabilities) String() string {
 func (*ResourceCapabilities) ProtoMessage() {}
 
 func (x *ResourceCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[8]
+	mi := &file_compute_driver_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +644,7 @@ func (x *ResourceCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceCapabilities.ProtoReflect.Descriptor instead.
 func (*ResourceCapabilities) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{8}
+	return file_compute_driver_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ResourceCapabilities) GetCpu() *CpuResourceCapabilities {
@@ -590,7 +678,7 @@ type CpuResourceCapabilities struct {
 
 func (x *CpuResourceCapabilities) Reset() {
 	*x = CpuResourceCapabilities{}
-	mi := &file_compute_driver_proto_msgTypes[9]
+	mi := &file_compute_driver_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -602,7 +690,7 @@ func (x *CpuResourceCapabilities) String() string {
 func (*CpuResourceCapabilities) ProtoMessage() {}
 
 func (x *CpuResourceCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[9]
+	mi := &file_compute_driver_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -615,7 +703,7 @@ func (x *CpuResourceCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CpuResourceCapabilities.ProtoReflect.Descriptor instead.
 func (*CpuResourceCapabilities) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{9}
+	return file_compute_driver_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CpuResourceCapabilities) GetLimitSupported() bool {
@@ -635,7 +723,7 @@ type MemoryResourceCapabilities struct {
 
 func (x *MemoryResourceCapabilities) Reset() {
 	*x = MemoryResourceCapabilities{}
-	mi := &file_compute_driver_proto_msgTypes[10]
+	mi := &file_compute_driver_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -647,7 +735,7 @@ func (x *MemoryResourceCapabilities) String() string {
 func (*MemoryResourceCapabilities) ProtoMessage() {}
 
 func (x *MemoryResourceCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[10]
+	mi := &file_compute_driver_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -660,7 +748,7 @@ func (x *MemoryResourceCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryResourceCapabilities.ProtoReflect.Descriptor instead.
 func (*MemoryResourceCapabilities) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{10}
+	return file_compute_driver_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *MemoryResourceCapabilities) GetLimitSupported() bool {
@@ -682,7 +770,7 @@ type GpuResourceCapabilities struct {
 
 func (x *GpuResourceCapabilities) Reset() {
 	*x = GpuResourceCapabilities{}
-	mi := &file_compute_driver_proto_msgTypes[11]
+	mi := &file_compute_driver_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -694,7 +782,7 @@ func (x *GpuResourceCapabilities) String() string {
 func (*GpuResourceCapabilities) ProtoMessage() {}
 
 func (x *GpuResourceCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[11]
+	mi := &file_compute_driver_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -707,7 +795,7 @@ func (x *GpuResourceCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GpuResourceCapabilities.ProtoReflect.Descriptor instead.
 func (*GpuResourceCapabilities) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{11}
+	return file_compute_driver_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GpuResourceCapabilities) GetDefaultSelectionSupported() bool {
@@ -751,7 +839,7 @@ type DriverSandbox struct {
 
 func (x *DriverSandbox) Reset() {
 	*x = DriverSandbox{}
-	mi := &file_compute_driver_proto_msgTypes[12]
+	mi := &file_compute_driver_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -763,7 +851,7 @@ func (x *DriverSandbox) String() string {
 func (*DriverSandbox) ProtoMessage() {}
 
 func (x *DriverSandbox) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[12]
+	mi := &file_compute_driver_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -776,7 +864,7 @@ func (x *DriverSandbox) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverSandbox.ProtoReflect.Descriptor instead.
 func (*DriverSandbox) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{12}
+	return file_compute_driver_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DriverSandbox) GetId() string {
@@ -869,7 +957,7 @@ type DriverSandboxSpec struct {
 
 func (x *DriverSandboxSpec) Reset() {
 	*x = DriverSandboxSpec{}
-	mi := &file_compute_driver_proto_msgTypes[13]
+	mi := &file_compute_driver_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -881,7 +969,7 @@ func (x *DriverSandboxSpec) String() string {
 func (*DriverSandboxSpec) ProtoMessage() {}
 
 func (x *DriverSandboxSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[13]
+	mi := &file_compute_driver_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -894,7 +982,7 @@ func (x *DriverSandboxSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverSandboxSpec.ProtoReflect.Descriptor instead.
 func (*DriverSandboxSpec) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{13}
+	return file_compute_driver_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DriverSandboxSpec) GetLogLevel() string {
@@ -1001,7 +1089,7 @@ type IsolationBackendRegistration struct {
 
 func (x *IsolationBackendRegistration) Reset() {
 	*x = IsolationBackendRegistration{}
-	mi := &file_compute_driver_proto_msgTypes[14]
+	mi := &file_compute_driver_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1013,7 +1101,7 @@ func (x *IsolationBackendRegistration) String() string {
 func (*IsolationBackendRegistration) ProtoMessage() {}
 
 func (x *IsolationBackendRegistration) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[14]
+	mi := &file_compute_driver_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1026,7 +1114,7 @@ func (x *IsolationBackendRegistration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IsolationBackendRegistration.ProtoReflect.Descriptor instead.
 func (*IsolationBackendRegistration) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{14}
+	return file_compute_driver_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *IsolationBackendRegistration) GetName() string {
@@ -1105,7 +1193,7 @@ type IsolationBackendTcpEndpoint struct {
 
 func (x *IsolationBackendTcpEndpoint) Reset() {
 	*x = IsolationBackendTcpEndpoint{}
-	mi := &file_compute_driver_proto_msgTypes[15]
+	mi := &file_compute_driver_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1117,7 +1205,7 @@ func (x *IsolationBackendTcpEndpoint) String() string {
 func (*IsolationBackendTcpEndpoint) ProtoMessage() {}
 
 func (x *IsolationBackendTcpEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[15]
+	mi := &file_compute_driver_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1130,7 +1218,7 @@ func (x *IsolationBackendTcpEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IsolationBackendTcpEndpoint.ProtoReflect.Descriptor instead.
 func (*IsolationBackendTcpEndpoint) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{15}
+	return file_compute_driver_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *IsolationBackendTcpEndpoint) GetAuthority() string {
@@ -1157,7 +1245,7 @@ type IsolationBackendVsockEndpoint struct {
 
 func (x *IsolationBackendVsockEndpoint) Reset() {
 	*x = IsolationBackendVsockEndpoint{}
-	mi := &file_compute_driver_proto_msgTypes[16]
+	mi := &file_compute_driver_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1169,7 +1257,7 @@ func (x *IsolationBackendVsockEndpoint) String() string {
 func (*IsolationBackendVsockEndpoint) ProtoMessage() {}
 
 func (x *IsolationBackendVsockEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[16]
+	mi := &file_compute_driver_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1182,7 +1270,7 @@ func (x *IsolationBackendVsockEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IsolationBackendVsockEndpoint.ProtoReflect.Descriptor instead.
 func (*IsolationBackendVsockEndpoint) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{16}
+	return file_compute_driver_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *IsolationBackendVsockEndpoint) GetGuestCid() uint32 {
@@ -1212,7 +1300,7 @@ type WorkloadIdentityRequest struct {
 
 func (x *WorkloadIdentityRequest) Reset() {
 	*x = WorkloadIdentityRequest{}
-	mi := &file_compute_driver_proto_msgTypes[17]
+	mi := &file_compute_driver_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1312,7 @@ func (x *WorkloadIdentityRequest) String() string {
 func (*WorkloadIdentityRequest) ProtoMessage() {}
 
 func (x *WorkloadIdentityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[17]
+	mi := &file_compute_driver_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1325,7 @@ func (x *WorkloadIdentityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadIdentityRequest.ProtoReflect.Descriptor instead.
 func (*WorkloadIdentityRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{17}
+	return file_compute_driver_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *WorkloadIdentityRequest) GetUser() string {
@@ -1272,7 +1360,7 @@ type ResolvedWorkloadIdentity struct {
 
 func (x *ResolvedWorkloadIdentity) Reset() {
 	*x = ResolvedWorkloadIdentity{}
-	mi := &file_compute_driver_proto_msgTypes[18]
+	mi := &file_compute_driver_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1284,7 +1372,7 @@ func (x *ResolvedWorkloadIdentity) String() string {
 func (*ResolvedWorkloadIdentity) ProtoMessage() {}
 
 func (x *ResolvedWorkloadIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[18]
+	mi := &file_compute_driver_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1297,7 +1385,7 @@ func (x *ResolvedWorkloadIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolvedWorkloadIdentity.ProtoReflect.Descriptor instead.
 func (*ResolvedWorkloadIdentity) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{18}
+	return file_compute_driver_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ResolvedWorkloadIdentity) GetUid() uint32 {
@@ -1349,7 +1437,7 @@ type DriverFenceEvidence struct {
 
 func (x *DriverFenceEvidence) Reset() {
 	*x = DriverFenceEvidence{}
-	mi := &file_compute_driver_proto_msgTypes[19]
+	mi := &file_compute_driver_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1361,7 +1449,7 @@ func (x *DriverFenceEvidence) String() string {
 func (*DriverFenceEvidence) ProtoMessage() {}
 
 func (x *DriverFenceEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[19]
+	mi := &file_compute_driver_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1374,7 +1462,7 @@ func (x *DriverFenceEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverFenceEvidence.ProtoReflect.Descriptor instead.
 func (*DriverFenceEvidence) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{19}
+	return file_compute_driver_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DriverFenceEvidence) GetGeneration() string {
@@ -1408,7 +1496,7 @@ type ResourceRequirements struct {
 
 func (x *ResourceRequirements) Reset() {
 	*x = ResourceRequirements{}
-	mi := &file_compute_driver_proto_msgTypes[20]
+	mi := &file_compute_driver_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1420,7 +1508,7 @@ func (x *ResourceRequirements) String() string {
 func (*ResourceRequirements) ProtoMessage() {}
 
 func (x *ResourceRequirements) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[20]
+	mi := &file_compute_driver_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1433,7 +1521,7 @@ func (x *ResourceRequirements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceRequirements.ProtoReflect.Descriptor instead.
 func (*ResourceRequirements) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{20}
+	return file_compute_driver_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ResourceRequirements) GetGpu() *GpuResourceRequirements {
@@ -1455,7 +1543,7 @@ type GpuResourceRequirements struct {
 
 func (x *GpuResourceRequirements) Reset() {
 	*x = GpuResourceRequirements{}
-	mi := &file_compute_driver_proto_msgTypes[21]
+	mi := &file_compute_driver_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1467,7 +1555,7 @@ func (x *GpuResourceRequirements) String() string {
 func (*GpuResourceRequirements) ProtoMessage() {}
 
 func (x *GpuResourceRequirements) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[21]
+	mi := &file_compute_driver_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1480,7 +1568,7 @@ func (x *GpuResourceRequirements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GpuResourceRequirements.ProtoReflect.Descriptor instead.
 func (*GpuResourceRequirements) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{21}
+	return file_compute_driver_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GpuResourceRequirements) GetCount() uint32 {
@@ -1528,7 +1616,7 @@ type DriverSandboxTemplate struct {
 
 func (x *DriverSandboxTemplate) Reset() {
 	*x = DriverSandboxTemplate{}
-	mi := &file_compute_driver_proto_msgTypes[22]
+	mi := &file_compute_driver_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1540,7 +1628,7 @@ func (x *DriverSandboxTemplate) String() string {
 func (*DriverSandboxTemplate) ProtoMessage() {}
 
 func (x *DriverSandboxTemplate) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[22]
+	mi := &file_compute_driver_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1553,7 +1641,7 @@ func (x *DriverSandboxTemplate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverSandboxTemplate.ProtoReflect.Descriptor instead.
 func (*DriverSandboxTemplate) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{22}
+	return file_compute_driver_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *DriverSandboxTemplate) GetImage() string {
@@ -1633,7 +1721,7 @@ type DriverResourceRequirements struct {
 
 func (x *DriverResourceRequirements) Reset() {
 	*x = DriverResourceRequirements{}
-	mi := &file_compute_driver_proto_msgTypes[23]
+	mi := &file_compute_driver_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1645,7 +1733,7 @@ func (x *DriverResourceRequirements) String() string {
 func (*DriverResourceRequirements) ProtoMessage() {}
 
 func (x *DriverResourceRequirements) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[23]
+	mi := &file_compute_driver_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1658,7 +1746,7 @@ func (x *DriverResourceRequirements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverResourceRequirements.ProtoReflect.Descriptor instead.
 func (*DriverResourceRequirements) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{23}
+	return file_compute_driver_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DriverResourceRequirements) GetCpuRequest() string {
@@ -1721,7 +1809,7 @@ type DriverSandboxStatus struct {
 
 func (x *DriverSandboxStatus) Reset() {
 	*x = DriverSandboxStatus{}
-	mi := &file_compute_driver_proto_msgTypes[24]
+	mi := &file_compute_driver_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1733,7 +1821,7 @@ func (x *DriverSandboxStatus) String() string {
 func (*DriverSandboxStatus) ProtoMessage() {}
 
 func (x *DriverSandboxStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[24]
+	mi := &file_compute_driver_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1746,7 +1834,7 @@ func (x *DriverSandboxStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverSandboxStatus.ProtoReflect.Descriptor instead.
 func (*DriverSandboxStatus) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{24}
+	return file_compute_driver_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DriverSandboxStatus) GetName() string {
@@ -1824,7 +1912,7 @@ type DriverCondition struct {
 
 func (x *DriverCondition) Reset() {
 	*x = DriverCondition{}
-	mi := &file_compute_driver_proto_msgTypes[25]
+	mi := &file_compute_driver_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1836,7 +1924,7 @@ func (x *DriverCondition) String() string {
 func (*DriverCondition) ProtoMessage() {}
 
 func (x *DriverCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[25]
+	mi := &file_compute_driver_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1849,7 +1937,7 @@ func (x *DriverCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverCondition.ProtoReflect.Descriptor instead.
 func (*DriverCondition) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{25}
+	return file_compute_driver_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DriverCondition) GetType() string {
@@ -1908,7 +1996,7 @@ type DriverPlatformEvent struct {
 
 func (x *DriverPlatformEvent) Reset() {
 	*x = DriverPlatformEvent{}
-	mi := &file_compute_driver_proto_msgTypes[26]
+	mi := &file_compute_driver_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1920,7 +2008,7 @@ func (x *DriverPlatformEvent) String() string {
 func (*DriverPlatformEvent) ProtoMessage() {}
 
 func (x *DriverPlatformEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[26]
+	mi := &file_compute_driver_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1933,7 +2021,7 @@ func (x *DriverPlatformEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriverPlatformEvent.ProtoReflect.Descriptor instead.
 func (*DriverPlatformEvent) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{26}
+	return file_compute_driver_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *DriverPlatformEvent) GetEventTime() *timestamppb.Timestamp {
@@ -1988,7 +2076,7 @@ type ValidateSandboxCreateRequest struct {
 
 func (x *ValidateSandboxCreateRequest) Reset() {
 	*x = ValidateSandboxCreateRequest{}
-	mi := &file_compute_driver_proto_msgTypes[27]
+	mi := &file_compute_driver_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2000,7 +2088,7 @@ func (x *ValidateSandboxCreateRequest) String() string {
 func (*ValidateSandboxCreateRequest) ProtoMessage() {}
 
 func (x *ValidateSandboxCreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[27]
+	mi := &file_compute_driver_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2013,7 +2101,7 @@ func (x *ValidateSandboxCreateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateSandboxCreateRequest.ProtoReflect.Descriptor instead.
 func (*ValidateSandboxCreateRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{27}
+	return file_compute_driver_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ValidateSandboxCreateRequest) GetSandbox() *DriverSandbox {
@@ -2031,7 +2119,7 @@ type ValidateSandboxCreateResponse struct {
 
 func (x *ValidateSandboxCreateResponse) Reset() {
 	*x = ValidateSandboxCreateResponse{}
-	mi := &file_compute_driver_proto_msgTypes[28]
+	mi := &file_compute_driver_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2043,7 +2131,7 @@ func (x *ValidateSandboxCreateResponse) String() string {
 func (*ValidateSandboxCreateResponse) ProtoMessage() {}
 
 func (x *ValidateSandboxCreateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[28]
+	mi := &file_compute_driver_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2056,7 +2144,7 @@ func (x *ValidateSandboxCreateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateSandboxCreateResponse.ProtoReflect.Descriptor instead.
 func (*ValidateSandboxCreateResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{28}
+	return file_compute_driver_proto_rawDescGZIP(), []int{29}
 }
 
 type GetSandboxRequest struct {
@@ -2071,7 +2159,7 @@ type GetSandboxRequest struct {
 
 func (x *GetSandboxRequest) Reset() {
 	*x = GetSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[29]
+	mi := &file_compute_driver_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2083,7 +2171,7 @@ func (x *GetSandboxRequest) String() string {
 func (*GetSandboxRequest) ProtoMessage() {}
 
 func (x *GetSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[29]
+	mi := &file_compute_driver_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2096,7 +2184,7 @@ func (x *GetSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSandboxRequest.ProtoReflect.Descriptor instead.
 func (*GetSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{29}
+	return file_compute_driver_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetSandboxRequest) GetSandboxId() string {
@@ -2123,7 +2211,7 @@ type GetSandboxResponse struct {
 
 func (x *GetSandboxResponse) Reset() {
 	*x = GetSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[30]
+	mi := &file_compute_driver_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2135,7 +2223,7 @@ func (x *GetSandboxResponse) String() string {
 func (*GetSandboxResponse) ProtoMessage() {}
 
 func (x *GetSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[30]
+	mi := &file_compute_driver_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2148,7 +2236,7 @@ func (x *GetSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSandboxResponse.ProtoReflect.Descriptor instead.
 func (*GetSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{30}
+	return file_compute_driver_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetSandboxResponse) GetSandbox() *DriverSandbox {
@@ -2168,7 +2256,7 @@ type ResolveSupervisorAppEndpointRequest struct {
 
 func (x *ResolveSupervisorAppEndpointRequest) Reset() {
 	*x = ResolveSupervisorAppEndpointRequest{}
-	mi := &file_compute_driver_proto_msgTypes[31]
+	mi := &file_compute_driver_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2180,7 +2268,7 @@ func (x *ResolveSupervisorAppEndpointRequest) String() string {
 func (*ResolveSupervisorAppEndpointRequest) ProtoMessage() {}
 
 func (x *ResolveSupervisorAppEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[31]
+	mi := &file_compute_driver_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2193,7 +2281,7 @@ func (x *ResolveSupervisorAppEndpointRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use ResolveSupervisorAppEndpointRequest.ProtoReflect.Descriptor instead.
 func (*ResolveSupervisorAppEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{31}
+	return file_compute_driver_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ResolveSupervisorAppEndpointRequest) GetSandboxId() string {
@@ -2222,7 +2310,7 @@ type ResolveSupervisorAppEndpointResponse struct {
 
 func (x *ResolveSupervisorAppEndpointResponse) Reset() {
 	*x = ResolveSupervisorAppEndpointResponse{}
-	mi := &file_compute_driver_proto_msgTypes[32]
+	mi := &file_compute_driver_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2234,7 +2322,7 @@ func (x *ResolveSupervisorAppEndpointResponse) String() string {
 func (*ResolveSupervisorAppEndpointResponse) ProtoMessage() {}
 
 func (x *ResolveSupervisorAppEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[32]
+	mi := &file_compute_driver_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2247,7 +2335,7 @@ func (x *ResolveSupervisorAppEndpointResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use ResolveSupervisorAppEndpointResponse.ProtoReflect.Descriptor instead.
 func (*ResolveSupervisorAppEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{32}
+	return file_compute_driver_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ResolveSupervisorAppEndpointResponse) GetSandboxId() string {
@@ -2264,7 +2352,7 @@ func (x *ResolveSupervisorAppEndpointResponse) GetSupervisorAppEndpoint() *Super
 	return nil
 }
 
-// Driver-owned app endpoint; absent when unsupported or not safely resolvable.
+// Experimental: driver-owned app endpoint; absent when unsupported or not safely resolvable.
 type SupervisorAppEndpoint struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Host            string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
@@ -2281,7 +2369,7 @@ type SupervisorAppEndpoint struct {
 
 func (x *SupervisorAppEndpoint) Reset() {
 	*x = SupervisorAppEndpoint{}
-	mi := &file_compute_driver_proto_msgTypes[33]
+	mi := &file_compute_driver_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2293,7 +2381,7 @@ func (x *SupervisorAppEndpoint) String() string {
 func (*SupervisorAppEndpoint) ProtoMessage() {}
 
 func (x *SupervisorAppEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[33]
+	mi := &file_compute_driver_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2306,7 +2394,7 @@ func (x *SupervisorAppEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SupervisorAppEndpoint.ProtoReflect.Descriptor instead.
 func (*SupervisorAppEndpoint) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{33}
+	return file_compute_driver_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *SupervisorAppEndpoint) GetHost() string {
@@ -2352,7 +2440,7 @@ type ListSandboxesRequest struct {
 
 func (x *ListSandboxesRequest) Reset() {
 	*x = ListSandboxesRequest{}
-	mi := &file_compute_driver_proto_msgTypes[34]
+	mi := &file_compute_driver_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2364,7 +2452,7 @@ func (x *ListSandboxesRequest) String() string {
 func (*ListSandboxesRequest) ProtoMessage() {}
 
 func (x *ListSandboxesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[34]
+	mi := &file_compute_driver_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2377,7 +2465,7 @@ func (x *ListSandboxesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSandboxesRequest.ProtoReflect.Descriptor instead.
 func (*ListSandboxesRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{34}
+	return file_compute_driver_proto_rawDescGZIP(), []int{35}
 }
 
 type ListSandboxesResponse struct {
@@ -2390,7 +2478,7 @@ type ListSandboxesResponse struct {
 
 func (x *ListSandboxesResponse) Reset() {
 	*x = ListSandboxesResponse{}
-	mi := &file_compute_driver_proto_msgTypes[35]
+	mi := &file_compute_driver_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2402,7 +2490,7 @@ func (x *ListSandboxesResponse) String() string {
 func (*ListSandboxesResponse) ProtoMessage() {}
 
 func (x *ListSandboxesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[35]
+	mi := &file_compute_driver_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2415,7 +2503,7 @@ func (x *ListSandboxesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSandboxesResponse.ProtoReflect.Descriptor instead.
 func (*ListSandboxesResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{35}
+	return file_compute_driver_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ListSandboxesResponse) GetSandboxes() []*DriverSandbox {
@@ -2435,7 +2523,7 @@ type CreateSandboxRequest struct {
 
 func (x *CreateSandboxRequest) Reset() {
 	*x = CreateSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[36]
+	mi := &file_compute_driver_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2447,7 +2535,7 @@ func (x *CreateSandboxRequest) String() string {
 func (*CreateSandboxRequest) ProtoMessage() {}
 
 func (x *CreateSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[36]
+	mi := &file_compute_driver_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2460,7 +2548,7 @@ func (x *CreateSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSandboxRequest.ProtoReflect.Descriptor instead.
 func (*CreateSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{36}
+	return file_compute_driver_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CreateSandboxRequest) GetSandbox() *DriverSandbox {
@@ -2481,7 +2569,7 @@ type CreateSandboxResponse struct {
 
 func (x *CreateSandboxResponse) Reset() {
 	*x = CreateSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[37]
+	mi := &file_compute_driver_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2493,7 +2581,7 @@ func (x *CreateSandboxResponse) String() string {
 func (*CreateSandboxResponse) ProtoMessage() {}
 
 func (x *CreateSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[37]
+	mi := &file_compute_driver_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2506,7 +2594,7 @@ func (x *CreateSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSandboxResponse.ProtoReflect.Descriptor instead.
 func (*CreateSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{37}
+	return file_compute_driver_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *CreateSandboxResponse) GetRuntimeIdentity() string {
@@ -2540,7 +2628,7 @@ type SandboxUpdatePreconditions struct {
 
 func (x *SandboxUpdatePreconditions) Reset() {
 	*x = SandboxUpdatePreconditions{}
-	mi := &file_compute_driver_proto_msgTypes[38]
+	mi := &file_compute_driver_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2552,7 +2640,7 @@ func (x *SandboxUpdatePreconditions) String() string {
 func (*SandboxUpdatePreconditions) ProtoMessage() {}
 
 func (x *SandboxUpdatePreconditions) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[38]
+	mi := &file_compute_driver_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2565,7 +2653,7 @@ func (x *SandboxUpdatePreconditions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SandboxUpdatePreconditions.ProtoReflect.Descriptor instead.
 func (*SandboxUpdatePreconditions) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{38}
+	return file_compute_driver_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SandboxUpdatePreconditions) GetSandboxId() string {
@@ -2636,7 +2724,7 @@ type StopSandboxRequest struct {
 
 func (x *StopSandboxRequest) Reset() {
 	*x = StopSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[39]
+	mi := &file_compute_driver_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2648,7 +2736,7 @@ func (x *StopSandboxRequest) String() string {
 func (*StopSandboxRequest) ProtoMessage() {}
 
 func (x *StopSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[39]
+	mi := &file_compute_driver_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2661,7 +2749,7 @@ func (x *StopSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopSandboxRequest.ProtoReflect.Descriptor instead.
 func (*StopSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{39}
+	return file_compute_driver_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *StopSandboxRequest) GetSandboxId() string {
@@ -2686,7 +2774,7 @@ type StopSandboxResponse struct {
 
 func (x *StopSandboxResponse) Reset() {
 	*x = StopSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[40]
+	mi := &file_compute_driver_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2698,7 +2786,7 @@ func (x *StopSandboxResponse) String() string {
 func (*StopSandboxResponse) ProtoMessage() {}
 
 func (x *StopSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[40]
+	mi := &file_compute_driver_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2711,7 +2799,7 @@ func (x *StopSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopSandboxResponse.ProtoReflect.Descriptor instead.
 func (*StopSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{40}
+	return file_compute_driver_proto_rawDescGZIP(), []int{41}
 }
 
 type StartSandboxRequest struct {
@@ -2757,7 +2845,7 @@ type StartSandboxRequest struct {
 
 func (x *StartSandboxRequest) Reset() {
 	*x = StartSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[41]
+	mi := &file_compute_driver_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2769,7 +2857,7 @@ func (x *StartSandboxRequest) String() string {
 func (*StartSandboxRequest) ProtoMessage() {}
 
 func (x *StartSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[41]
+	mi := &file_compute_driver_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2782,7 +2870,7 @@ func (x *StartSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSandboxRequest.ProtoReflect.Descriptor instead.
 func (*StartSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{41}
+	return file_compute_driver_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *StartSandboxRequest) GetSandboxId() string {
@@ -2859,7 +2947,7 @@ type SuspendSandboxRequest struct {
 
 func (x *SuspendSandboxRequest) Reset() {
 	*x = SuspendSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[42]
+	mi := &file_compute_driver_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2871,7 +2959,7 @@ func (x *SuspendSandboxRequest) String() string {
 func (*SuspendSandboxRequest) ProtoMessage() {}
 
 func (x *SuspendSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[42]
+	mi := &file_compute_driver_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2884,7 +2972,7 @@ func (x *SuspendSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendSandboxRequest.ProtoReflect.Descriptor instead.
 func (*SuspendSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{42}
+	return file_compute_driver_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SuspendSandboxRequest) GetSandbox() string {
@@ -2902,7 +2990,7 @@ type SuspendSandboxResponse struct {
 
 func (x *SuspendSandboxResponse) Reset() {
 	*x = SuspendSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[43]
+	mi := &file_compute_driver_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2914,7 +3002,7 @@ func (x *SuspendSandboxResponse) String() string {
 func (*SuspendSandboxResponse) ProtoMessage() {}
 
 func (x *SuspendSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[43]
+	mi := &file_compute_driver_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2927,7 +3015,7 @@ func (x *SuspendSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendSandboxResponse.ProtoReflect.Descriptor instead.
 func (*SuspendSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{43}
+	return file_compute_driver_proto_rawDescGZIP(), []int{44}
 }
 
 type StartSandboxResponse struct {
@@ -2941,7 +3029,7 @@ type StartSandboxResponse struct {
 
 func (x *StartSandboxResponse) Reset() {
 	*x = StartSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[44]
+	mi := &file_compute_driver_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2953,7 +3041,7 @@ func (x *StartSandboxResponse) String() string {
 func (*StartSandboxResponse) ProtoMessage() {}
 
 func (x *StartSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[44]
+	mi := &file_compute_driver_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2966,7 +3054,7 @@ func (x *StartSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartSandboxResponse.ProtoReflect.Descriptor instead.
 func (*StartSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{44}
+	return file_compute_driver_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *StartSandboxResponse) GetRuntimeIdentity() string {
@@ -2988,7 +3076,7 @@ type DeleteSandboxRequest struct {
 
 func (x *DeleteSandboxRequest) Reset() {
 	*x = DeleteSandboxRequest{}
-	mi := &file_compute_driver_proto_msgTypes[45]
+	mi := &file_compute_driver_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3000,7 +3088,7 @@ func (x *DeleteSandboxRequest) String() string {
 func (*DeleteSandboxRequest) ProtoMessage() {}
 
 func (x *DeleteSandboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[45]
+	mi := &file_compute_driver_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3013,7 +3101,7 @@ func (x *DeleteSandboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSandboxRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSandboxRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{45}
+	return file_compute_driver_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *DeleteSandboxRequest) GetSandboxId() string {
@@ -3040,7 +3128,7 @@ type DeleteSandboxResponse struct {
 
 func (x *DeleteSandboxResponse) Reset() {
 	*x = DeleteSandboxResponse{}
-	mi := &file_compute_driver_proto_msgTypes[46]
+	mi := &file_compute_driver_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3052,7 +3140,7 @@ func (x *DeleteSandboxResponse) String() string {
 func (*DeleteSandboxResponse) ProtoMessage() {}
 
 func (x *DeleteSandboxResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[46]
+	mi := &file_compute_driver_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3065,7 +3153,7 @@ func (x *DeleteSandboxResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSandboxResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSandboxResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{46}
+	return file_compute_driver_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *DeleteSandboxResponse) GetDeleted() bool {
@@ -3083,7 +3171,7 @@ type WatchSandboxesRequest struct {
 
 func (x *WatchSandboxesRequest) Reset() {
 	*x = WatchSandboxesRequest{}
-	mi := &file_compute_driver_proto_msgTypes[47]
+	mi := &file_compute_driver_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3095,7 +3183,7 @@ func (x *WatchSandboxesRequest) String() string {
 func (*WatchSandboxesRequest) ProtoMessage() {}
 
 func (x *WatchSandboxesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[47]
+	mi := &file_compute_driver_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3108,7 +3196,7 @@ func (x *WatchSandboxesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchSandboxesRequest.ProtoReflect.Descriptor instead.
 func (*WatchSandboxesRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{47}
+	return file_compute_driver_proto_rawDescGZIP(), []int{48}
 }
 
 type WatchSandboxesSandboxEvent struct {
@@ -3121,7 +3209,7 @@ type WatchSandboxesSandboxEvent struct {
 
 func (x *WatchSandboxesSandboxEvent) Reset() {
 	*x = WatchSandboxesSandboxEvent{}
-	mi := &file_compute_driver_proto_msgTypes[48]
+	mi := &file_compute_driver_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3133,7 +3221,7 @@ func (x *WatchSandboxesSandboxEvent) String() string {
 func (*WatchSandboxesSandboxEvent) ProtoMessage() {}
 
 func (x *WatchSandboxesSandboxEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[48]
+	mi := &file_compute_driver_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3146,7 +3234,7 @@ func (x *WatchSandboxesSandboxEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchSandboxesSandboxEvent.ProtoReflect.Descriptor instead.
 func (*WatchSandboxesSandboxEvent) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{48}
+	return file_compute_driver_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *WatchSandboxesSandboxEvent) GetSandbox() *DriverSandbox {
@@ -3166,7 +3254,7 @@ type WatchSandboxesDeletedEvent struct {
 
 func (x *WatchSandboxesDeletedEvent) Reset() {
 	*x = WatchSandboxesDeletedEvent{}
-	mi := &file_compute_driver_proto_msgTypes[49]
+	mi := &file_compute_driver_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3178,7 +3266,7 @@ func (x *WatchSandboxesDeletedEvent) String() string {
 func (*WatchSandboxesDeletedEvent) ProtoMessage() {}
 
 func (x *WatchSandboxesDeletedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[49]
+	mi := &file_compute_driver_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3191,7 +3279,7 @@ func (x *WatchSandboxesDeletedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchSandboxesDeletedEvent.ProtoReflect.Descriptor instead.
 func (*WatchSandboxesDeletedEvent) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{49}
+	return file_compute_driver_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *WatchSandboxesDeletedEvent) GetSandboxId() string {
@@ -3213,7 +3301,7 @@ type WatchSandboxesPlatformEvent struct {
 
 func (x *WatchSandboxesPlatformEvent) Reset() {
 	*x = WatchSandboxesPlatformEvent{}
-	mi := &file_compute_driver_proto_msgTypes[50]
+	mi := &file_compute_driver_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3225,7 +3313,7 @@ func (x *WatchSandboxesPlatformEvent) String() string {
 func (*WatchSandboxesPlatformEvent) ProtoMessage() {}
 
 func (x *WatchSandboxesPlatformEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[50]
+	mi := &file_compute_driver_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3238,7 +3326,7 @@ func (x *WatchSandboxesPlatformEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchSandboxesPlatformEvent.ProtoReflect.Descriptor instead.
 func (*WatchSandboxesPlatformEvent) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{50}
+	return file_compute_driver_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *WatchSandboxesPlatformEvent) GetSandboxId() string {
@@ -3269,7 +3357,7 @@ type WatchSandboxesEvent struct {
 
 func (x *WatchSandboxesEvent) Reset() {
 	*x = WatchSandboxesEvent{}
-	mi := &file_compute_driver_proto_msgTypes[51]
+	mi := &file_compute_driver_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3281,7 +3369,7 @@ func (x *WatchSandboxesEvent) String() string {
 func (*WatchSandboxesEvent) ProtoMessage() {}
 
 func (x *WatchSandboxesEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[51]
+	mi := &file_compute_driver_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3294,7 +3382,7 @@ func (x *WatchSandboxesEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchSandboxesEvent.ProtoReflect.Descriptor instead.
 func (*WatchSandboxesEvent) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{51}
+	return file_compute_driver_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *WatchSandboxesEvent) GetPayload() isWatchSandboxesEvent_Payload {
@@ -3366,7 +3454,7 @@ type EnsureWorkspaceRequest struct {
 
 func (x *EnsureWorkspaceRequest) Reset() {
 	*x = EnsureWorkspaceRequest{}
-	mi := &file_compute_driver_proto_msgTypes[52]
+	mi := &file_compute_driver_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3378,7 +3466,7 @@ func (x *EnsureWorkspaceRequest) String() string {
 func (*EnsureWorkspaceRequest) ProtoMessage() {}
 
 func (x *EnsureWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[52]
+	mi := &file_compute_driver_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3391,7 +3479,7 @@ func (x *EnsureWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*EnsureWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{52}
+	return file_compute_driver_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *EnsureWorkspaceRequest) GetWorkspace() string {
@@ -3409,7 +3497,7 @@ type EnsureWorkspaceResponse struct {
 
 func (x *EnsureWorkspaceResponse) Reset() {
 	*x = EnsureWorkspaceResponse{}
-	mi := &file_compute_driver_proto_msgTypes[53]
+	mi := &file_compute_driver_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3421,7 +3509,7 @@ func (x *EnsureWorkspaceResponse) String() string {
 func (*EnsureWorkspaceResponse) ProtoMessage() {}
 
 func (x *EnsureWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[53]
+	mi := &file_compute_driver_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3434,7 +3522,7 @@ func (x *EnsureWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*EnsureWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{53}
+	return file_compute_driver_proto_rawDescGZIP(), []int{54}
 }
 
 type DeleteWorkspaceRequest struct {
@@ -3447,7 +3535,7 @@ type DeleteWorkspaceRequest struct {
 
 func (x *DeleteWorkspaceRequest) Reset() {
 	*x = DeleteWorkspaceRequest{}
-	mi := &file_compute_driver_proto_msgTypes[54]
+	mi := &file_compute_driver_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3459,7 +3547,7 @@ func (x *DeleteWorkspaceRequest) String() string {
 func (*DeleteWorkspaceRequest) ProtoMessage() {}
 
 func (x *DeleteWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[54]
+	mi := &file_compute_driver_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3472,7 +3560,7 @@ func (x *DeleteWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{54}
+	return file_compute_driver_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *DeleteWorkspaceRequest) GetWorkspace() string {
@@ -3490,7 +3578,7 @@ type DeleteWorkspaceResponse struct {
 
 func (x *DeleteWorkspaceResponse) Reset() {
 	*x = DeleteWorkspaceResponse{}
-	mi := &file_compute_driver_proto_msgTypes[55]
+	mi := &file_compute_driver_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3502,7 +3590,7 @@ func (x *DeleteWorkspaceResponse) String() string {
 func (*DeleteWorkspaceResponse) ProtoMessage() {}
 
 func (x *DeleteWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_compute_driver_proto_msgTypes[55]
+	mi := &file_compute_driver_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3515,7 +3603,7 @@ func (x *DeleteWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_compute_driver_proto_rawDescGZIP(), []int{55}
+	return file_compute_driver_proto_rawDescGZIP(), []int{56}
 }
 
 var File_compute_driver_proto protoreflect.FileDescriptor
@@ -3551,15 +3639,28 @@ const file_compute_driver_proto_rawDesc = "" +
 	" \x01(\tR\x13rootfsTarStagingDir\x12/\n" +
 	"\x14rootfs_tar_max_bytes\x18\v \x01(\x04R\x11rootfsTarMaxBytes\x12B\n" +
 	"\textension\x18\f \x01(\v2$.openshell.extension.v1.PeerMetadataR\textension\x12:\n" +
-	"\x19resource_admission_policy\x18\r \x01(\tR\x17resourceAdmissionPolicyJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fsupports_gpuR\tgpu_count\"B\n" +
+	"\x19resource_admission_policy\x18\r \x01(\tR\x17resourceAdmissionPolicyJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fsupports_gpuR\tgpu_count\"{\n" +
 	"\x1aAuthenticateSandboxRequest\x12$\n" +
 	"\n" +
 	"credential\x18\x01 \x01(\tB\x04\x88\xb5\x18\x01R\n" +
-	"credential\"g\n" +
+	"credential\x127\n" +
+	"\x17supervisor_registration\x18\x02 \x01(\bR\x16supervisorRegistration\"\xd6\x01\n" +
 	"\x1bAuthenticateSandboxResponse\x12\x1d\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tR\tsandboxId\x12)\n" +
-	"\x10runtime_identity\x18\x02 \x01(\tR\x0fruntimeIdentity\"\xe2\x01\n" +
+	"\x10runtime_identity\x18\x02 \x01(\tR\x0fruntimeIdentity\x12m\n" +
+	"\x17supervisor_registration\x18\x03 \x01(\v24.openshell.compute.v1.SupervisorRegistrationIdentityR\x16supervisorRegistration\"\xab\x02\n" +
+	"\x1eSupervisorRegistrationIdentity\x12\x14\n" +
+	"\x05route\x18\x01 \x01(\tR\x05route\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\tR\n" +
+	"generation\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\x12q\n" +
+	"\x0fresource_claims\x18\x04 \x03(\v2H.openshell.compute.v1.SupervisorRegistrationIdentity.ResourceClaimsEntryR\x0eresourceClaims\x1aA\n" +
+	"\x13ResourceClaimsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe2\x01\n" +
 	"\x14ResourceCapabilities\x12?\n" +
 	"\x03cpu\x18\x01 \x01(\v2-.openshell.compute.v1.CpuResourceCapabilitiesR\x03cpu\x12H\n" +
 	"\x06memory\x18\x02 \x01(\v20.openshell.compute.v1.MemoryResourceCapabilitiesR\x06memory\x12?\n" +
@@ -3808,7 +3909,7 @@ func file_compute_driver_proto_rawDescGZIP() []byte {
 	return file_compute_driver_proto_rawDescData
 }
 
-var file_compute_driver_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_compute_driver_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_compute_driver_proto_goTypes = []any{
 	(*UpdateSandboxConfigurationRequest)(nil),    // 0: openshell.compute.v1.UpdateSandboxConfigurationRequest
 	(*SandboxMainProcessUpdate)(nil),             // 1: openshell.compute.v1.SandboxMainProcessUpdate
@@ -3818,146 +3919,150 @@ var file_compute_driver_proto_goTypes = []any{
 	(*GetCapabilitiesResponse)(nil),              // 5: openshell.compute.v1.GetCapabilitiesResponse
 	(*AuthenticateSandboxRequest)(nil),           // 6: openshell.compute.v1.AuthenticateSandboxRequest
 	(*AuthenticateSandboxResponse)(nil),          // 7: openshell.compute.v1.AuthenticateSandboxResponse
-	(*ResourceCapabilities)(nil),                 // 8: openshell.compute.v1.ResourceCapabilities
-	(*CpuResourceCapabilities)(nil),              // 9: openshell.compute.v1.CpuResourceCapabilities
-	(*MemoryResourceCapabilities)(nil),           // 10: openshell.compute.v1.MemoryResourceCapabilities
-	(*GpuResourceCapabilities)(nil),              // 11: openshell.compute.v1.GpuResourceCapabilities
-	(*DriverSandbox)(nil),                        // 12: openshell.compute.v1.DriverSandbox
-	(*DriverSandboxSpec)(nil),                    // 13: openshell.compute.v1.DriverSandboxSpec
-	(*IsolationBackendRegistration)(nil),         // 14: openshell.compute.v1.IsolationBackendRegistration
-	(*IsolationBackendTcpEndpoint)(nil),          // 15: openshell.compute.v1.IsolationBackendTcpEndpoint
-	(*IsolationBackendVsockEndpoint)(nil),        // 16: openshell.compute.v1.IsolationBackendVsockEndpoint
-	(*WorkloadIdentityRequest)(nil),              // 17: openshell.compute.v1.WorkloadIdentityRequest
-	(*ResolvedWorkloadIdentity)(nil),             // 18: openshell.compute.v1.ResolvedWorkloadIdentity
-	(*DriverFenceEvidence)(nil),                  // 19: openshell.compute.v1.DriverFenceEvidence
-	(*ResourceRequirements)(nil),                 // 20: openshell.compute.v1.ResourceRequirements
-	(*GpuResourceRequirements)(nil),              // 21: openshell.compute.v1.GpuResourceRequirements
-	(*DriverSandboxTemplate)(nil),                // 22: openshell.compute.v1.DriverSandboxTemplate
-	(*DriverResourceRequirements)(nil),           // 23: openshell.compute.v1.DriverResourceRequirements
-	(*DriverSandboxStatus)(nil),                  // 24: openshell.compute.v1.DriverSandboxStatus
-	(*DriverCondition)(nil),                      // 25: openshell.compute.v1.DriverCondition
-	(*DriverPlatformEvent)(nil),                  // 26: openshell.compute.v1.DriverPlatformEvent
-	(*ValidateSandboxCreateRequest)(nil),         // 27: openshell.compute.v1.ValidateSandboxCreateRequest
-	(*ValidateSandboxCreateResponse)(nil),        // 28: openshell.compute.v1.ValidateSandboxCreateResponse
-	(*GetSandboxRequest)(nil),                    // 29: openshell.compute.v1.GetSandboxRequest
-	(*GetSandboxResponse)(nil),                   // 30: openshell.compute.v1.GetSandboxResponse
-	(*ResolveSupervisorAppEndpointRequest)(nil),  // 31: openshell.compute.v1.ResolveSupervisorAppEndpointRequest
-	(*ResolveSupervisorAppEndpointResponse)(nil), // 32: openshell.compute.v1.ResolveSupervisorAppEndpointResponse
-	(*SupervisorAppEndpoint)(nil),                // 33: openshell.compute.v1.SupervisorAppEndpoint
-	(*ListSandboxesRequest)(nil),                 // 34: openshell.compute.v1.ListSandboxesRequest
-	(*ListSandboxesResponse)(nil),                // 35: openshell.compute.v1.ListSandboxesResponse
-	(*CreateSandboxRequest)(nil),                 // 36: openshell.compute.v1.CreateSandboxRequest
-	(*CreateSandboxResponse)(nil),                // 37: openshell.compute.v1.CreateSandboxResponse
-	(*SandboxUpdatePreconditions)(nil),           // 38: openshell.compute.v1.SandboxUpdatePreconditions
-	(*StopSandboxRequest)(nil),                   // 39: openshell.compute.v1.StopSandboxRequest
-	(*StopSandboxResponse)(nil),                  // 40: openshell.compute.v1.StopSandboxResponse
-	(*StartSandboxRequest)(nil),                  // 41: openshell.compute.v1.StartSandboxRequest
-	(*SuspendSandboxRequest)(nil),                // 42: openshell.compute.v1.SuspendSandboxRequest
-	(*SuspendSandboxResponse)(nil),               // 43: openshell.compute.v1.SuspendSandboxResponse
-	(*StartSandboxResponse)(nil),                 // 44: openshell.compute.v1.StartSandboxResponse
-	(*DeleteSandboxRequest)(nil),                 // 45: openshell.compute.v1.DeleteSandboxRequest
-	(*DeleteSandboxResponse)(nil),                // 46: openshell.compute.v1.DeleteSandboxResponse
-	(*WatchSandboxesRequest)(nil),                // 47: openshell.compute.v1.WatchSandboxesRequest
-	(*WatchSandboxesSandboxEvent)(nil),           // 48: openshell.compute.v1.WatchSandboxesSandboxEvent
-	(*WatchSandboxesDeletedEvent)(nil),           // 49: openshell.compute.v1.WatchSandboxesDeletedEvent
-	(*WatchSandboxesPlatformEvent)(nil),          // 50: openshell.compute.v1.WatchSandboxesPlatformEvent
-	(*WatchSandboxesEvent)(nil),                  // 51: openshell.compute.v1.WatchSandboxesEvent
-	(*EnsureWorkspaceRequest)(nil),               // 52: openshell.compute.v1.EnsureWorkspaceRequest
-	(*EnsureWorkspaceResponse)(nil),              // 53: openshell.compute.v1.EnsureWorkspaceResponse
-	(*DeleteWorkspaceRequest)(nil),               // 54: openshell.compute.v1.DeleteWorkspaceRequest
-	(*DeleteWorkspaceResponse)(nil),              // 55: openshell.compute.v1.DeleteWorkspaceResponse
-	nil,                                          // 56: openshell.compute.v1.SandboxEnvironmentUpdate.ValuesEntry
-	nil,                                          // 57: openshell.compute.v1.DriverSandboxSpec.EnvironmentEntry
-	nil,                                          // 58: openshell.compute.v1.DriverFenceEvidence.ResourceClaimsEntry
-	nil,                                          // 59: openshell.compute.v1.DriverSandboxTemplate.LabelsEntry
-	nil,                                          // 60: openshell.compute.v1.DriverSandboxTemplate.EnvironmentEntry
-	nil,                                          // 61: openshell.compute.v1.DriverPlatformEvent.MetadataEntry
-	(*extensionv1.PeerMetadata)(nil),             // 62: openshell.extension.v1.PeerMetadata
-	(*sandboxv1.SandboxPolicy)(nil),              // 63: openshell.sandbox.v1.SandboxPolicy
-	(*structpb.Struct)(nil),                      // 64: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),                // 65: google.protobuf.Timestamp
+	(*SupervisorRegistrationIdentity)(nil),       // 8: openshell.compute.v1.SupervisorRegistrationIdentity
+	(*ResourceCapabilities)(nil),                 // 9: openshell.compute.v1.ResourceCapabilities
+	(*CpuResourceCapabilities)(nil),              // 10: openshell.compute.v1.CpuResourceCapabilities
+	(*MemoryResourceCapabilities)(nil),           // 11: openshell.compute.v1.MemoryResourceCapabilities
+	(*GpuResourceCapabilities)(nil),              // 12: openshell.compute.v1.GpuResourceCapabilities
+	(*DriverSandbox)(nil),                        // 13: openshell.compute.v1.DriverSandbox
+	(*DriverSandboxSpec)(nil),                    // 14: openshell.compute.v1.DriverSandboxSpec
+	(*IsolationBackendRegistration)(nil),         // 15: openshell.compute.v1.IsolationBackendRegistration
+	(*IsolationBackendTcpEndpoint)(nil),          // 16: openshell.compute.v1.IsolationBackendTcpEndpoint
+	(*IsolationBackendVsockEndpoint)(nil),        // 17: openshell.compute.v1.IsolationBackendVsockEndpoint
+	(*WorkloadIdentityRequest)(nil),              // 18: openshell.compute.v1.WorkloadIdentityRequest
+	(*ResolvedWorkloadIdentity)(nil),             // 19: openshell.compute.v1.ResolvedWorkloadIdentity
+	(*DriverFenceEvidence)(nil),                  // 20: openshell.compute.v1.DriverFenceEvidence
+	(*ResourceRequirements)(nil),                 // 21: openshell.compute.v1.ResourceRequirements
+	(*GpuResourceRequirements)(nil),              // 22: openshell.compute.v1.GpuResourceRequirements
+	(*DriverSandboxTemplate)(nil),                // 23: openshell.compute.v1.DriverSandboxTemplate
+	(*DriverResourceRequirements)(nil),           // 24: openshell.compute.v1.DriverResourceRequirements
+	(*DriverSandboxStatus)(nil),                  // 25: openshell.compute.v1.DriverSandboxStatus
+	(*DriverCondition)(nil),                      // 26: openshell.compute.v1.DriverCondition
+	(*DriverPlatformEvent)(nil),                  // 27: openshell.compute.v1.DriverPlatformEvent
+	(*ValidateSandboxCreateRequest)(nil),         // 28: openshell.compute.v1.ValidateSandboxCreateRequest
+	(*ValidateSandboxCreateResponse)(nil),        // 29: openshell.compute.v1.ValidateSandboxCreateResponse
+	(*GetSandboxRequest)(nil),                    // 30: openshell.compute.v1.GetSandboxRequest
+	(*GetSandboxResponse)(nil),                   // 31: openshell.compute.v1.GetSandboxResponse
+	(*ResolveSupervisorAppEndpointRequest)(nil),  // 32: openshell.compute.v1.ResolveSupervisorAppEndpointRequest
+	(*ResolveSupervisorAppEndpointResponse)(nil), // 33: openshell.compute.v1.ResolveSupervisorAppEndpointResponse
+	(*SupervisorAppEndpoint)(nil),                // 34: openshell.compute.v1.SupervisorAppEndpoint
+	(*ListSandboxesRequest)(nil),                 // 35: openshell.compute.v1.ListSandboxesRequest
+	(*ListSandboxesResponse)(nil),                // 36: openshell.compute.v1.ListSandboxesResponse
+	(*CreateSandboxRequest)(nil),                 // 37: openshell.compute.v1.CreateSandboxRequest
+	(*CreateSandboxResponse)(nil),                // 38: openshell.compute.v1.CreateSandboxResponse
+	(*SandboxUpdatePreconditions)(nil),           // 39: openshell.compute.v1.SandboxUpdatePreconditions
+	(*StopSandboxRequest)(nil),                   // 40: openshell.compute.v1.StopSandboxRequest
+	(*StopSandboxResponse)(nil),                  // 41: openshell.compute.v1.StopSandboxResponse
+	(*StartSandboxRequest)(nil),                  // 42: openshell.compute.v1.StartSandboxRequest
+	(*SuspendSandboxRequest)(nil),                // 43: openshell.compute.v1.SuspendSandboxRequest
+	(*SuspendSandboxResponse)(nil),               // 44: openshell.compute.v1.SuspendSandboxResponse
+	(*StartSandboxResponse)(nil),                 // 45: openshell.compute.v1.StartSandboxResponse
+	(*DeleteSandboxRequest)(nil),                 // 46: openshell.compute.v1.DeleteSandboxRequest
+	(*DeleteSandboxResponse)(nil),                // 47: openshell.compute.v1.DeleteSandboxResponse
+	(*WatchSandboxesRequest)(nil),                // 48: openshell.compute.v1.WatchSandboxesRequest
+	(*WatchSandboxesSandboxEvent)(nil),           // 49: openshell.compute.v1.WatchSandboxesSandboxEvent
+	(*WatchSandboxesDeletedEvent)(nil),           // 50: openshell.compute.v1.WatchSandboxesDeletedEvent
+	(*WatchSandboxesPlatformEvent)(nil),          // 51: openshell.compute.v1.WatchSandboxesPlatformEvent
+	(*WatchSandboxesEvent)(nil),                  // 52: openshell.compute.v1.WatchSandboxesEvent
+	(*EnsureWorkspaceRequest)(nil),               // 53: openshell.compute.v1.EnsureWorkspaceRequest
+	(*EnsureWorkspaceResponse)(nil),              // 54: openshell.compute.v1.EnsureWorkspaceResponse
+	(*DeleteWorkspaceRequest)(nil),               // 55: openshell.compute.v1.DeleteWorkspaceRequest
+	(*DeleteWorkspaceResponse)(nil),              // 56: openshell.compute.v1.DeleteWorkspaceResponse
+	nil,                                          // 57: openshell.compute.v1.SandboxEnvironmentUpdate.ValuesEntry
+	nil,                                          // 58: openshell.compute.v1.SupervisorRegistrationIdentity.ResourceClaimsEntry
+	nil,                                          // 59: openshell.compute.v1.DriverSandboxSpec.EnvironmentEntry
+	nil,                                          // 60: openshell.compute.v1.DriverFenceEvidence.ResourceClaimsEntry
+	nil,                                          // 61: openshell.compute.v1.DriverSandboxTemplate.LabelsEntry
+	nil,                                          // 62: openshell.compute.v1.DriverSandboxTemplate.EnvironmentEntry
+	nil,                                          // 63: openshell.compute.v1.DriverPlatformEvent.MetadataEntry
+	(*extensionv1.PeerMetadata)(nil),             // 64: openshell.extension.v1.PeerMetadata
+	(*sandboxv1.SandboxPolicy)(nil),              // 65: openshell.sandbox.v1.SandboxPolicy
+	(*structpb.Struct)(nil),                      // 66: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),                // 67: google.protobuf.Timestamp
 }
 var file_compute_driver_proto_depIdxs = []int32{
-	38, // 0: openshell.compute.v1.UpdateSandboxConfigurationRequest.preconditions:type_name -> openshell.compute.v1.SandboxUpdatePreconditions
+	39, // 0: openshell.compute.v1.UpdateSandboxConfigurationRequest.preconditions:type_name -> openshell.compute.v1.SandboxUpdatePreconditions
 	1,  // 1: openshell.compute.v1.UpdateSandboxConfigurationRequest.main_process:type_name -> openshell.compute.v1.SandboxMainProcessUpdate
 	2,  // 2: openshell.compute.v1.UpdateSandboxConfigurationRequest.environment:type_name -> openshell.compute.v1.SandboxEnvironmentUpdate
-	56, // 3: openshell.compute.v1.SandboxEnvironmentUpdate.values:type_name -> openshell.compute.v1.SandboxEnvironmentUpdate.ValuesEntry
-	62, // 4: openshell.compute.v1.GetCapabilitiesRequest.gateway:type_name -> openshell.extension.v1.PeerMetadata
-	8,  // 5: openshell.compute.v1.GetCapabilitiesResponse.resource_capabilities:type_name -> openshell.compute.v1.ResourceCapabilities
-	62, // 6: openshell.compute.v1.GetCapabilitiesResponse.extension:type_name -> openshell.extension.v1.PeerMetadata
-	9,  // 7: openshell.compute.v1.ResourceCapabilities.cpu:type_name -> openshell.compute.v1.CpuResourceCapabilities
-	10, // 8: openshell.compute.v1.ResourceCapabilities.memory:type_name -> openshell.compute.v1.MemoryResourceCapabilities
-	11, // 9: openshell.compute.v1.ResourceCapabilities.gpu:type_name -> openshell.compute.v1.GpuResourceCapabilities
-	13, // 10: openshell.compute.v1.DriverSandbox.spec:type_name -> openshell.compute.v1.DriverSandboxSpec
-	24, // 11: openshell.compute.v1.DriverSandbox.status:type_name -> openshell.compute.v1.DriverSandboxStatus
-	57, // 12: openshell.compute.v1.DriverSandboxSpec.environment:type_name -> openshell.compute.v1.DriverSandboxSpec.EnvironmentEntry
-	22, // 13: openshell.compute.v1.DriverSandboxSpec.template:type_name -> openshell.compute.v1.DriverSandboxTemplate
-	63, // 14: openshell.compute.v1.DriverSandboxSpec.policy:type_name -> openshell.sandbox.v1.SandboxPolicy
-	20, // 15: openshell.compute.v1.DriverSandboxSpec.resource_requirements:type_name -> openshell.compute.v1.ResourceRequirements
-	17, // 16: openshell.compute.v1.DriverSandboxSpec.workload_identity:type_name -> openshell.compute.v1.WorkloadIdentityRequest
-	14, // 17: openshell.compute.v1.DriverSandboxSpec.isolation_backend:type_name -> openshell.compute.v1.IsolationBackendRegistration
-	15, // 18: openshell.compute.v1.IsolationBackendRegistration.tcp:type_name -> openshell.compute.v1.IsolationBackendTcpEndpoint
-	16, // 19: openshell.compute.v1.IsolationBackendRegistration.vsock:type_name -> openshell.compute.v1.IsolationBackendVsockEndpoint
-	58, // 20: openshell.compute.v1.DriverFenceEvidence.resource_claims:type_name -> openshell.compute.v1.DriverFenceEvidence.ResourceClaimsEntry
-	21, // 21: openshell.compute.v1.ResourceRequirements.gpu:type_name -> openshell.compute.v1.GpuResourceRequirements
-	59, // 22: openshell.compute.v1.DriverSandboxTemplate.labels:type_name -> openshell.compute.v1.DriverSandboxTemplate.LabelsEntry
-	60, // 23: openshell.compute.v1.DriverSandboxTemplate.environment:type_name -> openshell.compute.v1.DriverSandboxTemplate.EnvironmentEntry
-	23, // 24: openshell.compute.v1.DriverSandboxTemplate.resources:type_name -> openshell.compute.v1.DriverResourceRequirements
-	64, // 25: openshell.compute.v1.DriverSandboxTemplate.platform_config:type_name -> google.protobuf.Struct
-	64, // 26: openshell.compute.v1.DriverSandboxTemplate.driver_config:type_name -> google.protobuf.Struct
-	25, // 27: openshell.compute.v1.DriverSandboxStatus.conditions:type_name -> openshell.compute.v1.DriverCondition
-	18, // 28: openshell.compute.v1.DriverSandboxStatus.resolved_identity:type_name -> openshell.compute.v1.ResolvedWorkloadIdentity
-	19, // 29: openshell.compute.v1.DriverSandboxStatus.fence_evidence:type_name -> openshell.compute.v1.DriverFenceEvidence
-	65, // 30: openshell.compute.v1.DriverCondition.transition_time:type_name -> google.protobuf.Timestamp
-	65, // 31: openshell.compute.v1.DriverPlatformEvent.event_time:type_name -> google.protobuf.Timestamp
-	61, // 32: openshell.compute.v1.DriverPlatformEvent.metadata:type_name -> openshell.compute.v1.DriverPlatformEvent.MetadataEntry
-	12, // 33: openshell.compute.v1.ValidateSandboxCreateRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
-	12, // 34: openshell.compute.v1.GetSandboxResponse.sandbox:type_name -> openshell.compute.v1.DriverSandbox
-	33, // 35: openshell.compute.v1.ResolveSupervisorAppEndpointResponse.supervisor_app_endpoint:type_name -> openshell.compute.v1.SupervisorAppEndpoint
-	12, // 36: openshell.compute.v1.ListSandboxesResponse.sandboxes:type_name -> openshell.compute.v1.DriverSandbox
-	12, // 37: openshell.compute.v1.CreateSandboxRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
-	14, // 38: openshell.compute.v1.StartSandboxRequest.isolation_backend:type_name -> openshell.compute.v1.IsolationBackendRegistration
-	12, // 39: openshell.compute.v1.StartSandboxRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
-	12, // 40: openshell.compute.v1.WatchSandboxesSandboxEvent.sandbox:type_name -> openshell.compute.v1.DriverSandbox
-	26, // 41: openshell.compute.v1.WatchSandboxesPlatformEvent.event:type_name -> openshell.compute.v1.DriverPlatformEvent
-	48, // 42: openshell.compute.v1.WatchSandboxesEvent.sandbox:type_name -> openshell.compute.v1.WatchSandboxesSandboxEvent
-	49, // 43: openshell.compute.v1.WatchSandboxesEvent.deleted:type_name -> openshell.compute.v1.WatchSandboxesDeletedEvent
-	50, // 44: openshell.compute.v1.WatchSandboxesEvent.platform_event:type_name -> openshell.compute.v1.WatchSandboxesPlatformEvent
-	4,  // 45: openshell.compute.v1.ComputeDriver.GetCapabilities:input_type -> openshell.compute.v1.GetCapabilitiesRequest
-	6,  // 46: openshell.compute.v1.ComputeDriver.AuthenticateSandbox:input_type -> openshell.compute.v1.AuthenticateSandboxRequest
-	27, // 47: openshell.compute.v1.ComputeDriver.ValidateSandboxCreate:input_type -> openshell.compute.v1.ValidateSandboxCreateRequest
-	29, // 48: openshell.compute.v1.ComputeDriver.GetSandbox:input_type -> openshell.compute.v1.GetSandboxRequest
-	34, // 49: openshell.compute.v1.ComputeDriver.ListSandboxes:input_type -> openshell.compute.v1.ListSandboxesRequest
-	36, // 50: openshell.compute.v1.ComputeDriver.CreateSandbox:input_type -> openshell.compute.v1.CreateSandboxRequest
-	39, // 51: openshell.compute.v1.ComputeDriver.StopSandbox:input_type -> openshell.compute.v1.StopSandboxRequest
-	41, // 52: openshell.compute.v1.ComputeDriver.StartSandbox:input_type -> openshell.compute.v1.StartSandboxRequest
-	42, // 53: openshell.compute.v1.ComputeDriver.SuspendSandbox:input_type -> openshell.compute.v1.SuspendSandboxRequest
-	45, // 54: openshell.compute.v1.ComputeDriver.DeleteSandbox:input_type -> openshell.compute.v1.DeleteSandboxRequest
-	47, // 55: openshell.compute.v1.ComputeDriver.WatchSandboxes:input_type -> openshell.compute.v1.WatchSandboxesRequest
-	52, // 56: openshell.compute.v1.ComputeDriver.EnsureWorkspace:input_type -> openshell.compute.v1.EnsureWorkspaceRequest
-	54, // 57: openshell.compute.v1.ComputeDriver.DeleteWorkspace:input_type -> openshell.compute.v1.DeleteWorkspaceRequest
-	31, // 58: openshell.compute.v1.ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint:input_type -> openshell.compute.v1.ResolveSupervisorAppEndpointRequest
-	0,  // 59: openshell.compute.v1.ComputeDriverConfigurationUpdates.UpdateSandboxConfiguration:input_type -> openshell.compute.v1.UpdateSandboxConfigurationRequest
-	5,  // 60: openshell.compute.v1.ComputeDriver.GetCapabilities:output_type -> openshell.compute.v1.GetCapabilitiesResponse
-	7,  // 61: openshell.compute.v1.ComputeDriver.AuthenticateSandbox:output_type -> openshell.compute.v1.AuthenticateSandboxResponse
-	28, // 62: openshell.compute.v1.ComputeDriver.ValidateSandboxCreate:output_type -> openshell.compute.v1.ValidateSandboxCreateResponse
-	30, // 63: openshell.compute.v1.ComputeDriver.GetSandbox:output_type -> openshell.compute.v1.GetSandboxResponse
-	35, // 64: openshell.compute.v1.ComputeDriver.ListSandboxes:output_type -> openshell.compute.v1.ListSandboxesResponse
-	37, // 65: openshell.compute.v1.ComputeDriver.CreateSandbox:output_type -> openshell.compute.v1.CreateSandboxResponse
-	40, // 66: openshell.compute.v1.ComputeDriver.StopSandbox:output_type -> openshell.compute.v1.StopSandboxResponse
-	44, // 67: openshell.compute.v1.ComputeDriver.StartSandbox:output_type -> openshell.compute.v1.StartSandboxResponse
-	43, // 68: openshell.compute.v1.ComputeDriver.SuspendSandbox:output_type -> openshell.compute.v1.SuspendSandboxResponse
-	46, // 69: openshell.compute.v1.ComputeDriver.DeleteSandbox:output_type -> openshell.compute.v1.DeleteSandboxResponse
-	51, // 70: openshell.compute.v1.ComputeDriver.WatchSandboxes:output_type -> openshell.compute.v1.WatchSandboxesEvent
-	53, // 71: openshell.compute.v1.ComputeDriver.EnsureWorkspace:output_type -> openshell.compute.v1.EnsureWorkspaceResponse
-	55, // 72: openshell.compute.v1.ComputeDriver.DeleteWorkspace:output_type -> openshell.compute.v1.DeleteWorkspaceResponse
-	32, // 73: openshell.compute.v1.ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint:output_type -> openshell.compute.v1.ResolveSupervisorAppEndpointResponse
-	3,  // 74: openshell.compute.v1.ComputeDriverConfigurationUpdates.UpdateSandboxConfiguration:output_type -> openshell.compute.v1.UpdateSandboxConfigurationResponse
-	60, // [60:75] is the sub-list for method output_type
-	45, // [45:60] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	57, // 3: openshell.compute.v1.SandboxEnvironmentUpdate.values:type_name -> openshell.compute.v1.SandboxEnvironmentUpdate.ValuesEntry
+	64, // 4: openshell.compute.v1.GetCapabilitiesRequest.gateway:type_name -> openshell.extension.v1.PeerMetadata
+	9,  // 5: openshell.compute.v1.GetCapabilitiesResponse.resource_capabilities:type_name -> openshell.compute.v1.ResourceCapabilities
+	64, // 6: openshell.compute.v1.GetCapabilitiesResponse.extension:type_name -> openshell.extension.v1.PeerMetadata
+	8,  // 7: openshell.compute.v1.AuthenticateSandboxResponse.supervisor_registration:type_name -> openshell.compute.v1.SupervisorRegistrationIdentity
+	58, // 8: openshell.compute.v1.SupervisorRegistrationIdentity.resource_claims:type_name -> openshell.compute.v1.SupervisorRegistrationIdentity.ResourceClaimsEntry
+	10, // 9: openshell.compute.v1.ResourceCapabilities.cpu:type_name -> openshell.compute.v1.CpuResourceCapabilities
+	11, // 10: openshell.compute.v1.ResourceCapabilities.memory:type_name -> openshell.compute.v1.MemoryResourceCapabilities
+	12, // 11: openshell.compute.v1.ResourceCapabilities.gpu:type_name -> openshell.compute.v1.GpuResourceCapabilities
+	14, // 12: openshell.compute.v1.DriverSandbox.spec:type_name -> openshell.compute.v1.DriverSandboxSpec
+	25, // 13: openshell.compute.v1.DriverSandbox.status:type_name -> openshell.compute.v1.DriverSandboxStatus
+	59, // 14: openshell.compute.v1.DriverSandboxSpec.environment:type_name -> openshell.compute.v1.DriverSandboxSpec.EnvironmentEntry
+	23, // 15: openshell.compute.v1.DriverSandboxSpec.template:type_name -> openshell.compute.v1.DriverSandboxTemplate
+	65, // 16: openshell.compute.v1.DriverSandboxSpec.policy:type_name -> openshell.sandbox.v1.SandboxPolicy
+	21, // 17: openshell.compute.v1.DriverSandboxSpec.resource_requirements:type_name -> openshell.compute.v1.ResourceRequirements
+	18, // 18: openshell.compute.v1.DriverSandboxSpec.workload_identity:type_name -> openshell.compute.v1.WorkloadIdentityRequest
+	15, // 19: openshell.compute.v1.DriverSandboxSpec.isolation_backend:type_name -> openshell.compute.v1.IsolationBackendRegistration
+	16, // 20: openshell.compute.v1.IsolationBackendRegistration.tcp:type_name -> openshell.compute.v1.IsolationBackendTcpEndpoint
+	17, // 21: openshell.compute.v1.IsolationBackendRegistration.vsock:type_name -> openshell.compute.v1.IsolationBackendVsockEndpoint
+	60, // 22: openshell.compute.v1.DriverFenceEvidence.resource_claims:type_name -> openshell.compute.v1.DriverFenceEvidence.ResourceClaimsEntry
+	22, // 23: openshell.compute.v1.ResourceRequirements.gpu:type_name -> openshell.compute.v1.GpuResourceRequirements
+	61, // 24: openshell.compute.v1.DriverSandboxTemplate.labels:type_name -> openshell.compute.v1.DriverSandboxTemplate.LabelsEntry
+	62, // 25: openshell.compute.v1.DriverSandboxTemplate.environment:type_name -> openshell.compute.v1.DriverSandboxTemplate.EnvironmentEntry
+	24, // 26: openshell.compute.v1.DriverSandboxTemplate.resources:type_name -> openshell.compute.v1.DriverResourceRequirements
+	66, // 27: openshell.compute.v1.DriverSandboxTemplate.platform_config:type_name -> google.protobuf.Struct
+	66, // 28: openshell.compute.v1.DriverSandboxTemplate.driver_config:type_name -> google.protobuf.Struct
+	26, // 29: openshell.compute.v1.DriverSandboxStatus.conditions:type_name -> openshell.compute.v1.DriverCondition
+	19, // 30: openshell.compute.v1.DriverSandboxStatus.resolved_identity:type_name -> openshell.compute.v1.ResolvedWorkloadIdentity
+	20, // 31: openshell.compute.v1.DriverSandboxStatus.fence_evidence:type_name -> openshell.compute.v1.DriverFenceEvidence
+	67, // 32: openshell.compute.v1.DriverCondition.transition_time:type_name -> google.protobuf.Timestamp
+	67, // 33: openshell.compute.v1.DriverPlatformEvent.event_time:type_name -> google.protobuf.Timestamp
+	63, // 34: openshell.compute.v1.DriverPlatformEvent.metadata:type_name -> openshell.compute.v1.DriverPlatformEvent.MetadataEntry
+	13, // 35: openshell.compute.v1.ValidateSandboxCreateRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
+	13, // 36: openshell.compute.v1.GetSandboxResponse.sandbox:type_name -> openshell.compute.v1.DriverSandbox
+	34, // 37: openshell.compute.v1.ResolveSupervisorAppEndpointResponse.supervisor_app_endpoint:type_name -> openshell.compute.v1.SupervisorAppEndpoint
+	13, // 38: openshell.compute.v1.ListSandboxesResponse.sandboxes:type_name -> openshell.compute.v1.DriverSandbox
+	13, // 39: openshell.compute.v1.CreateSandboxRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
+	15, // 40: openshell.compute.v1.StartSandboxRequest.isolation_backend:type_name -> openshell.compute.v1.IsolationBackendRegistration
+	13, // 41: openshell.compute.v1.StartSandboxRequest.sandbox:type_name -> openshell.compute.v1.DriverSandbox
+	13, // 42: openshell.compute.v1.WatchSandboxesSandboxEvent.sandbox:type_name -> openshell.compute.v1.DriverSandbox
+	27, // 43: openshell.compute.v1.WatchSandboxesPlatformEvent.event:type_name -> openshell.compute.v1.DriverPlatformEvent
+	49, // 44: openshell.compute.v1.WatchSandboxesEvent.sandbox:type_name -> openshell.compute.v1.WatchSandboxesSandboxEvent
+	50, // 45: openshell.compute.v1.WatchSandboxesEvent.deleted:type_name -> openshell.compute.v1.WatchSandboxesDeletedEvent
+	51, // 46: openshell.compute.v1.WatchSandboxesEvent.platform_event:type_name -> openshell.compute.v1.WatchSandboxesPlatformEvent
+	4,  // 47: openshell.compute.v1.ComputeDriver.GetCapabilities:input_type -> openshell.compute.v1.GetCapabilitiesRequest
+	6,  // 48: openshell.compute.v1.ComputeDriver.AuthenticateSandbox:input_type -> openshell.compute.v1.AuthenticateSandboxRequest
+	28, // 49: openshell.compute.v1.ComputeDriver.ValidateSandboxCreate:input_type -> openshell.compute.v1.ValidateSandboxCreateRequest
+	30, // 50: openshell.compute.v1.ComputeDriver.GetSandbox:input_type -> openshell.compute.v1.GetSandboxRequest
+	35, // 51: openshell.compute.v1.ComputeDriver.ListSandboxes:input_type -> openshell.compute.v1.ListSandboxesRequest
+	37, // 52: openshell.compute.v1.ComputeDriver.CreateSandbox:input_type -> openshell.compute.v1.CreateSandboxRequest
+	40, // 53: openshell.compute.v1.ComputeDriver.StopSandbox:input_type -> openshell.compute.v1.StopSandboxRequest
+	42, // 54: openshell.compute.v1.ComputeDriver.StartSandbox:input_type -> openshell.compute.v1.StartSandboxRequest
+	43, // 55: openshell.compute.v1.ComputeDriver.SuspendSandbox:input_type -> openshell.compute.v1.SuspendSandboxRequest
+	46, // 56: openshell.compute.v1.ComputeDriver.DeleteSandbox:input_type -> openshell.compute.v1.DeleteSandboxRequest
+	48, // 57: openshell.compute.v1.ComputeDriver.WatchSandboxes:input_type -> openshell.compute.v1.WatchSandboxesRequest
+	53, // 58: openshell.compute.v1.ComputeDriver.EnsureWorkspace:input_type -> openshell.compute.v1.EnsureWorkspaceRequest
+	55, // 59: openshell.compute.v1.ComputeDriver.DeleteWorkspace:input_type -> openshell.compute.v1.DeleteWorkspaceRequest
+	32, // 60: openshell.compute.v1.ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint:input_type -> openshell.compute.v1.ResolveSupervisorAppEndpointRequest
+	0,  // 61: openshell.compute.v1.ComputeDriverConfigurationUpdates.UpdateSandboxConfiguration:input_type -> openshell.compute.v1.UpdateSandboxConfigurationRequest
+	5,  // 62: openshell.compute.v1.ComputeDriver.GetCapabilities:output_type -> openshell.compute.v1.GetCapabilitiesResponse
+	7,  // 63: openshell.compute.v1.ComputeDriver.AuthenticateSandbox:output_type -> openshell.compute.v1.AuthenticateSandboxResponse
+	29, // 64: openshell.compute.v1.ComputeDriver.ValidateSandboxCreate:output_type -> openshell.compute.v1.ValidateSandboxCreateResponse
+	31, // 65: openshell.compute.v1.ComputeDriver.GetSandbox:output_type -> openshell.compute.v1.GetSandboxResponse
+	36, // 66: openshell.compute.v1.ComputeDriver.ListSandboxes:output_type -> openshell.compute.v1.ListSandboxesResponse
+	38, // 67: openshell.compute.v1.ComputeDriver.CreateSandbox:output_type -> openshell.compute.v1.CreateSandboxResponse
+	41, // 68: openshell.compute.v1.ComputeDriver.StopSandbox:output_type -> openshell.compute.v1.StopSandboxResponse
+	45, // 69: openshell.compute.v1.ComputeDriver.StartSandbox:output_type -> openshell.compute.v1.StartSandboxResponse
+	44, // 70: openshell.compute.v1.ComputeDriver.SuspendSandbox:output_type -> openshell.compute.v1.SuspendSandboxResponse
+	47, // 71: openshell.compute.v1.ComputeDriver.DeleteSandbox:output_type -> openshell.compute.v1.DeleteSandboxResponse
+	52, // 72: openshell.compute.v1.ComputeDriver.WatchSandboxes:output_type -> openshell.compute.v1.WatchSandboxesEvent
+	54, // 73: openshell.compute.v1.ComputeDriver.EnsureWorkspace:output_type -> openshell.compute.v1.EnsureWorkspaceResponse
+	56, // 74: openshell.compute.v1.ComputeDriver.DeleteWorkspace:output_type -> openshell.compute.v1.DeleteWorkspaceResponse
+	33, // 75: openshell.compute.v1.ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint:output_type -> openshell.compute.v1.ResolveSupervisorAppEndpointResponse
+	3,  // 76: openshell.compute.v1.ComputeDriverConfigurationUpdates.UpdateSandboxConfiguration:output_type -> openshell.compute.v1.UpdateSandboxConfigurationResponse
+	62, // [62:77] is the sub-list for method output_type
+	47, // [47:62] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_compute_driver_proto_init() }
@@ -3965,15 +4070,15 @@ func file_compute_driver_proto_init() {
 	if File_compute_driver_proto != nil {
 		return
 	}
-	file_compute_driver_proto_msgTypes[14].OneofWrappers = []any{
+	file_compute_driver_proto_msgTypes[15].OneofWrappers = []any{
 		(*IsolationBackendRegistration_UnixSocketPath)(nil),
 		(*IsolationBackendRegistration_Tcp)(nil),
 		(*IsolationBackendRegistration_Vsock)(nil),
 	}
-	file_compute_driver_proto_msgTypes[21].OneofWrappers = []any{}
 	file_compute_driver_proto_msgTypes[22].OneofWrappers = []any{}
-	file_compute_driver_proto_msgTypes[41].OneofWrappers = []any{}
-	file_compute_driver_proto_msgTypes[51].OneofWrappers = []any{
+	file_compute_driver_proto_msgTypes[23].OneofWrappers = []any{}
+	file_compute_driver_proto_msgTypes[42].OneofWrappers = []any{}
+	file_compute_driver_proto_msgTypes[52].OneofWrappers = []any{
 		(*WatchSandboxesEvent_Sandbox)(nil),
 		(*WatchSandboxesEvent_Deleted)(nil),
 		(*WatchSandboxesEvent_PlatformEvent)(nil),
@@ -3984,7 +4089,7 @@ func file_compute_driver_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_compute_driver_proto_rawDesc), len(file_compute_driver_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   62,
+			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

@@ -92,5 +92,5 @@ starts from `openshell-sandbox` directly.
 Not supported: PID limits and resource admission. WSLc has no `--cap-drop` or no-new-privileges, so the workload
 relies on `launch-capability-free` dropping them.
 
-Regenerate `../computev1` and `../extensionv1` from `../proto` (OpenShell v0.1.10; the other protos come from its Go SDK, so mapped with `M` options) with protoc
+Regenerate `../computev1` and `../extensionv1` from `../proto` (OpenShell v0.1.12; the other protos come from its Go SDK, so mapped with `M` options) with protoc
 29.6, protoc-gen-go 1.36.11 and protoc-gen-go-grpc 1.6.2.

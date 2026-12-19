@@ -53,7 +53,7 @@ for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do
 done
 sed 's/ \*/  /' "$tmp/raw" >"$tmp/published"
 grep -o "'[0-9a-f]\{64\}  openshell[^']*\.tar\.gz'" internal/openshell/gateway/Dockerfile | tr -d "'" >"$tmp/pinned"
-[ "$(wc -l <"$tmp/pinned")" -eq 8 ] || bad "the gateway Dockerfile pins $(wc -l <"$tmp/pinned") tarballs, not 8"
+[ "$(wc -l <"$tmp/pinned")" -eq 10 ] || bad "the gateway Dockerfile pins $(wc -l <"$tmp/pinned") tarballs, not 10"
 if [ $published = 1 ]; then
   while read -r sum file; do
     if grep -qx "$sum  $file" "$tmp/published"; then echo "ok   $file $sum"; else bad "$file: pinned $sum, v$ver publishes $(grep " $file\$" "$tmp/published" | cut -d' ' -f1)"; fi

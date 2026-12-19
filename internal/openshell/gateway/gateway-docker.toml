@@ -1,6 +1,6 @@
 # The gateway with OpenShell's own Docker compute driver (macOS and Linux,
-# docs/adr/0002): it runs in the gateway, on the engine's API socket that
-# Iwato mounts at /var/run/docker.sock. The entrypoint writes the sandbox
+# docs/adr/0002): the gateway runs it as a process of its own, on the
+# engine's API socket that Iwato mounts at /var/run/docker.sock. The entrypoint writes the sandbox
 # label (SANDBOX_LABEL, Iwato's namespace) into a copy of this file.
 [openshell]
 version = 2
@@ -41,5 +41,5 @@ app_armor_profile   = "Unconfined"
 # The official runtime images, pinned by digest: the same as the WSLc
 # driver's (DefaultSupervisorImage and DefaultSandboxImage in
 # internal/openshell/wslc/driver.go; TestDockerfilePinsOpenShell).
-supervisor_image      = "quay.io/ai-openshell/supervisor:0.1.10@sha256:3bfb2f5a145a9e93495870682bf5fda242df76e0f3017a9279355e7606fbf3f2"
-sandbox_runtime_image = "quay.io/ai-openshell/sandbox:0.1.10@sha256:32464032861d3efa30259099a6a9c5541f6b3a5b6bef4eb273d70a7e5d7e994d"
+supervisor_image      = "quay.io/ai-openshell/supervisor:0.1.12@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f"
+sandbox_runtime_image = "quay.io/ai-openshell/sandbox:0.1.12@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362"
