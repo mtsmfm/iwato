@@ -123,11 +123,12 @@ func TestMCPTools(t *testing.T) {
 	}
 }
 
-// A server that takes no public client: a confidential one, whose secret
-// goes by Basic authentication.
+// A server that lists no client authentication (RFC 8414's default,
+// client_secret_basic): a confidential client, whose secret goes by Basic
+// authentication.
 func TestMCPConfidentialClient(t *testing.T) {
 	f := newFakeAtlassian(t)
-	f.authMethods = []string{"client_secret_basic"}
+	f.authMethods = []string{}
 	o, ctx := f.oauth(), context.Background()
 	md, err := o.Discover(ctx, f.srv.URL+"/mcp", "")
 	if err != nil || md.AuthMethod != "client_secret_basic" || md.Offline || !slices.Equal(md.Scopes, []string{"jobs:read", "jobs:write"}) {

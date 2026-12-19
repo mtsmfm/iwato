@@ -246,7 +246,7 @@ func (d *Fake) fakeBindings(name string, rules map[string]v1.NetworkPolicyRule) 
 		if !slices.Contains(d.prov.attached[name], p) {
 			return fmt.Errorf("credential_binding references provider '%s', but that provider is not attached to the sandbox", p)
 		}
-		if _, ok := builtinProfile(d.prov.list[p].Profile); !ok {
+		if _, ok := builtinProfile(d.prov.list[p].Profile); !ok && !d.prov.bare[d.prov.list[p].Profile] {
 			return fmt.Errorf("credential_binding provider '%s' profile already defines endpoints; profile endpoints remain the credential boundary", p)
 		}
 	}

@@ -1683,10 +1683,13 @@
     }
   }
   // The create form's picker: per profile at most one provider (they set
-  // the same variables), so a select each.
+  // the same variables), so a select each; one per MCP server.
   function renderCreateProviders() {
     const holder = $('create-providers');
-    const groups = providerView.profiles.map((profile) => ({ profile, list: providerView.list.filter((p) => p.kind === profile.id) })).filter((g) => g.list.length);
+    const groups = providerView.profiles.flatMap((profile) => {
+      const list = providerView.list.filter((p) => p.kind === profile.id);
+      return profile.id === 'iwato-mcp' ? list.map((p) => ({ profile, list: [p] })) : [{ profile, list }];
+    }).filter((g) => g.list.length);
     holder.hidden = !groups.length;
     holder.replaceChildren(...(groups.length ? [element('p', 'panel-meta', t('create.providers'))] : []), ...groups.map(({ profile, list }) => {
       const label = element('label', 'create-provider');
@@ -5024,8 +5027,8 @@
         const head = element('h3', 'volume-sandbox', profile.label);
         group.append(head);
         // One per profile: they set the same variables (the server checks
-        // the other ones' variables).
-        const holder = profile.id ? attached.find((p) => p.kind === profile.id) : null;
+        // the other ones' variables). Each MCP server has its own.
+        const holder = profile.id && profile.id !== 'iwato-mcp' ? attached.find((p) => p.kind === profile.id) : null;
         for (const p of list) {
           const row = element('div', 'volume-row provider-row');
           const on = p.attached.includes(name);

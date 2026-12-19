@@ -190,6 +190,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await atl.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await atl.scrollIntoViewIfNeeded();
     await shot('atlassian-list.png');
+    // mcp: the variable an MCP server's command names.
     const authorize = async (expect, mcp) => {
       const box = panel.locator('#provider-oauth');
       await box.locator('.provider-scope').first().waitFor();
@@ -218,7 +219,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
         await popup.close();
       }
       await box.locator('.provider-oauth-status', { hasText: expect === 'atlassian-reconnect' ? '再接続しました' : '接続しました' }).waitFor({ timeout: 15000 });
-      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(mcp ? 'MCP_BOARD_TOKEN' : 'ATLASSIAN_ACCESS_TOKEN'), expect + ': done, refreshed, with the sandbox command');
+      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(mcp || 'ATLASSIAN_ACCESS_TOKEN'), expect + ': done, refreshed, with the sandbox command');
       check(!/fake-(access|refresh)/.test(await page.content()), expect + ': no token reaches the page');
       await shot(expect + '-done.png');
     };
@@ -244,12 +245,18 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.fill('#provider-name', '');
     await page.fill('#provider-url', 'https://board.example.dev/mcp');
     await page.click('#provider-submit');
-    await authorize('mcp-connect', true);
+    await authorize('mcp-connect', 'MCP_BOARD_TOKEN');
     const mcpBox = await panel.locator('#provider-oauth').innerText();
     check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
     await byName('MCP サーバー', 'board').waitFor();
     check((await byName('MCP サーバー', 'board').innerText()).includes('https://board.example.dev/mcp') && (await group('MCP サーバー').locator('.provider-guide-command').innerText()).includes("claude mcp add --transport http board 'https://board.example.dev/mcp'"), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');
+    await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
+    // A second server: its own variable, so a sandbox can have both.
+    await page.fill('#provider-url', 'https://mcp.linear.example/mcp');
+    await page.click('#provider-submit');
+    await authorize('mcp-connect-2', 'MCP_LINEAR_TOKEN');
+    await byName('MCP サーバー', 'linear').waitFor();
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     await page.selectOption('#provider-profile', 'iwato-github');
 
@@ -319,6 +326,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const options = await page.locator('#create-providers select[data-profile=iwato-github]').locator('option').allInnerTexts();
     check(options.join(',') === 'なし,github-personal,github-work', 'the create form offers one GitHub provider at most (' + options.join(', ') + ')');
     await page.locator('#create-providers select[data-profile=iwato-github]').selectOption('github-work');
+    const mcpSelects = page.locator('#create-providers select[data-profile=iwato-mcp]');
+    check(await mcpSelects.count() === 2 && (await mcpSelects.nth(1).locator('option').allInnerTexts()).length === 2, 'the create form offers each MCP server on its own');
     // The presets: defaults, what a preset requires, and its rules behind 詳細.
     const preset = (id) => page.locator('#create-presets input[data-preset=' + id + ']');
     check(await page.locator('#create-presets input[type=radio]').count() === 0 && await preset('packages').isChecked() && await preset('tools').isChecked() && await preset('agents').isChecked() && !(await preset('research').isChecked()) && !(await preset('antigravity').isChecked()), 'packages, tools and agents start checked, references and the Antigravity CLI not');
@@ -373,6 +382,20 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const side = card.locator('.provider-panel');
     await side.locator('.provider-row').first().waitFor();
     check(await side.locator('.provider-row', { hasText: 'github-work' }).getByRole('button', { name: '付ける' }).isDisabled(), 'a second GitHub provider cannot be attached');
+    // Each MCP server has its own variable: a sandbox takes both.
+    for (const name of ['board', 'linear']) {
+      await side.locator('.provider-row', { hasText: name }).getByRole('button', { name: '付ける' }).click();
+      await side.locator('.restart-choice').waitFor({ timeout: 3000 });
+      await side.getByRole('button', { name: 'あとで' }).click();
+      await side.locator('.provider-row', { hasText: name }).getByRole('button', { name: '外す' }).waitFor();
+    }
+    check(true, 'two MCP servers are attached to one sandbox');
+    for (const name of ['board', 'linear']) {
+      await side.locator('.provider-row', { hasText: name }).getByRole('button', { name: '外す' }).click();
+      await side.locator('.restart-choice').waitFor({ timeout: 3000 });
+      await side.getByRole('button', { name: 'あとで' }).click();
+      await side.locator('.provider-row', { hasText: name }).getByRole('button', { name: '付ける' }).waitFor();
+    }
     // A provider of a profile Iwato does not ship (OpenShell's CLI, or
     // one Iwato removed) is under その他 and can be attached and detached.
     const other = side.locator('.volume-group', { has: page.locator('h3', { hasText: 'その他' }) }).locator('.provider-row', { hasText: 'openai' });

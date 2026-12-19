@@ -23,6 +23,8 @@ type fakeProviders struct {
 	refresh map[string]RefreshInfo
 	// receipts are the attach/detach changes running sandboxes apply.
 	receipts map[string]fakeReceipt
+	// bare are the profiles put without endpoints (an MCP server's).
+	bare map[string]bool
 }
 
 func (d *Fake) seedProviders() {
@@ -307,6 +309,12 @@ func (d *Fake) PutProviderProfile(_ context.Context, m *pb.ProviderProfile) erro
 	if m.Description == "fake: reject" {
 		return fmt.Errorf("endpoints: update would leave static provider credentials without an authorized endpoint on sandbox 'dev'")
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.prov.bare == nil {
+		d.prov.bare = map[string]bool{}
+	}
+	d.prov.bare[m.Id] = len(m.GetEndpoints()) == 0
 	return nil
 }
 

@@ -238,9 +238,12 @@ func (a *mcpOAuth) Discover(ctx context.Context, resource, tokenURL string) (oau
 	if !slices.Contains(as.ChallengeMethods, "S256") {
 		return oauthMetadata{}, errors.New("the authorization server does not support PKCE S256")
 	}
+	if len(as.AuthMethods) == 0 {
+		as.AuthMethods = []string{"client_secret_basic"} // RFC 8414's default
+	}
 	method := ""
 	for _, m := range []string{"none", "client_secret_post", "client_secret_basic"} {
-		if len(as.AuthMethods) == 0 || slices.Contains(as.AuthMethods, m) {
+		if slices.Contains(as.AuthMethods, m) {
 			method = m
 			break
 		}
