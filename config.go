@@ -59,7 +59,10 @@ type Config struct {
 	Resources *ResourceSettings `json:"resources,omitempty"`
 	// ProviderScopes is an old field: read and dropped.
 	ProviderScopes json.RawMessage `json:"providerScopes,omitempty"`
-	Sandboxes      []Sandbox       `json:"sandboxes"`
+	// MCPServers are the MCP servers connected by their URL, one per
+	// provider (mcp_servers.go).
+	MCPServers []MCPServer `json:"mcpServers,omitempty"`
+	Sandboxes  []Sandbox   `json:"sandboxes"`
 }
 
 // Sandbox is one OpenShell sandbox.

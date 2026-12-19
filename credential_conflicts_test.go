@@ -17,7 +17,12 @@ func TestCredentialConflicts(t *testing.T) {
 		return boundScopes(rules, []ProviderInfo{{Name: name, Profile: profile}})
 	}
 	claude := scopes("claude", claudeSubscriptionProfileID)
-	atl := scopes("atl", atlassianProfileID)
+	// An MCP server connected by its URL (mcp_servers.go).
+	if _, err := registerMCPServer(MCPServer{Provider: "atl", URL: "https://mcp.atlassian.com/v2/mcp?tools=all", TokenURL: "https://auth.atlassian.com/oauth/token", ReadTools: []string{"getJiraIssue"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unregisterMCPServer("atl") })
+	atl := scopes("atl", mcpProfileID("atl"))
 	gh := scopes("gh", "iwato-github")
 	b2 := scopes("b2", "iwato-backblaze")
 	if len(claude) != 1 || claude[0].Host != "api.anthropic.com" || len(gh) != 4 || len(atl) != 1 || atl[0].Path != "/v2/mcp/**" {
@@ -54,8 +59,8 @@ func TestCredentialConflicts(t *testing.T) {
 		// under one is covered.
 		{"L4 on one of Backblaze's download hosts", rule(ep("f004.backblazeb2.com", []uint32{443}, "")), b2, "L4-only"},
 		{"L4 on Backblaze's S3 host", rule(ep("s3.us-west-004.backblazeb2.com", []uint32{443}, "")), b2, ""},
-		// The Atlassian credential is bound to /v2/mcp/**: a host-wide
-		// endpoint is not covered (OpenShell's path_pattern_covers).
+		// An MCP server's credential is bound to its path (/v2/mcp/**): a
+		// host-wide endpoint is not covered (OpenShell's path_pattern_covers).
 		{"Atlassian, host-wide", rule(ep("mcp.atlassian.com", []uint32{443}, "")), atl, ""},
 		{"Atlassian, the MCP path", rule(mcpPath), atl, "L4-only"},
 		{"a provider's own rule", map[string]v1.NetworkPolicyRule{"_provider_claude": {Endpoints: []v1.PolicyNetworkEndpoint{ep("api.anthropic.com", []uint32{443}, "")}}}, claude, ""},

@@ -75,7 +75,7 @@ func (r *staleList) CreateProvider(ctx context.Context, name, profile string, cr
 func TestProviderAPICreatesWithoutAName(t *testing.T) {
 	_, _, do, _ := providerServerCookie(t)
 	l := listProviders(t, do)
-	if l.Profiles[5].DefaultName != "github" || l.Profiles[4].DefaultName != "atlassian" || l.Profiles[8].DefaultName != "comfy-cloud" || l.Profiles[0].DefaultName != "claude-subscription" || l.Profiles[1].DefaultName != "grok-subscription" || l.Profiles[2].DefaultName != "codex-subscription" {
+	if l.Profiles[5].DefaultName != "github" || l.Profiles[4].ID != mcpTypeID || l.Profiles[8].DefaultName != "comfy-cloud" || l.Profiles[0].DefaultName != "claude-subscription" || l.Profiles[1].DefaultName != "grok-subscription" || l.Profiles[2].DefaultName != "codex-subscription" {
 		t.Fatalf("%d profiles", len(l.Profiles))
 	}
 	for _, want := range []string{"github", "github-2"} {
@@ -95,17 +95,18 @@ func TestProviderAPICreatesWithoutAName(t *testing.T) {
 	}
 }
 
-// The Atlassian flow without a name creates atlassian, then atlassian-2;
-// the flow tells the page the name. Reconnecting still needs one.
-func TestAtlassianFlowNamesTheProvider(t *testing.T) {
+// An MCP server's flow without a name takes it from the host (the test
+// server's 127.0.0.1: mcp), then mcp-2, before registering: the client and
+// the profile carry it. Reconnecting still needs one.
+func TestMCPFlowNamesTheProvider(t *testing.T) {
 	o := newOAuthTest(t)
-	if code, resp := o.do("POST", "/api/oauth/atlassian/start", `{"name":"","scopes":[],"reconnect":true}`); code != 400 || !strings.Contains(resp, "名前は") {
+	if code, resp := o.do("POST", "/api/oauth/mcp/start", `{"name":"","scopes":[],"reconnect":true}`); code != 400 || !strings.Contains(resp, "名前は") {
 		t.Fatal(code, resp)
 	}
-	for _, want := range []string{"atlassian", "atlassian-2"} {
-		v := o.start(`{"name":"","scopes":["read:me"]}`)
-		if v.Name != "" {
-			t.Fatalf("named before creation: %+v", v)
+	for _, want := range []string{"mcp", "mcp-2"} {
+		v := o.start(`{"name":"","scopes":["jobs:read"]}`)
+		if v.Name != want {
+			t.Fatalf("%+v", v)
 		}
 		if code, _ := callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL)); code != 200 {
 			t.Fatal(code)
@@ -114,14 +115,14 @@ func TestAtlassianFlowNamesTheProvider(t *testing.T) {
 		if done.Status != "done" || done.Name != want || !strings.HasPrefix(done.Message, want+" として接続しました。") {
 			t.Fatalf("%+v", done)
 		}
-		if p, ok := provider(listProviders(t, o.do), want); !ok || p.Profile != atlassianProfileID || p.Refresh == nil {
+		if p, ok := provider(listProviders(t, o.do), want); !ok || p.Profile != mcpProfileID(want) || p.Refresh == nil {
 			t.Fatalf("%+v", p)
 		}
 	}
-	if log := o.rt.log(); !slices.Contains(log, "configure atlassian-2 ATLASSIAN_ACCESS_TOKEN") || !slices.Contains(log, "rotate atlassian-2") {
+	if log := o.rt.log(); !slices.Contains(log, "configure mcp-2 MCP_MCP_2_TOKEN") || !slices.Contains(log, "rotate mcp-2") {
 		t.Fatal(log)
 	}
-	if !strings.Contains(o.logs.String(), "atlassian oauth: (new): waiting") {
+	if !strings.Contains(o.logs.String(), "mcp oauth: mcp-2: waiting") {
 		t.Fatal(o.logs.String())
 	}
 }

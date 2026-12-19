@@ -1,0 +1,169 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+)
+
+func TestMCPServerNames(t *testing.T) {
+	for _, c := range []struct{ url, resource, name string }{
+		{"https://mcp.linear.app/mcp", "https://mcp.linear.app/mcp", "linear"},
+		{"https://bindings.mcp.cloudflare.com/mcp", "https://bindings.mcp.cloudflare.com/mcp", "bindings"},
+		{"https://mcp.atlassian.com/v2/mcp?tools=all", "https://mcp.atlassian.com/v2/mcp", "atlassian"},
+		{"https://board.example.workers.dev:8443/mcp/", "https://board.example.workers.dev:8443/mcp/", "board"},
+		{"https://127.0.0.1:9/mcp", "https://127.0.0.1:9/mcp", "mcp"},
+	} {
+		resource, _, _, err := parseMCPURL(c.url)
+		if err != nil || resource != c.resource || mcpNameBase(c.url) != c.name {
+			t.Errorf("%s: %q %q %v", c.url, resource, mcpNameBase(c.url), err)
+		}
+	}
+	// Nothing a shell, YAML or a path glob would read otherwise.
+	for _, bad := range []string{"http://mcp.example/mcp", "https://mcp.example/a'b", "https://mcp.example/a b", "https://mcp.example/a*", "https://user@mcp.example/", "https://mcp.example/a#b", "https://mcp.example/%2e%2e/x", "https://MCP.example/"} {
+		if _, _, _, err := parseMCPURL(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	if mcpProfileID("board") != "iwato-mcp-board" || !strings.HasPrefix(mcpProfileID("a--b"), "iwato-mcp-a-b-") || !validProfileID(mcpProfileID("b-")) || mcpVariable("my-board") != "MCP_MY_BOARD_TOKEN" {
+		t.Fatal(mcpProfileID("a--b"), mcpVariable("my-board"))
+	}
+	for _, c := range []struct {
+		named, asked string
+		ok           bool
+	}{
+		{"https://x.example/mcp", "https://x.example/mcp", true},
+		{"https://x.example", "https://x.example/mcp", true},
+		{"https://x.example/", "https://x.example/mcp", true},
+		{"https://x.example/v2", "https://x.example/v2/mcp", true},
+		{"https://x.example/v", "https://x.example/v2/mcp", false},
+		{"https://y.example/mcp", "https://x.example/mcp", false},
+		{"https://x.example/mcp/other", "https://x.example/mcp", false},
+	} {
+		if resourceCovers(c.named, c.asked) != c.ok {
+			t.Errorf("%s covers %s: %t", c.named, c.asked, !c.ok)
+		}
+	}
+}
+
+// The profile: the discovered token URL, the server's host, the client's
+// material; the rule: read tools only, and no tools/call without any.
+func TestMCPServerProfileAndRule(t *testing.T) {
+	m := MCPServer{Provider: "board", URL: "https://board.example.dev/mcp?x=1", Resource: "https://board.example.dev/mcp", TokenURL: "https://board.example.dev/token", Confidential: true,
+		ReadTools: []string{"get_job", "list_jobs"}}
+	p, err := registerMCPServer(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unregisterMCPServer("board") })
+	pm := p.proto()
+	c := pm.Credentials[0]
+	var material []string
+	for _, x := range c.Refresh.Material {
+		material = append(material, x.Name)
+	}
+	if pm.Id != "iwato-mcp-board" || len(pm.Endpoints) != 0 || pm.Annotations[credentialHostsKey] != "board.example.dev:443" || c.EnvVars[0] != "MCP_BOARD_TOKEN" || c.Refresh.TokenUrl != m.TokenURL ||
+		!slices.Equal(material, []string{"client_id", "refresh_token", "resource", "client_secret", "token_endpoint_auth_method"}) || !c.Refresh.Material[3].Secret {
+		t.Fatalf("%v", pm)
+	}
+	if oauthCredentialKey(pm.Id) != "MCP_BOARD_TOKEN" || p.Guide != `claude mcp add --transport http board 'https://board.example.dev/mcp?x=1' --header 'Authorization: Bearer ${MCP_BOARD_TOKEN}'` {
+		t.Fatal(p.Guide)
+	}
+	e := initialEndpoints(t, pm.Id)
+	if len(e) != 1 || e[0].Host != "board.example.dev" || e[0].Port != 443 || e[0].Path != "/mcp/**" || e[0].Protocol != "mcp" || !*e[0].Mcp.AllowAllKnownMcpMethods || !*e[0].Mcp.StrictToolNames ||
+		len(e[0].Rules) != 1 || e[0].Rules[0].Allow.Method != "tools/call" || !slices.Equal(e[0].Rules[0].Allow.Params["name"].Any, []string{"get_job", "list_jobs"}) {
+		t.Fatalf("%+v", e)
+	}
+	// No read tool: the core methods one by one, tools/call not among them.
+	m.ReadTools = nil
+	r, err := m.rule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := r.expand(map[string]string{"provider": "board"})
+	for _, rule := range rules {
+		ep := rule.Endpoints[0]
+		if *ep.Mcp.AllowAllKnownMcpMethods || len(ep.Rules) != len(mcpBaseMethods) || slices.ContainsFunc(ep.Rules, func(x types.L7Rule) bool { return x.Allow.Method == "tools/call" }) {
+			t.Fatalf("%+v", ep)
+		}
+	}
+	if err := presetFitsProviders(rules); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPToolsSplit(t *testing.T) {
+	read, other := splitTools([]mcpTool{{"b", true}, {"a", true}, {"c", false}, {"has space", true}, {"a", true}})
+	if !slices.Equal(read, []string{"a", "b"}) || !slices.Equal(other, []string{"c", "has space"}) {
+		t.Fatal(read, other)
+	}
+}
+
+// Over the test server: initialize opens a session, notifications/
+// initialized follows, tools/list is read page by page (an event stream,
+// then JSON), with the session and the negotiated version.
+func TestMCPTools(t *testing.T) {
+	f := newFakeMCPServer(t)
+	tools, err := f.oauth().Tools(context.Background(), f.srv.URL+"/mcp", "at-SECRET-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, other := splitTools(tools)
+	if !slices.Equal(read, []string{"get_job", "list_jobs"}) || !slices.Equal(other, []string{"bad name", "create_job"}) {
+		t.Fatal(read, other)
+	}
+	if want := []string{"initialize  ", "notifications/initialized sess-1 2025-06-18", "tools/list sess-1 2025-06-18", "tools/list sess-1 2025-06-18"}; !slices.Equal(f.mcpCalls, want) {
+		t.Fatal(f.mcpCalls)
+	}
+	if _, err := f.oauth().Tools(context.Background(), f.srv.URL+"/mcp", "wrong"); err == nil || err.Error() != "initialize: HTTP 401" {
+		t.Fatal(err)
+	}
+}
+
+// A server that lists no client authentication (RFC 8414's default,
+// client_secret_basic): a confidential client, whose secret goes by Basic
+// authentication.
+func TestMCPConfidentialClient(t *testing.T) {
+	f := newFakeMCPServer(t)
+	f.authMethods = []string{}
+	o, ctx := f.oauth(), context.Background()
+	md, err := o.Discover(ctx, f.url())
+	if err != nil || md.AuthMethod != "client_secret_basic" || md.Offline || !slices.Equal(md.Scopes, []string{"jobs:read", "jobs:write"}) {
+		t.Fatalf("%+v %v", md, err)
+	}
+	c, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback", "Iwato (board)")
+	if err != nil || c.Secret != "cs-SECRET-1" || c.AuthMethod != "client_secret_basic" || f.registered[0]["client_name"] != "Iwato (board)" {
+		t.Fatal(c, err)
+	}
+	if _, err := o.Exchange(ctx, md, c, "good-code", "v", "http://127.0.0.1:5555/callback"); err != nil {
+		t.Fatal(err)
+	}
+	if f.exchanged[0].Has("client_id") || f.exchanged[0].Has("client_secret") || !strings.HasPrefix(f.basic, "Basic ") {
+		t.Fatal(f.exchanged[0], f.basic)
+	}
+	// An answer that names no method decides by its secret.
+	for _, c := range []struct {
+		asked, method string
+		answer        map[string]any
+	}{
+		{"client_secret_basic", "none", map[string]any{"client_id": "c1"}},
+		{"none", "client_secret_basic", map[string]any{"client_id": "c2", "client_secret": "cs-SECRET-2"}},
+		{"client_secret_post", "client_secret_post", map[string]any{"client_id": "c3", "client_secret": "cs-SECRET-3"}},
+	} {
+		f.registration = c.answer
+		md.AuthMethod = c.asked
+		got, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback", "Iwato")
+		secret, _ := c.answer["client_secret"].(string)
+		if err != nil || got.AuthMethod != c.method || got.Secret != secret {
+			t.Fatal(c, got, err)
+		}
+	}
+	// Neither public nor a secret: refused.
+	f.authMethods = []string{"private_key_jwt"}
+	if _, err := o.Discover(ctx, f.url()); err == nil {
+		t.Fatal("private_key_jwt accepted")
+	}
+}

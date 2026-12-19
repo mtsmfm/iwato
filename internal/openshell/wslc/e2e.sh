@@ -353,14 +353,14 @@ if [ "$MODE" = tls ]; then
   free_dns
   gotest TestOpenShellProvidersE2E
   TAIL=30 passed "iwato imports its profiles, and providers reach a sandbox as placeholders"
-  # The Atlassian profile and Iwato's OAuth flow against the gateway: a
-  # fake Atlassian, and a copy of the profile whose token_url is a loopback
-  # endpoint in the test, so the gateway's refresh (and the rotation of the
-  # refresh token) really runs.
-  section TestOpenShellAtlassianE2E
+  # Iwato's OAuth flow for an MCP server against the gateway: a fake
+  # server whose token endpoint is a loopback one in the test, so the
+  # profile Iwato makes and the gateway's refresh (and the rotation of the
+  # refresh token) really run.
+  section TestOpenShellMCPOAuthE2E
   free_dns
-  gotest TestOpenShellAtlassianE2E
-  TAIL=30 passed "iwato connects Atlassian: the gateway refreshes and rotates, the sandbox gets a placeholder"
+  gotest TestOpenShellMCPOAuthE2E
+  TAIL=30 passed "iwato connects an MCP server: the gateway refreshes and rotates, the sandbox gets a placeholder"
   # The Grok Build subscription profile and Iwato's device code flow: a
   # fake auth.x.ai, a copy of the profile refreshing there, and grok's
   # GROK_AUTH_PROVIDER_COMMAND in the sandbox printing the placeholder.

@@ -20,16 +20,12 @@ func TestProfilesYAMLMatchConstants(t *testing.T) {
 	if gh.Credentials[0].Label != "トークン" || strings.Join(gh.Credentials[0].Env, ",") != "GITHUB_TOKEN,GH_TOKEN" || strings.Contains(string(gh.yaml), "トークン") {
 		t.Fatalf("%+v", gh.Credentials)
 	}
-	at, _ := profileByID(atlassianProfileID)
-	if at.Credentials[0].Env[0] != atlassianCredentialKey || at.proto().Credentials[0].Refresh.TokenUrl != atlassianTokenURL {
-		t.Fatal("the Atlassian constants and the YAML differ")
-	}
 	gk, _ := profileByID(grokSubscriptionProfileID)
 	if gk.Credentials[0].Env[0] != grokOAuthCredentialKey || gk.proto().Credentials[0].Refresh.TokenUrl != xaiTokenURL {
 		t.Fatal("the Grok constants and the YAML differ")
 	}
-	e2e := atlassianProfile("iwato-atlassian-e2e", "http://127.0.0.1:1/token")
-	if e2e.Id != "iwato-atlassian-e2e" || e2e.Credentials[0].Refresh.TokenUrl != "http://127.0.0.1:1/token" || at.proto().Credentials[0].Refresh.TokenUrl != atlassianTokenURL {
+	e2e := profileWithTokenURL(grokSubscriptionProfileID, "iwato-grok-e2e", "http://127.0.0.1:1/token")
+	if e2e.Id != "iwato-grok-e2e" || e2e.Credentials[0].Refresh.TokenUrl != "http://127.0.0.1:1/token" || gk.proto().Credentials[0].Refresh.TokenUrl != xaiTokenURL {
 		t.Fatal(e2e)
 	}
 }

@@ -212,6 +212,8 @@ type ProviderView struct {
 	Legacy string `json:"legacy,omitempty"`
 	// Retired: its profile is one Iwato no longer offers (retiredProfiles).
 	Retired bool `json:"retired,omitempty"`
+	// MCP: a server connected by its URL (mcp_servers.go).
+	MCP *MCPView `json:"mcp,omitempty"`
 }
 
 // ApplyView is a provider change a sandbox is applying: state pending,
@@ -339,7 +341,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		if !s.require(w, r, false) {
 			return
 		}
-		resp := map[string]any{"profiles": append(slices.Clone(providerProfiles), customProfiles()...), "providers": []ProviderView{}}
+		profiles := slices.Clone(providerProfiles)
+		profiles = slices.Insert(profiles, slices.IndexFunc(profiles, func(p providerProfile) bool { return p.Group != groupAgent }), mcpType)
+		resp := map[string]any{"profiles": append(profiles, customProfiles()...), "providers": []ProviderView{}}
 		if !hasRT {
 			resp["error"] = "providers unavailable"
 			jsonResponse(w, 200, resp)
@@ -358,6 +362,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		for _, p := range list {
 			v := ProviderView{Name: p.Name, Profile: p.Profile, Keys: append([]string{}, p.Keys...), Attached: []string{}, Applying: append([]ApplyView{}, applying[p.Name]...)}
 			v.Legacy, v.Retired = legacyBase(p), retiredProfiles[p.Profile]
+			if m, ok := mcpServerOf(p.Profile); ok && m.Provider == p.Name {
+				v.MCP = m.view()
+			}
 			if !p.CreatedAt.IsZero() {
 				v.CreatedAt = p.CreatedAt.UTC().Format(time.RFC3339)
 			}
@@ -368,7 +375,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			}
 			sort.Strings(v.Attached)
 			sort.Strings(v.Keys)
-			if base := providerBase(p); profileOAuth(base) || base == s.oauthProfile() || base == s.xaiProfile() {
+			if base := providerBase(p); profileOAuth(base) || base == s.xaiProfile() {
 				if ref, ok := rt.(providerRefresher); ok {
 					if info, err := ref.RefreshStatus(ctx, p.Name, s.refreshKey(providerBase(p))); err != nil {
 						v.Refresh = &RefreshView{Status: "unknown", Error: truncate(safeCLIError(err), 300)}
@@ -433,7 +440,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prof.OAuth {
-			connect := "Atlassian に接続"
+			connect := "再接続" // an MCP server's
 			if prof.OAuthFlow == "xai" {
 				connect = "xAI に接続"
 			} else if prof.OAuthFlow == "codex" {
@@ -503,7 +510,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ref, ok := rt.(providerRefresher)
-		if base := providerBase(list[i]); !ok || !(profileOAuth(base) || base == s.oauthProfile() || base == s.xaiProfile()) {
+		if base := providerBase(list[i]); !ok || !(profileOAuth(base) || base == s.xaiProfile()) {
 			failCode(w, 409, "provider_not_refreshed", nil, "ゲートウェイが更新するプロバイダーではありません")
 			return
 		}
@@ -550,7 +557,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })
 		// A retired profile goes with its last provider.
 		lastRetired := i >= 0 && retiredProfiles[list[i].Profile] && !slices.ContainsFunc(list, func(p ProviderInfo) bool { return p.Name != name && p.Profile == list[i].Profile })
-		if i >= 0 && (legacyBase(list[i]) != "" || lastRetired) {
+		if i >= 0 && mcpProfileID(name) == list[i].Profile {
+			s.disconnectMCPServer(ctx, name)
+		} else if i >= 0 && (legacyBase(list[i]) != "" || lastRetired) {
 			// Its own profile, made before ADR 0022, goes with it.
 			if store, ok := s.rt.(profileStore); ok {
 				if err := store.DeleteProviderProfile(ctx, list[i].Profile); err != nil {
@@ -566,7 +575,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 // (docs/TODO.md). Their providers made before stay in the gateway until the
 // owner deletes them: the page says so, they cannot be attached again, and
 // the profile goes from the gateway with the last of them.
-var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true}
+var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true, "iwato-atlassian": true}
 
 // profileOAuth: the gateway refreshes the credential of the profile's
 // providers.
@@ -960,6 +969,11 @@ func (s *Server) handleProviderProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if p, ok := builtinProfile(id); ok {
 		jsonResponse(w, 200, map[string]string{"id": id, "source": "iwato", "file": "profiles/" + id + ".yaml", "yaml": string(p.yaml)})
+		return
+	}
+	if _, ok := mcpServerOf(id); ok {
+		p, _ := profileByID(id)
+		jsonResponse(w, 200, map[string]any{"id": id, "yaml": string(p.yaml), "source": "iwato"})
 		return
 	}
 	if p, ok := profileByID(id); ok {

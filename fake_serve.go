@@ -16,7 +16,7 @@ func init() {
 	fakeHooks = &fakeBackend{
 		flags: fakeFlags,
 		routes: func(s *Server, mux *http.ServeMux) {
-			mux.HandleFunc("/fake/atlassian/authorize", s.handleFakeAuthorize)
+			mux.HandleFunc("/fake/mcp/authorize", s.handleFakeAuthorize)
 			mux.HandleFunc("/fake/xai/device", s.handleFakeDevice)
 			mux.HandleFunc("/fake/codex/device", s.handleFakeDevice)
 			mux.HandleFunc("/fake/claude/authorize", s.handleFakeCode)
@@ -56,6 +56,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		exp.Providers = []string{"github-work"}
 		exp.GPU = true // the resources show its GPU (fake_resources.go)
 		c.Sandboxes = []Sandbox{dev, exp}
+		c.MCPServers = fakeMCPServers(fakeMCPURL)
 		d := NewFake()
 		d.latency = *latency
 		d.gatewayLatency = *gatewayLatency

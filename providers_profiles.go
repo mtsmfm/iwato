@@ -51,11 +51,11 @@ type providerProfile struct {
 	Group       string              `json:"group"`
 	Note        string              `json:"note"`
 	Credentials []profileCredential `json:"credentials"`
-	// OAuth: Iwato gets the credential by an OAuth flow (atlassian.go,
+	// OAuth: Iwato gets the credential by an OAuth flow (mcp_oauth.go,
 	// device_flow.go, code_flow.go) and the gateway refreshes it; the owner enters no value.
 	OAuth bool `json:"oauth,omitempty"`
-	// OAuthFlow names the flow of an OAuth profile: "atlassian" (the
-	// authorization code with a loopback redirect), "xai" and "codex"
+	// OAuthFlow names the flow of an OAuth profile: "mcp"
+	// (the authorization code with a loopback redirect), "xai" and "codex"
 	// (device code: device_flow.go), "claude" (Claude Code's client: a
 	// loopback redirect or a pasted code; code_flow.go).
 	OAuthFlow string `json:"oauthFlow,omitempty"`
@@ -114,32 +114,6 @@ type profileCredential struct {
 	Env   []string `json:"env"`
 }
 
-// Atlassian's remote MCP (Rovo MCP server). Iwato registers itself (DCR),
-// lets the owner authorize it and gives the gateway the refresh token;
-// the gateway refreshes the access token (oauth2_refresh_token) and the
-// sandbox gets a placeholder. Discovery (atlassian.go) refuses an
-// authorization server whose token endpoint is not atlassianTokenURL
-// (the profile's token_url: TestProfilesYAMLMatchConstants).
-const (
-	atlassianProfileID     = "iwato-atlassian"
-	atlassianCredentialKey = "ATLASSIAN_ACCESS_TOKEN"
-	atlassianResource      = "https://mcp.atlassian.com/v2/mcp"
-	atlassianTokenURL      = "https://auth.atlassian.com/oauth/token"
-	// The command registers the MCP in the sandbox's Claude Code. Single
-	// quotes: Claude Code expands ${...} in headers on every connection,
-	// a shell would fix the placeholder in its configuration. tools=all
-	// lists every tool by its own name instead of the execute meta-tools,
-	// which take the tool's name as an argument (OpenShell matches only
-	// the name of the tool called: presets/providers/iwato-atlassian.yaml).
-	atlassianMCPCommand = "claude mcp add --transport http atlassian '" + atlassianResource + "?tools=all' --header 'Authorization: Bearer ${" + atlassianCredentialKey + "}'"
-)
-
-// atlassianProfile is iwato-atlassian under another ID with another token
-// URL (e2e tests use a loopback one).
-func atlassianProfile(id, tokenURL string) *pb.ProviderProfile {
-	return profileWithTokenURL(atlassianProfileID, id, tokenURL)
-}
-
 // profileWithTokenURL is an OAuth profile under another ID with another
 // token URL.
 func profileWithTokenURL(base, id, tokenURL string) *pb.ProviderProfile {
@@ -179,6 +153,9 @@ const (
 // oauthCredentialKey is the variable of an OAuth profile's credential
 // (the one the gateway refreshes).
 func oauthCredentialKey(profile string) string {
+	if m, ok := mcpServerOf(profile); ok {
+		return mcpVariable(m.Provider)
+	}
 	if p, ok := profileByID(profile); ok && p.OAuthFlow == "xai" {
 		return grokOAuthCredentialKey
 	} else if ok && p.OAuthFlow == "codex" {
@@ -186,7 +163,7 @@ func oauthCredentialKey(profile string) string {
 	} else if ok && p.OAuthFlow == "claude" {
 		return claudeOAuthCredentialKey
 	}
-	return atlassianCredentialKey
+	return ""
 }
 
 // The headings of the page's type selector, in its order (ids: the page
@@ -234,14 +211,6 @@ var providerProfiles = []providerProfile{
 		Note:        "OPENROUTER_API_KEY。openrouter.ai/api に送ります (推論の POST も可)。",
 		Credentials: []profileCredential{{Name: "api_key", Label: "API キー"}},
 		Hint:        "OpenAI 互換の SDK は base_url を https://openrouter.ai/api/v1 にし、キーに OPENROUTER_API_KEY を渡します。",
-	},
-	{
-		ID: atlassianProfileID, Label: "Atlassian", Group: groupAgent,
-		Note:        "ATLASSIAN_ACCESS_TOKEN。Atlassian で OAuth の許可を取ります。claude が mcp.atlassian.com/v2/mcp に送ります。最初は読み取りのツールだけです。",
-		Credentials: []profileCredential{{Name: "access_token", Label: "アクセストークン"}},
-		OAuth:       true,
-		OAuthFlow:   "atlassian",
-		Guide:       atlassianMCPCommand,
 	},
 	{
 		ID: githubProfileID, Label: "GitHub", Group: groupSource,

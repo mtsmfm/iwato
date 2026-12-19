@@ -49,7 +49,7 @@ Deleted:
 - the OpenShell gateway, with the providers' credentials, the policies and the certificates, and its WSLc container, volume and network
 - Iwato's images (the standard image and the gateway image, only those Iwato prepared)
 - the secrets in the config folder: the gateway's and driver's certificates, the Tailscale secret and nodes (logged out first), the Web Push keys and subscriptions, every device's sign-in, the files' app passwords and secret URLs; on macOS also the Keychain key that encrypts these secrets
-- sign-ins to providers in progress (Atlassian, Claude, xAI): canceled first
+- sign-ins to providers in progress (MCP servers, Claude, xAI): canceled first
 
 Kept: `iwato.exe`, the logs, the WSLc session (its VHDX) itself, other images you gave sandboxes, OpenShell's runtime images. Your own presets and provider profiles (`presets/`, `profiles/`) and the settings in `iwato.json` (publishing and so on) are also kept by default; a checkbox in the dialog deletes them too.
 

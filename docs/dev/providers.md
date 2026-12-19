@@ -6,7 +6,7 @@ Run `providers-check.sh` inside the sandbox (it never prints tokens). To get it 
 
 ## Setup
 
-1. Start the new exe. The gateway image changes, so the gateway is recreated, and the log shows `imported the provider profile iwato-github` and `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-codex-subscription`, `iwato-atlassian`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze` (not on later starts)
+1. Start the new exe. The gateway image changes, so the gateway is recreated, and the log shows `imported the provider profile iwato-github` and `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-codex-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze` (not on later starts)
 2. Check that the key is on the volume (so values stay readable after the gateway is recreated):
 
        wslc container exec iwato-personal-gateway ls -l /var/lib/openshell/credentials
@@ -16,7 +16,7 @@ Run `providers-check.sh` inside the sandbox (it never prints tokens). To get it 
 
 ## Profile YAML (profiles/)
 
-Iwato's profiles are `profiles/ID.yaml` (`iwato-github`, `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-atlassian`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze`), written in OpenShell's format (OpenShell's `providers/*.yaml`, `docs/how-it-works/providers/profiles.mdx`). They are embedded in the exe (go:embed), and `providers_yaml.go` turns them into protos with the same rules as OpenShell's CLI (enum names follow `crates/openshell-providers/src/profiles.rs` and `crates/openshell-policy/src/l7_validate.rs`). OpenShell silently ignores unknown keys; Iwato rejects them (to catch typos). What only the UI uses (display name, category heading, description, value field names, usage hints, experimental, OAuth, hint commands) is not in the YAML but in `providers_profiles.go`.
+Iwato's profiles are `profiles/ID.yaml` (`iwato-github`, `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze`), written in OpenShell's format (OpenShell's `providers/*.yaml`, `docs/how-it-works/providers/profiles.mdx`). They are embedded in the exe (go:embed), and `providers_yaml.go` turns them into protos with the same rules as OpenShell's CLI (enum names follow `crates/openshell-providers/src/profiles.rs` and `crates/openshell-policy/src/l7_validate.rs`). OpenShell silently ignores unknown keys; Iwato rejects them (to catch typos). What only the UI uses (display name, category heading, description, value field names, usage hints, experimental, OAuth, hint commands) is not in the YAML but in `providers_profiles.go`.
 
 Checks:
 
@@ -70,49 +70,67 @@ To check, and on failure:
 - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, if set, take precedence
 - The provider's initial rule allows `api.anthropic.com` only. Telemetry and other destinations show up as proposals; approve or reject them
 
-## (d) Atlassian MCP (iwato-atlassian)
+## (d) MCP servers by URL (iwato-mcp-NAME), Atlassian's first
 
-Iwato.exe gets the OAuth grant from Atlassian (dynamic client registration, PKCE, `resource=https://mcp.atlassian.com/v2/mcp`) and hands the refresh token to the OpenShell gateway. The gateway refreshes the access token at `https://auth.atlassian.com/oauth/token` (oauth2_refresh_token; at most hourly, 5 minutes before expiry), and the sandbox only gets the placeholder. Iwato does not keep the refresh token (ADR 0009). The local e2e uses a fake Atlassian and a copy of the profile with a loopback token_url, and covers creation, the refresh settings, two refreshes (rotation), reconnecting and the sandbox's placeholder. Real Atlassian can only be tried on real hardware.
+[ADR 0036](../adr/0036-remote-mcp-servers-sign-in-with-a-generic-oauth-flow.md). The type **MCP server (OAuth)** takes a remote MCP server's https URL (`mcp_oauth*.go`):
 
-### Open points on Atlassian's side
+- Discovery from the URL: the protected resource metadata at the URL's path, then at the root; the authorization server's RFC 8414 metadata, then OpenID Connect's
+- A client registered as `Iwato (NAME)`. It is public when the registration answers without a secret, else confidential (`client_secret_post` or `client_secret_basic`)
+- PKCE, `state` and `resource`
+- The scopes default to all the server lists, plus `offline_access` only when it lists it
 
-- Lifetimes of the access and refresh tokens, and whether the refresh token rotates: Iwato's log (menu **Log**) shows them on connect, never the values
-  - `atlassian oauth: NAME: token response fields ..., lifetimes map[expires_in:N ...] s, refresh_token true, scope "..."`: the exchange's response (`refresh_token_expires_in` etc. would show here)
+Iwato.exe hands the refresh token (and a confidential client's secret) to the gateway, which refreshes at the discovered token URL (oauth2_refresh_token; at most hourly, 5 minutes before expiry). The sandbox gets only the placeholder. Iwato does not keep them (ADR 0009). With the new access token, Iwato.exe reads `tools/list` once (`mcp_tools.go`). It sends initialize and notifications/initialized and reads every page, taking JSON or SSE answers, with the session id and the negotiated version. Then it makes the provider's profile and rule from an `MCPServer` in `iwato.json` (`mcp_servers.go`):
+
+- Profile `iwato-mcp-NAME`, imported at sign-in and again by Prepare from `iwato.json`:
+  - the credential: `MCP_NAME_TOKEN`, bearer, refreshed at the discovered token URL
+  - material `client_id`, `refresh_token` and `resource`, plus `client_secret` (secret) and `token_endpoint_auth_method` for a confidential client
+  - Claude Code's binaries; `iwato/credential-hosts` is the URL's host
+- Rule: the URL's path and below, inspected as MCP. It allows `tools/call` for the tools marked `readOnlyHint: true` whose names pass `strict_tool_names`. With none, the rule lists the core methods one by one, without `allow_all_known_mcp_methods`: with that and no tool rule, OpenShell allows every tool
+- Deleting the provider deletes the profile and the record
+- Reconnecting reads the tools again, but the rule of a sandbox the provider is attached to stays as it was. Detach and attach to take the new list
+- Two providers of one server cannot share a sandbox: their rules bind the same endpoint to different providers, which OpenShell refuses
+
+The type `iwato-atlassian` (Atlassian's own profile and hand-written rule) is retired: its providers show as a type Iwato no longer offers, and are deleted and connected again by URL. The local e2e (`TestOpenShellMCPOAuthE2E`) uses a fake server whose token URL is a loopback one. It covers the profile Iwato makes, the refresh settings, two refreshes (rotation, with `resource`), reconnecting and the sandbox's placeholder.
+
+### Open points
+
+- Atlassian: whether its tools carry `readOnlyHint`. The connection's dialog lists the read tools; if it says none, every Jira or Confluence tool needs an approved proposal. A list of Atlassian's read tools by name (as `iwato-atlassian`'s rule had) would then be the fix
+- Lifetimes of the access and refresh tokens, and whether the refresh token rotates. Iwato's log (menu **Log**) shows them on connect, never the values:
+  - `mcp oauth: NAME: token response fields ..., lifetimes map[expires_in:N ...] s, refresh_token true, scope "..."`: the exchange's response (`refresh_token_expires_in` etc. would show here)
   - `the gateway refreshed it; access token lifetime ...`: the gateway's first refresh right after connecting (capped at the profile's max_lifetime of 1 hour)
-- Whether refresh needs `resource`: OpenShell v0.1.10's refresh sends a form with `grant_type=refresh_token, client_id, refresh_token`, plus `client_secret` when it is in the material (`client_secret_post`; Basic with `token_endpoint_auth_method` material), the profile's scopes, and `resource` when it is in the material. Iwato gives no `resource`. If the first refresh fails, the UI shows "Connected, but the gateway's first refresh failed (STATE)". `invalid_target` / `invalid_request` suggest resource is required (needs an OpenShell change; the current token works until it expires)
-- Rotation: two successful **Refresh now** in a row mean the gateway stores and uses the new refresh token (`reauthorization_required` / `oauth_invalid_grant` on the second points at storing the rotation or resource)
+- Rotation: two successful **Refresh now** in a row mean the gateway stores and uses the new refresh token. `reauthorization_required` or `oauth_invalid_grant` on the second points at storing the rotation
 
 ### Steps
 
-1. Start the new exe. The log shows `imported the provider profile iwato-atlassian`
-2. (Optional) In Windows PowerShell, check the metadata Iwato reads at run time:
+1. Start the new exe. `iwato-atlassian` is no longer imported; a provider made with it shows as a type Iwato no longer offers
+2. (Optional) In Windows PowerShell, check the metadata Iwato reads:
 
        curl.exe -s https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp
        curl.exe -s https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3
 
-   If `token_endpoint` is not `https://auth.atlassian.com/oauth/token`, Iwato stops ("Atlassian's token endpoint differs from the profile") and the profile needs an update
 3. In Atlassian admin, check that Rovo MCP's "domain control" allows clients returning to localhost (127.0.0.1) (skip if not an admin)
-4. Menu **Providers** → type **Atlassian**, name `atlassian-work` → **Connect to Atlassian** → check the scopes, **Ask for authorization** → **Allow in Atlassian**
-   - Browser on the same PC: after logging in and allowing, Atlassian returns to `http://127.0.0.1:PORT/callback` with a page saying the authorization was received (「許可を受け取りました」). Iwato shows that it is connected and **The gateway refreshes it**, with the expiry and the next refresh
+4. Menu **Providers** → type **MCP server (OAuth)**, the URL `https://mcp.atlassian.com/v2/mcp?tools=all` (the URL field suggests it), name `atlassian-work` → **Connect to an MCP server** → uncheck the scopes not needed, **Ask for authorization** → **Allow on the server**. Atlassian's page names `Iwato (atlassian-work)`
+   - Browser on the same PC: after logging in and allowing, Atlassian returns to `http://127.0.0.1:PORT/callback` with a page saying the authorization was received (「許可を受け取りました」). Iwato shows that it is connected, the scopes granted, the read tools and the others, the command, and **The gateway refreshes it**
    - Phone (over the tailnet): the 127.0.0.1 page cannot open after allowing. Copy the URL from the address bar, paste it into Iwato's **Redirect URL** and **Send**
    - Without a return within 5 minutes the listener closes (start over)
-5. `atlassian-work` shows **The gateway refreshes it**. Press **Refresh now** twice: both succeed and the expiry moves. Note `refreshed; access token lifetime` in the log
-6. Attach `atlassian-work` from the sandbox's ⋯ → **Providers** and **Restart now**. A sandbox takes one Atlassian provider (a second **Attach** is disabled)
-7. Register the MCP in a terminal, in single quotes (with double quotes the shell writes the placeholder into the settings, which breaks after reconnecting):
+5. The log has `mcp oauth: atlassian-work: N tools, M read-only`. Press **Refresh now** twice: both succeed and the expiry moves
+6. Attach `atlassian-work` from the sandbox's ⋯ → **Providers** and **Restart now**
+7. Register the MCP in a terminal with the command Iwato shows, in single quotes (with double quotes the shell writes the placeholder into the settings, which breaks after reconnecting):
 
-       claude mcp add --transport http atlassian 'https://mcp.atlassian.com/v2/mcp?tools=all' --header 'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'
+       claude mcp add --transport http atlassian-work 'https://mcp.atlassian.com/v2/mcp?tools=all' --header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'
 
-8. `sh providers-check.sh atlassian`. Success: `ATLASSIAN_ACCESS_TOKEN` is a placeholder and `ATLASSIAN-OK <name>` comes back. In interactive `claude`, `/mcp` shows atlassian connected and a Jira issue can be read
+8. `sh providers-check.sh mcp atlassian-work`. Success: `MCP_ATLASSIAN_WORK_TOKEN` is a placeholder and `MCP-OK ...` comes back. In interactive `claude`, `/mcp` shows atlassian-work connected and a Jira issue can be read
 9. Narrowing by destination: sending the placeholder to another allowed destination gets 403 `credential_endpoint_mismatch` (substituted only on mcp.atlassian.com /v2/mcp)
 10. The MCP keeps working in the same claude for over an hour (past the access token's expiry; the placeholder does not change on refresh)
 11. Reconnect: revoke Iwato in Atlassian's profile (connected apps) → **Refresh now** (or the next automatic refresh) shows "Authorization needed again" → **Reconnect** to allow again. Sandboxes that have it become **Restart pending** (a new grant changes the placeholder); restart and repeat 8
-12. Read tools: the provider's initial rule allows only the read tools. In `claude`, reading a Jira issue works and creating one is denied (the policy tab shows the denied `tools/call`). Approving the proposal (or adding `createJiraIssue` to the rule's `tools/call` names in the YAML editor) makes creating work without a restart. Also note which `MCP-Protocol-Version` the requests carry (the rule accepts every revision OpenShell knows) and whether `claude` complains about the refused `DELETE` when it exits
+12. Read tools: reading a Jira issue works and creating one is denied (the policy tab shows the denied `tools/call`). Approving the proposal makes creating work without a restart. Also note which `MCP-Protocol-Version` the requests carry and whether `claude` complains about the refused `DELETE` when it exits
+13. Another server that registers public clients (Linear: `https://mcp.linear.app/mcp`, no name: `linear`) attached to the same sandbox works beside it. One that registers only confidential clients (Hugging Face: `https://huggingface.co/mcp`) shows `(client client_secret_basic ...)` (or `client_secret_post`) in the log's `waiting on` line, and refreshes the same way
 
 On failure:
 
-- "Cannot register a client with Atlassian (dynamic client registration)": possibly refused by domain control. Client ID Metadata Documents need metadata published at an https URL, which Iwato does not have, so they are not used
-- "The gateway's first refresh failed": see "whether refresh needs resource" above; note the state and failure code
-- atlassian fails in `/mcp` with "Authorization header ... rejected": does `claude mcp get atlassian` still show `${ATLASSIAN_ACCESS_TOKEN}`? If it shows the placeholder string, it was registered with double quotes; `claude mcp remove atlassian` and redo 7. Also look at denied requests in the policy tab
+- "Cannot register a client with SERVER (dynamic client registration)": for Atlassian, possibly refused by domain control. Client ID Metadata Documents need metadata published at an https URL, which Iwato does not have, so they are not used
+- "The gateway's first refresh failed": note the state and failure code (`invalid_target` / `invalid_request` would point at the refresh's form)
+- The MCP fails in `/mcp` with "Authorization header ... rejected": does `claude mcp get NAME` still show `${MCP_NAME_TOKEN}`? If it shows the placeholder string, it was registered with double quotes; `claude mcp remove NAME` and redo 7. Also look at denied requests in the policy tab
 
 ## Model hubs, generation, GPU clouds and hosting (common)
 

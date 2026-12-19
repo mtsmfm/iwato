@@ -1,0 +1,383 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Remote MCP servers the owner connects by their URL (ADR 0036). Each is
+// one provider with a profile of its own (iwato-mcp-NAME: the discovered
+// token URL; the credential in MCP_NAME_TOKEN, for the server's host only)
+// and an initial rule (the MCP endpoint inspected as MCP, tools/call
+// allowed for the tools the server marks readOnlyHint). Iwato makes both
+// at sign-in from an MCPServer in iwato.json, and again from it when it
+// starts; Prepare imports the profiles with Iwato's own.
+
+// mcpTypeID is the page's type for a new MCP server: not a profile.
+const mcpTypeID = "iwato-mcp"
+
+// MCPServer is a connected server, by provider.
+type MCPServer struct {
+	Provider string `json:"provider"`
+	// URL is what the sandbox registers (the owner's, query included);
+	// Resource the resource the grant is for (the metadata's).
+	URL      string `json:"url"`
+	Resource string `json:"resource"`
+	TokenURL string `json:"tokenURL"`
+	// Confidential: the client has a secret (in the gateway's refresh
+	// material; never here).
+	Confidential bool `json:"confidential,omitempty"`
+	// ReadTools are the tools the rule allows; OtherTools the rest the
+	// server listed; ToolsError why the list could not be read.
+	ReadTools  []string `json:"readTools,omitempty"`
+	OtherTools []string `json:"otherTools,omitempty"`
+	ToolsError string   `json:"toolsError,omitempty"`
+	// Scope is what the token response granted.
+	Scope string `json:"scope,omitempty"`
+}
+
+// mcpURLPattern bounds the URLs Iwato takes: no characters a shell, a
+// YAML file or a path glob would read otherwise (the guide quotes the URL
+// in single quotes; the rule's path is the URL's).
+var mcpURLPattern = regexp.MustCompile(`^https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*/?(\?[A-Za-z0-9._~%&=+-]*)?$`)
+
+// parseMCPURL checks the owner's URL and returns the resource (the URL
+// without its query), the host and the port.
+func parseMCPURL(raw string) (resource, host string, port uint32, err error) {
+	raw = strings.TrimSpace(raw)
+	u, perr := url.Parse(raw)
+	if perr != nil || len(raw) > 2000 || !mcpURLPattern.MatchString(raw) || u.Hostname() == "" {
+		return "", "", 0, errCode("mcp_url_invalid", nil, "MCP サーバーの URL は https:// で始まる URL にしてください (英数字と . _ ~ - / のパス)")
+	}
+	port = 443
+	if p := u.Port(); p != "" {
+		var n uint32
+		if _, err := fmt.Sscan(p, &n); err != nil || n == 0 || n > 65535 {
+			return "", "", 0, errCode("mcp_url_invalid", nil, "MCP サーバーの URL のポートが正しくありません")
+		}
+		port = n
+	}
+	u.RawQuery, u.ForceQuery = "", false
+	return u.String(), u.Hostname(), port, nil
+}
+
+// mcpProfileID is the provider's profile: iwato-mcp-NAME (OpenShell's ids
+// have no empty parts, so a name with "--" or a trailing "-" gets a hash).
+func mcpProfileID(provider string) string {
+	var parts []string
+	for _, p := range strings.Split(provider, "-") {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	slug := strings.Join(parts, "-")
+	id := "iwato-mcp-" + slug
+	if slug != provider {
+		h := sha256.Sum256([]byte(provider))
+		id += "-" + hex.EncodeToString(h[:4])
+	}
+	return id
+}
+
+// mcpVariable is the provider's environment variable: unique per
+// provider, and apart from every other profile's.
+func mcpVariable(provider string) string {
+	return "MCP_" + strings.ToUpper(strings.ReplaceAll(provider, "-", "_")) + "_TOKEN"
+}
+
+// mcpNameBase is a new provider's name from the URL: the host's first
+// label that names the service (mcp.linear.app: linear).
+func mcpNameBase(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "mcp"
+	}
+	labels := strings.Split(u.Hostname(), ".")
+	if len(labels) > 1 {
+		labels = labels[:len(labels)-1]
+	}
+	for _, l := range labels {
+		if l == "mcp" || l == "api" || l == "www" {
+			continue
+		}
+		if n := providerNameBase(l); providerNamePattern.MatchString(n) && !strings.HasPrefix(n, "provider-") {
+			return n
+		}
+	}
+	return "mcp"
+}
+
+// mcpGuide is the command that registers the server in the sandbox's
+// Claude Code (single quotes: Claude Code expands ${...} itself on each
+// connection).
+func mcpGuide(provider, rawURL, variable string) string {
+	return "claude mcp add --transport http " + provider + " '" + rawURL + "' --header 'Authorization: Bearer ${" + variable + "}'"
+}
+
+// splitTools sorts the server's tools into those the rule may name as
+// read-only and the rest.
+func splitTools(tools []mcpTool) (read, other []string) {
+	for _, t := range tools {
+		if t.ReadOnly && mcpToolName.MatchString(t.Name) {
+			read = append(read, t.Name)
+		} else {
+			other = append(other, truncate(t.Name, 128))
+		}
+	}
+	slices.Sort(read)
+	slices.Sort(other)
+	return slices.Compact(read), slices.Compact(other)
+}
+
+// The MCP revisions the rule accepts: all OpenShell supports (a request
+// without the header is read as 2025-03-26).
+var mcpRuleVersions = []string{"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
+
+// mcpBaseMethods are the core methods the rule allows when it names no
+// read tool: with allow_all_known_mcp_methods and no tool rule, OpenShell
+// would let every tools/call through.
+var mcpBaseMethods = []string{
+	"initialize", "ping", "notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/roots/list_changed",
+	"tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete",
+	"logging/setLevel", "server/discover",
+}
+
+// profile is the provider's profile as Iwato imports it.
+func (m MCPServer) profile() (providerProfile, error) {
+	_, host, port, err := parseMCPURL(m.URL)
+	if err != nil {
+		return providerProfile{}, err
+	}
+	variable := mcpVariable(m.Provider)
+	material := []materialDoc{
+		{Name: "client_id", Description: "OAuth client ID (dynamic client registration)", Required: true},
+		{Name: "refresh_token", Description: "OAuth refresh token", Required: true, Secret: true},
+		{Name: "resource", Description: "Resource indicator (RFC 8707)"},
+	}
+	if m.Confidential {
+		material = append(material,
+			materialDoc{Name: "client_secret", Description: "OAuth client secret (this registration's)", Required: true, Secret: true},
+			materialDoc{Name: "token_endpoint_auth_method", Description: "client_secret_post or client_secret_basic"})
+	}
+	doc := profileDoc{
+		ID:          mcpProfileID(m.Provider),
+		DisplayName: "MCP " + host + " (Iwato)",
+		Description: "Remote MCP server " + truncate(m.URL, 300) + " with an OAuth grant the gateway refreshes",
+		Category:    "agent",
+		Annotations: map[string]string{credentialHostsKey: fmt.Sprintf("%s:%d", host, port)},
+		Credentials: []credentialDoc{{
+			Name: "access_token", Description: "MCP OAuth access token", EnvVars: []string{variable}, Required: true,
+			AuthStyle: "bearer", HeaderName: "authorization",
+			Refresh: &refreshDoc{Strategy: "oauth2_refresh_token", TokenURL: m.TokenURL, RefreshBefore: "300s", MaxLifetime: "3600s", Material: material},
+		}},
+		// Claude Code, as in profiles/iwato-claude-subscription.yaml.
+		Binaries: []binaryDoc{{Path: "/home/dev/.local/share/claude/versions/*"}, {Path: "/home/dev/.local/share/mise/installs/claude/*/claude"}},
+	}
+	b, err := yaml.Marshal(doc)
+	if err != nil {
+		return providerProfile{}, err
+	}
+	pm, err := parseProfileYAML(b)
+	if err == nil {
+		err = checkProfile(pm)
+	}
+	if err != nil {
+		return providerProfile{}, fmt.Errorf("MCP server %s: profile: %w", m.Provider, err)
+	}
+	return providerProfile{ID: doc.ID, Label: doc.DisplayName, Group: groupAgent, Note: m.URL, OAuth: true, OAuthFlow: "mcp",
+		Credentials: []profileCredential{{Name: "access_token", Label: "アクセストークン", Env: []string{variable}}},
+		Guide:       mcpGuide(m.Provider, m.URL, variable), DefaultName: m.Provider, CredentialHosts: []string{fmt.Sprintf("%s:%d", host, port)}, yaml: b}, nil
+}
+
+// rule is the provider's initial rule, a preset with the parameter
+// provider as presets/providers/*.yaml.
+func (m MCPServer) rule() (*networkPreset, error) {
+	resource, host, port, err := parseMCPURL(m.URL)
+	if err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(resource)
+	t, f := true, false
+	ep := endpointDoc{Host: host, Port: port, Path: strings.TrimSuffix(u.Path, "/") + "/**", Protocol: "mcp", Enforcement: "enforce",
+		MCP: &mcpDoc{Versions: mcpRuleVersions, StrictToolNames: &t, AllowAllKnownMCPMethods: &t}}
+	var rules []ruleDoc
+	if len(m.ReadTools) > 0 {
+		rules = []ruleDoc{{Allow: &matchDoc{Method: "tools/call", Params: map[string]matcherDoc{"name": {Any: m.ReadTools}}}}}
+	} else {
+		ep.MCP.AllowAllKnownMCPMethods = &f
+		for _, method := range mcpBaseMethods {
+			rules = append(rules, ruleDoc{Allow: &matchDoc{Method: method}})
+		}
+	}
+	ep.Rules = &rules
+	doc := presetDoc{ID: "mcp-server", Label: "MCP server",
+		Params:          []presetParamDoc{{Name: "provider", Label: "provider", Pattern: "[a-z][a-z0-9-]*"}},
+		NetworkPolicies: map[string]presetRuleDoc{"provider_${provider}": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: ep}}}}}
+	b, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	p, err := parsePresetYAML(b, "provider")
+	if err != nil {
+		return nil, fmt.Errorf("MCP server %s: rule: %w", m.Provider, err)
+	}
+	return p, nil
+}
+
+// mcpRegistry are the connected servers' rules and records, by profile
+// (their profiles are in extraProfiles).
+var mcpRegistry = struct {
+	sync.RWMutex
+	servers map[string]MCPServer
+	rules   map[string]*networkPreset
+}{servers: map[string]MCPServer{}, rules: map[string]*networkPreset{}}
+
+// registerMCPServer makes the server's profile and rule and registers them.
+func registerMCPServer(m MCPServer) (providerProfile, error) {
+	p, err := m.profile()
+	if err != nil {
+		return providerProfile{}, err
+	}
+	r, err := m.rule()
+	if err != nil {
+		return providerProfile{}, err
+	}
+	registerProfile(p)
+	mcpRegistry.Lock()
+	mcpRegistry.servers[p.ID], mcpRegistry.rules[p.ID] = m, r
+	mcpRegistry.Unlock()
+	return p, nil
+}
+
+// connectMCPServer imports the server's profile into the gateway, keeps
+// the server in iwato.json and registers it (with providerMu held).
+func (s *Server) connectMCPServer(ctx context.Context, m MCPServer) error {
+	store, ok := s.rt.(profileStore)
+	if !ok {
+		return errors.New("providers unavailable")
+	}
+	p, err := m.profile()
+	if err == nil {
+		_, err = m.rule()
+	}
+	if err == nil {
+		err = store.PutProviderProfile(ctx, p.proto())
+	}
+	if err == nil {
+		err = s.saveMCPServer(m)
+	}
+	if err == nil {
+		_, err = registerMCPServer(m)
+	}
+	return err
+}
+
+// disconnectMCPServer takes the server's profile out of the gateway (once
+// its provider is gone) and forgets the server (with providerMu held).
+func (s *Server) disconnectMCPServer(ctx context.Context, provider string) {
+	if store, ok := s.rt.(profileStore); ok {
+		if err := store.DeleteProviderProfile(ctx, mcpProfileID(provider)); err != nil {
+			log.Printf("MCP server %s: delete the profile: %v", provider, safeText(english(err)))
+		}
+	}
+	if err := s.dropMCPServer(provider); err != nil {
+		log.Printf("MCP server %s: %v", provider, english(err))
+	}
+	unregisterMCPServer(provider)
+}
+
+func unregisterMCPServer(provider string) {
+	id := mcpProfileID(provider)
+	unregisterProfile(id)
+	mcpRegistry.Lock()
+	delete(mcpRegistry.servers, id)
+	delete(mcpRegistry.rules, id)
+	mcpRegistry.Unlock()
+}
+
+// mcpServerOf is the server of a provider's profile.
+func mcpServerOf(profile string) (MCPServer, bool) {
+	mcpRegistry.RLock()
+	defer mcpRegistry.RUnlock()
+	m, ok := mcpRegistry.servers[profile]
+	return m, ok
+}
+
+func mcpRule(profile string) (*networkPreset, bool) {
+	mcpRegistry.RLock()
+	defer mcpRegistry.RUnlock()
+	r, ok := mcpRegistry.rules[profile]
+	return r, ok
+}
+
+// loadMCPServers registers the servers in the configuration (at start and
+// after a reset), the earlier ones dropped.
+func (s *Server) loadMCPServers() {
+	mcpRegistry.Lock()
+	for id := range mcpRegistry.servers {
+		unregisterProfile(id)
+	}
+	clear(mcpRegistry.servers)
+	clear(mcpRegistry.rules)
+	mcpRegistry.Unlock()
+	s.mu.Lock()
+	list := slices.Clone(s.config.MCPServers)
+	s.mu.Unlock()
+	for _, m := range list {
+		if _, err := registerMCPServer(m); err != nil {
+			log.Printf("MCP server %s: %v", m.Provider, english(err))
+		}
+	}
+}
+
+// saveMCPServer keeps the server in iwato.json, replacing the provider's.
+func (s *Server) saveMCPServer(m MCPServer) error {
+	return s.updateConfig(func(c *Config) error {
+		c.MCPServers = slices.DeleteFunc(slices.Clone(c.MCPServers), func(x MCPServer) bool { return x.Provider == m.Provider })
+		c.MCPServers = append(c.MCPServers, m)
+		slices.SortFunc(c.MCPServers, func(a, b MCPServer) int { return strings.Compare(a.Provider, b.Provider) })
+		return nil
+	})
+}
+
+func (s *Server) dropMCPServer(provider string) error {
+	return s.updateConfig(func(c *Config) error {
+		c.MCPServers = slices.DeleteFunc(slices.Clone(c.MCPServers), func(x MCPServer) bool { return x.Provider == provider })
+		return nil
+	})
+}
+
+// MCPView is a connected server for the page.
+type MCPView struct {
+	URL        string   `json:"url"`
+	Guide      string   `json:"guide"`
+	ReadTools  []string `json:"readTools"`
+	OtherTools []string `json:"otherTools"`
+	ToolsError string   `json:"toolsError,omitempty"`
+	Scope      string   `json:"scope,omitempty"`
+}
+
+func (m MCPServer) view() *MCPView {
+	return &MCPView{URL: m.URL, Guide: mcpGuide(m.Provider, m.URL, mcpVariable(m.Provider)), ReadTools: append([]string{}, m.ReadTools...),
+		OtherTools: append([]string{}, m.OtherTools...), ToolsError: m.ToolsError, Scope: m.Scope}
+}
+
+// mcpType is the page's entry for a new MCP server in the type selector.
+var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", Group: groupAgent, OAuth: true, OAuthFlow: "mcp",
+	Note: "リモートの MCP サーバーに URL で OAuth 接続します (dynamic client registration に対応したもの)。MCP_名前_TOKEN。サーバーが読み取り専用 (readOnlyHint) と示すツールだけを最初に許可します。",
+	// tools=all: Atlassian lists every tool under its own name, not behind
+	// its execute tools, which name the tool in their arguments (OpenShell
+	// matches only the name of the tool called).
+	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
+	Credentials: []profileCredential{}}
