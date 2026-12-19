@@ -197,9 +197,13 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       const tool = work.locator('.provider-mcp-allow input[value=createJiraIssue]');
       check(!(await tool.isChecked()), 'a tool that is not read-only starts unchecked');
       await tool.check();
-      await work.getByRole('button', { name: '許可を保存' }).click();
-      await panel.locator('#provider-status', { hasText: 'atlassian-work の許可するツールを保存' }).waitFor();
+      const save = work.getByRole('button', { name: '許可を保存' });
+      await save.scrollIntoViewIfNeeded();
+      const top = (await work.boundingBox()).y;
+      await save.click();
+      await work.locator('.provider-mcp-allow-note', { hasText: 'atlassian-work の許可するツールを保存しました' }).waitFor();
       await shot('mcp-allowed.png');
+      check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
       check(await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).locator('.provider-mcp-allow input[value=createJiraIssue]').isChecked(), 'the allowed tool stays checked after the list is read again');
     }
     // variable: the one the server's command names.

@@ -1183,6 +1183,9 @@
   // An MCP server's tools: those allowed from the start, the rest.
   // provider: in the list, the other tools are checkboxes the owner
   // allows them by (a policy proposal cannot name an MCP tool).
+  // mcpAllowNotes: the last save's result by provider, kept for the row as
+  // the list is drawn again.
+  const mcpAllowNotes = {};
   function mcpToolsBox(m, provider) {
     const box = element('div', 'provider-mcp-tools');
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
@@ -1211,8 +1214,17 @@
     });
     const save = element('button', 'button button-subtle', t('providers.mcp.allowSave'));
     save.type = 'submit';
-    form.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')), list, save);
-    form.addEventListener('submit', (event) => { event.preventDefault(); allowMCPTools(provider, inputs.filter((x) => x.checked).map((x) => x.value)); });
+    const note = element('p', 'panel-meta provider-mcp-allow-note', mcpAllowNotes[provider] || '');
+    note.hidden = !mcpAllowNotes[provider];
+    form.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')), list, save, note);
+    // Not drawn again until saved: the list would show the old checks.
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      note.hidden = false;
+      note.textContent = t('providers.mcp.allowSaving', { name: provider });
+      allowMCPTools(provider, inputs.filter((x) => x.checked).map((x) => x.value));
+    });
     box.append(form);
     return box;
   }
@@ -1681,17 +1693,15 @@
   // The gateway refreshes now: checks the grant (and the server's rotation).
   async function allowMCPTools(name, tools) {
     if (!state.authorized) return;
-    $('provider-status').textContent = t('providers.mcp.allowSaving', { name });
     try {
       const data = await api('/api/providers/' + encodeURIComponent(name) + '/tools', { method: 'POST', body: JSON.stringify({ tools }), timeoutMs: 90000 });
-      await refreshProviders();
       const sandboxes = textList(data?.sandboxes, 64);
-      $('provider-status').textContent = sandboxes.length ? t('providers.mcp.allowApplied', { name, sandboxes: sandboxes.join(', ') }) : t('providers.mcp.allowSaved', { name });
+      mcpAllowNotes[name] = sandboxes.length ? t('providers.mcp.allowApplied', { name, sandboxes: sandboxes.join(', ') }) : t('providers.mcp.allowSaved', { name });
     } catch (error) {
-      await refreshProviders();
-      $('provider-status').textContent = t('providers.mcp.allowFailed', { name, message: error.message });
+      mcpAllowNotes[name] = t('providers.mcp.allowFailed', { name, message: error.message });
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
+    await refreshProviders();
   }
   async function rotateProvider(p) {
     if (!state.authorized) return;

@@ -1904,7 +1904,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(toolChecks.map((c) => [c.value, c.checked]), [['createJiraIssue', false]]);
   toolChecks[0].checked = true; allow.listeners.submit({preventDefault() {}}); await flush();
   assert.deepEqual(posts.at(-1), {path: '/api/providers/atlassian-work/tools', body: {tools: ['createJiraIssue']}, csrf: 'csrf123'});
-  assert.equal(at.els['provider-status'].textContent, 'atlassian-work の許可するツールを保存し、付けているサンドボックス (api) の規則に反映しました。');
+  const allowNote = walk(at.els['provider-list'].children[0].children[1], (n) => /provider-mcp-allow-note/.test(n.className))[0];
+  assert.equal(allowNote.textContent, 'atlassian-work の許可するツールを保存し、付けているサンドボックス (api) の規則に反映しました。', 'the result shows in the row, where the owner saved');
   // The form: the URL, no value input; the button connects.
   at.els['provider-profile'].value = 'iwato-mcp'; at.els['provider-profile'].listeners.change();
   assert.equal(at.els['provider-values'].children.length, 0); assert.equal(at.els['provider-submit'].textContent, 'MCP サーバーに接続'); assert.equal(at.els['provider-url'].hidden, false);
