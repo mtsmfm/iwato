@@ -12,28 +12,42 @@ import (
 	"strings"
 )
 
-// The fake's Atlassian: discovery, registration and the code exchange
-// without a network, and an authorization page Iwato serves itself
+// The fake's Atlassian and MCP servers: discovery, registration, the code
+// exchange and the tools without a network, and an authorization page
+// Iwato serves itself
 // (/fake/atlassian/authorize) that redirects to the flow's loopback
 // listener as Atlassian would.
 
 type fakeOAuth struct{ origin string }
 
-func (d fakeOAuth) Discover(context.Context) (oauthMetadata, error) {
-	return oauthMetadata{Resource: atlassianResource, Issuer: d.origin + "/fake/atlassian", AuthorizationEndpoint: d.origin + "/fake/atlassian/authorize",
-		TokenEndpoint: atlassianTokenURL, RegistrationEndpoint: d.origin + "/fake/atlassian/register", Scopes: atlassianScopes}, nil
+// Discover answers Atlassian's details for Atlassian, and for any other
+// URL a server with two scopes and a public client.
+func (d fakeOAuth) Discover(_ context.Context, resource, tokenURL string) (oauthMetadata, error) {
+	md := oauthMetadata{Resource: resource, Issuer: d.origin + "/fake/atlassian", AuthorizationEndpoint: d.origin + "/fake/atlassian/authorize",
+		TokenEndpoint: tokenURL, RegistrationEndpoint: d.origin + "/fake/atlassian/register", AuthMethod: "none", Scopes: []string{"jobs:read", "jobs:write"}}
+	if tokenURL != "" {
+		md.Scopes, md.Offline = atlassianScopes, true
+	} else {
+		u, _ := url.Parse(resource)
+		md.TokenEndpoint = "https://" + u.Host + "/token"
+	}
+	return md, nil
 }
 
-func (fakeOAuth) Register(context.Context, oauthMetadata, string) (string, error) {
-	return "fake-client-" + randomHex(6), nil
+func (fakeOAuth) Register(context.Context, oauthMetadata, string, string) (oauthClient, error) {
+	return oauthClient{ID: "fake-client-" + randomHex(6), AuthMethod: "none"}, nil
 }
 
-func (fakeOAuth) Exchange(_ context.Context, _ oauthMetadata, _, code, verifier, _ string) (oauthTokens, error) {
+func (fakeOAuth) Exchange(_ context.Context, _ oauthMetadata, _ oauthClient, code, verifier, _ string) (oauthTokens, error) {
 	if code != "fake-code" || verifier == "" {
 		return oauthTokens{}, errors.New("token request: HTTP 400: invalid_grant")
 	}
 	return oauthTokens{AccessToken: "fake-access-" + randomHex(8), RefreshToken: "fake-refresh-" + randomHex(8), ExpiresIn: 3600, Scope: "offline_access read:me",
 		Fields: []string{"access_token", "expires_in", "refresh_token", "scope", "token_type"}, Lifetimes: map[string]int64{"expires_in": 3600}}, nil
+}
+
+func (fakeOAuth) Tools(context.Context, string, string) ([]mcpTool, error) {
+	return []mcpTool{{Name: "list_jobs", ReadOnly: true}, {Name: "get_job", ReadOnly: true}, {Name: "create_job"}, {Name: "cancel_job"}}, nil
 }
 
 var fakeRedirectPattern = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}/callback$`)

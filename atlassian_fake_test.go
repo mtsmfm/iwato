@@ -21,7 +21,7 @@ import (
 
 func TestAtlassianDiscovery(t *testing.T) {
 	f := newFakeAtlassian(t)
-	md, err := f.oauth().Discover(context.Background())
+	md, err := f.oauth().Discover(context.Background(), f.resource(), f.tokenURL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func newOAuthTest(t *testing.T) *oauthTest {
 	rt := &spyRuntime{Fake: d}
 	s := newServer(c, rt, false, "127.0.0.1:29999")
 	fake := newFakeAtlassian(t)
-	s.oauth.backend = fake.oauth()
+	s.oauth.backend = fake.backend()
 	cookie, csrf := reviewLogin(t, s)
 	var logs bytes.Buffer
 	var logMu sync.Mutex
@@ -92,24 +92,21 @@ func TestFakeAuthorizePage(t *testing.T) {
 func TestAtlassianDiscoveryRefusesAnotherTokenURL(t *testing.T) {
 	f := newFakeAtlassian(t)
 	f.tokenEndpoint = f.srv.URL + "/other/token"
-	_, err := f.oauth().Discover(context.Background())
+	_, err := f.oauth().Discover(context.Background(), f.resource(), f.tokenURL())
 	if !errors.Is(err, errTokenURL) {
 		t.Fatal(err)
 	}
-	if !strings.Contains(discoveryError(err).Error(), "プロファイル (iwato-atlassian) と違うので中止") {
-		t.Fatal(discoveryError(err).Error())
+	if !strings.Contains(discoveryError(atlassianTarget(), err).Error(), "プロファイル (iwato-atlassian) と違うので中止") {
+		t.Fatal(discoveryError(atlassianTarget(), err).Error())
 	}
 	// The real profile's URL against the test server's metadata.
 	o := f.oauth()
 	f.tokenEndpoint = ""
-	o.TokenURL = atlassianTokenURL
-	if _, err := o.Discover(context.Background()); !errors.Is(err, errTokenURL) {
+	if _, err := o.Discover(context.Background(), f.resource(), atlassianTokenURL); !errors.Is(err, errTokenURL) {
 		t.Fatal(err)
 	}
 	// A plain http resource is refused.
-	o = f.oauth()
-	o.Resource = "http://mcp.example/v2/mcp"
-	if _, err := o.Discover(context.Background()); err == nil {
+	if _, err := o.Discover(context.Background(), "http://mcp.example/v2/mcp", f.tokenURL()); err == nil {
 		t.Fatal("http resource accepted")
 	}
 }
@@ -118,14 +115,15 @@ func TestAtlassianRegisterAndExchange(t *testing.T) {
 	f := newFakeAtlassian(t)
 	o := f.oauth()
 	ctx := context.Background()
-	md, err := o.Discover(ctx)
+	md, err := o.Discover(ctx, f.resource(), f.tokenURL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback")
-	if err != nil || id != "client-123" {
-		t.Fatal(id, err)
+	client, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback", "Iwato")
+	if err != nil || client.ID != "client-123" || client.AuthMethod != "none" || client.Secret != "" {
+		t.Fatal(client, err)
 	}
+	id := client.ID
 	reg := f.registered[0]
 	if reg["token_endpoint_auth_method"] != "none" || reg["client_name"] != "Iwato" || reg["redirect_uris"].([]any)[0] != "http://127.0.0.1:5555/callback" || len(reg["grant_types"].([]any)) != 2 {
 		t.Fatal(reg)
@@ -139,7 +137,7 @@ func TestAtlassianRegisterAndExchange(t *testing.T) {
 	if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") != challenge || q.Get("resource") != md.Resource || q.Get("scope") != "offline_access read:me" || q.Get("state") != "st" || q.Get("response_type") != "code" {
 		t.Fatal(u)
 	}
-	tok, err := o.Exchange(ctx, md, id, "good-code", verifier, "http://127.0.0.1:5555/callback")
+	tok, err := o.Exchange(ctx, md, client, "good-code", verifier, "http://127.0.0.1:5555/callback")
 	if err != nil || tok.AccessToken != "at-SECRET-1" || tok.RefreshToken != "rt-SECRET-1" || tok.ExpiresIn != 3600 || tok.Lifetimes["refresh_token_expires_in"] != 7776000 {
 		t.Fatalf("%+v %v", tok, err)
 	}
@@ -153,18 +151,18 @@ func TestAtlassianRegisterAndExchange(t *testing.T) {
 		t.Error("a public client sent a secret")
 	}
 	// An error is its code only: never the description (it echoes input).
-	_, err = o.Exchange(ctx, md, id, "bad-code", verifier, "http://127.0.0.1:5555/callback")
+	_, err = o.Exchange(ctx, md, client, "bad-code", verifier, "http://127.0.0.1:5555/callback")
 	if err == nil || !strings.HasSuffix(err.Error(), "HTTP 400: invalid_grant") || strings.Contains(err.Error(), "ECHO") {
 		t.Fatal(err)
 	}
 	// Scopes: offline_access always, nothing the resource does not list.
-	if got, err := checkScopes([]string{"read:me"}, md.Scopes); err != nil || !slices.Equal(got, []string{"offline_access", "read:me"}) {
+	if got, err := checkScopes([]string{"read:me"}, md.Scopes, true); err != nil || !slices.Equal(got, []string{"offline_access", "read:me"}) {
 		t.Fatal(got, err)
 	}
-	if _, err := checkScopes([]string{"admin:everything"}, md.Scopes); err == nil {
+	if _, err := checkScopes([]string{"admin:everything"}, md.Scopes, true); err == nil {
 		t.Fatal("an unknown scope")
 	}
-	if _, err := checkScopes([]string{"read me"}, nil); err == nil {
+	if _, err := checkScopes([]string{"read me"}, nil, true); err == nil {
 		t.Fatal("a malformed scope")
 	}
 }
@@ -227,7 +225,7 @@ func (r *spyRuntime) log() []string {
 func TestAtlassianFlowCreatesTheProvider(t *testing.T) {
 	o := newOAuthTest(t)
 	code, body := o.do("GET", "/api/oauth/atlassian", "")
-	if code != 200 || !strings.Contains(body, `{"name":"write:jira:agent-interface","default":true}`) || !strings.Contains(body, `{"name":"read:rovo:agent-interface","default":false}`) || !strings.Contains(body, "'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'") {
+	if code != 200 || !strings.Contains(body, `{"name":"write:jira:agent-interface","default":true}`) || !strings.Contains(body, `{"name":"read:rovo:agent-interface","default":false}`) {
 		t.Fatal(code, body)
 	}
 	// Validation before anything is registered.

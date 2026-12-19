@@ -51,11 +51,11 @@ type providerProfile struct {
 	Group       string              `json:"group"`
 	Note        string              `json:"note"`
 	Credentials []profileCredential `json:"credentials"`
-	// OAuth: Iwato gets the credential by an OAuth flow (atlassian.go,
+	// OAuth: Iwato gets the credential by an OAuth flow (mcp_oauth.go,
 	// device_flow.go, code_flow.go) and the gateway refreshes it; the owner enters no value.
 	OAuth bool `json:"oauth,omitempty"`
-	// OAuthFlow names the flow of an OAuth profile: "atlassian" (the
-	// authorization code with a loopback redirect), "xai" and "codex"
+	// OAuthFlow names the flow of an OAuth profile: "atlassian" and "mcp"
+	// (the authorization code with a loopback redirect), "xai" and "codex"
 	// (device code: device_flow.go), "claude" (Claude Code's client: a
 	// loopback redirect or a pasted code; code_flow.go).
 	OAuthFlow string `json:"oauthFlow,omitempty"`
@@ -117,7 +117,7 @@ type profileCredential struct {
 // Atlassian's remote MCP (Rovo MCP server). Iwato registers itself (DCR),
 // lets the owner authorize it and gives the gateway the refresh token;
 // the gateway refreshes the access token (oauth2_refresh_token) and the
-// sandbox gets a placeholder. Discovery (atlassian.go) refuses an
+// sandbox gets a placeholder. Discovery (mcp_oauth.go) refuses an
 // authorization server whose token endpoint is not atlassianTokenURL
 // (the profile's token_url: TestProfilesYAMLMatchConstants).
 const (
@@ -179,6 +179,9 @@ const (
 // oauthCredentialKey is the variable of an OAuth profile's credential
 // (the one the gateway refreshes).
 func oauthCredentialKey(profile string) string {
+	if m, ok := mcpServerOf(profile); ok {
+		return mcpVariable(m.Provider)
+	}
 	if p, ok := profileByID(profile); ok && p.OAuthFlow == "xai" {
 		return grokOAuthCredentialKey
 	} else if ok && p.OAuthFlow == "codex" {

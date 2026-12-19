@@ -260,3 +260,18 @@ Iwato.exe signs in at `auth.openai.com` with Codex's device code login (Codex's 
 2. The four variables are placeholders, and `b2 account get`, `b2 ls`, `b2 ls b2://BUCKET` and `b2 file download b2://BUCKET/NAME ./x` work: the sign-in at api.backblazeb2.com is Basic with both placeholders inside (OpenShell decodes and rewrites it), the rest goes to apiNNN and fNNN with the returned token. `rclone ls :b2:BUCKET` and `rclone cat :b2:BUCKET/NAME` work the same way (rclone signs in with GET)
 3. `b2 file upload BUCKET ./x NAME` is proposed: first `b2_get_upload_url` on apiNNN.backblazeb2.com (approve with the credential), then the upload to `pod-*.backblaze.com` (approve without it). `b2 rm` is proposed too
 4. See denied requests in the policy tab. A sign-in refused as `credential_placement_mismatch` means the placeholders were not in the Authorization header's Basic value
+
+## (p) MCP servers by URL (iwato-mcp-NAME)
+
+[ADR 0036](../adr/0036-remote-mcp-servers-sign-in-with-a-generic-oauth-flow.md). The type **MCP server (OAuth)** takes a remote MCP server's https URL and runs Atlassian's flow without Atlassian's settings (`mcp_oauth*.go`): discovery from the URL (protected resource metadata at the URL's path, then at the root; the authorization server's RFC 8414 metadata, then OpenID Connect's), a client registered as `Iwato (NAME)` (public when the server lists `none`, else `client_secret_post` or `client_secret_basic`), PKCE, `state` and `resource`. The scopes default to all the server lists, plus `offline_access` only when it lists it. With the new access token Iwato.exe reads `tools/list` once (`mcp_tools.go`: initialize, notifications/initialized, every page, JSON or SSE answers, with the session id and the negotiated version), then makes the provider's profile and rule from an `MCPServer` in `iwato.json` (`mcp_servers.go`):
+
+- Profile `iwato-mcp-NAME` (imported then, and again by Prepare from `iwato.json`): `MCP_NAME_TOKEN`, bearer, the discovered token URL, material `client_id`, `refresh_token`, `resource`, plus `client_secret` (secret) and `token_endpoint_auth_method` for a confidential client; binaries are Claude Code's; `iwato/credential-hosts` is the URL's host
+- Rule: the URL's path and below inspected as MCP; `tools/call` for the tools marked `readOnlyHint: true` whose names pass `strict_tool_names`. With none, the core methods are listed one by one without `allow_all_known_mcp_methods` (with it and no tool rule, OpenShell allows every tool)
+- Deleting the provider deletes the profile and the record. Reconnecting reads the tools again, but the rule of a sandbox the provider is attached to stays as it was (detach and attach to take the new list)
+
+Check on real hardware with a server that registers public clients (Linear, Sentry, Notion, …) and one that registers only confidential clients (Hugging Face):
+
+1. Type **MCP server (OAuth)**, the URL (`https://mcp.linear.app/mcp`), no name → **Connect to an MCP server**. The server's consent page names `Iwato (linear)`. Iwato shows the scopes granted, the read tools and the others, and the command
+2. The log has `mcp oauth: linear: N tools, M read-only` and the gateway's first refresh. **Refresh now** twice (rotation)
+3. Attach, restart, run the command in a terminal, and in `claude` call a read tool (allowed) and a write tool (denied, shown in the policy tab)
+4. With Hugging Face (`https://huggingface.co/mcp`) the log's `waiting on ... (client client_secret_basic ...)` (or `client_secret_post`) shows the confidential client; refreshing works the same

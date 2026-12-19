@@ -19,6 +19,7 @@ Iwato's provider types:
 | Codex | `CODEX_CHATGPT_ACCESS_TOKEN`, `CODEX_CHATGPT_ACCOUNT_ID` | sign in with a ChatGPT account (below), sent to chatgpt.com/backend-api/codex and /backend-api/wham |
 | OpenRouter | `OPENROUTER_API_KEY` | openrouter.ai/api |
 | Atlassian | `ATLASSIAN_ACCESS_TOKEN` | OAuth (below); `claude` sends it to mcp.atlassian.com/v2/mcp |
+| MCP server (OAuth) | `MCP_NAME_TOKEN` | a remote MCP server named by its URL, with OAuth (below); `claude` sends it to that URL |
 | GitHub | `GH_TOKEN`, `GITHUB_TOKEN` | used by `gh` and git over HTTPS. Reads, clone and fetch; writes and push need approved proposals |
 | Hugging Face | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` | downloads only; uploads need approved proposals. The file CDN (`*.hf.co` and the like) gets no value: approve its proposal as read only |
 | Civitai | `CIVITAI_API_TOKEN`, `CIVITAI_TOKEN` | read and download only; generation (uses Buzz) needs approved proposals. Where downloads are redirected gets no value: approve that proposal as read only |
@@ -37,7 +38,7 @@ Providers of a profile Iwato does not ship, such as those made with OpenShell's 
 
 ## Where credentials go
 
-A credential goes only to the policy's destinations that carry it ([ADR 0022](../adr/0022-iwato-owns-the-sandbox-policy.md)). Iwato's types have none of their own: attaching a provider adds its rule to the sandbox's policy, shown with **Credential: NAME**, and detaching takes out every destination that carries it. The rule allows what the type needs: GitHub reads (API GETs, GraphQL queries), clone and fetch; Claude Code, Grok Build and OpenRouter their APIs; Atlassian the tools that only read; the others as in the table. The rule can be edited like any other.
+A credential goes only to the policy's destinations that carry it ([ADR 0022](../adr/0022-iwato-owns-the-sandbox-policy.md)). Iwato's types have none of their own: attaching a provider adds its rule to the sandbox's policy, shown with **Credential: NAME**, and detaching takes out every destination that carries it. The rule allows what the type needs: GitHub reads (API GETs, GraphQL queries), clone and fetch; Claude Code, Grok Build and OpenRouter their APIs; Atlassian the tools that only read; an MCP server the tools it marks read-only; the others as in the table. The rule can be edited like any other.
 
 Writes come from proposals. Approving one under a destination that carries a credential carries it too by default; for a host the credential is meant for, the approve dialog offers it, off by default. A provider is global, but its rules are per sandbox.
 
@@ -45,6 +46,7 @@ What the proxy cannot narrow, narrow in the credential itself:
 
 - GitHub: GraphQL arguments and the branches a push writes are not matched. Use a [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens) limited to the repositories and permissions you need.
 - Atlassian: a tool's arguments (which site or project) are not matched: narrow the OAuth scopes. Register the MCP with the command the providers view shows: it ends the URL with `?tools=all`, so every tool is called by its own name. Without it, Atlassian reaches most tools through `execute` tools, which name the tool in their arguments and so are not read tools; an MCP registered without it can be removed with `claude mcp remove atlassian` and added again.
+- MCP server: tools are allowed by name only, and the read ones are those the server itself marks read-only (`readOnlyHint`): connect servers you trust, and check the lists Iwato shows when connecting.
 
 Providers made before this (each with a profile of its own) keep working as they were made and are marked so; add them again to have their rules in the policy.
 
@@ -54,11 +56,17 @@ Add a custom one as YAML adds a provider type of your own as an OpenShell provid
 
 ## OAuth providers
 
-For Atlassian, the Claude account sign-in and the xAI subscription, Iwato runs the sign-in, hands the refresh token to the gateway, which refreshes it from then on, and forgets it ([ADR 0009](../adr/0009-refresh-tokens-stay-in-the-gateway.md)). Iwato's config folder never holds a refresh token.
+For Atlassian, MCP servers, the Claude account sign-in and the xAI subscription, Iwato runs the sign-in, hands the refresh token to the gateway, which refreshes it from then on, and forgets it ([ADR 0009](../adr/0009-refresh-tokens-stay-in-the-gateway.md)). Iwato's config folder never holds a refresh token.
 
 ### Atlassian (Jira, Confluence)
 
 Adding an Atlassian provider asks for scopes (by default Jira and Confluence read, write and search, the user's details, and `offline_access` for refreshing) and opens Atlassian's authorization page. On another device such as a phone, after allowing, copy the address of the page that failed to open and paste it into Iwato. In the sandbox, register the MCP server for `claude` with the command the providers view shows. The providers view shows the refresh state; Refresh now refreshes at once. When the grant needs authorizing again, use Reconnect (the same for the Claude sign-in and the xAI subscription); attached sandboxes need a restart after reconnecting, since the placeholder changes.
+
+### MCP servers by URL
+
+The type **MCP server (OAuth)** connects a remote MCP server that registers clients itself (dynamic client registration), such as Linear, Notion, Sentry, Cloudflare or Hugging Face. Enter its URL; the name, if left empty, comes from the host (`mcp.linear.app`: `linear`), and the variable is `MCP_NAME_TOKEN` (`MCP_LINEAR_TOKEN`). Iwato registers as `Iwato (NAME)`, so the server's page and its list of connected apps name the provider. The scopes the server lists are all checked at first. After you allow it, Iwato reads the server's tools once and shows the scopes granted, the tools allowed from the start (those the server marks read-only) and the others, which need approved proposals, and the command that registers the server in the sandbox's `claude`. A server that gives clients a secret works too: the secret goes to the gateway with the refresh token. Servers that need a client registered beforehand (GitHub's, Asana's) cannot be connected this way.
+
+Reconnect reads the tools again. A sandbox the provider is attached to keeps its rule; detach and attach the provider to take the new list. Deleting the provider removes its type too.
 
 ### Claude account sign-in for Claude Code
 

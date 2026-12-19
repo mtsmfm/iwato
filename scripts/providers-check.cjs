@@ -190,13 +190,14 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await atl.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await atl.scrollIntoViewIfNeeded();
     await shot('atlassian-list.png');
-    const authorize = async (expect) => {
+    const authorize = async (expect, mcp) => {
       const box = panel.locator('#provider-oauth');
       await box.locator('.provider-scope').first().waitFor();
-      check(await box.locator('input[value=offline_access]').isDisabled() && await box.locator('input[value=offline_access]').isChecked(), 'offline_access is always asked');
+      if (mcp) check(await box.locator('input[value="jobs:read"]').isChecked() && await box.locator('input[value=offline_access]').count() === 0, 'an MCP server\'s scopes are all checked, without an offline_access it does not list');
+      else check(await box.locator('input[value=offline_access]').isDisabled() && await box.locator('input[value=offline_access]').isChecked(), 'offline_access is always asked');
       await shot(expect + '-scopes.png');
       await box.getByRole('button', { name: '許可を求める' }).click();
-      const link = box.getByRole('link', { name: 'Atlassian で許可する' });
+      const link = box.getByRole('link', { name: mcp ? 'サーバーで許可する' : 'Atlassian で許可する' });
       await link.waitFor();
       check(await panel.locator('.login-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the flow does not scroll the panel sideways');
       await shot(expect + '-waiting.png');
@@ -217,7 +218,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
         await popup.close();
       }
       await box.locator('.provider-oauth-status', { hasText: expect === 'atlassian-reconnect' ? '再接続しました' : '接続しました' }).waitFor({ timeout: 15000 });
-      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes('ATLASSIAN_ACCESS_TOKEN'), expect + ': done, refreshed, with the sandbox command');
+      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(mcp ? 'MCP_BOARD_TOKEN' : 'ATLASSIAN_ACCESS_TOKEN'), expect + ': done, refreshed, with the sandbox command');
       check(!/fake-(access|refresh)/.test(await page.content()), expect + ': no token reaches the page');
       await shot(expect + '-done.png');
     };
@@ -236,6 +237,21 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.waitForFunction(() => !document.querySelector('#provider-list').innerText.includes('再認可が必要'));
     check(true, '再接続 restores the revoked grant');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
+
+    // An MCP server by its URL: named from its host, its tools listed.
+    await page.selectOption('#provider-profile', 'iwato-mcp');
+    check(await page.isVisible('#provider-url') && !(await page.isVisible('#provider-profile-yaml')) && (await page.locator('#provider-submit').innerText()) === 'MCP サーバーに接続', 'the MCP server type asks for its URL');
+    await page.fill('#provider-name', '');
+    await page.fill('#provider-url', 'https://board.example.dev/mcp');
+    await page.click('#provider-submit');
+    await authorize('mcp-connect', true);
+    const mcpBox = await panel.locator('#provider-oauth').innerText();
+    check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
+    await byName('MCP サーバー', 'board').waitFor();
+    check((await byName('MCP サーバー', 'board').innerText()).includes('https://board.example.dev/mcp') && (await group('MCP サーバー').locator('.provider-guide-command').innerText()).includes("claude mcp add --transport http board 'https://board.example.dev/mcp'"), 'the server is listed with its URL and its command');
+    await shot('mcp-list.png');
+    await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
+    await page.selectOption('#provider-profile', 'iwato-github');
 
     // Claude Code's sign-in: on the PC the fake's page comes back to the
     // loopback listener; on a phone the second link ends on a page that
