@@ -276,6 +276,10 @@ type providerPolicyRuntime interface {
 	RemoveProvider(ctx context.Context, w Sandbox, provider string) (PolicyChange, error)
 	// SetBinding commits and applies one endpoint's binding.
 	SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error)
+	// SetProviderEndpoints commits and applies the rules and MCP options
+	// of endpoints to the matching endpoints bound to the provider
+	// (withProviderEndpoints), nothing when none matches.
+	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) (PolicyChange, error)
 }
 
 // listProvidersFor lists the providers (the fake's in the fake).
@@ -319,6 +323,44 @@ func (o *OpenShell) RemoveProvider(ctx context.Context, w Sandbox, provider stri
 		return PolicyChange{}, nil
 	}
 	return change, err
+}
+
+func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) (PolicyChange, error) {
+	change, err := o.providerChange(ctx, w, "provider", "Change the tools provider "+provider+" allows", func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+		out, changed := withProviderEndpoints(cur, provider, endpoints)
+		if !changed {
+			return nil, errNoChange
+		}
+		return out, nil
+	})
+	if errors.Is(err, errNoChange) {
+		return PolicyChange{}, nil
+	}
+	return change, err
+}
+
+// withProviderEndpoints gives each endpoint bound to provider the rules
+// and MCP options of the endpoint in want on the same host, ports and
+// path. changed is false when none is.
+func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider string, want []v1.PolicyNetworkEndpoint) (out map[string]v1.NetworkPolicyRule, changed bool) {
+	out = cloneRules(rules)
+	for k, r := range out {
+		for i, e := range r.Endpoints {
+			if e.CredentialBinding == nil || e.CredentialBinding.Provider != provider {
+				continue
+			}
+			j := slices.IndexFunc(want, func(x v1.PolicyNetworkEndpoint) bool {
+				return strings.EqualFold(x.Host, e.Host) && x.Path == e.Path && slices.Equal(effectivePorts(x), effectivePorts(e))
+			})
+			if j < 0 {
+				continue
+			}
+			r.Endpoints[i].Rules, r.Endpoints[i].Mcp = slices.Clone(want[j].Rules), want[j].Mcp
+			changed = true
+		}
+		out[k] = r
+	}
+	return out, changed
 }
 
 func (o *OpenShell) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error) {

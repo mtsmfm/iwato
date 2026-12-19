@@ -1,6 +1,6 @@
 # 0036. Remote MCP servers, Atlassian's included, sign in with one generic OAuth flow
 
-- Status: Accepted
+- Status: Accepted; its "every other tool takes a proposal" superseded by [0038](0038-the-owner-allows-an-mcp-servers-other-tools.md)
 - Date: 2026-12-19
 
 ## Context

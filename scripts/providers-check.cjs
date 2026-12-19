@@ -191,6 +191,17 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
+    // The other tools are allowed here: a policy proposal cannot name an MCP tool.
+    {
+      const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
+      const tool = work.locator('.provider-mcp-allow input[value=createJiraIssue]');
+      check(!(await tool.isChecked()), 'a tool that is not read-only starts unchecked');
+      await tool.check();
+      await work.getByRole('button', { name: '許可を保存' }).click();
+      await panel.locator('#provider-status', { hasText: 'atlassian-work の許可するツールを保存' }).waitFor();
+      await shot('mcp-allowed.png');
+      check(await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).locator('.provider-mcp-allow input[value=createJiraIssue]').isChecked(), 'the allowed tool stays checked after the list is read again');
+    }
     // variable: the one the server's command names.
     const authorize = async (expect, variable) => {
       const box = panel.locator('#provider-oauth');

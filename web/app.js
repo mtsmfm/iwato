@@ -889,7 +889,7 @@
   }
   const textList = (list, max) => (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 128));
   function mcpServerView(m) {
-    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
+    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), allowedTools: textList(m.allowedTools, 2000), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
   }
   // The name the server gives a provider of the profile when the owner
   // leaves the field empty (providers_names.go): its default, or with the
@@ -1181,12 +1181,37 @@
   // page never sees a token; it polls the flow's state.
   const oauthFlow = { id: '', timer: 0, device: '', code: '', poll: 0 };
   // An MCP server's tools: those allowed from the start, the rest.
-  function mcpToolsBox(m) {
+  // provider: in the list, the other tools are checkboxes the owner
+  // allows them by (a policy proposal cannot name an MCP tool).
+  function mcpToolsBox(m, provider) {
     const box = element('div', 'provider-mcp-tools');
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
-    if (m.toolsError) box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
-    else box.append(element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })),
-      element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') })));
+    if (m.toolsError) {
+      box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
+      return box;
+    }
+    box.append(element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })));
+    if (!provider || !m.otherTools.length) {
+      box.append(element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') })));
+      return box;
+    }
+    const form = element('form', 'provider-mcp-allow');
+    const list = element('div', 'provider-scopes');
+    const inputs = m.otherTools.map((name) => {
+      const label = element('label', 'provider-scope');
+      const input = element('input', '');
+      input.type = 'checkbox';
+      input.value = name;
+      input.checked = m.allowedTools.includes(name);
+      label.append(input, element('span', '', name));
+      list.append(label);
+      return input;
+    });
+    const save = element('button', 'button button-subtle', t('providers.mcp.allowSave'));
+    save.type = 'submit';
+    form.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')), list, save);
+    form.addEventListener('submit', (event) => { event.preventDefault(); allowMCPTools(provider, inputs.filter((x) => x.checked).map((x) => x.value)); });
+    box.append(form);
     return box;
   }
   const mcpHost = (url) => { try { return new URL(url).host; } catch { return url; } };
@@ -1562,7 +1587,7 @@
         if (p.legacy) info.append(element('span', 'panel-meta provider-access-summary', t('providers.legacy')));
         if (p.retired) info.append(element('span', 'panel-meta provider-retired', t('providers.retired')));
         for (const a of p.applying) info.append(applyNote(a, true));
-        if (p.mcp) info.append(element('span', 'panel-meta provider-mcp-url', p.mcp.url), mcpToolsBox(p.mcp));
+        if (p.mcp) info.append(element('span', 'panel-meta provider-mcp-url', p.mcp.url), mcpToolsBox(p.mcp, p.name));
         if (profile.oauth) {
           const r = element('span', 'panel-meta provider-refresh', refreshText(p.refresh));
           r.dataset.reauthorize = String(needsReauthorization(p.refresh));
@@ -1652,6 +1677,20 @@
     }
   }
   // The gateway refreshes now: checks the grant (and the server's rotation).
+  async function allowMCPTools(name, tools) {
+    if (!state.authorized) return;
+    $('provider-status').textContent = t('providers.mcp.allowSaving', { name });
+    try {
+      const data = await api('/api/providers/' + encodeURIComponent(name) + '/tools', { method: 'POST', body: JSON.stringify({ tools }), timeoutMs: 90000 });
+      await refreshProviders();
+      const sandboxes = textList(data?.sandboxes, 64);
+      $('provider-status').textContent = sandboxes.length ? t('providers.mcp.allowApplied', { name, sandboxes: sandboxes.join(', ') }) : t('providers.mcp.allowSaved', { name });
+    } catch (error) {
+      await refreshProviders();
+      $('provider-status').textContent = t('providers.mcp.allowFailed', { name, message: error.message });
+      if (error.status === 401 || error.status === 403) invalidateSession();
+    }
+  }
   async function rotateProvider(p) {
     if (!state.authorized) return;
     $('provider-status').textContent = t('providers.rotating', { name: p.name });

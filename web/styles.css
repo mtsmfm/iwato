@@ -151,6 +151,7 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .provider-oauth{border:1px solid #2f4f6b;background:#111a22;border-radius:8px;padding:8px 10px;margin:8px 0}
 .provider-scopes{display:flex;flex-wrap:wrap;gap:2px 12px;max-height:14em;overflow:auto;padding:4px 0}
 .provider-scope{display:flex;align-items:center;gap:4px;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;color:#c0d2c9}
+.provider-mcp-allow{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin-top:4px}
 .provider-paste .text-input{flex:1;min-width:0}
 .provider-authorize{text-decoration:none;display:inline-flex;align-items:center}
 .provider-warning{color:var(--amber)}
