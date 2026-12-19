@@ -669,11 +669,15 @@
         this.dirInput.setAttribute('autocapitalize', 'off');
         this.dirInput.value = tilde(this.dir);
         folder.append(this.dirInput);
-        folder.addEventListener('submit', (event) => {
+        folder.addEventListener('submit', async (event) => {
           event.preventDefault();
           const value = this.dirInput.value;
           this.editDir(false);
-          this.setDir(value);
+          // A file's path (pasted) opens the file, its folder in the list.
+          const p = folderOf(value);
+          const st = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/stat?path=' + encodeURIComponent(p)).catch(() => null);
+          if (st && !st.dir) this.open(p);
+          else this.setDir(value);
         });
         this.dirInput.addEventListener('keydown', (event) => {
           if (event.key !== 'Escape') return;

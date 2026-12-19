@@ -38,7 +38,7 @@ import (
 //	GET  /api/sandboxes/NAME/editor/dir?path=DIR                 one directory's entries (the tree)
 //	GET  /api/sandboxes/NAME/editor/file?path=PATH              a file's text and version
 //	GET  /api/sandboxes/NAME/editor/raw?path=PATH               an image's bytes (the preview)
-//	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes)
+//	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes), or a folder's (dir)
 //	GET  /api/sandboxes/NAME/editor/media?path=PATH             audio or video, streamed (Range)
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
 //	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range), a folder as a zip
@@ -643,7 +643,7 @@ func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		editorFail(w, sb.Name, "stat "+p, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"size": fi.Size(), "mtime": fi.ModTime().UnixMilli()})
+	jsonResponse(w, 200, map[string]any{"size": fi.Size(), "mtime": fi.ModTime().UnixMilli(), "dir": fi.IsDir()})
 }
 
 func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {

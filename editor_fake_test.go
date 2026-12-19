@@ -80,6 +80,9 @@ func TestEditorRaw(t *testing.T) {
 	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/a.png", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"mtime":`) || !strings.Contains(string(b), `"size":`) {
 		t.Fatal(res.StatusCode, string(b))
 	}
+	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/dir", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"dir":true`) {
+		t.Fatal("a folder:", res.StatusCode, string(b))
+	}
 	if res, _ := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/none.png", "GET", "", c, ""); res.StatusCode != 404 {
 		t.Fatal("a missing file:", res.StatusCode)
 	}

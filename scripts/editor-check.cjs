@@ -105,7 +105,12 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       if (phone) await pick(panelSel + ' .editor-nav-more', 'パスを入力');
       else await page.click(panelSel + ' .editor-dir-edit');
       await page.fill(panelSel + ' .editor-dir', value);
+      // Enter asks whether it is a file first: wait for the answer and
+      // what the page does with it.
+      const asked = page.waitForResponse((r) => r.url().includes('/editor/stat?'));
       await page.keyboard.press('Enter');
+      await (await asked).finished();
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
     };
     await typeDir('./work/iwato/');
     check(await page.evaluate(() => localStorage.getItem('iwato-editor-dir:dev')) === '/home/dev/work/iwato', 'the folder is normalized and remembered (/home/dev/work/iwato)');
@@ -259,6 +264,10 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await dirIs('/home/dev/work/iwato/docs') && await page.evaluate(() => localStorage.getItem('iwato-editor-pins:dev')) === '["/home/dev/work/iwato/docs"]', 'a pinned folder opens from its chip');
     await page.click(panelSel + ' .editor-pin-remove');
     check(await page.isHidden(panelSel + ' .editor-pins'), 'unpinning the last folder hides the bar');
+    // A file's path opens the file, its folder in the list.
+    await typeDir('~/work/iwato/docs/editor.md');
+    check(await dirIs('/home/dev/work/iwato/docs') && await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.getAttribute('aria-selected') === 'true' && t.textContent.includes('editor.md')), panelSel + ' .editor-tab', { timeout: 5000 }).then(() => true, () => false), 'a file\'s path opens the file, its folder in the list');
+    if (phone && await page.isHidden(listSel)) await listButton();
     await typeDir('~/work/iwato');
     // A file made elsewhere shows when the tab shows again.
     await page.evaluate(async () => {
