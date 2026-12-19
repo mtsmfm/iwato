@@ -234,7 +234,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const mcpBox = await panel.locator('#provider-oauth').innerText();
     check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
     await byName('MCP サーバー', 'board').waitFor();
-    check((await byName('MCP サーバー', 'board').innerText()).includes('https://board.example.dev/mcp') && (await group('MCP サーバー').locator('.provider-guide-command').allInnerTexts()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
+    check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allInnerTexts()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     // A second server: its own variable, so a sandbox can have both.
