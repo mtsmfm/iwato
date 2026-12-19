@@ -197,31 +197,34 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
-    // The other tools are allowed in a dialog: a policy proposal cannot name an MCP tool.
+    // The tools are chosen in a dialog, the read ones too: a policy proposal cannot name an MCP tool.
     {
       const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
       const counts = work.locator('.provider-mcp-allow > p').first();
-      check(!(await work.innerText()).includes('getJiraIssue') && (await counts.innerText()) === 'ツール: 読み取り 2 個 (許可済み) · ほか 1 個のうち 0 個を許可', 'the row counts the tools instead of listing them');
+      check(!(await work.innerText()).includes('getJiraIssue') && (await counts.innerText()) === 'ツール: 3 個のうち 2 個を許可', 'the row counts the tools instead of listing them');
+      check((await work.locator('.volume-info').boundingBox()).width > (await work.boundingBox()).width * 0.9, 'the row\'s text takes its whole width, its buttons under it');
       const choose = work.getByRole('button', { name: '許可するツールを選ぶ' });
       const dialog = page.locator('#confirm-panel');
-      const tool = dialog.locator('input[value=createJiraIssue]');
+      const box = (name) => dialog.locator(`input[value=${name}]`);
+      const checked = async () => { const out = []; for (const name of ['getJiraIssue', 'searchJiraIssuesUsingJql', 'createJiraIssue']) out.push(await box(name).isChecked()); return out.join(); };
       await choose.click();
-      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.innerText()).includes('getJiraIssue') && !(await tool.isChecked()), 'the dialog lists the read tools and the others, unchecked');
+      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.locator('.provider-mcp-tool-head').allInnerTexts()).length === 2 && await checked() === 'true,true,false', 'the dialog checks the read tools and leaves the others, in two groups');
       await shot('mcp-tools-dialog.png');
-      await tool.check();
+      await box('createJiraIssue').check();
       await dialog.getByRole('button', { name: 'キャンセル' }).click();
       await choose.click();
-      check(!(await tool.isChecked()), 'a cancelled choice is not kept');
-      await tool.check();
+      check(!(await box('createJiraIssue').isChecked()), 'a cancelled choice is not kept');
+      await box('getJiraIssue').uncheck();
+      await box('createJiraIssue').check();
       await choose.scrollIntoViewIfNeeded().catch(() => {});
       const top = (await work.boundingBox()).y;
       await dialog.getByRole('button', { name: '許可を保存' }).click();
       await work.locator('.provider-mcp-allow-note', { hasText: 'atlassian-work の許可するツールを保存しました' }).waitFor();
       await shot('mcp-allowed.png');
       check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
-      check((await counts.innerText()).endsWith('ほか 1 個のうち 1 個を許可'), 'the count of allowed tools follows');
+      check((await counts.innerText()) === 'ツール: 3 個のうち 2 個を許可', 'the count follows');
       await choose.click();
-      check(await tool.isChecked(), 'the allowed tool is checked when the dialog opens again');
+      check(await checked() === 'false,true,true', 'the dialog opens again with the read tool left out and the other one checked');
       await dialog.getByRole('button', { name: 'キャンセル' }).click();
       await dialog.waitFor({ state: 'hidden' });
     }
@@ -266,7 +269,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#provider-submit');
     await authorize('mcp-connect', 'MCP_BOARD_TOKEN');
     const mcpBox = await panel.locator('#provider-oauth').innerText();
-    check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
+    check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('ツール: 4 個のうち 2 個を許可'), 'the flow names the provider from the host and counts the tools it allows');
     await byName('MCP サーバー', 'board').waitFor();
     check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allTextContents()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');

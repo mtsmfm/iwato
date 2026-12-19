@@ -498,6 +498,7 @@ func (s *Server) finishOAuth(f *oauthFlow, code string) {
 			// Under providerMu, as saving the allowed tools is.
 			if old, ok := mcpServerOf(mcpProfileID(f.name)); ok && f.reconnect {
 				m.AllowedTools = slices.DeleteFunc(slices.Clone(old.AllowedTools), func(t string) bool { return !slices.Contains(m.OtherTools, t) })
+				m.DeniedTools = slices.DeleteFunc(slices.Clone(old.DeniedTools), func(t string) bool { return !slices.Contains(m.ReadTools, t) })
 			}
 			if err := s.connectMCPServer(ctx, m); err != nil {
 				return err

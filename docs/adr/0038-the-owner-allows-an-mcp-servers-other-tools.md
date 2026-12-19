@@ -14,7 +14,7 @@
 
 ## Decision
 
-- The providers view lists a server's other tools with checkboxes. The owner's choice is kept in the server's record (`allowedTools` in `iwato.json`), and the provider's rule allows the read tools and these
+- The providers view's dialog lists all of a server's tools with checkboxes, the read ones checked at first. The rule names each tool anyway, so a read tool is left out as easily as another is added. The owner's choice is kept in the server's record (`iwato.json`) as the read tools denied (`deniedTools`) and the others allowed (`allowedTools`): records made before keep their read tools allowed. The provider's rule allows the checked tools
 - Saving gives the sandboxes OpenShell has the provider attached to the new rule at once: the endpoints bound to the provider on the server's host, ports and path take the rule's tools and MCP options. No restart is needed
 - Only tools the server listed can be chosen. A reconnect keeps the ones it still lists
 - This supersedes ADR 0036's "every other tool takes a proposal"

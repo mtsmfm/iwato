@@ -483,7 +483,8 @@ func TestMCPToolsAllowed(t *testing.T) {
 	if code, body := o.do("POST", "/api/providers/github-work/tools", `{"tools":[]}`); code != 409 || !strings.Contains(body, "oauth_not_mcp") {
 		t.Fatal(code, body)
 	}
-	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["createJiraIssue"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["dev"]`) {
+	// The read getJiraIssue left out: denied.
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["searchJiraIssuesUsingJql","createJiraIssue"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["dev"]`) {
 		t.Fatal(code, body)
 	}
 	ctx := context.Background()
@@ -497,7 +498,7 @@ func TestMCPToolsAllowed(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Equal(tools, []string{"getJiraIssue", "searchJiraIssuesUsingJql", "createJiraIssue"}) {
+	if !slices.Equal(tools, []string{"searchJiraIssuesUsingJql", "createJiraIssue"}) {
 		t.Fatal(tools)
 	}
 	if commits, _ := o.rt.PolicyCommits(ctx, sb, 1); len(commits) != 1 || commits[0].Subject != "Change the tools provider atlassian-oss allows" {
@@ -512,17 +513,17 @@ func TestMCPToolsAllowed(t *testing.T) {
 		m, _ := mcpServerOf(mcpProfileID("atlassian-oss"))
 		return m
 	}
-	if m := reconnect(); len(m.AllowedTools) != 0 {
-		t.Fatal("kept a tool the server no longer lists:", m.AllowedTools)
+	if m := reconnect(); len(m.AllowedTools) != 0 || len(m.DeniedTools) != 0 {
+		t.Fatal("kept a tool the server no longer lists:", m.AllowedTools, m.DeniedTools)
 	}
 	// Listed, but not a name the rule can carry (strict_tool_names).
 	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["bad name"]}`); code != 400 {
 		t.Fatal(code, body)
 	}
-	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["create_job"]}`); code != 200 {
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["list_jobs","create_job"]}`); code != 200 {
 		t.Fatal(code, body)
 	}
-	if m := reconnect(); !slices.Equal(m.AllowedTools, []string{"create_job"}) || !slices.Equal(o.s.config.MCPServers[0].AllowedTools, []string{"create_job"}) {
-		t.Fatal(m.AllowedTools, o.s.config.MCPServers)
+	if m := reconnect(); !slices.Equal(m.allowed(), []string{"list_jobs", "create_job"}) || !slices.Equal(o.s.config.MCPServers[0].DeniedTools, []string{"get_job"}) {
+		t.Fatal(m.allowed(), o.s.config.MCPServers)
 	}
 }

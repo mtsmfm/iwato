@@ -42,13 +42,14 @@ type MCPServer struct {
 	// Confidential: the client has a secret (in the gateway's refresh
 	// material; never here).
 	Confidential bool `json:"confidential,omitempty"`
-	// ReadTools are the tools the server marks read-only; OtherTools the
-	// rest it listed, of which the owner allows AllowedTools; the rule
-	// allows ReadTools and AllowedTools. ToolsError: why the list could
-	// not be read.
+	// ReadTools are the tools the server marks read-only, allowed unless
+	// the owner denies them (DeniedTools); OtherTools the rest it listed,
+	// of which the owner allows AllowedTools (allowed()). ToolsError: why
+	// the list could not be read.
 	ReadTools    []string `json:"readTools,omitempty"`
 	OtherTools   []string `json:"otherTools,omitempty"`
 	AllowedTools []string `json:"allowedTools,omitempty"`
+	DeniedTools  []string `json:"deniedTools,omitempty"`
 	ToolsError   string   `json:"toolsError,omitempty"`
 	// Scope is what the token response granted.
 	Scope string `json:"scope,omitempty"`
@@ -219,7 +220,7 @@ func (m MCPServer) rule() (*networkPreset, error) {
 	ep := endpointDoc{Host: host, Port: port, Path: strings.TrimSuffix(u.Path, "/") + "/**", Protocol: "mcp", Enforcement: "enforce",
 		MCP: &mcpDoc{Versions: mcpRuleVersions, StrictToolNames: &t, AllowAllKnownMCPMethods: &t}}
 	var rules []ruleDoc
-	if tools := slices.Concat(m.ReadTools, m.AllowedTools); len(tools) > 0 {
+	if tools := m.allowed(); len(tools) > 0 {
 		rules = []ruleDoc{{Allow: &matchDoc{Method: "tools/call", Params: map[string]matcherDoc{"name": {Any: tools}}}}}
 	} else {
 		ep.MCP.AllowAllKnownMCPMethods = &f
@@ -371,7 +372,7 @@ type MCPView struct {
 	Guide      string   `json:"guide"`
 	ReadTools  []string `json:"readTools"`
 	OtherTools []string `json:"otherTools"`
-	// AllowedTools: of OtherTools, those the owner allows.
+	// AllowedTools: those the rule allows, of both.
 	AllowedTools []string `json:"allowedTools"`
 	ToolsError   string   `json:"toolsError,omitempty"`
 	Scope        string   `json:"scope,omitempty"`
@@ -379,7 +380,13 @@ type MCPView struct {
 
 func (m MCPServer) view() *MCPView {
 	return &MCPView{URL: m.URL, Guide: mcpGuide(m.Provider, m.URL, mcpVariable(m.Provider)), ReadTools: append([]string{}, m.ReadTools...),
-		OtherTools: append([]string{}, m.OtherTools...), AllowedTools: append([]string{}, m.AllowedTools...), ToolsError: m.ToolsError, Scope: m.Scope}
+		OtherTools: append([]string{}, m.OtherTools...), AllowedTools: append([]string{}, m.allowed()...), ToolsError: m.ToolsError, Scope: m.Scope}
+}
+
+// allowed is the tools the rule allows.
+func (m MCPServer) allowed() []string {
+	read := slices.DeleteFunc(slices.Clone(m.ReadTools), func(t string) bool { return slices.Contains(m.DeniedTools, t) })
+	return slices.Concat(read, m.AllowedTools)
 }
 
 // mcpType is the page's entry for a new MCP server in the type selector.
@@ -391,8 +398,8 @@ var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", 
 	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
 	Credentials: []profileCredential{}}
 
-// setMCPTools sets the tools the owner allows beyond the read ones (POST
-// /api/providers/NAME/tools {tools}) and gives the sandboxes OpenShell has
+// setMCPTools sets the tools the owner allows, the read ones included (POST
+// /api/providers/NAME/tools {tools}), and gives the sandboxes OpenShell has
 // the provider attached to the new rule.
 func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string) {
 	var body struct {
@@ -414,17 +421,20 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 		failCode(w, 409, "oauth_not_mcp", map[string]any{"name": name}, name+" は URL で接続した MCP サーバーのプロバイダーではありません")
 		return
 	}
-	tools := []string{}
+	others := []string{}
 	for _, t := range body.Tools {
 		// The rule can name only what strict_tool_names takes.
-		if !slices.Contains(m.OtherTools, t) || !mcpToolName.MatchString(t) {
+		if !slices.Contains(m.ReadTools, t) && !slices.Contains(m.OtherTools, t) || !mcpToolName.MatchString(t) {
 			fail(w, 400, "unknown tool")
 			return
 		}
-		tools = append(tools, t)
+		if slices.Contains(m.OtherTools, t) {
+			others = append(others, t)
+		}
 	}
-	slices.Sort(tools)
-	m.AllowedTools = slices.Compact(tools)
+	slices.Sort(others)
+	m.AllowedTools = slices.Compact(others)
+	m.DeniedTools = slices.DeleteFunc(slices.Clone(m.ReadTools), func(t string) bool { return slices.Contains(body.Tools, t) })
 	if err := s.saveMCPServer(m); err != nil {
 		failErr(w, 500, err)
 		return

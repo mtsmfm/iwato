@@ -85,7 +85,7 @@ Iwato.exe hands the refresh token (and a confidential client's secret) to the ga
   - the credential: `MCP_NAME_TOKEN`, bearer, refreshed at the discovered token URL
   - material `client_id`, `refresh_token` and `resource`, plus `client_secret` (secret) and `token_endpoint_auth_method` for a confidential client
   - Claude Code's binaries; `iwato/credential-hosts` is the URL's host
-- Rule: the URL's path and below, inspected as MCP. It allows `tools/call` for the tools marked `readOnlyHint: true` and those the owner allows in the provider's row ([ADR 0038](../adr/0038-the-owner-allows-an-mcp-servers-other-tools.md); `POST /api/providers/NAME/tools`, applied at once to attached sandboxes), whose names pass `strict_tool_names`. With none, the rule lists the core methods one by one, without `allow_all_known_mcp_methods`: with that and no tool rule, OpenShell allows every tool
+- Rule: the URL's path and below, inspected as MCP. It allows `tools/call` for the tools the owner checks in the provider's dialog, at first those marked `readOnlyHint: true` ([ADR 0038](../adr/0038-the-owner-allows-an-mcp-servers-other-tools.md); `POST /api/providers/NAME/tools` with every allowed tool, applied at once to attached sandboxes; the record keeps the read ones denied and the others allowed), whose names pass `strict_tool_names`. With none, the rule lists the core methods one by one, without `allow_all_known_mcp_methods`: with that and no tool rule, OpenShell allows every tool
 - Deleting the provider deletes the profile and the record
 - Reconnecting reads the tools again, but the rule of a sandbox the provider is attached to stays as it was. Detach and attach to take the new list
 - Two providers of one server cannot share a sandbox: their rules bind the same endpoint to different providers, which OpenShell refuses
@@ -94,7 +94,7 @@ The type `iwato-atlassian` (Atlassian's own profile and hand-written rule) is re
 
 ### Open points
 
-- Atlassian: whether its tools carry `readOnlyHint`. The connection's dialog lists the read tools; if it says none, every Jira or Confluence tool has to be allowed in the provider's row. A list of Atlassian's read tools by name (as `iwato-atlassian`'s rule had) would then be the fix
+- Atlassian: whether its tools carry `readOnlyHint`. The provider's dialog lists the read tools; if it shows none, every Jira or Confluence tool has to be allowed there. A list of Atlassian's read tools by name (as `iwato-atlassian`'s rule had) would then be the fix
 - Lifetimes of the access and refresh tokens, and whether the refresh token rotates. Iwato's log (menu **Log**) shows them on connect, never the values:
   - `mcp oauth: NAME: token response fields ..., lifetimes map[expires_in:N ...] s, refresh_token true, scope "..."`: the exchange's response (`refresh_token_expires_in` etc. would show here)
   - `the gateway refreshed it; access token lifetime ...`: the gateway's first refresh right after connecting (capped at the profile's max_lifetime of 1 hour)
@@ -110,7 +110,7 @@ The type `iwato-atlassian` (Atlassian's own profile and hand-written rule) is re
 
 3. In Atlassian admin, check that Rovo MCP's "domain control" allows clients returning to localhost (127.0.0.1) (skip if not an admin)
 4. Menu **Providers** → type **MCP server (OAuth)**, the URL `https://mcp.atlassian.com/v2/mcp?tools=all` (the URL field suggests it), name `atlassian-work` → **Connect to an MCP server** → uncheck the scopes not needed, **Ask for authorization** → **Allow on the server**. Atlassian's page names `Iwato (atlassian-work)`
-   - Browser on the same PC: after logging in and allowing, Atlassian returns to `http://127.0.0.1:PORT/callback` with a page saying the authorization was received (「許可を受け取りました」). Iwato shows that it is connected, the scopes granted, the read tools and the others, the command, and **The gateway refreshes it**
+   - Browser on the same PC: after logging in and allowing, Atlassian returns to `http://127.0.0.1:PORT/callback` with a page saying the authorization was received (「許可を受け取りました」). Iwato shows that it is connected, the scopes granted, how many tools are allowed, the command, and **The gateway refreshes it**
    - Phone (over the tailnet): the 127.0.0.1 page cannot open after allowing. Copy the URL from the address bar, paste it into Iwato's **Redirect URL** and **Send**
    - Without a return within 5 minutes the listener closes (start over)
 5. The log has `mcp oauth: atlassian-work: N tools, M read-only`. Press **Refresh now** twice: both succeed and the expiry moves
@@ -123,7 +123,7 @@ The type `iwato-atlassian` (Atlassian's own profile and hand-written rule) is re
 9. Narrowing by destination: sending the placeholder to another allowed destination gets 403 `credential_endpoint_mismatch` (substituted only on mcp.atlassian.com /v2/mcp)
 10. The MCP keeps working in the same claude for over an hour (past the access token's expiry; the placeholder does not change on refresh)
 11. Reconnect: revoke Iwato in Atlassian's profile (connected apps) → **Refresh now** (or the next automatic refresh) shows "Authorization needed again" → **Reconnect** to allow again. Sandboxes that have it become **Restart pending** (a new grant changes the placeholder); restart and repeat 8
-12. Read tools: reading a Jira issue works and creating one is denied (the policy tab shows the denied `tools/call`). Checking the tool in the provider's row and saving makes creating work without a restart (the policy tab shows the change). Also note which `MCP-Protocol-Version` the requests carry and whether `claude` complains about the refused `DELETE` when it exits
+12. Read tools: reading a Jira issue works and creating one is denied (the policy tab shows the denied `tools/call`). Checking the tool in the provider's dialog and saving makes creating work without a restart (the policy tab shows the change). Also note which `MCP-Protocol-Version` the requests carry and whether `claude` complains about the refused `DELETE` when it exits
 13. Another server that registers public clients (Linear: `https://mcp.linear.app/mcp`, no name: `linear`) attached to the same sandbox works beside it. One that registers only confidential clients (Hugging Face: `https://huggingface.co/mcp`) shows `(client client_secret_basic ...)` (or `client_secret_post`) in the log's `waiting on` line, and refreshes the same way
 
 On failure:
