@@ -203,4 +203,10 @@ func TestOpenShellMCPOAuthE2E(t *testing.T) {
 		t.Fatalf("the sandbox's environment:\n%s", out)
 	}
 	t.Logf("sandbox: %s", strings.TrimSpace(string(out)))
+
+	// The gateway takes a rule naming methods beyond the core next to the
+	// tools (ADR 0039).
+	if code, body := do("POST", "/api/providers/mcp-e2e/tools", `{"tools":["list_jobs","create_job"],"methods":["events/list"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["`+w.Name+`"]`) {
+		t.Fatal("allowed methods against the gateway:", code, body)
+	}
 }

@@ -1903,18 +1903,21 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(workRow.children[1].children.map((b) => b.textContent), ['今すぐ更新', '再接続', '削除', 'プロファイルを YAML で見る']);
   workRow.children[1].children[0].click(); await flush();
   assert.equal(posts.at(-1).path, '/api/providers/atlassian-work/rotate'); assert.match(at.els['provider-status'].textContent, /atlassian-work のアクセストークンをゲートウェイが更新しました/);
-  // The other tools: the owner allows them in a dialog (a policy proposal cannot name an MCP tool).
+  // The other tools: the owner allows them in a dialog (a policy proposal cannot name an MCP tool),
+  // and methods beyond the core by name, one per line.
   let shown = null;
   at.setConfirmHandler((title) => {
     const checks = walk(at.els['confirm-details'], (n) => n.type === 'checkbox');
-    shown = {title, ok: at.els['confirm-ok'].textContent, heads: walk(at.els['confirm-details'], (n) => n.className === 'provider-mcp-tool-head').map((n) => n.textContent), checks: checks.map((c) => [c.value, c.checked])};
+    const methods = walk(at.els['confirm-details'], (n) => n.tagName === 'textarea')[0];
+    shown = {title, ok: at.els['confirm-ok'].textContent, heads: walk(at.els['confirm-details'], (n) => n.className === 'provider-mcp-tool-head').map((n) => n.textContent), checks: checks.map((c) => [c.value, c.checked]), methods: methods.value};
     checks[0].checked = false; checks[1].checked = true;
+    methods.value = 'events/list\n events/poll \n';
     return true;
   });
   allowBox().children[1].click(); await flush();
   at.setConfirmHandler(null);
-  assert.deepEqual(shown, {title: 'atlassian-work のツール', ok: '許可を保存', heads: ['読み取り (サーバーが読み取り専用と示すもの。最初は許可)', '読み取り以外 (最初は許可しない)'], checks: [['getJiraIssue', true], ['createJiraIssue', false]]}, 'read tools are checked like the others');
-  assert.deepEqual(posts.at(-1), {path: '/api/providers/atlassian-work/tools', body: {tools: ['createJiraIssue']}, csrf: 'csrf123'});
+  assert.deepEqual(shown, {title: 'atlassian-work のツール', ok: '許可を保存', heads: ['読み取り (サーバーが読み取り専用と示すもの。最初は許可)', '読み取り以外 (最初は許可しない)', 'ツール以外の method'], checks: [['getJiraIssue', true], ['createJiraIssue', false]], methods: ''}, 'read tools are checked like the others');
+  assert.deepEqual(posts.at(-1), {path: '/api/providers/atlassian-work/tools', body: {tools: ['createJiraIssue'], methods: ['events/list', 'events/poll']}, csrf: 'csrf123'});
   assert.equal(allowBox().children[2].textContent, 'atlassian-work の許可するツールを保存し、付けているサンドボックス (api) の規則に反映しました。', 'the result shows in the row');
   assert.equal(at.els['provider-list'].children[0].children[3].open, true, 'an open fold stays open as the list is drawn again');
   const saves = posts.length;

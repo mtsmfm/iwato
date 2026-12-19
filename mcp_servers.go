@@ -51,6 +51,10 @@ type MCPServer struct {
 	AllowedTools []string `json:"allowedTools,omitempty"`
 	DeniedTools  []string `json:"deniedTools,omitempty"`
 	ToolsError   string   `json:"toolsError,omitempty"`
+	// AllowedMethods are the methods beyond MCP's core the owner allows
+	// (events/list and the like): OpenShell allows such a method only by a
+	// rule naming it, and a proposal cannot add one (ADR 0039).
+	AllowedMethods []string `json:"allowedMethods,omitempty"`
 	// Scope is what the token response granted.
 	Scope string `json:"scope,omitempty"`
 }
@@ -161,6 +165,15 @@ var mcpBaseMethods = []string{
 	"logging/setLevel", "server/discover",
 }
 
+// mcpMethodName is a method the owner may allow by name: no glob
+// characters, as OpenShell allows a method beyond the core only by an exact
+// name. tools/call is not one: without a tool's name it allows every tool.
+var mcpMethodName = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,128}$`)
+
+func mcpMethodAllowed(method string) bool {
+	return mcpMethodName.MatchString(method) && method != "tools/call"
+}
+
 // profile is the provider's profile as Iwato imports it.
 func (m MCPServer) profile() (providerProfile, error) {
 	_, host, port, err := parseMCPURL(m.URL)
@@ -227,6 +240,9 @@ func (m MCPServer) rule() (*networkPreset, error) {
 		for _, method := range mcpBaseMethods {
 			rules = append(rules, ruleDoc{Allow: &matchDoc{Method: method}})
 		}
+	}
+	for _, method := range m.AllowedMethods {
+		rules = append(rules, ruleDoc{Allow: &matchDoc{Method: method}})
 	}
 	ep.Rules = &rules
 	doc := presetDoc{ID: "mcp-server", Label: "MCP server",
@@ -373,14 +389,15 @@ type MCPView struct {
 	ReadTools  []string `json:"readTools"`
 	OtherTools []string `json:"otherTools"`
 	// AllowedTools: those the rule allows, of both.
-	AllowedTools []string `json:"allowedTools"`
-	ToolsError   string   `json:"toolsError,omitempty"`
-	Scope        string   `json:"scope,omitempty"`
+	AllowedTools   []string `json:"allowedTools"`
+	AllowedMethods []string `json:"allowedMethods"`
+	ToolsError     string   `json:"toolsError,omitempty"`
+	Scope          string   `json:"scope,omitempty"`
 }
 
 func (m MCPServer) view() *MCPView {
 	return &MCPView{URL: m.URL, Guide: mcpGuide(m.Provider, m.URL, mcpVariable(m.Provider)), ReadTools: append([]string{}, m.ReadTools...),
-		OtherTools: append([]string{}, m.OtherTools...), AllowedTools: append([]string{}, m.allowed()...), ToolsError: m.ToolsError, Scope: m.Scope}
+		OtherTools: append([]string{}, m.OtherTools...), AllowedTools: append([]string{}, m.allowed()...), AllowedMethods: append([]string{}, m.AllowedMethods...), ToolsError: m.ToolsError, Scope: m.Scope}
 }
 
 // allowed is the tools the rule allows.
@@ -398,12 +415,14 @@ var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", 
 	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
 	Credentials: []profileCredential{}}
 
-// setMCPTools sets the tools the owner allows, the read ones included (POST
-// /api/providers/NAME/tools {tools}), and gives the sandboxes OpenShell has
-// the provider attached to the new rule.
+// setMCPTools sets the tools the owner allows, the read ones included, and
+// the methods beyond the core (POST /api/providers/NAME/tools {tools,
+// methods}), and gives the sandboxes OpenShell has the provider attached to
+// the new rule.
 func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string) {
 	var body struct {
-		Tools []string `json:"tools"`
+		Tools   []string `json:"tools"`
+		Methods []string `json:"methods"`
 	}
 	if decode(w, r, &body) != nil {
 		fail(w, 400, "invalid request")
@@ -432,8 +451,15 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 			others = append(others, t)
 		}
 	}
+	for _, method := range body.Methods {
+		if !mcpMethodAllowed(method) {
+			failCode(w, 400, "mcp_method_invalid", map[string]any{"method": truncate(method, 128)}, "method "+truncate(method, 128)+" は許可できません。名前をそのまま書いてください (* などは使えず、tools/call はツールで選びます)")
+			return
+		}
+	}
 	slices.Sort(others)
 	m.AllowedTools = slices.Compact(others)
+	m.AllowedMethods = slices.Compact(slices.Sorted(slices.Values(body.Methods)))
 	m.DeniedTools = slices.DeleteFunc(slices.Clone(m.ReadTools), func(t string) bool { return slices.Contains(body.Tools, t) })
 	if err := s.saveMCPServer(m); err != nil {
 		failErr(w, 500, err)

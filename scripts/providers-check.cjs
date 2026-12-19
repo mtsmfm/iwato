@@ -198,6 +198,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
     // The tools are chosen in a dialog, the read ones too: a policy proposal cannot name an MCP tool.
+    // Methods beyond the core (events/list) are named there too (ADR 0039).
     {
       const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
       const counts = work.locator('.provider-mcp-allow > p').first();
@@ -208,14 +209,21 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       const box = (name) => dialog.locator(`input[value=${name}]`);
       const checked = async () => { const out = []; for (const name of ['getJiraIssue', 'searchJiraIssuesUsingJql', 'createJiraIssue']) out.push(await box(name).isChecked()); return out.join(); };
       await choose.click();
-      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.locator('.provider-mcp-tool-head').allInnerTexts()).length === 2 && await checked() === 'true,true,false', 'the dialog checks the read tools and leaves the others, in two groups');
+      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.locator('.provider-mcp-tool-head').allInnerTexts()).join('|') === '読み取り (サーバーが読み取り専用と示すもの。最初は許可)|読み取り以外 (最初は許可しない)|ツール以外の method' && await checked() === 'true,true,false', 'the dialog checks the read tools and leaves the others, in two groups, then takes methods');
       await shot('mcp-tools-dialog.png');
       await box('createJiraIssue').check();
       await dialog.getByRole('button', { name: 'キャンセル' }).click();
       await choose.click();
       check(!(await box('createJiraIssue').isChecked()), 'a cancelled choice is not kept');
+      const methods = dialog.locator('.provider-mcp-methods-input');
+      await methods.fill('tools/call');
+      await dialog.getByRole('button', { name: '許可を保存' }).click();
+      await work.locator('.provider-mcp-allow-note', { hasText: 'method tools/call は許可できません' }).waitFor();
+      check(!(await work.innerText()).includes('許可する method'), 'tools/call is refused as a method: it would allow every tool');
+      await choose.click();
       await box('getJiraIssue').uncheck();
       await box('createJiraIssue').check();
+      await methods.fill('events/list\nevents/poll\n');
       await choose.scrollIntoViewIfNeeded().catch(() => {});
       const top = (await work.boundingBox()).y;
       await dialog.getByRole('button', { name: '許可を保存' }).click();
@@ -223,8 +231,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       await shot('mcp-allowed.png');
       check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
       check((await counts.innerText()) === 'ツール: 3 個のうち 2 個を許可', 'the count follows');
+      check((await work.locator('.provider-mcp-methods').innerText()) === '許可する method: events/list, events/poll', 'the row names the methods allowed');
       await choose.click();
-      check(await checked() === 'false,true,true', 'the dialog opens again with the read tool left out and the other one checked');
+      check(await checked() === 'false,true,true' && (await methods.inputValue()) === 'events/list\nevents/poll', 'the dialog opens again with the read tool left out, the other one checked and the methods');
       await dialog.getByRole('button', { name: 'キャンセル' }).click();
       await dialog.waitFor({ state: 'hidden' });
     }
