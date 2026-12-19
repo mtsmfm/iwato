@@ -93,8 +93,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   # exes' Go cache is about 3 GB and each push to main saves a new one:
-  # the older ones go, or they fill the repository's 10 GB of caches and
-  # push out the others.
+  # all but the newest go, or they fill the repository's 10 GB of caches
+  # and push out the others.
   go-cache-prune:
     if: github.ref == 'refs/heads/main'
     needs: exes
@@ -107,7 +107,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PREFIX: go-${{ runner.os }}-${{ runner.arch }}-
         run: |
-          gh cache list --ref refs/heads/main --key "$PREFIX" --limit 100 --json key --jq '.[].key' | grep -v -- "-$GITHUB_RUN_ID\$" | while read -r k; do gh cache delete "$k" --ref refs/heads/main; done
+          gh cache list --ref refs/heads/main --key "$PREFIX" --sort created_at --order desc --limit 100 --json key --jq '.[1:][].key' | while read -r k; do gh cache delete "$k" --ref refs/heads/main; done
   # The edge exes pull both images of their own sources by digest
   # (scripts/build-exe.sh --images --image-tag edge --image-digests).
   # image.yml publishes each in parallel on the same push, or did on an
