@@ -44,8 +44,8 @@ import (
 //     provider in the fresh gateway.
 //
 // It keeps Iwato's executable, the logs, the engine itself (WSLc's session
-// and its VHDX, which keeps the blocks of the deleted volumes until it is
-// compacted), images the owner named for a sandbox, OpenShell's own
+// and its VHDX, which keeps the blocks of the deleted guest volumes until
+// it is compacted), images the owner named for a sandbox, OpenShell's own
 // runtime images, and by default the owner's files (presets/, profiles/)
 // and iwato.json's other settings; ownerFiles deletes those too (the
 // settings go back to their defaults, apart from what names this instance

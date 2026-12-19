@@ -123,6 +123,8 @@ func has(opts [][2]string, name string) bool {
 
 type volume struct {
 	Labels  map[string]string
+	Driver  string
+	Options map[string]string
 	Created string
 }
 
@@ -297,11 +299,19 @@ func main() {
 	case "volume create":
 		vs := map[string]*volume{}
 		done := locked("volumes", &vs)
-		v := &volume{Labels: map[string]string{}, Created: time.Now().UTC().Format(time.RFC3339)}
+		v := &volume{Labels: map[string]string{}, Driver: "guest", Created: time.Now().UTC().Format(time.RFC3339)}
 		for _, o := range opts {
-			if o[0] == "label" {
-				k, val, _ := strings.Cut(o[1], "=")
+			k, val, _ := strings.Cut(o[1], "=")
+			switch o[0] {
+			case "label":
 				v.Labels[k] = val
+			case "driver":
+				v.Driver = o[1]
+			case "opt":
+				if v.Options == nil {
+					v.Options = map[string]string{}
+				}
+				v.Options[k] = val
 			}
 		}
 		vs[pos[0]] = v
@@ -328,7 +338,7 @@ func main() {
 			if len(v.Labels) > 0 {
 				labels = v.Labels
 			}
-			found = append(found, map[string]any{"Name": n, "Driver": "guest", "CreatedAt": v.Created, "Mountpoint": "/var/lib/docker/volumes/" + n + "/_data", "Scope": "local", "Labels": labels, "Options": nil})
+			found = append(found, map[string]any{"Name": n, "Driver": v.Driver, "CreatedAt": v.Created, "Mountpoint": "/var/lib/docker/volumes/" + n + "/_data", "Scope": "local", "Labels": labels, "Options": v.Options})
 		}
 		out, _ := json.Marshal(found)
 		fmt.Println(string(out))

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +158,12 @@ func (e *Engine) checkOwner(d map[string]any, name string) error {
 	return nil
 }
 
+// vhdVolumeBytes caps a volume on WSLc, which is a VHDX file of its own (the
+// "vhd" driver): deleting the volume deletes the file and frees its space,
+// whereas the session's VHDX ("guest" volumes) does not shrink. The VHDX is
+// dynamic, growing as data is written; the cap cannot be raised later.
+const vhdVolumeBytes = 1 << 40
+
 // volume creates one of our volumes with the labels, or checks the one
 // that exists (WSLc cannot change the labels of an existing volume). On a
 // Docker engine it also carries the labels that let OpenShell's Docker
@@ -172,6 +179,9 @@ func (e *Engine) volume(ctx context.Context, name string, labels map[string]stri
 	}
 	if d == nil {
 		a := []string{"volume", "create", "--label", ownerKey + "=" + e.config.Instance}
+		if !e.docker {
+			a = append(a, "--driver", "vhd", "--opt", "SizeBytes="+strconv.FormatInt(vhdVolumeBytes, 10))
+		}
 		for _, k := range slices.Sorted(maps.Keys(labels)) {
 			a = append(a, "--label", k+"="+labels[k])
 		}
