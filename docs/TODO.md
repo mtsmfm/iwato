@@ -67,7 +67,12 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - [ ] Distribute the Windows exe unsigned through winget and/or scoop (no code-signing certificate)
 
+## OpenShell
+
+- [ ] Past v0.1.12: v0.1.13 no longer publishes the Docker driver (moved to ai-openshell/desktop, no release yet). Bump once a driver release matches the version. Until then `OPENSHELL_TAG=dev` (the gateway's Dockerfile) has no Docker driver to download
+- [ ] Since v0.1.12 an L7 log line names only the policy that decided the request (`[policy:- engine:l7]` for a request no rule allows, and for an audited one); `parseLogged` takes the rule of the last allowed CONNECT to the host and port. A denial on the plain-HTTP forward proxy has no CONNECT before it, so it shows on no rule; with two rules on one host and port and their connections overlapping, a request can show on the other rule
+- [ ] Since v0.1.11 OpenShell keeps a connection open across a policy reload only when the whole matched endpoint (its L7 rules included), its middleware and the credentials it used are unchanged (#5361). Iwato's patch, dropped in v0.1.12, kept it open whenever the connection-level admission was: approving a path on an inspected endpoint now closes that endpoint's open connections. Bring a readmission back only if this cuts streams in practice
+
 ## On hold
 
 - [ ] Fix zoxide changing `$?` in the prompt
-- [ ] Upstream OpenShell issue: reloading the policy drops all live connections

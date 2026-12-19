@@ -258,3 +258,22 @@ func TestDeniedGoesOnItsEndpoint(t *testing.T) {
 		t.Fatalf("%+v %+v", a, g)
 	}
 }
+
+// v0.1.12 names in an L7 line only the policy that decided the request:
+// "-" for a denial no deny rule matched and for an audited request. They
+// go to the rule of the CONNECT before them.
+func TestParseUndecidedPolicy(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	got := parseLogged([]v1.LogLine{
+		{Timestamp: at, Message: "NET:OPEN [INFO] ALLOWED /usr/bin/gh(42) -> api.github.com:443 [policy:gh engine:opa]"},
+		{Timestamp: at.Add(time.Second), Message: "HTTP:POST [MED] DENIED POST https://api.github.com/user/repos [policy:- engine:l7] [reason:L7_REQUEST deny POST api.github.com:443/user/repos reason=POST /user/repos not permitted by policy]"},
+		{Timestamp: at.Add(2 * time.Second), Message: "HTTP:GET [INFO] ALLOWED GET https://api.github.com/user [policy:- engine:l7]"},
+	})
+	k := observedKey{"gh", "api.github.com", 443}
+	if r := got.denied[k]; len(r) != 1 || r[0].Method != "POST" || r[0].Binary != "/usr/bin/gh" {
+		t.Fatalf("%+v", got.denied)
+	}
+	if r := got.allowed[k]; len(r) != 1 || r[0].Path != "/user" || r[0].Binary != "/usr/bin/gh" {
+		t.Fatalf("%+v", got.allowed)
+	}
+}
