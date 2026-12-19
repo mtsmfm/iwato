@@ -847,6 +847,8 @@
         listHead.setAttribute('aria-hidden', 'true');
         listHead.append(element('span', 'editor-entry-icon'), element('span', 'editor-entry-name', t('editor.dir.name')), element('span', 'editor-entry-time', t('editor.dir.modified')), element('span', 'editor-entry-size', t('editor.dir.size')));
         this.listRows = element('ul', 'editor-list-rows');
+        // An empty folder's list takes the keyboard (Ctrl+V pastes into it).
+        this.listRows.tabIndex = -1;
         this.uploadFab = button('button-primary editor-upload-fab', t('editor.upload.short'), () => this.uploadInput.click());
         this.uploadFab.title = t('editor.upload');
         this.list.append(listHead, this.listRows, this.uploadFab);
@@ -1278,7 +1280,7 @@
         }
         if (this.focusFirst && (shown.entries || shown.error)) {
           this.focusFirst = false;
-          this.entries()[0]?.focus();
+          (this.entries()[0] || this.listRows).focus();
         }
         if (this.current && shown.entries && !(restore && this.listScroll[dir])) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
       }

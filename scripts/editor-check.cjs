@@ -418,6 +418,21 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(await shown(iw + 'README (2).md') && await read(iw + 'README (2).md') === await read(iw + 'README.md'), 'a copy beside it gets (2)');
       await page.click(clip + ' .button-subtle');
       check(await page.isHidden(clip), 'キャンセル lets go');
+      if (!phone) {
+        // Ctrl+V into an empty folder just opened.
+        await page.focus(item(iw + 'README (2).md'));
+        await page.keyboard.press('Control+C');
+        await page.click(item(iw + 'dest'));
+        await page.waitForFunction((sel) => document.querySelector(sel).contains(document.activeElement), listSel);
+        await page.keyboard.press('Control+V');
+        check(await shown(iw + 'dest/README (2).md'), 'Ctrl+V pastes into an empty folder just opened');
+        await page.click(clip + ' .button-subtle');
+        await rowMenu(iw + 'dest/README (2).md', '削除');
+        await page.click('#confirm-ok');
+        await shown(iw + 'dest/README (2).md', 'detached');
+        await page.click(panelSel + ' .editor-up');
+        await shown(iw + 'README (2).md');
+      }
       await rowMenu(iw + 'README (2).md', '移動');
       check(await page.isDisabled(here), 'a move is not put where it already is');
       await page.click(item(iw + 'dest'));

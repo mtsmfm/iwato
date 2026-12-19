@@ -2285,6 +2285,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.editDir(true); p.dirInput.value = '~/work/iwato/web/app.js'; p.folderForm.listeners.submit({preventDefault() {}}); await flush();
   assert.equal(p.current?.path, '/home/dev/work/iwato/web/app.js'); assert.equal(p.dir, '/home/dev/work/iwato/web', 'a file\'s path opens it in its folder');
   await p.closeDoc(p.current); p.go(-1); await flush();
+  row('/home/dev/work/iwato/node_modules').click(); await flush();
+  assert.equal(p.listRows.focused, true, 'an empty folder\'s list takes the keyboard (Ctrl+V pastes into it)'); p.go(-1); await flush();
   row('/home/dev/work/iwato/README.md').click(); await flush();
   assert(calls.includes('/api/sandboxes/dev/editor/file?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md'));
   assert.equal(row('/home/dev/work/iwato/README.md').getAttribute('aria-current'), 'true');
