@@ -2429,6 +2429,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.tabs.children.find((tab) => tab.children[0].title.startsWith('~/work/iwato/README.md')).children[0].click(); await flush();
   assert.equal(p.dir, '/home/dev/work/iwato', 'a file\'s tab shows its folder in the list');
   p.setDir('/home/dev/work/iwato/docs'); await flush();
+  const mouse = (button) => { const ev = {button, prevented: false, preventDefault() { this.prevented = true; }}; p.root.listeners.mouseup(ev); return ev.prevented; };
+  assert.equal(mouse(3), true); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato', 'the mouse\'s back button goes back in the folders, not in the browser');
+  assert.equal(mouse(4), true); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato/docs', 'and its forward button forward');
+  assert.equal(mouse(0), false, 'other buttons are left alone');
+  p.tabs.children.find((tab) => tab.children[0].title.startsWith('~/work/iwato/README.md')).listeners.auxclick({button: 1, preventDefault() {}}); await flush();
+  assert(!p.docs.some((d) => d.path === '/home/dev/work/iwato/README.md'), 'a middle click closes a tab');
+  await p.open('/home/dev/work/iwato/README.md'); await flush();
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
   p.setClip('copy', '/home/dev/work/iwato/web');
   assert.equal(p.clipHere.textContent, 'ここにコピー');
   p.setDir('/home/dev/work/iwato'); await flush();

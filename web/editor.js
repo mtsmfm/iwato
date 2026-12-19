@@ -869,6 +869,13 @@
         this.listScroll = {};
         this.listRows.addEventListener('scroll', () => { if (!this.listRestore) this.listScroll[this.listShown] = this.listRows.scrollTop; });
         this.list.addEventListener('keydown', (event) => this.listKey(event));
+        // The mouse's back and forward buttons go back and forward in the
+        // folders, not in the browser.
+        this.root.addEventListener('mouseup', (event) => {
+          if (event.button !== 3 && event.button !== 4) return;
+          event.preventDefault();
+          this.go(event.button === 3 ? -1 : 1);
+        });
         // Files dropped on the list go into the folder shown, or into the
         // folder whose row they are dropped on.
         const dropDir = (event) => {
@@ -2393,6 +2400,14 @@
           close.title = t('editor.closeTab', { path: tilde(doc.path) });
           close.setAttribute('aria-label', close.title);
           tab.append(select, close);
+          // A middle click closes it (without the browser's autoscroll, or
+          // Linux's paste into the text).
+          for (const n of ['mousedown', 'mouseup']) tab.addEventListener(n, (event) => { if (event.button === 1) event.preventDefault(); });
+          tab.addEventListener('auxclick', (event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            this.closeDoc(doc);
+          });
           return tab;
         }));
         // The current tab in view (the row scrolls sideways).

@@ -460,6 +460,22 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
         check(await dirIs(iw + 'dest2') && await shown(iw + 'dest2/in.txt'), 'a file\'s tab shows its folder in the list');
         await page.click(panelSel + ' .editor-up');
         await shown(iw + 'dest2');
+        // The mouse's back and forward buttons move in the folders, not
+        // in the browser; a middle click closes a tab.
+        const mouseButton = async (button) => {
+          const box = await page.locator(listSel).boundingBox();
+          const at = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height - 12) };
+          const c = await context.newCDPSession(page);
+          for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button, buttons: type === 'mousePressed' ? (button === 'back' ? 8 : 16) : 0, clickCount: 1, ...at });
+          await c.detach();
+        };
+        const before = page.url();
+        await mouseButton('back');
+        check(await dirIs(iw + 'dest2') && page.url() === before, 'the mouse\'s back button goes back in the folders, not in the browser');
+        await mouseButton('forward');
+        check(await dirIs('/home/dev/work/iwato') && page.url() === before, 'and its forward button forward');
+        await page.locator(panelSel + ' .editor-tab', { hasText: 'in.txt' }).click({ button: 'middle' });
+        check(await eventually(async () => !/in\.txt/.test(await tabs())), 'a middle click closes a tab');
       }
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
       await rowMenu(iw + 'README (2).md', 'パスをコピー');
