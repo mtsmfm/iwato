@@ -527,3 +527,50 @@ func TestMCPToolsAllowed(t *testing.T) {
 		t.Fatal(m.allowed(), o.s.config.MCPServers)
 	}
 }
+
+// The owner allows methods beyond the core by name: the rule of a sandbox
+// the provider is attached to names them next to the tools, a glob or
+// tools/call is refused, and a reconnect keeps them.
+func TestMCPMethodsAllowed(t *testing.T) {
+	o := newOAuthTest(t)
+	for _, path := range []string{"/api/sandboxes/dev/start", "/api/sandboxes/dev/providers/attach"} {
+		if code, body := o.do("POST", path, `{"provider":"atlassian-oss"}`); code != 200 {
+			t.Fatal(code, body)
+		}
+	}
+	for _, methods := range []string{`["tools/call"]`, `["events/*"]`, `["events/list","*"]`, `[""]`} {
+		if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":[],"methods":`+methods+`}`); code != 400 || !strings.Contains(body, "mcp_method_invalid") {
+			t.Fatal(methods, code, body)
+		}
+	}
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["searchJiraIssuesUsingJql"],"methods":["events/poll","events/list","events/list"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["dev"]`) {
+		t.Fatal(code, body)
+	}
+	ctx := context.Background()
+	sb, _ := o.s.lookupSandbox("dev")
+	rules, _ := o.rt.PolicyRules(ctx, sb)
+	var allows []string
+	for _, r := range rules {
+		for _, e := range r.Endpoints {
+			if e.CredentialBinding != nil && e.CredentialBinding.Provider == "atlassian-oss" {
+				for _, rule := range e.Rules {
+					allows = append(allows, rule.Allow.Method+" "+strings.Join(rule.Allow.Params["name"].Any, ","))
+				}
+			}
+		}
+	}
+	if want := []string{"tools/call searchJiraIssuesUsingJql", "events/list ", "events/poll "}; !slices.Equal(allows, want) {
+		t.Fatal(allows)
+	}
+	if code, body := o.do("GET", "/api/providers", ""); code != 200 || !strings.Contains(body, `"allowedMethods":["events/list","events/poll"]`) {
+		t.Fatal(code, body)
+	}
+	v := o.start(`{"name":"atlassian-oss","scopes":[],"reconnect":true}`)
+	callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
+	if done := o.wait(v.ID, "done", "failed"); done.Status != "done" {
+		t.Fatalf("%+v", done)
+	}
+	if m, _ := mcpServerOf(mcpProfileID("atlassian-oss")); !slices.Equal(m.AllowedMethods, []string{"events/list", "events/poll"}) {
+		t.Fatal("a reconnect dropped the methods:", m.AllowedMethods)
+	}
+}

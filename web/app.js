@@ -889,7 +889,7 @@
   }
   const textList = (list, max) => (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 128));
   function mcpServerView(m) {
-    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), allowedTools: textList(m.allowedTools, 2000), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
+    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), allowedTools: textList(m.allowedTools, 2000), allowedMethods: textList(m.allowedMethods, 200), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
   }
   // The name the server gives a provider of the profile when the owner
   // leaves the field empty (providers_names.go): its default, or with the
@@ -1198,7 +1198,8 @@
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
     if (m.toolsError) {
       box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
-      return box;
+      // The row still offers the dialog: it takes methods without tools.
+      if (!provider) return box;
     }
     const total = m.readTools.length + m.otherTools.length;
     const counts = element('p', 'panel-meta', t('providers.mcp.toolsSummary', { allowed: m.allowedTools.length, total }));
@@ -1208,25 +1209,25 @@
     }
     const allow = element('div', 'provider-mcp-allow');
     allow.append(counts);
+    if (m.allowedMethods.length) allow.append(element('p', 'panel-meta provider-mcp-methods', t('providers.mcp.methodsSummary', { methods: m.allowedMethods.join(', ') })));
     const note = element('p', 'panel-meta provider-mcp-allow-note', mcpAllowNotes[provider] || '');
     note.hidden = !mcpAllowNotes[provider];
-    if (total) {
-      const open = button('button-subtle', t('providers.mcp.allowOpen'), async () => {
-        const tools = await chooseMCPTools(m, provider);
-        if (!tools || !state.authorized) return;
-        open.disabled = true;
-        note.hidden = false;
-        note.textContent = t('providers.mcp.allowSaving', { name: provider });
-        allowMCPTools(provider, tools);
-      });
-      allow.append(open);
-    }
-    allow.append(note);
+    // Without tools, the dialog still takes methods.
+    const open = button('button-subtle', t('providers.mcp.allowOpen'), async () => {
+      const choice = await chooseMCPTools(m, provider);
+      if (!choice || !state.authorized) return;
+      open.disabled = true;
+      note.hidden = false;
+      note.textContent = t('providers.mcp.allowSaving', { name: provider });
+      allowMCPTools(provider, choice);
+    });
+    allow.append(open, note);
     box.append(allow);
     return box;
   }
-  // The tools in a dialog, read ones and the rest, those allowed checked.
-  // The choice, or null when cancelled.
+  // The tools in a dialog, read ones and the rest, those allowed checked,
+  // and the methods beyond the core, one per line. The choice ({tools,
+  // methods}), or null when cancelled.
   async function chooseMCPTools(m, provider) {
     const body = element('div', 'provider-mcp-dialog');
     body.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')));
@@ -1248,8 +1249,16 @@
       }
       body.append(element('p', 'provider-mcp-tool-head', head), list);
     }
+    const methods = element('textarea', 'text-input provider-mcp-methods-input');
+    methods.rows = 3;
+    methods.value = m.allowedMethods.join('\n');
+    methods.placeholder = 'events/list';
+    methods.setAttribute('aria-label', t('providers.mcp.methodsHead'));
+    methods.setAttribute('autocapitalize', 'off');
+    methods.setAttribute('spellcheck', 'false');
+    body.append(element('p', 'provider-mcp-tool-head', t('providers.mcp.methodsHead')), element('p', 'panel-meta', t('providers.mcp.methodsNote')), methods);
     if (!await askConfirm(t('providers.mcp.toolsTitle', { name: provider }), { ok: t('providers.mcp.allowSave'), details: body })) return null;
-    return inputs.filter((x) => x.checked).map((x) => x.value);
+    return { tools: inputs.filter((x) => x.checked).map((x) => x.value), methods: String(methods.value || '').split(/\s+/).filter(Boolean) };
   }
   const mcpHost = (url) => { try { return new URL(url).host; } catch { return url; } };
   function oauthBox(title) {
@@ -1714,10 +1723,10 @@
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
   }
-  async function allowMCPTools(name, tools) {
+  async function allowMCPTools(name, choice) {
     if (!state.authorized) return;
     try {
-      const data = await api('/api/providers/' + encodeURIComponent(name) + '/tools', { method: 'POST', body: JSON.stringify({ tools }), timeoutMs: 90000 });
+      const data = await api('/api/providers/' + encodeURIComponent(name) + '/tools', { method: 'POST', body: JSON.stringify(choice), timeoutMs: 90000 });
       const sandboxes = textList(data?.sandboxes, 64);
       mcpAllowNotes[name] = sandboxes.length ? t('providers.mcp.allowApplied', { name, sandboxes: sandboxes.join(', ') }) : t('providers.mcp.allowSaved', { name });
     } catch (error) {
