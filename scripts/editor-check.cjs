@@ -454,6 +454,13 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       await rowMenu(iw + 'dest', '名前を変更');
       await answer('dest2');
       check(await shown(iw + 'dest2') && await dirIs('/home/dev/work/iwato') && await eventually(async () => /in\.txt/.test(await tabs())) && await stat(iw + 'dest2/in.txt') === 200, 'a folder renamed with a file in it open: the file follows, the list stays');
+      if (!phone) {
+        // A file's tab shows its folder in the list.
+        await click(page, panelSel + ' .editor-tabs', 'in.txt');
+        check(await dirIs(iw + 'dest2') && await shown(iw + 'dest2/in.txt'), 'a file\'s tab shows its folder in the list');
+        await page.click(panelSel + ' .editor-up');
+        await shown(iw + 'dest2');
+      }
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
       await rowMenu(iw + 'README (2).md', 'パスをコピー');
       check(await eventually(async () => await page.evaluate(() => navigator.clipboard.readText()) === iw + 'README (2).md'), 'パスをコピー puts the path on the clipboard');

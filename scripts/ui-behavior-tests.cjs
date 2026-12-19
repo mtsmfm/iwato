@@ -2426,6 +2426,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   p.status.children[1].click(); await flush();
   assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('docs/README.md') + '&to=' + q('README.md')], 'moved back');
   assert.equal(p.current?.path, '/home/dev/work/iwato/README.md'); assert.equal(p.dir, '/home/dev/work/iwato/docs', 'the list stays where it was');
+  p.tabs.children.find((tab) => tab.children[0].title.startsWith('~/work/iwato/README.md')).children[0].click(); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato', 'a file\'s tab shows its folder in the list');
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
   p.setClip('copy', '/home/dev/work/iwato/web');
   assert.equal(p.clipHere.textContent, 'ここにコピー');
   p.setDir('/home/dev/work/iwato'); await flush();

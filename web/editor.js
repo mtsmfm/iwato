@@ -2379,7 +2379,8 @@
           const tab = element('span', 'editor-tab');
           tab.setAttribute('aria-selected', String(doc === this.current));
           tab.dataset.dirty = String(dirty);
-          const select = button('editor-tab-select', baseName(doc.path), () => this.switchTo(doc));
+          // Its tab shows it and its folder in the list.
+          const select = button('editor-tab-select', baseName(doc.path), () => this.open(doc.path));
           select.setAttribute('role', 'tab');
           select.setAttribute('aria-selected', String(doc === this.current));
           select.title = tilde(doc.path) + (dirty ? t('editor.unsaved.title') : '');
