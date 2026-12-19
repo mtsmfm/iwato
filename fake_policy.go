@@ -801,6 +801,10 @@ func (d *Fake) ApplyPolicyChange(ctx context.Context, w Sandbox, ops []v1.Policy
 	return d.openShell().ApplyPolicyChange(ctx, w, ops)
 }
 
+func (d *Fake) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) (PolicyChange, error) {
+	return d.openShell().SetProviderEndpoints(ctx, w, provider, endpoints)
+}
+
 func (d *Fake) AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]v1.NetworkPolicyRule) (PolicyChange, error) {
 	return d.openShell().AddProviderRules(ctx, w, provider, rules)
 }

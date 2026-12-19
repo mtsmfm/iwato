@@ -151,6 +151,10 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .provider-oauth{border:1px solid #2f4f6b;background:#111a22;border-radius:8px;padding:8px 10px;margin:8px 0}
 .provider-scopes{display:flex;flex-wrap:wrap;gap:2px 12px;max-height:14em;overflow:auto;padding:4px 0}
 .provider-scope{display:flex;align-items:center;gap:4px;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;color:#c0d2c9}
+.provider-mcp-allow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px}.provider-mcp-allow-note{flex-basis:100%}
+.provider-row-stacked{flex-wrap:wrap}.provider-row-stacked>.volume-info{flex-basis:100%}.provider-row-stacked>.provider-actions{justify-content:flex-start}
+.provider-mcp-dialog{display:flex;flex-direction:column;gap:4px}.provider-mcp-tool-head{margin:8px 0 0!important;font-size:12px;font-weight:650;color:#cfe3d8}.provider-mcp-tool-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:2px 12px}.provider-mcp-tool-list .provider-scope{min-width:0;overflow-wrap:anywhere;padding:2px 0}@media(pointer:coarse){.provider-mcp-tool-list .provider-scope{min-height:32px}}
+.provider-fold>summary{cursor:pointer;font-size:11px;color:#92aaa0;padding:2px 0}.provider-fold[open]>summary{margin-bottom:4px}@media(pointer:coarse){.provider-fold>summary{padding:8px 0}}
 .provider-paste .text-input{flex:1;min-width:0}
 .provider-authorize{text-decoration:none;display:inline-flex;align-items:center}
 .provider-warning{color:var(--amber)}

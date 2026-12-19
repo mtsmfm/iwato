@@ -466,3 +466,64 @@ func TestMCPFirstRefreshFails(t *testing.T) {
 		t.Fatal("created without a refresh token")
 	}
 }
+
+// The owner allows a tool beyond the read ones: the record keeps it, the
+// rule of a sandbox it is attached to allows it at once, and a reconnect
+// keeps it while the server still lists it.
+func TestMCPToolsAllowed(t *testing.T) {
+	o := newOAuthTest(t)
+	for _, path := range []string{"/api/sandboxes/dev/start", "/api/sandboxes/dev/providers/attach"} {
+		if code, body := o.do("POST", path, `{"provider":"atlassian-oss"}`); code != 200 {
+			t.Fatal(code, body)
+		}
+	}
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["create_job"]}`); code != 400 {
+		t.Fatal("a tool the server did not list:", code, body)
+	}
+	if code, body := o.do("POST", "/api/providers/github-work/tools", `{"tools":[]}`); code != 409 || !strings.Contains(body, "oauth_not_mcp") {
+		t.Fatal(code, body)
+	}
+	// The read getJiraIssue left out: denied.
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["searchJiraIssuesUsingJql","createJiraIssue"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["dev"]`) {
+		t.Fatal(code, body)
+	}
+	ctx := context.Background()
+	sb, _ := o.s.lookupSandbox("dev")
+	rules, _ := o.rt.PolicyRules(ctx, sb)
+	var tools []string
+	for _, r := range rules {
+		for _, e := range r.Endpoints {
+			if e.CredentialBinding != nil && e.CredentialBinding.Provider == "atlassian-oss" {
+				tools = e.Rules[0].Allow.Params["name"].Any
+			}
+		}
+	}
+	if !slices.Equal(tools, []string{"searchJiraIssuesUsingJql", "createJiraIssue"}) {
+		t.Fatal(tools)
+	}
+	if commits, _ := o.rt.PolicyCommits(ctx, sb, 1); len(commits) != 1 || commits[0].Subject != "Change the tools provider atlassian-oss allows" {
+		t.Fatalf("%+v", commits)
+	}
+	reconnect := func() MCPServer {
+		v := o.start(`{"name":"atlassian-oss","scopes":[],"reconnect":true}`)
+		callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
+		if done := o.wait(v.ID, "done", "failed"); done.Status != "done" {
+			t.Fatalf("%+v", done)
+		}
+		m, _ := mcpServerOf(mcpProfileID("atlassian-oss"))
+		return m
+	}
+	if m := reconnect(); len(m.AllowedTools) != 0 || len(m.DeniedTools) != 0 {
+		t.Fatal("kept a tool the server no longer lists:", m.AllowedTools, m.DeniedTools)
+	}
+	// Listed, but not a name the rule can carry (strict_tool_names).
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["bad name"]}`); code != 400 {
+		t.Fatal(code, body)
+	}
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["list_jobs","create_job"]}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	if m := reconnect(); !slices.Equal(m.allowed(), []string{"list_jobs", "create_job"}) || !slices.Equal(o.s.config.MCPServers[0].DeniedTools, []string{"get_job"}) {
+		t.Fatal(m.allowed(), o.s.config.MCPServers)
+	}
+}

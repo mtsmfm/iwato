@@ -1864,7 +1864,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const byText = (root, t) => walk(root, (n) => n.textContent === t)[0];
   const mcpURL = 'https://mcp.atlassian.com/v2/mcp?tools=all';
   const guideOf = (name) => 'claude mcp add --transport http ' + name + " '" + mcpURL + "' --header 'Authorization: Bearer ${MCP_" + name.toUpperCase().replace(/-/g, '_') + "_TOKEN}'";
-  const server = (name) => ({url: mcpURL, guide: guideOf(name), readTools: ['getJiraIssue'], otherTools: ['createJiraIssue'], scope: 'offline_access read:jira-work'});
+  const server = (name) => ({url: mcpURL, guide: guideOf(name), readTools: ['getJiraIssue'], otherTools: ['createJiraIssue'], allowedTools: ['getJiraIssue'], scope: 'offline_access read:jira-work'});
   const profiles = [{id: 'iwato-github', label: 'GitHub', note: '', credentials: [{name: 'token', label: 'トークン'}]},
     {id: 'iwato-mcp', label: 'MCP サーバー (OAuth)', note: '', oauth: true, oauthFlow: 'mcp', credentials: []}];
   const provs = [{name: 'atlassian-work', profile: 'iwato-mcp-atlassian-work', mcp: server('atlassian-work'), keys: ['MCP_ATLASSIAN_WORK_TOKEN'], attached: ['api'], refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z', nextRefreshAt: '2026-10-08T04:55:00Z'}},
@@ -1877,6 +1877,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       if (path === '/api/oauth/mcp/start') { flow = {id: 'f'.repeat(32), name: body.name, status: 'waiting', authorizeURL, redirectURI: 'http://127.0.0.1:50123/callback', guide: guideOf(body.name)}; return response(flow); }
       if (path.endsWith('/callback')) { flow = {...flow, status: 'exchanging', authorizeURL: ''}; return response(flow); }
       if (path.endsWith('/cancel')) { flow = {...flow, status: 'canceled'}; return response(flow); }
+      if (path.endsWith('/tools')) return response({ok: true, sandboxes: ['api']});
       return response({ok: true});
     }
     if (path.startsWith('/api/oauth/mcp/flows/')) return response(flow);
@@ -1887,8 +1888,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const group = at.els['provider-list'].children[0];
   assert.equal(group.children[0].textContent, 'MCP サーバー (OAuth)');
   const [workRow, , workGuide, ossRow] = group.children.slice(1);
-  assert.equal(workGuide.className, 'provider-guide'); assert.equal(workGuide.children[1].textContent, guideOf('atlassian-work'), 'the MCP command with single quotes');
-  assert.equal(workRow.children[0].children[2].textContent, mcpURL); assert.ok(walk(workRow.children[0].children[3], (n) => /getJiraIssue/.test(n.textContent)).length, 'its read tools');
+  assert.equal(workGuide.className, 'provider-fold'); assert.equal(workGuide.open, false, 'the command is folded'); assert.equal(workGuide.children[0].textContent, 'サンドボックスで MCP を登録するコマンド');
+  assert.equal(workGuide.children[1].className, 'provider-guide'); assert.equal(workGuide.children[1].children[1].textContent, guideOf('atlassian-work'), 'the MCP command with single quotes');
+  const allowBox = () => walk(at.els['provider-list'].children[0].children[1], (n) => n.className === 'provider-mcp-allow')[0];
+  assert.equal(workRow.children[0].children[2].textContent, mcpURL); assert.ok(!walk(workRow, (n) => /getJiraIssue/.test(n.textContent)).length, 'the row does not list the tools');
+  assert.equal(allowBox().children[0].textContent, 'ツール: 2 個のうち 1 個を許可', 'but counts them');
+  assert.match(workRow.className, /provider-row-stacked/, 'its buttons go under it');
+  workGuide.open = true; workGuide.listeners.toggle();
   const refreshOf = (row) => walk(row, (n) => /provider-refresh/.test(n.className))[0];
   assert.match(refreshOf(workRow).textContent, /ゲートウェイが更新しています · 期限/); assert.equal(refreshOf(workRow).dataset.reauthorize, 'false');
   assert.match(refreshOf(ossRow).textContent, /再認可が必要です \(oauth_invalid_grant\)/); assert.equal(refreshOf(ossRow).dataset.reauthorize, 'true');
@@ -1897,6 +1903,23 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(workRow.children[1].children.map((b) => b.textContent), ['今すぐ更新', '再接続', '削除', 'プロファイルを YAML で見る']);
   workRow.children[1].children[0].click(); await flush();
   assert.equal(posts.at(-1).path, '/api/providers/atlassian-work/rotate'); assert.match(at.els['provider-status'].textContent, /atlassian-work のアクセストークンをゲートウェイが更新しました/);
+  // The other tools: the owner allows them in a dialog (a policy proposal cannot name an MCP tool).
+  let shown = null;
+  at.setConfirmHandler((title) => {
+    const checks = walk(at.els['confirm-details'], (n) => n.type === 'checkbox');
+    shown = {title, ok: at.els['confirm-ok'].textContent, heads: walk(at.els['confirm-details'], (n) => n.className === 'provider-mcp-tool-head').map((n) => n.textContent), checks: checks.map((c) => [c.value, c.checked])};
+    checks[0].checked = false; checks[1].checked = true;
+    return true;
+  });
+  allowBox().children[1].click(); await flush();
+  at.setConfirmHandler(null);
+  assert.deepEqual(shown, {title: 'atlassian-work のツール', ok: '許可を保存', heads: ['読み取り (サーバーが読み取り専用と示すもの。最初は許可)', '読み取り以外 (最初は許可しない)'], checks: [['getJiraIssue', true], ['createJiraIssue', false]]}, 'read tools are checked like the others');
+  assert.deepEqual(posts.at(-1), {path: '/api/providers/atlassian-work/tools', body: {tools: ['createJiraIssue']}, csrf: 'csrf123'});
+  assert.equal(allowBox().children[2].textContent, 'atlassian-work の許可するツールを保存し、付けているサンドボックス (api) の規則に反映しました。', 'the result shows in the row');
+  assert.equal(at.els['provider-list'].children[0].children[3].open, true, 'an open fold stays open as the list is drawn again');
+  const saves = posts.length;
+  allowBox().children[1].click(); await flush();
+  assert.equal(posts.length, saves, 'a cancelled dialog saves nothing');
   // The form: the URL, no value input; the button connects.
   at.els['provider-profile'].value = 'iwato-mcp'; at.els['provider-profile'].listeners.change();
   assert.equal(at.els['provider-values'].children.length, 0); assert.equal(at.els['provider-submit'].textContent, 'MCP サーバーに接続'); assert.equal(at.els['provider-url'].hidden, false);
@@ -1926,7 +1949,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const poll = [...at.timeouts.entries()].find(([, t]) => t.ms === 1500); assert.ok(poll, 'polls the flow'); at.timeouts.delete(poll[0]); poll[1].fn(); await flush();
   assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^接続しました。ゲートウェイが更新しています/);
   const tools = walk(box, (n) => n.className === 'provider-mcp-tools')[0];
-  assert.ok(walk(tools, (n) => /getJiraIssue/.test(n.textContent)).length && walk(tools, (n) => /createJiraIssue/.test(n.textContent)).length, 'its tools');
+  assert.equal(tools.children[1].textContent, 'ツール: 2 個のうち 1 個を許可', 'its tools counted, not listed'); assert.match(tools.children[2].textContent, /「許可するツールを選ぶ」で変えられます/);
   assert.equal(walk(box, (n) => n.className === 'provider-guide-command')[0].textContent, guideOf('atlassian-new'));
   assert.equal(at.requests.filter((r) => r.path === '/api/providers').length, listed + 1, 'the list is read again');
   ok('MCP server: OAuth instead of a value, its URL, scopes, the paste fallback, polling, its tools and the sandbox command');

@@ -401,12 +401,16 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	var name, op string
 	if rest != "" {
 		var ok bool
-		if name, op, ok = strings.Cut(rest, "/"); !ok || (op != "update" && op != "delete" && op != "rotate") {
+		if name, op, ok = strings.Cut(rest, "/"); !ok || (op != "update" && op != "delete" && op != "rotate" && op != "tools") {
 			fail(w, 404, "unknown provider route")
 			return
 		}
 		if !providerNamePattern.MatchString(name) {
 			fail(w, 400, "invalid provider name")
+			return
+		}
+		if op == "tools" {
+			s.setMCPTools(w, r, name)
 			return
 		}
 	}

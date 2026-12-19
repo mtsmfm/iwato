@@ -889,7 +889,7 @@
   }
   const textList = (list, max) => (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 128));
   function mcpServerView(m) {
-    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
+    return { url: text(m.url, 2000), guide: text(m.guide, 2500), readTools: textList(m.readTools, 2000), otherTools: textList(m.otherTools, 2000), allowedTools: textList(m.allowedTools, 2000), toolsError: text(m.toolsError, 300), scope: text(m.scope, 2000) };
   }
   // The name the server gives a provider of the profile when the owner
   // leaves the field empty (providers_names.go): its default, or with the
@@ -1180,14 +1180,76 @@
   // own 127.0.0.1 listener or, from another device, as a pasted URL. The
   // page never sees a token; it polls the flow's state.
   const oauthFlow = { id: '', timer: 0, device: '', code: '', poll: 0 };
-  // An MCP server's tools: those allowed from the start, the rest.
-  function mcpToolsBox(m) {
+  // An MCP server's tools: in the list, their counts and a dialog where the
+  // owner chooses them (a policy proposal cannot name an MCP tool).
+  // mcpAllowNotes: the last save's result by provider, and openFolds the
+  // list's open folds, kept as the list is drawn again.
+  const mcpAllowNotes = {};
+  const openFolds = new Set();
+  function fold(key, summary, ...body) {
+    const box = element('details', 'provider-fold');
+    box.open = openFolds.has(key);
+    box.addEventListener('toggle', () => { if (box.open) openFolds.add(key); else openFolds.delete(key); });
+    box.append(element('summary', '', summary), ...body);
+    return box;
+  }
+  function mcpToolsBox(m, provider) {
     const box = element('div', 'provider-mcp-tools');
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
-    if (m.toolsError) box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
-    else box.append(element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })),
-      element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') })));
+    if (m.toolsError) {
+      box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
+      return box;
+    }
+    const total = m.readTools.length + m.otherTools.length;
+    const counts = element('p', 'panel-meta', t('providers.mcp.toolsSummary', { allowed: m.allowedTools.length, total }));
+    if (!provider) {
+      box.append(counts, element('p', 'panel-meta', t('providers.mcp.toolsWhere')));
+      return box;
+    }
+    const allow = element('div', 'provider-mcp-allow');
+    allow.append(counts);
+    const note = element('p', 'panel-meta provider-mcp-allow-note', mcpAllowNotes[provider] || '');
+    note.hidden = !mcpAllowNotes[provider];
+    if (total) {
+      const open = button('button-subtle', t('providers.mcp.allowOpen'), async () => {
+        const tools = await chooseMCPTools(m, provider);
+        if (!tools || !state.authorized) return;
+        open.disabled = true;
+        note.hidden = false;
+        note.textContent = t('providers.mcp.allowSaving', { name: provider });
+        allowMCPTools(provider, tools);
+      });
+      allow.append(open);
+    }
+    allow.append(note);
+    box.append(allow);
     return box;
+  }
+  // The tools in a dialog, read ones and the rest, those allowed checked.
+  // The choice, or null when cancelled.
+  async function chooseMCPTools(m, provider) {
+    const body = element('div', 'provider-mcp-dialog');
+    body.append(element('p', 'panel-meta', t('providers.mcp.allowTitle')));
+    const inputs = [];
+    for (const [head, names] of [[t('providers.mcp.readGroup'), m.readTools], [t('providers.mcp.otherGroup'), m.otherTools]]) {
+      if (!names.length) continue;
+      const list = element('div', 'provider-mcp-tool-list');
+      for (const name of names) {
+        const label = element('label', 'provider-scope');
+        const input = element('input', '');
+        input.type = 'checkbox';
+        input.value = name;
+        input.checked = m.allowedTools.includes(name);
+        // OpenShell's strict_tool_names: the rule cannot name it.
+        input.disabled = !/^[A-Za-z0-9_.-]{1,128}$/.test(name);
+        label.append(input, element('span', '', name));
+        list.append(label);
+        inputs.push(input);
+      }
+      body.append(element('p', 'provider-mcp-tool-head', head), list);
+    }
+    if (!await askConfirm(t('providers.mcp.toolsTitle', { name: provider }), { ok: t('providers.mcp.allowSave'), details: body })) return null;
+    return inputs.filter((x) => x.checked).map((x) => x.value);
   }
   const mcpHost = (url) => { try { return new URL(url).host; } catch { return url; } };
   function oauthBox(title) {
@@ -1555,14 +1617,15 @@
       const head = element('h3', 'volume-sandbox', profile.label);
       group.append(head);
       for (const p of list) {
-        const row = element('div', 'volume-row provider-row');
+        // An MCP server's row is long: its buttons go under it.
+        const row = element('div', 'volume-row provider-row' + (p.mcp ? ' provider-row-stacked' : ''));
         const info = element('div', 'volume-info');
         info.append(element('span', 'volume-path', p.name),
           element('span', 'panel-meta', (profile.id ? '' : p.profile + ' · ') + (p.keys.join(', ') || t('providers.noValues')) + ' · ' + (p.attached.length ? t('providers.attachedTo', { sandboxes: p.attached.join(', ') }) : t('providers.attachedNone'))));
         if (p.legacy) info.append(element('span', 'panel-meta provider-access-summary', t('providers.legacy')));
         if (p.retired) info.append(element('span', 'panel-meta provider-retired', t('providers.retired')));
         for (const a of p.applying) info.append(applyNote(a, true));
-        if (p.mcp) info.append(element('span', 'panel-meta provider-mcp-url', p.mcp.url), mcpToolsBox(p.mcp));
+        if (p.mcp) info.append(element('span', 'panel-meta provider-mcp-url', p.mcp.url), mcpToolsBox(p.mcp, p.name));
         if (profile.oauth) {
           const r = element('span', 'panel-meta provider-refresh', refreshText(p.refresh));
           r.dataset.reauthorize = String(needsReauthorization(p.refresh));
@@ -1589,7 +1652,7 @@
         actions.append(button('button-subtle provider-yaml-button', t('providers.yaml.view'), () => showProfileYAML(p.profile)));
         row.append(info, actions);
         group.append(row, edit);
-        if (p.mcp) group.append(guideBox(t('providers.guide'), p.mcp.guide));
+        if (p.mcp) group.append(fold('guide:' + p.name, t('providers.guideSummary'), guideBox(t('providers.guide'), p.mcp.guide)));
       }
       // What the proxy cannot narrow: the credential itself has to.
       if (window.IwatoI18n.has('providers.limit.' + profile.id)) group.append(element('p', 'panel-meta provider-limit', t('providers.limit.' + profile.id)));
@@ -1650,6 +1713,18 @@
       $('provider-status').textContent = t('providers.changeFailed', { message: error.message });
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
+  }
+  async function allowMCPTools(name, tools) {
+    if (!state.authorized) return;
+    try {
+      const data = await api('/api/providers/' + encodeURIComponent(name) + '/tools', { method: 'POST', body: JSON.stringify({ tools }), timeoutMs: 90000 });
+      const sandboxes = textList(data?.sandboxes, 64);
+      mcpAllowNotes[name] = sandboxes.length ? t('providers.mcp.allowApplied', { name, sandboxes: sandboxes.join(', ') }) : t('providers.mcp.allowSaved', { name });
+    } catch (error) {
+      mcpAllowNotes[name] = t('providers.mcp.allowFailed', { name, message: error.message });
+      if (error.status === 401 || error.status === 403) invalidateSession();
+    }
+    await refreshProviders();
   }
   // The gateway refreshes now: checks the grant (and the server's rotation).
   async function rotateProvider(p) {

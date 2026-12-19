@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -20,7 +23,8 @@ import (
 // one provider with a profile of its own (iwato-mcp-NAME: the discovered
 // token URL; the credential in MCP_NAME_TOKEN, for the server's host only)
 // and an initial rule (the MCP endpoint inspected as MCP, tools/call
-// allowed for the tools the server marks readOnlyHint). Iwato makes both
+// allowed for the tools the owner chooses, at first those the server marks
+// readOnlyHint: a proposal cannot name a tool, policy.local drops it). Iwato makes both
 // at sign-in from an MCPServer in iwato.json, and again from it when it
 // starts; Prepare imports the profiles with Iwato's own.
 
@@ -38,11 +42,15 @@ type MCPServer struct {
 	// Confidential: the client has a secret (in the gateway's refresh
 	// material; never here).
 	Confidential bool `json:"confidential,omitempty"`
-	// ReadTools are the tools the rule allows; OtherTools the rest the
-	// server listed; ToolsError why the list could not be read.
-	ReadTools  []string `json:"readTools,omitempty"`
-	OtherTools []string `json:"otherTools,omitempty"`
-	ToolsError string   `json:"toolsError,omitempty"`
+	// ReadTools are the tools the server marks read-only, allowed unless
+	// the owner denies them (DeniedTools); OtherTools the rest it listed,
+	// of which the owner allows AllowedTools (allowed()). ToolsError: why
+	// the list could not be read.
+	ReadTools    []string `json:"readTools,omitempty"`
+	OtherTools   []string `json:"otherTools,omitempty"`
+	AllowedTools []string `json:"allowedTools,omitempty"`
+	DeniedTools  []string `json:"deniedTools,omitempty"`
+	ToolsError   string   `json:"toolsError,omitempty"`
 	// Scope is what the token response granted.
 	Scope string `json:"scope,omitempty"`
 }
@@ -212,8 +220,8 @@ func (m MCPServer) rule() (*networkPreset, error) {
 	ep := endpointDoc{Host: host, Port: port, Path: strings.TrimSuffix(u.Path, "/") + "/**", Protocol: "mcp", Enforcement: "enforce",
 		MCP: &mcpDoc{Versions: mcpRuleVersions, StrictToolNames: &t, AllowAllKnownMCPMethods: &t}}
 	var rules []ruleDoc
-	if len(m.ReadTools) > 0 {
-		rules = []ruleDoc{{Allow: &matchDoc{Method: "tools/call", Params: map[string]matcherDoc{"name": {Any: m.ReadTools}}}}}
+	if tools := m.allowed(); len(tools) > 0 {
+		rules = []ruleDoc{{Allow: &matchDoc{Method: "tools/call", Params: map[string]matcherDoc{"name": {Any: tools}}}}}
 	} else {
 		ep.MCP.AllowAllKnownMCPMethods = &f
 		for _, method := range mcpBaseMethods {
@@ -364,13 +372,21 @@ type MCPView struct {
 	Guide      string   `json:"guide"`
 	ReadTools  []string `json:"readTools"`
 	OtherTools []string `json:"otherTools"`
-	ToolsError string   `json:"toolsError,omitempty"`
-	Scope      string   `json:"scope,omitempty"`
+	// AllowedTools: those the rule allows, of both.
+	AllowedTools []string `json:"allowedTools"`
+	ToolsError   string   `json:"toolsError,omitempty"`
+	Scope        string   `json:"scope,omitempty"`
 }
 
 func (m MCPServer) view() *MCPView {
 	return &MCPView{URL: m.URL, Guide: mcpGuide(m.Provider, m.URL, mcpVariable(m.Provider)), ReadTools: append([]string{}, m.ReadTools...),
-		OtherTools: append([]string{}, m.OtherTools...), ToolsError: m.ToolsError, Scope: m.Scope}
+		OtherTools: append([]string{}, m.OtherTools...), AllowedTools: append([]string{}, m.allowed()...), ToolsError: m.ToolsError, Scope: m.Scope}
+}
+
+// allowed is the tools the rule allows.
+func (m MCPServer) allowed() []string {
+	read := slices.DeleteFunc(slices.Clone(m.ReadTools), func(t string) bool { return slices.Contains(m.DeniedTools, t) })
+	return slices.Concat(read, m.AllowedTools)
 }
 
 // mcpType is the page's entry for a new MCP server in the type selector.
@@ -381,3 +397,97 @@ var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", 
 	// matches only the name of the tool called).
 	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
 	Credentials: []profileCredential{}}
+
+// setMCPTools sets the tools the owner allows, the read ones included (POST
+// /api/providers/NAME/tools {tools}), and gives the sandboxes OpenShell has
+// the provider attached to the new rule.
+func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string) {
+	var body struct {
+		Tools []string `json:"tools"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "invalid request")
+		return
+	}
+	rt, ok := s.rt.(providerRuntime)
+	if !ok {
+		fail(w, 501, "providers unavailable")
+		return
+	}
+	s.providerMu.Lock()
+	defer s.providerMu.Unlock()
+	m, ok := mcpServerOf(mcpProfileID(name))
+	if !ok {
+		failCode(w, 409, "oauth_not_mcp", map[string]any{"name": name}, name+" は URL で接続した MCP サーバーのプロバイダーではありません")
+		return
+	}
+	others := []string{}
+	for _, t := range body.Tools {
+		// The rule can name only what strict_tool_names takes.
+		if !slices.Contains(m.ReadTools, t) && !slices.Contains(m.OtherTools, t) || !mcpToolName.MatchString(t) {
+			fail(w, 400, "unknown tool")
+			return
+		}
+		if slices.Contains(m.OtherTools, t) {
+			others = append(others, t)
+		}
+	}
+	slices.Sort(others)
+	m.AllowedTools = slices.Compact(others)
+	m.DeniedTools = slices.DeleteFunc(slices.Clone(m.ReadTools), func(t string) bool { return slices.Contains(body.Tools, t) })
+	if err := s.saveMCPServer(m); err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	if _, err := registerMCPServer(m); err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	ctx, cancel := timeout(s.ctx, 60*time.Second)
+	defer cancel()
+	_, inOpenShell, err := rt.ListProviders(ctx)
+	if err != nil {
+		fail(w, 409, safeCLIError(err))
+		return
+	}
+	initial, err := providerInitialRules(mcpProfileID(name), name)
+	if err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	var endpoints []v1.PolicyNetworkEndpoint
+	for _, r := range initial {
+		endpoints = append(endpoints, r.Endpoints...)
+	}
+	applied, failed, detail := []string{}, []string{}, ""
+	for _, sb := range s.sandboxList() {
+		if !slices.Contains(inOpenShell[sb.Name], name) {
+			continue
+		}
+		if err := s.setProviderEndpoints(ctx, sb, name, endpoints); err != nil {
+			log.Printf("provider %s: the tools for sandbox %s: %v", name, sb.Name, safeText(english(err)))
+			failed, detail = append(failed, sb.Name), safeCLIError(err)
+			continue
+		}
+		applied = append(applied, sb.Name)
+	}
+	if len(failed) > 0 {
+		failCode(w, 409, "mcp_tools_apply_failed", map[string]any{"sandboxes": failed, "detail": detail}, "保存しましたが、サンドボックス "+strings.Join(failed, ", ")+" の規則には反映できませんでした (もう一度保存すると反映し直します): "+detail)
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"ok": true, "sandboxes": applied})
+}
+
+func (s *Server) setProviderEndpoints(ctx context.Context, sb Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) error {
+	rt, ok := s.rt.(providerPolicyRuntime)
+	if !ok {
+		return nil
+	}
+	defer s.lockPolicy(sb.Name)()
+	change, err := rt.SetProviderEndpoints(ctx, sb, provider, endpoints)
+	if err != nil {
+		return err
+	}
+	s.recordPolicyChange(sb.Name, change)
+	return nil
+}

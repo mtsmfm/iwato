@@ -184,13 +184,50 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     // the owner pastes its URL.
     const mcpGroup = group('MCP サーバー');
     await mcpGroup.waitFor();
-    check((await mcpGroup.locator('.provider-guide-command').allInnerTexts()).some((c) => c.endsWith("--header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'")), 'the MCP command is shown with single quotes');
+    check((await mcpGroup.locator('.provider-guide-command').allTextContents()).some((c) => c.endsWith("--header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'")), 'the MCP command is shown with single quotes');
+    {
+      const guide = mcpGroup.locator('.provider-fold', { has: page.locator('.provider-guide-command', { hasText: 'MCP_ATLASSIAN_WORK_TOKEN' }) });
+      check(!(await guide.locator('.provider-guide-command').isVisible()), 'the command is folded at first');
+      await guide.locator('summary').click();
+      check(await guide.locator('.provider-guide-command').isVisible(), 'the command opens');
+    }
     const oss = mcpGroup.locator('.provider-row', { hasText: 'atlassian-oss' });
     check((await oss.innerText()).includes('再認可が必要です'), 'a revoked grant asks for 再接続');
     check(await oss.getByRole('button', { name: '値を変更' }).count() === 0, 'a refreshed credential has no 値を変更');
     check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
+    // The tools are chosen in a dialog, the read ones too: a policy proposal cannot name an MCP tool.
+    {
+      const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
+      const counts = work.locator('.provider-mcp-allow > p').first();
+      check(!(await work.innerText()).includes('getJiraIssue') && (await counts.innerText()) === 'ツール: 3 個のうち 2 個を許可', 'the row counts the tools instead of listing them');
+      check((await work.locator('.volume-info').boundingBox()).width > (await work.boundingBox()).width * 0.9, 'the row\'s text takes its whole width, its buttons under it');
+      const choose = work.getByRole('button', { name: '許可するツールを選ぶ' });
+      const dialog = page.locator('#confirm-panel');
+      const box = (name) => dialog.locator(`input[value=${name}]`);
+      const checked = async () => { const out = []; for (const name of ['getJiraIssue', 'searchJiraIssuesUsingJql', 'createJiraIssue']) out.push(await box(name).isChecked()); return out.join(); };
+      await choose.click();
+      check((await dialog.locator('#confirm-text').innerText()) === 'atlassian-work のツール' && (await dialog.locator('.provider-mcp-tool-head').allInnerTexts()).length === 2 && await checked() === 'true,true,false', 'the dialog checks the read tools and leaves the others, in two groups');
+      await shot('mcp-tools-dialog.png');
+      await box('createJiraIssue').check();
+      await dialog.getByRole('button', { name: 'キャンセル' }).click();
+      await choose.click();
+      check(!(await box('createJiraIssue').isChecked()), 'a cancelled choice is not kept');
+      await box('getJiraIssue').uncheck();
+      await box('createJiraIssue').check();
+      await choose.scrollIntoViewIfNeeded().catch(() => {});
+      const top = (await work.boundingBox()).y;
+      await dialog.getByRole('button', { name: '許可を保存' }).click();
+      await work.locator('.provider-mcp-allow-note', { hasText: 'atlassian-work の許可するツールを保存しました' }).waitFor();
+      await shot('mcp-allowed.png');
+      check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
+      check((await counts.innerText()) === 'ツール: 3 個のうち 2 個を許可', 'the count follows');
+      await choose.click();
+      check(await checked() === 'false,true,true', 'the dialog opens again with the read tool left out and the other one checked');
+      await dialog.getByRole('button', { name: 'キャンセル' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+    }
     // variable: the one the server's command names.
     const authorize = async (expect, variable) => {
       const box = panel.locator('#provider-oauth');
@@ -232,9 +269,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#provider-submit');
     await authorize('mcp-connect', 'MCP_BOARD_TOKEN');
     const mcpBox = await panel.locator('#provider-oauth').innerText();
-    check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
+    check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('ツール: 4 個のうち 2 個を許可'), 'the flow names the provider from the host and counts the tools it allows');
     await byName('MCP サーバー', 'board').waitFor();
-    check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allInnerTexts()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
+    check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allTextContents()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     // A second server: its own variable, so a sandbox can have both.
