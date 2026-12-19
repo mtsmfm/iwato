@@ -97,10 +97,10 @@ jobs:
   # image.yml publishes each in parallel on the same push, or did on an
   # earlier push with the same sources, tagged src-<hash of its sources>
   # (scripts/image-sources.sh NAME): this job waits for that tag, so it
-  # never pins an older image. A newer push cancels the wait.
+  # never pins an older image. A newer push cancels the wait. It runs
+  # beside the checks: edge publishes only once they all pass.
   edge-exes:
     if: github.ref == 'refs/heads/main'
-    needs: [codemirror, pins, exes]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -164,7 +164,7 @@ jobs:
   # of the pre-release `edge` (the tag follows main), and iwato-build.json,
   # which the exes check for updates (update.go).
   edge:
-    needs: edge-exes
+    needs: [codemirror, pins, exes, edge-exes]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
