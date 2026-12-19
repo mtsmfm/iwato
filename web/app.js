@@ -1714,7 +1714,6 @@
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
   }
-  // The gateway refreshes now: checks the grant (and the server's rotation).
   async function allowMCPTools(name, tools) {
     if (!state.authorized) return;
     try {
@@ -1727,6 +1726,7 @@
     }
     await refreshProviders();
   }
+  // The gateway refreshes now: checks the grant (and the server's rotation).
   async function rotateProvider(p) {
     if (!state.authorized) return;
     $('provider-status').textContent = t('providers.rotating', { name: p.name });

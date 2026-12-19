@@ -23,8 +23,8 @@ import (
 // one provider with a profile of its own (iwato-mcp-NAME: the discovered
 // token URL; the credential in MCP_NAME_TOKEN, for the server's host only)
 // and an initial rule (the MCP endpoint inspected as MCP, tools/call
-// allowed for the tools the server marks readOnlyHint and those the owner
-// allows: a proposal cannot name a tool, policy.local drops it). Iwato makes both
+// allowed for the tools the owner chooses, at first those the server marks
+// readOnlyHint: a proposal cannot name a tool, policy.local drops it). Iwato makes both
 // at sign-in from an MCPServer in iwato.json, and again from it when it
 // starts; Prepare imports the profiles with Iwato's own.
 
