@@ -25,12 +25,29 @@ type fakeProviders struct {
 	receipts map[string]fakeReceipt
 }
 
+// fakeMCPURL is where the seeded MCP servers are, as the page shows them.
+const fakeMCPURL = "https://mcp.atlassian.com/v2/mcp?tools=all"
+
+// fakeMCPServers are the seeded MCP servers' records (iwato.json), at url.
+func fakeMCPServers(url string) []MCPServer {
+	resource, host, _, _ := parseMCPURL(url)
+	var out []MCPServer
+	for _, name := range []string{"atlassian-oss", "atlassian-work"} {
+		out = append(out, MCPServer{Provider: name, URL: url, Resource: resource, TokenURL: "https://" + host + "/token",
+			ReadTools: []string{"getJiraIssue", "searchJiraIssuesUsingJql"}, OtherTools: []string{"createJiraIssue"}, Scope: "offline_access read:jira-work"})
+	}
+	return out
+}
+
 func (d *Fake) seedProviders() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := time.Now().AddDate(0, 0, -20).UTC()
 	d.prov.list = map[string]ProviderInfo{}
 	d.prov.attached = map[string][]string{}
+	for _, m := range fakeMCPServers(fakeMCPURL) {
+		_, _ = registerMCPServer(m)
+	}
 	for _, p := range []ProviderInfo{
 		{Name: "github-personal", Profile: "iwato-github", CreatedAt: at},
 		// With its own profile, made before ADR 0022.
@@ -38,8 +55,9 @@ func (d *Fake) seedProviders() {
 		{Name: "claude", Profile: claudeSubscriptionProfileID, CreatedAt: at.AddDate(0, 0, 5)},
 		// Of a type Iwato no longer ships: the gateway keeps its profile.
 		{Name: "claude-token", Profile: legacyProfileID("iwato-claude", "claude-token"), Keys: []string{claudeOAuthCredentialKey}, CreatedAt: at.AddDate(0, 0, 6)},
-		{Name: "atlassian-work", Profile: atlassianProfileID, CreatedAt: at.AddDate(0, 0, 8)},
-		{Name: "atlassian-oss", Profile: atlassianProfileID, CreatedAt: at.AddDate(0, 0, 9)},
+		// MCP servers connected by their URL (fakeMCPServers).
+		{Name: "atlassian-work", Profile: mcpProfileID("atlassian-work"), CreatedAt: at.AddDate(0, 0, 8)},
+		{Name: "atlassian-oss", Profile: mcpProfileID("atlassian-oss"), CreatedAt: at.AddDate(0, 0, 9)},
 		{Name: "huggingface", Profile: "iwato-huggingface", CreatedAt: at.AddDate(0, 0, 10)},
 		{Name: "openrouter", Profile: "iwato-openrouter", CreatedAt: at.AddDate(0, 0, 10)},
 		{Name: "grok-subscription", Profile: grokSubscriptionProfileID, CreatedAt: at.AddDate(0, 0, 11)},

@@ -17,26 +17,26 @@ import (
 	"time"
 )
 
-// Iwato's OAuth client for Atlassian's remote MCP (atlassianResource).
-// Iwato runs on the owner's PC, so the browser that authorizes it
-// reaches its loopback redirect (http://127.0.0.1:PORT/callback); a
-// phone pastes the failed redirect's URL instead (atlassian_flow.go).
+// Iwato's OAuth client for a remote MCP server the owner names by its URL
+// (ADR 0036). Iwato runs on the owner's PC, so the browser that authorizes it reaches its loopback
+// redirect (http://127.0.0.1:PORT/callback); a phone pastes the failed
+// redirect's URL instead (mcp_oauth_flow.go).
 //
 //   - discovery: the resource's protected-resource metadata (RFC 9728),
-//     then its authorization server's metadata (RFC 8414). The token
-//     endpoint must be the profile's token_url: the gateway refreshes there
-//     (OpenShell keeps token URLs in the profile), so a different one means
-//     the profile is out of date, and Iwato stops.
-//   - a public client by dynamic client registration (RFC 7591,
-//     token_endpoint_auth_method none), one per flow: the redirect's port
-//     changes. Client ID Metadata Documents need an https URL Iwato does
-//     not have.
+//     then its authorization server's metadata (RFC 8414, else OpenID
+//     Connect's). Its token endpoint becomes the provider's profile's
+//     token_url (OpenShell keeps token URLs in the profile).
+//   - a client by dynamic client registration (RFC 7591), one per flow:
+//     the redirect's port changes. Public when the server answers without
+//     a secret, else confidential: its secret goes to the gateway with the
+//     refresh token. Client ID Metadata Documents need an https URL
+//     Iwato does not have.
 //   - PKCE S256, state, and the resource indicator (RFC 8707) on the
-//     authorization and the code exchange. The gateway's refresh cannot
-//     send resource (OpenShell v0.1.6); whether Atlassian needs it there is
-//     checked by rotating once right after connecting.
+//     authorization and the code exchange. Whether the server takes the
+//     gateway's refresh is checked by rotating once right after connecting.
 //
-// No token, code or verifier is logged or returned to the page.
+// No token, code, verifier or client secret is logged or returned to the
+// page.
 
 // oauthMetadata is what discovery found.
 type oauthMetadata struct {
@@ -45,8 +45,18 @@ type oauthMetadata struct {
 	AuthorizationEndpoint string
 	TokenEndpoint         string
 	RegistrationEndpoint  string
-	// Scopes are the resource's scopes_supported.
-	Scopes []string
+	// AuthMethod is how the client authenticates at the token endpoint:
+	// none (a public client), client_secret_post or client_secret_basic.
+	AuthMethod string
+	// Scopes are the resource's scopes_supported; Offline: offline_access
+	// is among them or the authorization server's.
+	Scopes  []string
+	Offline bool
+}
+
+// oauthClient is a registered client. Never log or show its Secret.
+type oauthClient struct {
+	ID, Secret, AuthMethod string
 }
 
 // oauthTokens is the token endpoint's answer. Never log it.
@@ -57,44 +67,40 @@ type oauthTokens struct {
 	IDToken   string
 	ExpiresIn int64
 	Scope     string
-	// Fields are the answer's field names (for the log: what Atlassian
+	// Fields are the answer's field names (for the log: what the server
 	// sends, e.g. refresh_expires_in), Lifetimes its *expires_in values.
 	Fields    []string
 	Lifetimes map[string]int64
 }
 
-// oauthBackend talks to the authorization server: atlassianOAuth, or the
-// fake's (fake_atlassian.go).
+// oauthBackend talks to the MCP server and its authorization server:
+// mcpOAuth, or the fake's (fake_mcp_oauth.go).
 type oauthBackend interface {
-	Discover(ctx context.Context) (oauthMetadata, error)
-	Register(ctx context.Context, md oauthMetadata, redirectURI string) (string, error)
-	Exchange(ctx context.Context, md oauthMetadata, clientID, code, verifier, redirectURI string) (oauthTokens, error)
+	Discover(ctx context.Context, resource string) (oauthMetadata, error)
+	Register(ctx context.Context, md oauthMetadata, redirectURI, clientName string) (oauthClient, error)
+	Exchange(ctx context.Context, md oauthMetadata, client oauthClient, code, verifier, redirectURI string) (oauthTokens, error)
+	// Tools lists the MCP server's tools (mcp_tools.go).
+	Tools(ctx context.Context, url, accessToken string) ([]mcpTool, error)
 }
 
-type atlassianOAuth struct {
+type mcpOAuth struct {
 	Client *http.Client
-	// Resource is the MCP server's URL, TokenURL the profile's token_url.
-	Resource, TokenURL string
 }
 
-func newAtlassianOAuth() *atlassianOAuth {
-	return &atlassianOAuth{Client: &http.Client{Timeout: 30 * time.Second}, Resource: atlassianResource, TokenURL: atlassianTokenURL}
+func newMCPOAuth() *mcpOAuth {
+	return &mcpOAuth{Client: &http.Client{Timeout: 30 * time.Second}}
 }
-
-// errTokenURL: the authorization server's token endpoint is not the
-// profile's.
-var errTokenURL = errors.New("token endpoint differs from the profile's token_url")
 
 const maxOAuthBody = 1 << 20
 
-func (a *atlassianOAuth) client() *http.Client {
+func (a *mcpOAuth) client() *http.Client {
 	c := *a.Client
 	// Metadata and tokens come from the URL asked, never a redirect.
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &c
 }
 
-func (a *atlassianOAuth) getJSON(ctx context.Context, u string, v any) (int, error) {
+func (a *mcpOAuth) getJSON(ctx context.Context, u string, v any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, err
@@ -115,7 +121,7 @@ func (a *atlassianOAuth) getJSON(ctx context.Context, u string, v any) (int, err
 }
 
 // getFirst reads the first of urls that exists (404 tries the next).
-func (a *atlassianOAuth) getFirst(ctx context.Context, urls []string, v any) error {
+func (a *mcpOAuth) getFirst(ctx context.Context, urls []string, v any) error {
 	var err error
 	for _, u := range urls {
 		var code int
@@ -134,8 +140,24 @@ func httpsURL(s string) (*url.URL, error) {
 	return u, nil
 }
 
-func (a *atlassianOAuth) Discover(ctx context.Context) (oauthMetadata, error) {
-	res, err := httpsURL(a.Resource)
+// resourceCovers: the metadata's resource is the one asked for, or its
+// origin or a parent path on it (a server's metadata may name the whole
+// server).
+func resourceCovers(named, asked string) bool {
+	if named == asked {
+		return true
+	}
+	n, err1 := httpsURL(named)
+	a, err2 := httpsURL(asked)
+	if err1 != nil || err2 != nil || n.RawQuery != "" || !strings.EqualFold(n.Host, a.Host) {
+		return false
+	}
+	p := strings.TrimSuffix(n.Path, "/")
+	return p == "" || a.Path == p || strings.HasPrefix(a.Path, p+"/")
+}
+
+func (a *mcpOAuth) Discover(ctx context.Context, resource string) (oauthMetadata, error) {
+	res, err := httpsURL(resource)
 	if err != nil {
 		return oauthMetadata{}, err
 	}
@@ -146,11 +168,11 @@ func (a *atlassianOAuth) Discover(ctx context.Context) (oauthMetadata, error) {
 		BearerMethods        []string `json:"bearer_methods_supported"`
 	}
 	base := res.Scheme + "://" + res.Host
-	if err := a.getFirst(ctx, []string{base + "/.well-known/oauth-protected-resource" + res.Path, base + "/.well-known/oauth-protected-resource"}, &prm); err != nil {
+	if err := a.getFirst(ctx, []string{base + "/.well-known/oauth-protected-resource" + strings.TrimSuffix(res.Path, "/"), base + "/.well-known/oauth-protected-resource"}, &prm); err != nil {
 		return oauthMetadata{}, fmt.Errorf("protected resource metadata: %w", err)
 	}
-	if prm.Resource != a.Resource {
-		return oauthMetadata{}, fmt.Errorf("protected resource metadata names %q, not %q", prm.Resource, a.Resource)
+	if !resourceCovers(prm.Resource, resource) {
+		return oauthMetadata{}, fmt.Errorf("protected resource metadata names %q, not %q", prm.Resource, resource)
 	}
 	if len(prm.BearerMethods) > 0 && !slices.Contains(prm.BearerMethods, "header") {
 		return oauthMetadata{}, errors.New("the resource does not take a bearer token in the Authorization header")
@@ -172,37 +194,44 @@ func (a *atlassianOAuth) Discover(ctx context.Context) (oauthMetadata, error) {
 		AuthMethods           []string `json:"token_endpoint_auth_methods_supported"`
 		GrantTypes            []string `json:"grant_types_supported"`
 		ResponseTypes         []string `json:"response_types_supported"`
+		ScopesSupported       []string `json:"scopes_supported"`
 	}
 	path := strings.TrimSuffix(iu.Path, "/")
-	if err := a.getFirst(ctx, []string{iu.Scheme + "://" + iu.Host + "/.well-known/oauth-authorization-server" + path, strings.TrimSuffix(issuer, "/") + "/.well-known/oauth-authorization-server"}, &as); err != nil {
+	origin, trimmed := iu.Scheme+"://"+iu.Host, strings.TrimSuffix(issuer, "/")
+	if err := a.getFirst(ctx, []string{origin + "/.well-known/oauth-authorization-server" + path, trimmed + "/.well-known/oauth-authorization-server",
+		origin + "/.well-known/openid-configuration" + path, trimmed + "/.well-known/openid-configuration"}, &as); err != nil {
 		return oauthMetadata{}, fmt.Errorf("authorization server metadata: %w", err)
 	}
-	if as.Issuer != issuer {
+	if strings.TrimSuffix(as.Issuer, "/") != trimmed {
 		return oauthMetadata{}, fmt.Errorf("authorization server metadata names the issuer %q, not %q", as.Issuer, issuer)
 	}
-	if as.TokenEndpoint != a.TokenURL {
-		return oauthMetadata{}, fmt.Errorf("%w: %q, the profile has %q", errTokenURL, as.TokenEndpoint, a.TokenURL)
+	if tu, err := httpsURL(as.TokenEndpoint); err != nil || tu.RawQuery != "" {
+		return oauthMetadata{}, fmt.Errorf("token_endpoint: not an https URL: %q", as.TokenEndpoint)
 	}
-	// The browser goes to the authorization endpoint and Iwato registers
-	// at the token endpoint's host only.
-	tu, err := httpsURL(a.TokenURL)
-	if err != nil {
-		return oauthMetadata{}, err
+	if as.RegistrationEndpoint == "" {
+		return oauthMetadata{}, errors.New("the authorization server does not offer dynamic client registration (no registration_endpoint)")
 	}
 	for what, e := range map[string]string{"authorization_endpoint": as.AuthorizationEndpoint, "registration_endpoint": as.RegistrationEndpoint} {
-		u, err := httpsURL(e)
-		if err != nil {
+		if _, err := httpsURL(e); err != nil {
 			return oauthMetadata{}, fmt.Errorf("%s: %w", what, err)
-		}
-		if u.Host != tu.Host {
-			return oauthMetadata{}, fmt.Errorf("%s is on %s, not on the token endpoint's host %s", what, u.Host, tu.Host)
 		}
 	}
 	if !slices.Contains(as.ChallengeMethods, "S256") {
 		return oauthMetadata{}, errors.New("the authorization server does not support PKCE S256")
 	}
-	if !slices.Contains(as.AuthMethods, "none") {
-		return oauthMetadata{}, errors.New("the authorization server does not take public clients (token_endpoint_auth_method none)")
+	// What registration asks for; the answer decides (Register).
+	if len(as.AuthMethods) == 0 {
+		as.AuthMethods = []string{"client_secret_basic"} // RFC 8414's default
+	}
+	method := ""
+	for _, m := range []string{"none", "client_secret_post", "client_secret_basic"} {
+		if slices.Contains(as.AuthMethods, m) {
+			method = m
+			break
+		}
+	}
+	if method == "" {
+		return oauthMetadata{}, errors.New("the authorization server takes neither public clients nor client secrets (token_endpoint_auth_methods_supported)")
 	}
 	for _, g := range []string{"authorization_code", "refresh_token"} {
 		if len(as.GrantTypes) > 0 && !slices.Contains(as.GrantTypes, g) {
@@ -218,60 +247,89 @@ func (a *atlassianOAuth) Discover(ctx context.Context) (oauthMetadata, error) {
 			scopes = append(scopes, s)
 		}
 	}
-	return oauthMetadata{Resource: prm.Resource, Issuer: issuer, AuthorizationEndpoint: as.AuthorizationEndpoint, TokenEndpoint: as.TokenEndpoint, RegistrationEndpoint: as.RegistrationEndpoint, Scopes: scopes}, nil
+	return oauthMetadata{Resource: prm.Resource, Issuer: issuer, AuthorizationEndpoint: as.AuthorizationEndpoint, TokenEndpoint: as.TokenEndpoint, RegistrationEndpoint: as.RegistrationEndpoint,
+		AuthMethod: method, Scopes: scopes, Offline: slices.Contains(scopes, "offline_access") || slices.Contains(as.ScopesSupported, "offline_access")}, nil
 }
 
 var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9._~:/+=-]{1,256}$`)
 
-// Register registers a public client for redirectURI (RFC 7591).
-func (a *atlassianOAuth) Register(ctx context.Context, md oauthMetadata, redirectURI string) (string, error) {
+// Register registers a client for redirectURI (RFC 7591), asking for
+// md.AuthMethod. The answer decides: the method it names, else
+// confidential when it carries a secret (by the method asked, or RFC
+// 8414's default when that was none) and public when not.
+func (a *mcpOAuth) Register(ctx context.Context, md oauthMetadata, redirectURI, clientName string) (oauthClient, error) {
 	body, _ := json.Marshal(map[string]any{
-		"client_name":                "Iwato",
+		"client_name":                clientName,
 		"redirect_uris":              []string{redirectURI},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
-		"token_endpoint_auth_method": "none",
+		"token_endpoint_auth_method": md.AuthMethod,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, md.RegistrationEndpoint, strings.NewReader(string(body)))
 	if err != nil {
-		return "", err
+		return oauthClient{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("client registration: %w", err)
+		return oauthClient{}, fmt.Errorf("client registration: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("client registration: HTTP %d%s", resp.StatusCode, oauthErrorCode(resp.Body))
+		return oauthClient{}, fmt.Errorf("client registration: HTTP %d%s", resp.StatusCode, oauthErrorCode(resp.Body))
 	}
 	var reg struct {
-		ClientID   string `json:"client_id"`
-		AuthMethod string `json:"token_endpoint_auth_method"`
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+		AuthMethod   string `json:"token_endpoint_auth_method"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxOAuthBody)).Decode(&reg); err != nil {
-		return "", errors.New("client registration: invalid JSON")
+		return oauthClient{}, errors.New("client registration: invalid JSON")
 	}
 	if !clientIDPattern.MatchString(reg.ClientID) {
-		return "", errors.New("client registration: no usable client_id")
+		return oauthClient{}, errors.New("client registration: no usable client_id")
 	}
-	if reg.AuthMethod != "" && reg.AuthMethod != "none" {
-		return "", fmt.Errorf("client registration: the server made a confidential client (%s)", safeCode(reg.AuthMethod))
+	c := oauthClient{ID: reg.ClientID, AuthMethod: reg.AuthMethod}
+	if c.AuthMethod == "" {
+		c.AuthMethod = "none"
+		if reg.ClientSecret != "" {
+			c.AuthMethod = md.AuthMethod
+			if c.AuthMethod == "none" {
+				c.AuthMethod = "client_secret_basic"
+			}
+		}
 	}
-	return reg.ClientID, nil
+	switch c.AuthMethod {
+	case "none":
+	case "client_secret_post", "client_secret_basic":
+		if len(reg.ClientSecret) > 512 || credentialValue(reg.ClientSecret) != nil {
+			return oauthClient{}, fmt.Errorf("client registration: a confidential client (%s) without a usable client_secret", c.AuthMethod)
+		}
+		c.Secret = reg.ClientSecret
+	default:
+		return oauthClient{}, fmt.Errorf("client registration: token_endpoint_auth_method %s is not supported", safeCode(c.AuthMethod))
+	}
+	return c, nil
 }
 
 // Exchange trades the authorization code (RFC 6749 4.1.3 with PKCE and the
 // resource indicator).
-func (a *atlassianOAuth) Exchange(ctx context.Context, md oauthMetadata, clientID, code, verifier, redirectURI string) (oauthTokens, error) {
+func (a *mcpOAuth) Exchange(ctx context.Context, md oauthMetadata, client oauthClient, code, verifier, redirectURI string) (oauthTokens, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
-		"client_id":     {clientID},
 		"code_verifier": {verifier},
 		"resource":      {md.Resource},
+	}
+	switch client.AuthMethod {
+	case "client_secret_post":
+		form.Set("client_id", client.ID)
+		form.Set("client_secret", client.Secret)
+	case "client_secret_basic":
+	default:
+		form.Set("client_id", client.ID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, md.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -279,6 +337,10 @@ func (a *atlassianOAuth) Exchange(ctx context.Context, md oauthMetadata, clientI
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if client.AuthMethod == "client_secret_basic" {
+		// RFC 6749 2.3.1: form-urlencoded first.
+		req.SetBasicAuth(url.QueryEscape(client.ID), url.QueryEscape(client.Secret))
+	}
 	resp, err := a.client().Do(req)
 	if err != nil {
 		// The URL is the token endpoint; the form is not in the error.
@@ -356,39 +418,14 @@ func safeCode(s string) string {
 
 var scopePattern = regexp.MustCompile(`^[A-Za-z0-9:._/-]{1,128}$`)
 
-// atlassianScopes are the scopes Atlassian's metadata lists: the fake
-// backend's discovery (fake_atlassian.go) and the tests' Atlassian use them.
-var atlassianScopes = []string{
-	"offline_access", "read:me", "read:account", "email",
-	"read:jira:agent-interface", "write:jira:agent-interface", "search:jira:agent-interface",
-	"read:confluence:agent-interface", "write:confluence:agent-interface", "search:confluence:agent-interface",
-	"read:rovo:agent-interface", "read:bitbucket:agent-interface", "write:bitbucket:agent-interface",
-}
-
-// defaultAtlassianScopes are the ones the dialog checks first: refresh,
-// the user's identity and reading, writing and searching Jira and
-// Confluence through the MCP (*:agent-interface).
-func defaultAtlassianScopes(supported []string) []string {
-	out := []string{"offline_access"}
-	for _, s := range supported {
-		switch {
-		case s == "read:me":
-		case strings.HasSuffix(s, ":agent-interface") && (strings.HasPrefix(s, "read:") || strings.HasPrefix(s, "write:") || strings.HasPrefix(s, "search:")) &&
-			(strings.Contains(s, "jira") || strings.Contains(s, "confluence")):
-		default:
-			continue
-		}
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // checkScopes accepts the scopes the owner chose: known ones (when the
-// resource lists them) and always offline_access, which the refresh needs.
-func checkScopes(chosen, supported []string) ([]string, error) {
-	out := []string{"offline_access"}
+// resource lists them) and, with offline, offline_access, which the
+// refresh needs at servers that list it.
+func checkScopes(chosen, supported []string, offline bool) ([]string, error) {
+	var out []string
+	if offline {
+		out = append(out, "offline_access")
+	}
 	if len(chosen) > 100 {
 		return nil, errCode("oauth_scopes_too_many", nil, "スコープが多すぎます")
 	}
@@ -397,7 +434,7 @@ func checkScopes(chosen, supported []string) ([]string, error) {
 			return nil, errCode("oauth_scope_invalid", map[string]any{"scope": fmt.Sprintf("%q", s)}, fmt.Sprintf("スコープの形が正しくありません: %q", s))
 		}
 		if len(supported) > 0 && s != "offline_access" && !slices.Contains(supported, s) {
-			return nil, errCode("oauth_scope_unknown", map[string]any{"scope": s}, fmt.Sprintf("Atlassian が提供していないスコープです: %s", s))
+			return nil, errCode("oauth_scope_unknown", map[string]any{"scope": s}, fmt.Sprintf("サーバーが提供していないスコープです: %s", s))
 		}
 		if !slices.Contains(out, s) {
 			out = append(out, s)
@@ -422,11 +459,13 @@ func authorizeURL(md oauthMetadata, clientID, redirectURI, state, challenge stri
 		"response_type":         {"code"},
 		"client_id":             {clientID},
 		"redirect_uri":          {redirectURI},
-		"scope":                 {strings.Join(scopes, " ")},
 		"state":                 {state},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
 		"resource":              {md.Resource},
+	}
+	if len(scopes) > 0 {
+		q.Set("scope", strings.Join(scopes, " "))
 	}
 	sep := "?"
 	if strings.Contains(md.AuthorizationEndpoint, "?") {

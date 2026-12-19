@@ -82,9 +82,10 @@ func (s *Server) customProfileFile(id string) string {
 	return filepath.Join(dir, file)
 }
 
-// loadProfiles registers the custom profiles before Iwato prepares
-// OpenShell (which imports them).
+// loadProfiles registers the custom profiles and the MCP servers'
+// (mcp_servers.go) before Iwato prepares OpenShell (which imports them).
 func (s *Server) loadProfiles() {
+	s.loadMCPServers()
 	dir := s.profileDir()
 	if dir == "" {
 		return

@@ -16,7 +16,7 @@ func TestProviderNameBase(t *testing.T) {
 	for profile, want := range map[string]string{
 		"iwato-github":                     "github",
 		"iwato-claude-subscription":        "claude-subscription",
-		"iwato-atlassian":                  "atlassian",
+		"iwato-openrouter":                 "openrouter",
 		"Iwato-My_Thing":                   "my-thing",
 		"iwato--a..b--":                    "a-b",
 		"iwato-9lives":                     "provider-9lives",

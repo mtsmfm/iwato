@@ -19,25 +19,6 @@ import (
 	"time"
 )
 
-func TestAtlassianDiscovery(t *testing.T) {
-	f := newFakeAtlassian(t)
-	md, err := f.oauth().Discover(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if md.Issuer != f.srv.URL+"/tenant1" || md.TokenEndpoint != f.srv.URL+"/oauth/token" || md.RegistrationEndpoint != f.srv.URL+"/tenant1/dcr/register" || md.Resource != f.srv.URL+"/v2/mcp" || len(md.Scopes) != len(atlassianScopes) {
-		t.Fatalf("%+v", md)
-	}
-	want := []string{"offline_access", "read:me", "read:jira:agent-interface", "write:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:confluence:agent-interface", "search:confluence:agent-interface"}
-	if got := defaultAtlassianScopes(md.Scopes); !slices.Equal(got, want) {
-		t.Fatal(got)
-	}
-	// Only offline_access when the resource lists none.
-	if got := defaultAtlassianScopes(nil); !slices.Equal(got, []string{"offline_access"}) {
-		t.Fatal(got)
-	}
-}
-
 // spyRuntime records the refresh configuration Iwato gives the gateway.
 type spyRuntime struct {
 	*Fake
@@ -50,12 +31,15 @@ type spyRuntime struct {
 }
 
 func newOAuthTest(t *testing.T) *oauthTest {
+	fake := newFakeMCPServer(t)
 	c := testConfig()
 	d := NewFake()
 	d.seedProviders()
+	// The seeded MCP servers are this one: a reconnect reads it.
+	c.MCPServers = fakeMCPServers(fake.url())
 	rt := &spyRuntime{Fake: d}
 	s := newServer(c, rt, false, "127.0.0.1:29999")
-	fake := newFakeAtlassian(t)
+	s.loadMCPServers()
 	s.oauth.backend = fake.oauth()
 	cookie, csrf := reviewLogin(t, s)
 	var logs bytes.Buffer
@@ -66,7 +50,14 @@ func newOAuthTest(t *testing.T) *oauthTest {
 		w := reviewRequest(s, method, path, body, s.origin, "same-origin", s.host, cookie, csrf)
 		return w.Code, w.Body.String()
 	}
-	return &oauthTest{oauthFlowTest: &oauthFlowTest{t: t, s: s, do: do}, rt: rt, fake: fake, logs: &logs}
+	return &oauthTest{oauthFlowTest: &oauthFlowTest{t: t, s: s, do: do, url: fake.url()}, rt: rt, fake: fake, logs: &logs}
+}
+
+type oauthTest struct {
+	*oauthFlowTest
+	rt   *spyRuntime
+	fake *fakeMCPServer
+	logs *bytes.Buffer
 }
 
 // The fake's authorization page sends the browser back to the loopback
@@ -74,58 +65,35 @@ func newOAuthTest(t *testing.T) *oauthTest {
 func TestFakeAuthorizePage(t *testing.T) {
 	_, _, do := providerServer(t)
 	state := strings.Repeat("ab", 32)
-	code, body := do("GET", "/fake/atlassian/authorize?redirect_uri="+url.QueryEscape("http://127.0.0.1:4567/callback")+"&state="+state+"&code_challenge_method=S256&scope=offline_access", "")
+	code, body := do("GET", "/fake/mcp/authorize?redirect_uri="+url.QueryEscape("http://127.0.0.1:4567/callback")+"&state="+state+"&code_challenge_method=S256&scope=offline_access", "")
 	if code != 200 || !strings.Contains(body, `href="http://127.0.0.1:4567/callback?code=fake-code&amp;state=`+state+`"`) {
 		t.Fatal(code, body)
 	}
-	if code, _ := do("GET", "/fake/atlassian/authorize?redirect_uri="+url.QueryEscape("https://evil.example/callback")+"&state="+state+"&code_challenge_method=S256", ""); code != 400 {
+	if code, _ := do("GET", "/fake/mcp/authorize?redirect_uri="+url.QueryEscape("https://evil.example/callback")+"&state="+state+"&code_challenge_method=S256", ""); code != 400 {
 		t.Fatal("another redirect", code)
 	}
 	s := newServer(testConfig(), NewFake(), false, "127.0.0.1:29999")
-	if w := reviewRequest(s, "GET", "/fake/atlassian/authorize", "", "", "", s.host, nil, ""); w.Code == 200 && strings.Contains(w.Body.String(), "許可する") {
+	if w := reviewRequest(s, "GET", "/fake/mcp/authorize", "", "", "", s.host, nil, ""); w.Code == 200 && strings.Contains(w.Body.String(), "許可する") {
 		t.Fatal("the fake page outside the fake")
 	}
 }
 
-// The gateway refreshes at the profile's token_url: another token endpoint
-// stops the flow before anything is registered.
-func TestAtlassianDiscoveryRefusesAnotherTokenURL(t *testing.T) {
-	f := newFakeAtlassian(t)
-	f.tokenEndpoint = f.srv.URL + "/other/token"
-	_, err := f.oauth().Discover(context.Background())
-	if !errors.Is(err, errTokenURL) {
-		t.Fatal(err)
-	}
-	if !strings.Contains(discoveryError(err).Error(), "プロファイル (iwato-atlassian) と違うので中止") {
-		t.Fatal(discoveryError(err).Error())
-	}
-	// The real profile's URL against the test server's metadata.
-	o := f.oauth()
-	f.tokenEndpoint = ""
-	o.TokenURL = atlassianTokenURL
-	if _, err := o.Discover(context.Background()); !errors.Is(err, errTokenURL) {
-		t.Fatal(err)
-	}
-	// A plain http resource is refused.
-	o = f.oauth()
-	o.Resource = "http://mcp.example/v2/mcp"
-	if _, err := o.Discover(context.Background()); err == nil {
-		t.Fatal("http resource accepted")
-	}
-}
-
-func TestAtlassianRegisterAndExchange(t *testing.T) {
-	f := newFakeAtlassian(t)
+func TestMCPRegisterAndExchange(t *testing.T) {
+	f := newFakeMCPServer(t)
 	o := f.oauth()
 	ctx := context.Background()
-	md, err := o.Discover(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := o.Discover(ctx, "http://mcp.example/mcp"); err == nil {
+		t.Fatal("http resource accepted")
 	}
-	id, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback")
-	if err != nil || id != "client-123" {
-		t.Fatal(id, err)
+	md, err := o.Discover(ctx, f.url())
+	if err != nil || md.Issuer != f.srv.URL+"/tenant1" || md.TokenEndpoint != f.srv.URL+"/oauth/token" || md.RegistrationEndpoint != f.srv.URL+"/tenant1/dcr/register" || md.Resource != f.url() || md.AuthMethod != "none" || md.Offline {
+		t.Fatalf("%+v %v", md, err)
 	}
+	client, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback", "Iwato")
+	if err != nil || client.ID != "client-123" || client.AuthMethod != "none" || client.Secret != "" {
+		t.Fatal(client, err)
+	}
+	id := client.ID
 	reg := f.registered[0]
 	if reg["token_endpoint_auth_method"] != "none" || reg["client_name"] != "Iwato" || reg["redirect_uris"].([]any)[0] != "http://127.0.0.1:5555/callback" || len(reg["grant_types"].([]any)) != 2 {
 		t.Fatal(reg)
@@ -139,7 +107,7 @@ func TestAtlassianRegisterAndExchange(t *testing.T) {
 	if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") != challenge || q.Get("resource") != md.Resource || q.Get("scope") != "offline_access read:me" || q.Get("state") != "st" || q.Get("response_type") != "code" {
 		t.Fatal(u)
 	}
-	tok, err := o.Exchange(ctx, md, id, "good-code", verifier, "http://127.0.0.1:5555/callback")
+	tok, err := o.Exchange(ctx, md, client, "good-code", verifier, "http://127.0.0.1:5555/callback")
 	if err != nil || tok.AccessToken != "at-SECRET-1" || tok.RefreshToken != "rt-SECRET-1" || tok.ExpiresIn != 3600 || tok.Lifetimes["refresh_token_expires_in"] != 7776000 {
 		t.Fatalf("%+v %v", tok, err)
 	}
@@ -153,18 +121,19 @@ func TestAtlassianRegisterAndExchange(t *testing.T) {
 		t.Error("a public client sent a secret")
 	}
 	// An error is its code only: never the description (it echoes input).
-	_, err = o.Exchange(ctx, md, id, "bad-code", verifier, "http://127.0.0.1:5555/callback")
+	_, err = o.Exchange(ctx, md, client, "bad-code", verifier, "http://127.0.0.1:5555/callback")
 	if err == nil || !strings.HasSuffix(err.Error(), "HTTP 400: invalid_grant") || strings.Contains(err.Error(), "ECHO") {
 		t.Fatal(err)
 	}
-	// Scopes: offline_access always, nothing the resource does not list.
-	if got, err := checkScopes([]string{"read:me"}, md.Scopes); err != nil || !slices.Equal(got, []string{"offline_access", "read:me"}) {
+	// Scopes: offline_access when the server takes it, nothing the
+	// resource does not list.
+	if got, err := checkScopes([]string{"jobs:read"}, md.Scopes, true); err != nil || !slices.Equal(got, []string{"offline_access", "jobs:read"}) {
 		t.Fatal(got, err)
 	}
-	if _, err := checkScopes([]string{"admin:everything"}, md.Scopes); err == nil {
+	if _, err := checkScopes([]string{"admin:everything"}, md.Scopes, true); err == nil {
 		t.Fatal("an unknown scope")
 	}
-	if _, err := checkScopes([]string{"read me"}, nil); err == nil {
+	if _, err := checkScopes([]string{"read me"}, nil, true); err == nil {
 		t.Fatal("a malformed scope")
 	}
 }
@@ -221,13 +190,17 @@ func (r *spyRuntime) log() []string {
 }
 
 // The whole flow with the browser's redirect: discovery for the dialog,
-// a wrong state is refused, the right one is taken once; the provider is
-// created and the gateway gets the grant; Iwato logs lifetimes, never
-// values, and closes the listener.
-func TestAtlassianFlowCreatesTheProvider(t *testing.T) {
+// a wrong state is refused, the right one is taken once. The provider is
+// named from the host, its client after it, its tools are read with the
+// new token, it gets a profile, a rule and a record of its own, and the
+// gateway gets the grant. Iwato logs lifetimes, never values, and closes
+// the listener. Deleting the provider takes the rest away.
+func TestMCPFlowCreatesTheProvider(t *testing.T) {
 	o := newOAuthTest(t)
-	code, body := o.do("GET", "/api/oauth/atlassian", "")
-	if code != 200 || !strings.Contains(body, `{"name":"write:jira:agent-interface","default":true}`) || !strings.Contains(body, `{"name":"read:rovo:agent-interface","default":false}`) || !strings.Contains(body, "'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'") {
+	if code, body := o.do("GET", "/api/oauth/mcp?url="+o.url, ""); code != 200 || !strings.Contains(body, `{"name":"jobs:read","default":true}`) {
+		t.Fatal(code, body)
+	}
+	if code, body := o.do("GET", "/api/oauth/mcp?url=http://x.example/mcp", ""); code != 400 || !strings.Contains(body, "mcp_url_invalid") {
 		t.Fatal(code, body)
 	}
 	// Validation before anything is registered.
@@ -235,22 +208,22 @@ func TestAtlassianFlowCreatesTheProvider(t *testing.T) {
 		{`{"name":"Bad","scopes":[]}`, "名前は"},
 		{`{"name":"atlassian-work","scopes":[]}`, "もうあります"},
 		{`{"name":"nope","scopes":[],"reconnect":true}`, "がありません"},
-		{`{"name":"github-work","scopes":[],"reconnect":true}`, "Atlassian のプロバイダーではありません"},
-		{`{"name":"new","scopes":["admin:all"]}`, "提供していない"},
+		{`{"name":"github-work","scopes":[],"reconnect":true}`, "oauth_not_mcp"},
+		{`{"name":"new","scopes":["admin:all"],"url":"` + o.url + `"}`, "提供していない"},
 	} {
-		if code, resp := o.do("POST", "/api/oauth/atlassian/start", c.body); code < 400 || !strings.Contains(resp, c.want) {
+		if code, resp := o.do("POST", "/api/oauth/mcp/start", c.body); code < 400 || !strings.Contains(resp, c.want) {
 			t.Errorf("%s: %d %s", c.body, code, resp)
 		}
 	}
 	if len(o.fake.registered) != 0 {
 		t.Fatal("registered before validating")
 	}
-	v := o.start(`{"name":"atlassian-new","scopes":["read:me","read:jira:agent-interface"]}`)
-	if v.Status != "waiting" || !strings.HasPrefix(v.RedirectURI, "http://127.0.0.1:") || !strings.HasPrefix(v.AuthorizeURL, o.fake.srv.URL+"/authorize?") || !slices.Equal(v.Scopes, []string{"offline_access", "read:me", "read:jira:agent-interface"}) {
+	v := o.start(`{"scopes":["jobs:read"]}`)
+	if v.Status != "waiting" || v.Name != "mcp" || !strings.HasPrefix(v.RedirectURI, "http://127.0.0.1:") || !strings.HasPrefix(v.AuthorizeURL, o.fake.srv.URL+"/authorize?") || !slices.Equal(v.Scopes, []string{"jobs:read"}) {
 		t.Fatalf("%+v", v)
 	}
-	if got := o.fake.registered[0]["redirect_uris"].([]any)[0]; got != v.RedirectURI {
-		t.Fatal(got)
+	if reg := o.fake.registered[0]; reg["redirect_uris"].([]any)[0] != v.RedirectURI || reg["client_name"] != "Iwato (mcp)" {
+		t.Fatal(reg)
 	}
 	state := stateOf(t, v.AuthorizeURL)
 	// Not the flow's state: refused, the flow waits on.
@@ -268,22 +241,27 @@ func TestAtlassianFlowCreatesTheProvider(t *testing.T) {
 		t.Fatal(code, page)
 	}
 	done := o.wait(v.ID, "done", "failed")
-	if done.Status != "done" || done.Warning != "" || done.Refresh == nil || done.Refresh.Status != "refreshed" {
+	if done.Status != "done" || done.Warning != "" || done.Refresh == nil || done.Refresh.Status != "refreshed" || done.Server == nil ||
+		!slices.Equal(done.Server.ReadTools, []string{"get_job", "list_jobs"}) || !slices.Equal(done.Server.OtherTools, []string{"bad name", "create_job"}) ||
+		done.Guide != "claude mcp add --transport http mcp '"+o.url+"' --header 'Authorization: Bearer ${MCP_MCP_TOKEN}'" {
 		t.Fatalf("%+v", done)
 	}
 	// The exchange had the verifier whose challenge was in the URL.
 	form := o.fake.exchanged[0]
-	if form.Get("code") != "good-code" || form.Get("resource") != o.fake.srv.URL+"/v2/mcp" || form.Get("client_id") != "client-123" {
+	if form.Get("code") != "good-code" || form.Get("resource") != o.url || form.Get("client_id") != "client-123" {
 		t.Fatal(form)
 	}
-	if want := []string{"create atlassian-new iwato-atlassian ATLASSIAN_ACCESS_TOKEN", "configure atlassian-new ATLASSIAN_ACCESS_TOKEN", "rotate atlassian-new"}; !slices.Equal(o.rt.log(), want) {
+	if want := []string{"create mcp iwato-mcp-mcp MCP_MCP_TOKEN", "configure mcp MCP_MCP_TOKEN", "rotate mcp"}; !slices.Equal(o.rt.log(), want) {
 		t.Fatal(o.rt.log())
 	}
-	if m := o.rt.material[0]; m["client_id"] != "client-123" || m["refresh_token"] != "rt-SECRET-1" || !slices.Equal(o.rt.secretKeys[0], []string{"refresh_token"}) {
+	if m := o.rt.material[0]; m["client_id"] != "client-123" || m["refresh_token"] != "rt-SECRET-1" || m["resource"] != o.url || m["client_secret"] != "" || !slices.Equal(o.rt.secretKeys[0], []string{"refresh_token"}) {
 		t.Fatal(m)
 	}
 	if d := time.Until(o.rt.expires[0]); d < 3500*time.Second || d > 3600*time.Second {
 		t.Fatal("expires", d)
+	}
+	if m, ok := mcpServerOf("iwato-mcp-mcp"); !ok || m.TokenURL != o.fake.srv.URL+"/oauth/token" || m.Resource != o.url || !slices.ContainsFunc(o.s.config.MCPServers, func(x MCPServer) bool { return x.Provider == "mcp" }) {
+		t.Fatalf("%+v %+v", m, o.s.config.MCPServers)
 	}
 	// Iwato kept no token in the flow.
 	o.s.oauth.mu.Lock()
@@ -294,34 +272,65 @@ func TestAtlassianFlowCreatesTheProvider(t *testing.T) {
 	}
 	// The listener is gone: the second redirect finds nobody.
 	waitClosed(t, v.RedirectURI)
-	p, ok := provider(listProviders(t, o.do), "atlassian-new")
-	if !ok || p.Refresh == nil || p.Refresh.Status != "refreshed" || p.Refresh.NextRefreshAt == "" {
+	p, ok := provider(listProviders(t, o.do), "mcp")
+	if !ok || p.MCP == nil || p.MCP.URL != o.url || !slices.Equal(p.MCP.ReadTools, []string{"get_job", "list_jobs"}) || p.Refresh == nil || p.Refresh.Status != "refreshed" || p.Refresh.NextRefreshAt == "" {
 		t.Fatalf("%+v", p)
+	}
+	if rules, err := providerInitialRules("iwato-mcp-mcp", "mcp"); err != nil || len(rules) != 1 {
+		t.Fatal(rules, err)
 	}
 	logs := o.logs.String()
 	if strings.Contains(logs, "SECRET") || strings.Contains(logs, "good-code") || strings.Contains(logs, state) {
 		t.Fatal("a value in the log:", logs)
 	}
-	if !strings.Contains(logs, "refresh_token_expires_in:7776000") || !strings.Contains(logs, "refresh_token true") || !strings.Contains(logs, "access token lifetime 1h0m0s") {
+	if !strings.Contains(logs, "refresh_token_expires_in:7776000") || !strings.Contains(logs, "refresh_token true") || !strings.Contains(logs, "access token lifetime 1h0m0s") || !strings.Contains(logs, "mcp: 4 tools, 2 read-only") {
 		t.Fatal("lifetimes not logged:", logs)
 	}
 	// The created provider takes no values from the page.
-	if code, resp := o.do("POST", "/api/providers/atlassian-new/update", `{"values":{"access_token":"x"}}`); code != 409 || !strings.Contains(resp, "再接続") {
+	if code, resp := o.do("POST", "/api/providers/mcp/update", `{"values":{"access_token":"x"}}`); code != 409 || !strings.Contains(resp, "再接続") {
 		t.Fatal(code, resp)
 	}
-	if code, resp := o.do("POST", "/api/providers", `{"name":"atl","profile":"iwato-atlassian","values":{"access_token":"x"}}`); code != 400 || !strings.Contains(resp, "Atlassian に接続") {
+	if code, resp := o.do("POST", "/api/providers", `{"name":"other","profile":"iwato-mcp-mcp","values":{"access_token":"x"}}`); code != 400 || !strings.Contains(resp, "「再接続」") {
 		t.Fatal(code, resp)
+	}
+	// Deleting the provider takes its profile, rule and record away.
+	if code, resp := o.do("POST", "/api/providers/mcp/delete", `{}`); code != 200 {
+		t.Fatal(code, resp)
+	}
+	if _, ok := profileByID("iwato-mcp-mcp"); ok || slices.ContainsFunc(o.s.config.MCPServers, func(x MCPServer) bool { return x.Provider == "mcp" }) {
+		t.Fatal("the server is still known")
+	}
+	if rules, _ := providerInitialRules("iwato-mcp-mcp", "mcp"); len(rules) != 0 {
+		t.Fatal(rules)
+	}
+}
+
+// A confidential client: its secret and how it authenticates go to the
+// gateway with the refresh token, the secret marked secret.
+func TestMCPFlowConfidential(t *testing.T) {
+	o := newOAuthTest(t)
+	o.fake.authMethods = []string{"client_secret_basic"}
+	v := o.start(`{"name":"board","scopes":[]}`)
+	callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
+	if done := o.wait(v.ID, "done", "failed"); done.Status != "done" {
+		t.Fatalf("%+v", done)
+	}
+	if m := o.rt.material[0]; m["client_secret"] != "cs-SECRET-1" || m["token_endpoint_auth_method"] != "client_secret_basic" || !slices.Equal(o.rt.secretKeys[0], []string{"refresh_token", "client_secret"}) {
+		t.Fatal(m, o.rt.secretKeys)
+	}
+	if p, _ := profileByID("iwato-mcp-board"); !strings.Contains(string(p.yaml), "client_secret") {
+		t.Fatal(string(p.yaml))
 	}
 }
 
 // From a phone: the redirect fails there, the owner pastes its URL.
-func TestAtlassianFlowPastedCallback(t *testing.T) {
+func TestMCPFlowPastedCallback(t *testing.T) {
 	o := newOAuthTest(t)
-	v := o.start(`{"name":"atlassian-phone","scopes":[]}`)
+	v := o.start(`{"name":"jobs-phone","scopes":[]}`)
 	state := stateOf(t, v.AuthorizeURL)
 	paste := func(u string) (int, string) {
 		b, _ := json.Marshal(map[string]string{"url": u})
-		return o.do("POST", "/api/oauth/atlassian/flows/"+v.ID+"/callback", string(b))
+		return o.do("POST", "/api/oauth/mcp/flows/"+v.ID+"/callback", string(b))
 	}
 	for _, bad := range []string{
 		"https://example.com/callback?code=good-code&state=" + state,
@@ -333,7 +342,7 @@ func TestAtlassianFlowPastedCallback(t *testing.T) {
 			t.Errorf("%s: %d %s", bad, code, resp)
 		}
 	}
-	if code, _ := o.do("POST", "/api/oauth/atlassian/flows/"+strings.Repeat("a", 32)+"/callback", `{"url":"x"}`); code != 404 {
+	if code, _ := o.do("POST", "/api/oauth/mcp/flows/"+strings.Repeat("a", 32)+"/callback", `{"url":"x"}`); code != 404 {
 		t.Fatal("another flow id", code)
 	}
 	if code, resp := paste(v.RedirectURI + "?code=good-code&state=" + state); code != 200 {
@@ -346,26 +355,26 @@ func TestAtlassianFlowPastedCallback(t *testing.T) {
 		t.Fatal(o.flow(v.ID))
 	}
 	waitClosed(t, v.RedirectURI)
-	// Atlassian's refusal ends a flow without a provider.
-	v = o.start(`{"name":"atlassian-denied","scopes":[]}`)
+	// The server's refusal ends a flow without a provider.
+	v = o.start(`{"name":"jobs-denied","scopes":[]}`)
 	if code, page := callbackGet(t, v.RedirectURI, "error=access_denied&state="+stateOf(t, v.AuthorizeURL)); code != 200 || !strings.Contains(page, "access_denied") {
 		t.Fatal(code, page)
 	}
 	if f := o.flow(v.ID); f.Status != "failed" {
 		t.Fatal(f)
 	}
-	if _, ok := provider(listProviders(t, o.do), "atlassian-denied"); ok {
+	if _, ok := provider(listProviders(t, o.do), "jobs-denied"); ok {
 		t.Fatal("created")
 	}
 }
 
 // Nobody authorizes: the listener closes after oauthFlowTTL.
-func TestAtlassianFlowTimesOut(t *testing.T) {
+func TestMCPFlowTimesOut(t *testing.T) {
 	old := oauthFlowTTL
 	oauthFlowTTL = 300 * time.Millisecond
 	defer func() { oauthFlowTTL = old }()
 	o := newOAuthTest(t)
-	v := o.start(`{"name":"atlassian-slow","scopes":[]}`)
+	v := o.start(`{"name":"jobs-slow","scopes":[]}`)
 	f := o.wait(v.ID, "expired")
 	if f.AuthorizeURL != "" || !strings.Contains(f.Message, "待ち受けを閉じました") {
 		t.Fatalf("%+v", f)
@@ -373,13 +382,13 @@ func TestAtlassianFlowTimesOut(t *testing.T) {
 	waitClosed(t, v.RedirectURI)
 	// Cancel and a new flow replacing a waiting one.
 	oauthFlowTTL = time.Minute
-	a := o.start(`{"name":"atlassian-a","scopes":[]}`)
-	b := o.start(`{"name":"atlassian-b","scopes":[]}`)
+	a := o.start(`{"name":"jobs-a","scopes":[]}`)
+	b := o.start(`{"name":"jobs-b","scopes":[]}`)
 	waitClosed(t, a.RedirectURI)
-	if code, _ := o.do("GET", "/api/oauth/atlassian/flows/"+a.ID, ""); code != 404 {
+	if code, _ := o.do("GET", "/api/oauth/mcp/flows/"+a.ID, ""); code != 404 {
 		t.Fatal("the replaced flow is still served")
 	}
-	if code, resp := o.do("POST", "/api/oauth/atlassian/flows/"+b.ID+"/cancel", `{}`); code != 200 || !strings.Contains(resp, `"status":"canceled"`) {
+	if code, resp := o.do("POST", "/api/oauth/mcp/flows/"+b.ID+"/cancel", `{}`); code != 200 || !strings.Contains(resp, `"status":"canceled"`) {
 		t.Fatal(code, resp)
 	}
 	waitClosed(t, b.RedirectURI)
@@ -390,7 +399,7 @@ func TestAtlassianFlowTimesOut(t *testing.T) {
 
 // 再接続: the grant is replaced on the same provider; running sandboxes
 // that have it are marked 再起動待ち (the placeholder changes).
-func TestAtlassianReconnect(t *testing.T) {
+func TestMCPReconnect(t *testing.T) {
 	o := newOAuthTest(t)
 	if code, body := o.do("POST", "/api/sandboxes/dev/start", `{}`); code != 200 {
 		t.Fatal(code, body)
@@ -398,8 +407,10 @@ func TestAtlassianReconnect(t *testing.T) {
 	if code, body := o.do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"atlassian-oss"}`); code != 200 {
 		t.Fatal(code, body)
 	}
-	if code, body := o.do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"atlassian-work"}`); code != 409 || !strings.Contains(body, "Atlassian のプロバイダーは 1 つのサンドボックスに 1 つまで") {
-		t.Fatal("two Atlassian providers on a sandbox:", code, body)
+	// Two providers of one server bind its endpoint each: OpenShell refuses
+	// the second (another server's would go).
+	if code, body := o.do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"atlassian-work"}`); code != 409 || !strings.Contains(body, "provider_attach_refused") {
+		t.Fatal("two providers of one server on a sandbox:", code, body)
 	}
 	o.s.updateSandboxes(func(l []Sandbox) ([]Sandbox, error) { l[0].ProvidersChangedAt = time.Time{}; return l, nil })
 	p, _ := provider(listProviders(t, o.do), "atlassian-oss")
@@ -412,7 +423,7 @@ func TestAtlassianReconnect(t *testing.T) {
 	if done.Status != "done" || !strings.Contains(done.Message, "再起動してください") {
 		t.Fatalf("%+v", done)
 	}
-	if want := []string{"delete-refresh atlassian-oss", "update atlassian-oss ATLASSIAN_ACCESS_TOKEN", "configure atlassian-oss ATLASSIAN_ACCESS_TOKEN", "rotate atlassian-oss"}; !slices.Equal(o.rt.log(), want) {
+	if want := []string{"delete-refresh atlassian-oss", "update atlassian-oss MCP_ATLASSIAN_OSS_TOKEN", "configure atlassian-oss MCP_ATLASSIAN_OSS_TOKEN", "rotate atlassian-oss"}; !slices.Equal(o.rt.log(), want) {
 		t.Fatal(o.rt.log())
 	}
 	if sb, _ := o.s.lookupSandbox("dev"); sb.ProvidersChangedAt.IsZero() {
@@ -434,12 +445,11 @@ func TestAtlassianReconnect(t *testing.T) {
 	}
 }
 
-// Atlassian refuses the gateway's refresh (it cannot send resource): the
-// provider stays, with a warning and the gateway's state.
-func TestAtlassianFirstRefreshFails(t *testing.T) {
+// The server refuses the gateway's refresh: the provider stays, with a warning and the gateway's state.
+func TestMCPFirstRefreshFails(t *testing.T) {
 	o := newOAuthTest(t)
 	o.rt.rotateErr = errors.New("token endpoint rejected the refresh")
-	v := o.start(`{"name":"atlassian-x","scopes":[]}`)
+	v := o.start(`{"name":"jobs-x","scopes":[]}`)
 	callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
 	done := o.wait(v.ID, "done", "failed")
 	if done.Status != "done" || !strings.Contains(done.Warning, "最初の更新が失敗") || !strings.Contains(done.Warning, "oauth_invalid_target") || done.Refresh.Recovery != "fix_configuration" {
@@ -447,19 +457,12 @@ func TestAtlassianFirstRefreshFails(t *testing.T) {
 	}
 	// No refresh token: no provider.
 	o.fake.noRefresh = true
-	v = o.start(`{"name":"atlassian-y","scopes":[]}`)
+	v = o.start(`{"name":"jobs-y","scopes":[]}`)
 	callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
-	if done := o.wait(v.ID, "done", "failed"); done.Status != "failed" || !strings.Contains(done.Message, "offline_access") {
+	if done := o.wait(v.ID, "done", "failed"); done.Status != "failed" || !strings.Contains(done.Message, "refresh token がありません") {
 		t.Fatalf("%+v", done)
 	}
-	if _, ok := provider(listProviders(t, o.do), "atlassian-y"); ok {
+	if _, ok := provider(listProviders(t, o.do), "jobs-y"); ok {
 		t.Fatal("created without a refresh token")
 	}
-}
-
-type oauthTest struct {
-	*oauthFlowTest
-	rt   *spyRuntime
-	fake *fakeAtlassian
-	logs *bytes.Buffer
 }

@@ -76,7 +76,7 @@ type Server struct {
 	configMu                            sync.Mutex  // serializes sandbox list updates
 	providerMu                          sync.Mutex  // serializes provider changes and their checks
 	policyLocks                         policyLocks // one per sandbox: Iwato's policy writes (policy_lock.go)
-	oauth                               oauthFlows  // the Atlassian OAuth flow (atlassian_flow.go)
+	oauth                               oauthFlows  // the MCP servers' OAuth flow (mcp_oauth_flow.go)
 	xai, codex                          deviceFlows // the device code sign-ins (device_flow.go)
 	claude                              codeFlows   // the pasted-code sign-ins (code_flow.go)
 	checks                              *checkState // the startup checks (checks.go); nil in tests
@@ -204,8 +204,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/providers/", s.handleProviders)
 	mux.HandleFunc("/api/provider-profiles", s.handleProviderProfile)
 	mux.HandleFunc("/api/provider-profiles/", s.handleProviderProfile)
-	mux.HandleFunc("/api/oauth/atlassian", s.handleOAuth)
-	mux.HandleFunc("/api/oauth/atlassian/", s.handleOAuth)
+	mux.HandleFunc("/api/oauth/mcp", s.handleOAuth)
+	mux.HandleFunc("/api/oauth/mcp/", s.handleOAuth)
 	mux.HandleFunc("/api/oauth/xai/", s.handleXAIOAuth)
 	mux.HandleFunc("/api/oauth/codex/", s.handleCodexOAuth)
 	mux.HandleFunc("/api/oauth/claude/", s.handleClaudeOAuth)

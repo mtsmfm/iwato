@@ -54,6 +54,7 @@ func (s *Server) updateConfig(change func(*Config) error) error {
 	s.config.Timezone = next.Timezone
 	s.config.Resources = next.Resources
 	s.config.Sessions = next.Sessions
+	s.config.MCPServers = next.MCPServers
 	s.mu.Unlock()
 	return nil
 }

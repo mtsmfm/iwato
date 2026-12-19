@@ -25,7 +25,7 @@ Start with the settings' Startup checks (WSLc or the engine, and the configurati
 ## Providers
 
 - **The variable is missing or still old**: providers attached or detached on a running sandbox apply after a restart (the sandbox shows **Restart pending**). Programs started before see no change
-- **Atlassian or xAI says the authorization expired**: use Reconnect in the providers view, then restart the attached sandboxes
+- **An MCP server or xAI says the authorization expired**: use Reconnect in the providers view, then restart the attached sandboxes
 
 ## Terminals and files
 

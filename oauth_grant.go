@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// oauthGrant is what an OAuth flow (atlassian_flow.go, device_flow.go,
+// oauthGrant is what an OAuth flow (mcp_oauth_flow.go, device_flow.go,
 // code_flow.go) hands to the gateway once it has the tokens.
 type oauthGrant struct {
 	// log prefixes the log lines ("atlassian oauth").
@@ -22,8 +22,9 @@ type oauthGrant struct {
 	// clientSecret its secret (empty for a public client).
 	profile, key, clientID, clientSecret string
 	// extra are the provider's other credentials (not refreshed), config
-	// its non-secret values.
-	extra, config map[string]string
+	// its non-secret values, material the refresh's other (not secret)
+	// values.
+	extra, config, material map[string]string
 	// noRefresh is the failure without a refresh token; refreshCode and
 	// refreshHint the warning's code and what it adds when the gateway's
 	// first refresh fails.
@@ -31,6 +32,11 @@ type oauthGrant struct {
 	refreshCode, refreshHint string
 	// named reports the name created.
 	named func(string)
+	// before prepares the provider's profile (under providerMu, before the
+	// provider changes); undo takes it away again when a new provider
+	// could not be made.
+	before func(context.Context) error
+	undo   func(context.Context)
 }
 
 // handOverGrant creates the provider (or, to reconnect, replaces its
@@ -52,7 +58,11 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 	if tokens.ExpiresIn > 0 {
 		expiresAt = time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
 	}
-	material := map[string]string{"client_id": g.clientID, "refresh_token": tokens.RefreshToken}
+	material := maps.Clone(g.material)
+	if material == nil {
+		material = map[string]string{}
+	}
+	material["client_id"], material["refresh_token"] = g.clientID, tokens.RefreshToken
 	secretKeys := []string{"refresh_token"}
 	if g.clientSecret != "" {
 		material["client_secret"] = g.clientSecret
@@ -73,6 +83,17 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 		log.Printf("%s: %s: canceled", g.log, label)
 		return "canceled", coded("oauth_canceled", nil, "やめました。"), flowText{}, nil
 	}
+	if g.before != nil {
+		if err := g.before(ctx); err != nil {
+			log.Printf("%s: %s: profile: %v", g.log, label, english(err))
+			return "failed", coded("oauth_profile_failed", map[string]any{"detail": safeCLIError(err)}, "プロファイルを用意できませんでした: "+safeCLIError(err)), flowText{}, nil
+		}
+	}
+	undo := func() {
+		if g.undo != nil {
+			g.undo(ctx)
+		}
+	}
 	name := g.name
 	if g.reconnect {
 		err := ref.DeleteRefresh(ctx, name, g.key)
@@ -91,6 +112,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 		name, err = createProviderNamed(ctx, rt, name, g.profile, creds, g.config)
 		if err != nil {
 			log.Printf("%s: %s: create: %v", g.log, label, english(err))
+			undo()
 			return "failed", coded("oauth_create_failed", map[string]any{"detail": safeCLIError(err)}, "プロバイダーを作れませんでした: "+safeCLIError(err)), flowText{}, nil
 		}
 		if g.named != nil {
@@ -100,6 +122,8 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 			log.Printf("%s: %s: configure refresh: %v", g.log, name, english(err))
 			if derr := rt.DeleteProvider(ctx, name); derr != nil {
 				log.Printf("%s: %s: remove the provider again: %v", g.log, name, english(derr))
+			} else {
+				undo()
 			}
 			return "failed", coded("oauth_refresh_setup_failed", map[string]any{"detail": safeCLIError(err)}, "ゲートウェイに更新を設定できませんでした: "+safeCLIError(err)), flowText{}, nil
 		}

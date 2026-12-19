@@ -7,7 +7,7 @@
 #   sh providers-check.sh github            # (a) gh api user
 #   sh providers-check.sh git OWNER/REPO    # (b) clone a private repository (push: see providers.md)
 #   sh providers-check.sh claude            # (c) claude -p with the iwato-claude-subscription provider
-#   sh providers-check.sh atlassian         # (d) the Atlassian MCP through claude (iwato-atlassian)
+#   sh providers-check.sh mcp NAME          # (d) an MCP server's provider NAME through claude (iwato-mcp-NAME)
 #   sh providers-check.sh openrouter        # (e) list models and one completion
 #   sh providers-check.sh huggingface       # (f) hf auth whoami, a small download
 #   sh providers-check.sh civitai           # (g) /api/v1/me and a model listing
@@ -47,12 +47,14 @@ case ${1:-} in
     echo "---- claude -p"
     claude -p 'Reply with exactly: PROVIDER-OK'
     ;;
-  atlassian)
-    placeholder ATLASSIAN_ACCESS_TOKEN
-    echo "---- claude mcp get atlassian (the header must show the literal \${ATLASSIAN_ACCESS_TOKEN})"
-    claude mcp get atlassian 2>&1 | sed 's/openshell:''resolve:env:[^ "]*/<placeholder: registered with double quotes, re-add with single quotes>/'
-    echo "---- claude -p with the atlassian MCP"
-    claude -p --allowedTools 'mcp__atlassian' 'Using only the tools of the atlassian MCP server, find the signed-in Atlassian user. Reply with exactly: ATLASSIAN-OK <their display name>. If the server is not connected or a tool fails, reply ATLASSIAN-NG and the error.'
+  mcp)
+    name=${2:?usage: sh providers-check.sh mcp NAME}
+    var=MCP_$(printf %s "$name" | tr 'a-z-' 'A-Z_')_TOKEN
+    placeholder "$var"
+    echo "---- claude mcp get $name (the header must show the literal \${$var})"
+    claude mcp get "$name" 2>&1 | sed 's/openshell:''resolve:env:[^ "]*/<placeholder: registered with double quotes, re-add with single quotes>/'
+    echo "---- claude -p with the $name MCP"
+    claude -p --allowedTools "mcp__$name" "Using only the tools of the $name MCP server, call one tool that only reads (for Atlassian: find the signed-in user). Reply with exactly: MCP-OK <one line of what it returned>. If the server is not connected or a tool fails, reply MCP-NG and the error."
     ;;
   openrouter)
     placeholder OPENROUTER_API_KEY

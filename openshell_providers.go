@@ -79,7 +79,10 @@ func putProfile(ctx context.Context, api profileAPI, want *pb.ProviderProfile) e
 // withHash is the profile with its hash annotation.
 func withHash(m *pb.ProviderProfile) *pb.ProviderProfile {
 	m = proto.Clone(m).(*pb.ProviderProfile)
-	m.Annotations = map[string]string{profileHashKey: profileHash(m)}
+	if m.Annotations == nil {
+		m.Annotations = map[string]string{}
+	}
+	m.Annotations[profileHashKey] = profileHash(m)
 	return m
 }
 

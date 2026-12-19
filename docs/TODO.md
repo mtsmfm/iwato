@@ -41,6 +41,17 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Codex sign-in: OpenShell refuses Codex's Responses WebSocket (`wss://chatgpt.com/backend-api/codex/responses`, 403 `unsupported_l7_protocol`: a REST endpoint takes no HTTP upgrade). codex retries five times and falls back to HTTPS, about 10 s at each start. Add a `protocol: websocket` endpoint with message rules to the rule, or turn off codex's WebSocket in the terminals' environment
 - [ ] Claude Code sign-in (`iwato-claude-subscription`): on real hardware, check that Anthropic takes the sign-in without `org:create_api_key` and the gateway's refresh (a form body; Claude Code sends JSON), and the access token's lifetime; review the type against Anthropic's legal and compliance page on subscription OAuth tokens
 
+## MCP servers by URL (ADR 0036)
+
+- [ ] Try on real hardware: Atlassian, a server with public clients (Linear) and one with confidential clients (Hugging Face): consent, refresh, rotation, the read tools allowed and a write denied (`docs/dev/providers.md` (d))
+- [ ] Atlassian: whether its tools carry `readOnlyHint`. If none do, every Jira and Confluence tool takes a proposal: bring back a list of its read tools by name
+- [ ] Atlassian's default scopes are all it lists (42): a shorter default set for servers that list many
+- [ ] Two flows for the same new server at once (a second started while the first exchanges its code) take the same name; the second's failed create deletes the first's record and profile
+- [ ] Listing the tools shares the sign-in's 2 minutes: a server slow enough to use them up loses the grant (start over)
+- [ ] A reconnect that fails after its profile was made keeps the new profile and record: if the server changed its token endpoint or client type meanwhile, the old grant no longer refreshes (reconnect again)
+- [ ] The tool lists of attached sandboxes follow a reconnect only after a detach and attach
+- [ ] Two providers of the same server cannot be attached to one sandbox (OpenShell refuses one endpoint bound to two providers)
+
 ## Images (ADR 0004)
 
 - [ ] Verify the arm64 image (for macOS)

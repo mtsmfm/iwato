@@ -60,7 +60,11 @@ var providerRules struct {
 func providerInitialRules(profile, name string) (map[string]v1.NetworkPolicyRule, error) {
 	p, ok := providerRulePresets()[profile]
 	if !ok {
-		return nil, nil
+		var mcp *networkPreset
+		if mcp, ok = mcpRule(profile); !ok {
+			return nil, nil
+		}
+		p = *mcp
 	}
 	rules, err := p.expand(map[string]string{"provider": name})
 	if err != nil {
