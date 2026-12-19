@@ -1198,7 +1198,8 @@
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
     if (m.toolsError) {
       box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
-      return box;
+      // The row still offers the dialog: it takes methods without tools.
+      if (!provider) return box;
     }
     const total = m.readTools.length + m.otherTools.length;
     const counts = element('p', 'panel-meta', t('providers.mcp.toolsSummary', { allowed: m.allowedTools.length, total }));

@@ -205,7 +205,10 @@ func TestOpenShellMCPOAuthE2E(t *testing.T) {
 	t.Logf("sandbox: %s", strings.TrimSpace(string(out)))
 
 	// The gateway takes a rule naming methods beyond the core next to the
-	// tools (ADR 0039).
+	// tools (ADR 0039). Saving applies to the sandboxes Iwato lists.
+	if err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) { return append(list, w), nil }); err != nil {
+		t.Fatal(err)
+	}
 	if code, body := do("POST", "/api/providers/mcp-e2e/tools", `{"tools":["list_jobs","create_job"],"methods":["events/list"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["`+w.Name+`"]`) {
 		t.Fatal("allowed methods against the gateway:", code, body)
 	}
