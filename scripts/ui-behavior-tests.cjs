@@ -41,7 +41,9 @@ class Element {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
   querySelector(selector) { return this.children.find(node => node.className.split(' ').includes(selector.slice(1))) || null; }
   focus() { this.focused = true; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   contains(node) { for (; node; node = node.parent) if (node === this) return true; return false; }
+  closest(selector) { for (let node = this; node; node = node.parent) if (node.className.split(' ').includes(selector.slice(1))) return node; return null; }
   scrollIntoView() {}
   click() { const event = {prevented: false, preventDefault() { this.prevented = true; }}; if (!this.disabled) this.listeners.click?.(event); return event; }
   set innerHTML(_) { throw new Error('UNSAFE HTML WRITE'); }
@@ -2178,7 +2180,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     '/home/dev/work': {entries: [{name: 'iwato', kind: 'dir'}], total: 1},
     '/home/dev': {entries: [{name: 'notes.md', kind: 'file'}], total: 1}
   };
-  const calls = [], searches = [], uploads = []; let failDir = null, confirmAnswer = true, slowStarted, stopNow;
+  const calls = [], searches = [], uploads = [], changes = []; let failDir = null, confirmAnswer = true, nameAnswer = null, changeTimeout, changeHeld = null, slowStarted, stopNow, copyAnswer = {};
   let rootAnswer = {path: '/', homeDir: '/home/dev', work: true};
   const api = async (url, options) => {
     if (url.endsWith('/editor/root')) { if (rootAnswer instanceof Error) throw rootAnswer; return rootAnswer; }
@@ -2190,6 +2192,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
     if (url.includes('/editor/stat?')) { const p = decodeURIComponent(url.split('path=')[1]); if (fsTree[p.slice(0, p.lastIndexOf('/'))]?.entries.some((e) => e.name === p.slice(p.lastIndexOf('/') + 1)) || p.endsWith('/far.txt')) return {size: 1, mtime: 1}; throw Object.assign(new Error('ファイルがありません'), {status: 404}); }
     if (url.includes('/editor/search?')) { searches.push(url); return {results: [], total: 0, entries: 0}; }
+    if (/\/editor\/(mkdir|delete|rename|copy)\?/.test(url)) { changes.push(url); changeTimeout = options.timeoutMs; return changeHeld || (url.includes('/copy?') ? copyAnswer : {}); }
     calls.push(url);
     const m = url.match(/\/editor\/(dir|file)\?path=(.*)$/); const p = decodeURIComponent(m[2]);
     if (m[1] === 'file') return {path: p, content: 'text of ' + p, version: 'v'};
@@ -2199,7 +2202,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const element = (tag, className, text) => { const n = new Element(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; };
   const button = (cls, label, action) => { const n = element('button', 'button ' + cls, label); n.addEventListener('click', action); return n; };
   const panelHeader = (title, ...controls) => { const h = element('div', 'panel-header'); h.append(element('h3', 'panel-title', title), ...controls); return h; };
-  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async () => confirmAnswer});
+  // A name asked for (askName) is typed into the dialog's input.
+  const Panel = E.panel({element, button, panelHeader, api, askConfirm: async (_, opts) => { if (opts?.details && nameAnswer !== null) opts.details.value = nameAnswer; return confirmAnswer; }});
   store['iwato-editor-dir:dev'] = 'work/iwato'; // relative: taken from the home
   const sandbox = {name: 'dev', status: 'running'};
   const p = new Panel(sandbox);
@@ -2281,10 +2285,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // A path typed in.
   p.editDir(true);
   assert.equal(p.folderForm.hidden, false); assert.equal(p.crumbs.hidden, true); assert.equal(p.dirInput.value, '~/work/iwato');
-  p.dirInput.value = '/tmp/../tmp/'; p.folderForm.listeners.submit({preventDefault() {}});
+  p.dirInput.value = '/tmp/../tmp/'; p.folderForm.listeners.submit({preventDefault() {}}); await flush();
   assert.equal(p.folderForm.hidden, true);
   assert.equal(p.dir, '/tmp'); assert.deepEqual(crumbs(), ['/', 'tmp']);
   p.go(-1); await flush();
+  // A file's path opens the file, its folder in the list.
+  p.editDir(true); p.dirInput.value = '~/work/iwato/web/app.js'; p.folderForm.listeners.submit({preventDefault() {}}); await flush();
+  assert.equal(p.current?.path, '/home/dev/work/iwato/web/app.js'); assert.equal(p.dir, '/home/dev/work/iwato/web', 'a file\'s path opens it in its folder');
+  await p.closeDoc(p.current); p.go(-1); await flush();
+  row('/home/dev/work/iwato/node_modules').click(); await flush();
+  assert.equal(p.listRows.focused, true, 'an empty folder\'s list takes the keyboard (Ctrl+V pastes into it)'); p.go(-1); await flush();
   row('/home/dev/work/iwato/README.md').click(); await flush();
   assert(calls.includes('/api/sandboxes/dev/editor/file?path=%2Fhome%2Fdev%2Fwork%2Fiwato%2FREADME.md'));
   assert.equal(row('/home/dev/work/iwato/README.md').getAttribute('aria-current'), 'true');
@@ -2323,13 +2333,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const items = () => r.menuItems.children.map((b) => b.textContent);
   r.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/notes.md').children.find((n) => n.className.split(' ').includes('editor-more')).click();
   assert.equal(r.menuBox.hidden, false); assert.equal(r.menuTitle.textContent, 'notes.md');
-  assert.deepEqual([...items()], ['開く', 'ダウンロード', '閉じる']);
+  assert.deepEqual([...items()], ['開く', 'ダウンロード', '移動', 'コピー', '名前を変更', '削除', 'パスをコピー', '閉じる']);
   assert.match(r.menuItems.children[1].href, /editor\/download\?path=%2Fhome%2Fdev%2Fnotes\.md$/);
   r.menuItems.children[0].click(); await flush();
   assert.equal(r.menuBox.hidden, true); assert.equal(r.main.dataset.list, 'closed', 'open from the menu shows the file');
   r.listButton.click(); await flush();
   r.navMore.click();
-  assert.deepEqual([...items()], ['進む', 'パスを入力', 'このフォルダーをピン留め', '閉じる']);
+  assert.deepEqual([...items()], ['進む', 'パスを入力', 'このフォルダーをピン留め', '新しいファイル', '新しいフォルダー', '閉じる']);
   assert.equal(r.menuItems.children[0].disabled, true, 'nothing to go forward to');
   r.menuItems.children[2].click();
   assert.deepEqual([...r.pins], ['/home/dev']); assert.equal(r.menuBox.hidden, true);
@@ -2358,6 +2368,128 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   stopNow = () => p.uploadStop.click();
   p.upload([item('stop'), item('c.txt')], '/home/dev/work/iwato/docs'); await p.uploads;
   assert.equal(uploads.splice(0).length, 1, '中止 between two files stops the next'); assert.equal(p.status.textContent, 'アップロードを中止しました (1/2 個はアップロード済み)');
+  // New, rename, delete: the server's routes, then the list read again;
+  // the open file follows a rename and closes with a delete, a pin goes
+  // with its folder; nothing with unsaved changes under it, no name with
+  // a slash, nothing new outside the home.
+  const q = (s) => encodeURIComponent('/home/dev/work/iwato/' + s);
+  p.newButton.click();
+  assert.deepEqual([...p.menuItems.children.map((b) => b.textContent)], ['新しいファイル', '新しいフォルダー', '閉じる']);
+  assert.equal(p.menuBox.dataset.at, 'point', 'at the button');
+  nameAnswer = 'new.txt';
+  p.menuItems.children[0].click(); await flush();
+  assert.deepEqual(uploads.splice(0), ['/api/sandboxes/dev/editor/upload?path=' + q('new.txt')], 'a new file is an empty upload');
+  assert.equal(p.current?.path, '/home/dev/work/iwato/new.txt', 'and opens');
+  nameAnswer = 'lib';
+  await p.create(true);
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/mkdir?path=' + q('lib')]); assert.equal(p.status.textContent, 'lib を作りました');
+  nameAnswer = 'a/b';
+  await p.create(true);
+  assert.deepEqual(changes, [], 'a name with a slash'); assert.match(p.status.textContent, /\/ を含められません/);
+  nameAnswer = 'renamed.txt';
+  await p.rename('/home/dev/work/iwato/new.txt'); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('new.txt') + '&to=' + q('renamed.txt')]);
+  assert.equal(p.current?.path, '/home/dev/work/iwato/renamed.txt', 'the open file follows the rename');
+  assert(!p.docs.some((d) => d.path.endsWith('/new.txt')));
+  p.text.dom.value = p.current.content + ' edited'; // typed
+  await p.remove('/home/dev/work/iwato/renamed.txt', false);
+  assert.deepEqual(changes, [], 'not with unsaved changes'); assert.match(p.status.textContent, /保存していない変更/);
+  p.text.dom.value = p.current.content;
+  confirmAnswer = false;
+  await p.remove('/home/dev/work/iwato/renamed.txt', false);
+  assert.deepEqual(changes, [], 'not without the owner\'s yes'); confirmAnswer = true;
+  await p.remove('/home/dev/work/iwato/renamed.txt', false); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/delete?path=' + q('renamed.txt')]);
+  assert(!p.docs.some((d) => d.path.endsWith('/renamed.txt')), 'its tab closes');
+  p.togglePin('/home/dev/work/iwato/docs/sub');
+  await p.remove('/home/dev/work/iwato/docs', true);
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/delete?path=' + q('docs')]); assert(!p.pins.includes('/home/dev/work/iwato/docs/sub'), 'a pin under it goes');
+  assert(changeTimeout >= 3600 * 1000, 'a big folder\'s delete is waited for, not given up after the usual 20 s');
+  // While it runs, the status says so and other changes wait.
+  let release; changeHeld = new Promise((ok) => { release = () => ok({}); });
+  const deleting = p.remove('/home/dev/work/iwato/web', true); await flush();
+  assert.equal(p.status.textContent, 'web を削除しています…');
+  await p.remove('/home/dev/work/iwato/web', true); await p.rename('/home/dev/work/iwato/README.md'); await p.create(false);
+  assert.equal(changes.splice(0).length, 1, 'one change at a time'); assert.match(p.status.textContent, /web の操作が終わるまで/);
+  changeHeld = null; release(); await deleting;
+  assert.equal(p.status.textContent, 'web を削除しました');
+  // Move and copy: the row's menu holds it and the bar (or Ctrl+V) puts
+  // it in the folder shown (its row marked while the menu is open); a
+  // move follows the open file (the list staying where it is), lets go,
+  // and is moved back from the status; a copy takes the server's name and stays
+  // held; nothing into itself or where it already is. A row dragged onto
+  // a folder moves, or copies with Ctrl or Alt; files from elsewhere are
+  // uploads.
+  await p.open('/home/dev/work/iwato/README.md'); await flush();
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const rowOf = (name) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/work/iwato/' + name);
+  rowOf('README.md').children.find((c) => c.className.includes('editor-more')).click();
+  assert.deepEqual([...p.menuItems.children.map((b) => b.textContent)], ['開く', 'ダウンロード', '移動', 'コピー', '名前を変更', '削除', 'パスをコピー', '閉じる']);
+  assert(rowOf('README.md').className.includes('editor-menu-for'), 'the row the menu is for is marked');
+  p.menuItems.children[2].click(); await flush();
+  assert(!rowOf('README.md').className.includes('editor-menu-for'), 'and no longer once it closes');
+  assert.equal(p.clipBar.hidden, false); assert.equal(p.clipText.textContent, 'README.md を移動します。移動先のフォルダーを開いて「ここに移動」を押してください');
+  assert.equal(p.clipHere.disabled, true, 'not where it already is'); assert.equal(p.clipHere.title, 'README.md はもうこのフォルダーにあります');
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
+  assert.equal(p.clipHere.disabled, false);
+  p.clipHere.click(); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('README.md') + '&to=' + q('docs/README.md')]);
+  assert.equal(p.current?.path, '/home/dev/work/iwato/docs/README.md', 'the open file follows the move');
+  assert.equal(p.clipBar.hidden, true, 'a move lets go');
+  assert.equal(p.status.children[0].textContent, 'README.md を ~/work/iwato/docs に移動しました ');
+  p.status.children[1].click(); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('docs/README.md') + '&to=' + q('README.md')], 'moved back');
+  assert.equal(p.current?.path, '/home/dev/work/iwato/README.md'); assert.equal(p.dir, '/home/dev/work/iwato/docs', 'the list stays where it was');
+  p.tabs.children.find((tab) => tab.children[0].title.startsWith('~/work/iwato/README.md')).children[0].click(); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato', 'a file\'s tab shows its folder in the list');
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
+  const mouse = (button) => { const ev = {button, prevented: false, preventDefault() { this.prevented = true; }}; p.root.listeners.mouseup(ev); return ev.prevented; };
+  assert.equal(mouse(3), true); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato', 'the mouse\'s back button goes back in the folders, not in the browser');
+  assert.equal(mouse(4), true); await flush();
+  assert.equal(p.dir, '/home/dev/work/iwato/docs', 'and its forward button forward');
+  assert.equal(mouse(0), false, 'other buttons are left alone');
+  p.tabs.children.find((tab) => tab.children[0].title.startsWith('~/work/iwato/README.md')).listeners.auxclick({button: 1, preventDefault() {}}); await flush();
+  assert(!p.docs.some((d) => d.path === '/home/dev/work/iwato/README.md'), 'a middle click closes a tab');
+  await p.open('/home/dev/work/iwato/README.md'); await flush();
+  p.setDir('/home/dev/work/iwato/docs'); await flush();
+  p.setClip('copy', '/home/dev/work/iwato/web');
+  assert.equal(p.clipHere.textContent, 'ここにコピー');
+  p.setDir('/home/dev/work/iwato'); await flush();
+  copyAnswer = {path: '/home/dev/work/iwato/web (2)'};
+  p.listKey({key: 'v', ctrlKey: true, preventDefault() {}}); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/copy?path=' + q('web') + '&to=' + q('web')]);
+  assert.equal(p.status.textContent, 'web を ~/work/iwato/web (2) にコピーしました'); assert.equal(p.clipBar.hidden, false, 'a copy stays held');
+  p.setDir('/home/dev/work/iwato/web'); await flush();
+  assert.equal(p.clipHere.disabled, true); assert.equal(p.clipHere.title, 'フォルダーをその中へは移動もコピーもできません');
+  p.listKey({key: 'Escape', preventDefault() {}});
+  assert.equal(p.clipBar.hidden, true, 'Esc lets go');
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const drag = (extra) => ({dataTransfer: {types: [extra.files ? 'Files' : 'application/x-iwato-path'], dropEffect: ''}, ctrlKey: false, altKey: false, preventDefault() {}, ...extra});
+  p.dragging = '/home/dev/work/iwato/README.md';
+  const over = (ev, dir) => [p.dragOver(ev, dir), ev.dataTransfer.dropEffect];
+  assert.deepEqual(over(drag({}), '/home/dev/work/iwato/docs'), [true, 'move']);
+  assert.deepEqual(over(drag({ctrlKey: true}), '/home/dev/work/iwato/docs'), [true, 'copy']);
+  assert.deepEqual(over(drag({}), '/home/dev/work/iwato'), [true, 'none'], 'a move where it already is');
+  assert.deepEqual(over(drag({altKey: true}), '/home/dev/work/iwato'), [true, 'copy'], 'a copy beside it');
+  assert.deepEqual(over(drag({}), '/etc'), [true, 'none'], 'not outside the home');
+  assert.deepEqual(over(drag({files: true}), '/home/dev/work/iwato/docs'), [false, ''], 'files from elsewhere are uploads');
+  assert.equal(p.dragDrop(drag({}), '/home/dev/work/iwato/docs'), true); await flush();
+  assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('README.md') + '&to=' + q('docs/README.md')]);
+  assert.equal(p.dragging, null);
+  // A copy that fails midway: the folder is read again, showing what it
+  // copied.
+  p.setDir('/home/dev/work/iwato'); await flush();
+  const readBefore = calls.length;
+  changeHeld = Promise.reject(Object.assign(new Error('権限がありません'), {status: 403})); changeHeld.catch(() => {});
+  await p.transfer('copy', '/home/dev/work/iwato/web', '/home/dev/work/iwato'); await flush();
+  changeHeld = null; changes.splice(0);
+  assert.equal(p.status.textContent, '権限がありません');
+  assert(calls.slice(readBefore).includes('/api/sandboxes/dev/editor/dir?path=' + encodeURIComponent('/home/dev/work/iwato')), 'the folder is read again');
+  nameAnswer = null;
+  p.setDir('/'); await flush();
+  assert.equal(p.newButton.disabled, true, 'nothing new outside the home');
+  p.setDir('/home/dev/work/iwato'); await flush();
   // A drop's folders: the files in them with their paths from the drop.
   const fileEntry = (name) => ({isFile: true, name, file: (ok) => ok({name})});
   const dirEntry = (name, kids) => ({isDirectory: true, name, createReader: () => { let read = false; return {readEntries: (ok) => { ok(read ? [] : kids); read = true; }}; }});

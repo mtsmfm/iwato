@@ -1,6 +1,10 @@
 // The files tab (ファイル): list the sandbox's files (the SFTP root: / with
 // the standard image; paths are absolute), open a text file, edit it, save
-// it, upload files and folders (dropped on the list) or files (picked),
+// it, make, rename and delete files and folders (the + button, a row's
+// menu: a PC's right click), move and copy them (the row's menu or Ctrl+X
+// and Ctrl+C, then a bar that puts them in the folder shown, or Ctrl+V; a
+// PC also drags a row onto a folder, Ctrl or Alt held copying), copy a
+// path, upload files and folders (dropped on the list) or files (picked),
 // download a file, or a folder as a zip (editor.go). Files open as tabs; Ctrl+P (⌘P) finds one (or a folder) in
 // the home, /tmp and the workspace by words in its path, searched by the
 // server (file_index.go), Ctrl+S (⌘S) saves; phones get the same as
@@ -25,6 +29,8 @@
   'use strict';
   // The UI's strings (web/i18n.js), looked up when used.
   const t = (key, params) => window.IwatoI18n.t(key, params);
+  // A row dragged within the list (not files from elsewhere).
+  const dragType = 'application/x-iwato-path';
 
   // marks gives the indexes of path that the search's words matched (A-Z in
   // any case, as the server folds them): each word's last occurrence, which
@@ -663,11 +669,15 @@
         this.dirInput.setAttribute('autocapitalize', 'off');
         this.dirInput.value = tilde(this.dir);
         folder.append(this.dirInput);
-        folder.addEventListener('submit', (event) => {
+        folder.addEventListener('submit', async (event) => {
           event.preventDefault();
           const value = this.dirInput.value;
           this.editDir(false);
-          this.setDir(value);
+          // A file's path (pasted) opens the file, its folder in the list.
+          const p = folderOf(value);
+          const st = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/stat?path=' + encodeURIComponent(p)).catch(() => null);
+          if (st && !st.dir) this.open(p);
+          else this.setDir(value);
         });
         this.dirInput.addEventListener('keydown', (event) => {
           if (event.key !== 'Escape') return;
@@ -686,16 +696,34 @@
           this.uploadInput.value = '';
         });
         this.uploadButton = navButton('editor-upload', '', 'editor.upload', () => this.uploadInput.click());
+        // A new file or folder in the folder shown.
+        const newItems = () => [
+          { label: t('editor.new.file'), run: () => this.create(false), disabled: !this.writable(this.dir) },
+          { label: t('editor.new.folder'), run: () => this.create(true), disabled: !this.writable(this.dir) }
+        ];
+        this.newButton = navButton('editor-new', '+', 'editor.new', () => {
+          const r = this.newButton.getBoundingClientRect();
+          this.openMenu(tilde(this.dir), newItems(), this.newButton, { x: r.left, y: r.bottom + 2 });
+        });
         // A phone keeps back, up and the breadcrumbs; the rest of the bar is
         // in this menu, and uploads in a button over the list.
         this.navMore = navButton('editor-nav-more', '⋯', 'editor.more', () => this.openMenu(tilde(this.dir), [
           { label: t('editor.menu.forward'), run: () => this.go(1), disabled: !this.forward.length },
           { label: t('editor.folder.edit'), run: () => this.editDir(true) },
-          { label: t(this.pins.includes(this.dir) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(this.dir) }
+          { label: t(this.pins.includes(this.dir) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(this.dir) },
+          ...newItems()
         ], this.navMore));
-        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.uploadButton, this.uploadInput, this.navMore);
+        nav.append(this.listButton, this.backButton, this.forwardButton, this.upButton, this.crumbs, folder, editButton, this.pinButton, this.newButton, this.uploadButton, this.uploadInput, this.navMore);
         this.pinBar = element('div', 'editor-pins');
         this.pinBar.setAttribute('aria-label', t('editor.pin.bar'));
+        // Move or copy: the row's menu (or Ctrl+X, Ctrl+C) holds a file or
+        // folder, and this bar puts it in the folder shown (or Ctrl+V).
+        this.clipBar = element('div', 'editor-clip');
+        this.clipBar.setAttribute('role', 'status');
+        this.clipBar.hidden = true;
+        this.clipText = element('span', 'editor-clip-text');
+        this.clipHere = button('button-primary', '', () => this.paste());
+        this.clipBar.append(this.clipText, this.clipHere, button('button-subtle', t('common.cancel'), () => this.setClip(null)));
         this.reloadList = button('button-subtle', t('editor.reloadList'), () => this.search(2));
         this.reloadList.title = t('editor.reloadList.title');
 
@@ -819,6 +847,8 @@
         listHead.setAttribute('aria-hidden', 'true');
         listHead.append(element('span', 'editor-entry-icon'), element('span', 'editor-entry-name', t('editor.dir.name')), element('span', 'editor-entry-time', t('editor.dir.modified')), element('span', 'editor-entry-size', t('editor.dir.size')));
         this.listRows = element('ul', 'editor-list-rows');
+        // An empty folder's list takes the keyboard (Ctrl+V pastes into it).
+        this.listRows.tabIndex = -1;
         this.uploadFab = button('button-primary editor-upload-fab', t('editor.upload.short'), () => this.uploadInput.click());
         this.uploadFab.title = t('editor.upload');
         this.list.append(listHead, this.listRows, this.uploadFab);
@@ -832,6 +862,9 @@
         this.menu.append(this.menuTitle, this.menuItems);
         this.menuBox.append(this.menu);
         this.menuBox.addEventListener('click', (event) => { if (event.target === this.menuBox) this.closeMenu(true); });
+        // A row's menu at a point lets the pointer through (openMenu): a
+        // press or the wheel elsewhere closes it.
+        this.menuOutside = (event) => { if (!this.menu.contains(event.target)) this.closeMenu(); };
         this.menuBox.addEventListener('keydown', (event) => {
           if (event.key !== 'Escape') return;
           event.preventDefault();
@@ -842,6 +875,13 @@
         this.listScroll = {};
         this.listRows.addEventListener('scroll', () => { if (!this.listRestore) this.listScroll[this.listShown] = this.listRows.scrollTop; });
         this.list.addEventListener('keydown', (event) => this.listKey(event));
+        // The mouse's back and forward buttons go back and forward in the
+        // folders, not in the browser.
+        this.root.addEventListener('mouseup', (event) => {
+          if (event.button !== 3 && event.button !== 4) return;
+          event.preventDefault();
+          this.go(event.button === 3 ? -1 : 1);
+        });
         // Files dropped on the list go into the folder shown, or into the
         // folder whose row they are dropped on.
         const dropDir = (event) => {
@@ -850,7 +890,7 @@
         };
         const files = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
         this.list.addEventListener('dragover', (event) => {
-          if (!files(event)) return;
+          if (this.dragOver(event, dropDir(event)) || !files(event)) return;
           event.preventDefault();
           const dir = dropDir(event);
           event.dataTransfer.dropEffect = this.writable(dir) ? 'copy' : 'none';
@@ -858,7 +898,7 @@
         });
         this.list.addEventListener('dragleave', (event) => { if (!this.list.contains(event.relatedTarget)) this.markDrop(null); });
         this.list.addEventListener('drop', (event) => {
-          if (!files(event)) return;
+          if (this.dragDrop(event, dropDir(event)) || !files(event)) return;
           event.preventDefault();
           this.markDrop(null);
           // A folder is read through its entry, taken while the event lasts.
@@ -869,7 +909,7 @@
         side.append(this.bar, this.conflict, body);
         this.main = element('div', 'editor-main');
         this.main.append(this.list, side, this.quick);
-        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.rootNote, this.main, this.uploadBox, this.status, this.menuBox);
+        this.root.append(panelHeader({ key: 'tab.editor' }, this.openButton, this.saveButton, this.closeButton), nav, this.pinBar, this.clipBar, this.rootNote, this.main, this.uploadBox, this.status, this.menuBox);
 
         // Ctrl+P / Ctrl+S only while this panel shows and has the keyboard
         // (or nothing has it): never from the terminal or another card.
@@ -1120,6 +1160,7 @@
           remove.title = t('editor.pin.removeOf', { path: tilde(p) });
           remove.setAttribute('aria-label', remove.title);
           chip.append(go, remove);
+          this.dropOn(chip, p);
           return chip;
         }));
         const pinned = this.pins.includes(this.dir);
@@ -1159,10 +1200,13 @@
       entries() { return [...this.listRows.children].map((li) => li.children[0]).filter((b) => b?.dataset?.path && !b.disabled); }
 
       // listKey: arrows move between the rows; Backspace or Alt+↑ goes up,
-      // Alt+← and Alt+→ back and forward.
+      // Alt+← and Alt+→ back and forward; Ctrl+V (⌘V) puts what is held in
+      // the folder shown, Esc lets go of it.
       listKey(event) {
         const k = event.key;
-        if (event.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) this.go(k === 'ArrowLeft' ? -1 : 1);
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(k).toLowerCase() === 'v' && this.clip) this.paste();
+        else if (k === 'Escape' && this.clip) this.setClip(null);
+        else if (event.altKey && (k === 'ArrowLeft' || k === 'ArrowRight')) this.go(k === 'ArrowLeft' ? -1 : 1);
         else if ((event.altKey && k === 'ArrowUp') || (k === 'Backspace' && !event.altKey)) this.up();
         else if (!event.altKey && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End')) {
           const rows = this.entries();
@@ -1186,6 +1230,7 @@
         this.crumbs.replaceChildren(...parts.flatMap(([label, p], i) => {
           const b = button('editor-crumb', label, () => this.setDir(p));
           b.title = tilde(p);
+          this.dropOn(b, p);
           if (i === parts.length - 1) b.setAttribute('aria-current', 'location');
           return i ? [element('span', 'editor-crumb-sep', '›'), b] : [b];
         }));
@@ -1202,8 +1247,11 @@
         this.uploadButton.disabled = !this.writable(this.dir);
         this.uploadFab.hidden = this.uploadButton.disabled;
         this.uploadButton.title = t(this.uploadButton.disabled ? 'error.editor_read_only' : 'editor.upload');
+        this.newButton.disabled = this.uploadButton.disabled;
+        this.newButton.title = t(this.newButton.disabled ? 'error.editor_read_only' : 'editor.new');
         this.renderCrumbs();
         this.renderPins();
+        this.renderClip();
         if (!this.listOpen || this.root.hidden) { this.listRestore = true; return; }
         const dir = this.dir;
         if (!this.dirs[dir] || this.dirs[dir].stale) this.loadDir(dir);
@@ -1232,7 +1280,7 @@
         }
         if (this.focusFirst && (shown.entries || shown.error)) {
           this.focusFirst = false;
-          this.entries()[0]?.focus();
+          (this.entries()[0] || this.listRows).focus();
         }
         if (this.current && shown.entries && !(restore && this.listScroll[dir])) find(this.current.path)?.scrollIntoView?.({ block: 'nearest' });
       }
@@ -1248,6 +1296,41 @@
       markDrop(dir) {
         this.list.classList.toggle('editor-drop', dir === this.dir);
         for (const b of this.entries()) b.classList.toggle('editor-drop', !!dir && dir !== this.dir && b.dataset.path === dir);
+      }
+
+      // dragOver and dragDrop take a row dragged in this list (not files
+      // from elsewhere) into dir: moved, or copied with Ctrl or Alt held
+      // (Windows' Ctrl, the Mac's Option). el is the target to mark (else
+      // the list's rows, markDrop). They answer whether it was such a drag.
+      dragged(event) { return !!this.dragging && [...(event.dataTransfer?.types || [])].includes(dragType); }
+
+      dragOver(event, dir, el) {
+        if (!this.dragged(event)) return false;
+        event.preventDefault();
+        const op = event.ctrlKey || event.altKey ? 'copy' : 'move';
+        const ok = !this.pasteRefusal(dir, { op, path: this.dragging });
+        event.dataTransfer.dropEffect = ok ? op : 'none';
+        if (el) el.classList.toggle('editor-drop', ok);
+        else this.markDrop(ok ? dir : null);
+        return true;
+      }
+
+      dragDrop(event, dir, el) {
+        if (!this.dragged(event)) return false;
+        event.preventDefault();
+        if (el) el.classList.remove('editor-drop');
+        else this.markDrop(null);
+        const p = this.dragging;
+        this.dragging = null;
+        this.transfer(event.ctrlKey || event.altKey ? 'copy' : 'move', p, dir);
+        return true;
+      }
+
+      // dropOn makes el (a breadcrumb, a pin) take a dragged row into dir.
+      dropOn(el, dir) {
+        el.addEventListener('dragover', (event) => this.dragOver(event, dir, el));
+        el.addEventListener('dragleave', () => el.classList.remove('editor-drop'));
+        el.addEventListener('drop', (event) => this.dragDrop(event, dir, el));
       }
 
       // upload writes items ({path: relative, with /; file}, or a promise
@@ -1322,10 +1405,238 @@
             : t('editor.upload.done', { count: items.length, dir: tilde(dir) });
       }
 
+      // askName asks for a name in the confirm dialog (Enter answers it):
+      // the name typed, or null. A file's name is selected without its
+      // extension.
+      async askName(text, value, ok) {
+        const input = element('input', 'text-input');
+        input.type = 'text';
+        input.value = value;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', text);
+        input.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' || event.isComposing) return;
+          event.preventDefault();
+          document.getElementById('confirm-ok')?.click();
+        });
+        const answer = askConfirm(text, { ok, details: input });
+        input.focus();
+        const dot = value.lastIndexOf('.');
+        input.setSelectionRange(0, dot > 0 ? dot : value.length);
+        if (!await answer) return null;
+        const name = input.value.trim();
+        // One name in the folder: no path, not . or .. (the server takes
+        // any path, so the page keeps to its folder).
+        if (!name || name === '.' || name === '..' || name.includes('/')) {
+          this.status.textContent = t('editor.name.invalid');
+          return null;
+        }
+        return name;
+      }
+
+      // editorChange asks the server to make a folder, delete or rename,
+      // waiting as long as it takes (a folder such as node_modules is
+      // deleted one entry at a time, and the server goes on regardless).
+      editorChange(what, p, to = '') {
+        return api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/' + what + '?path=' + encodeURIComponent(p) + (to ? '&to=' + encodeURIComponent(to) : ''), { method: 'POST', timeoutMs: 24 * 3600 * 1000 });
+      }
+
+      // openUnder is the open files at p or under it; changing p is refused
+      // while one has unsaved changes.
+      openUnder(p) { return this.docs.filter((d) => d.path === p || d.path.startsWith(p + '/')); }
+
+      // busy refuses a change while another runs (a big folder's delete
+      // takes minutes), saying which.
+      busy() {
+        if (!this.changing) return false;
+        this.status.textContent = t('editor.busy', { name: this.changing });
+        return true;
+      }
+
+      unsavedUnder(p) {
+        if (!this.openUnder(p).some((d) => this.dirty(d))) return false;
+        this.status.textContent = t('editor.unsavedUnder', { name: baseName(p) });
+        return true;
+      }
+
+      // changed refreshes the folder and moves (to) or drops (to null) the
+      // pins and what is held at p or under it.
+      changed(dir, p, to) {
+        const under = (x) => x === p || x.startsWith(p + '/');
+        if (this.clip && under(this.clip.path)) this.clip = to ? { ...this.clip, path: to + this.clip.path.slice(p.length) } : null;
+        if (this.pins.some(under)) {
+          this.pins = this.pins.flatMap((x) => !under(x) ? [x] : to ? [to + x.slice(p.length)] : []);
+          try { localStorage.setItem(pinKey(this.sandbox.name), JSON.stringify(this.pins)); } catch (_) { /* storage unavailable */ }
+        }
+        if (this.dirs[dir]) this.dirs[dir].stale = true;
+        this.renderList();
+      }
+
+      // create makes a file (opened) or a folder in the folder shown.
+      async create(folder) {
+        if (this.busy()) return;
+        const dir = this.dir;
+        const name = await this.askName(t(folder ? 'editor.new.folderPrompt' : 'editor.new.filePrompt', { dir: tilde(dir) }), '', t('editor.new.create'));
+        if (name === null) return;
+        const p = join(dir, name);
+        this.changing = name;
+        try {
+          if (folder) await this.editorChange('mkdir', p);
+          else await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/editor/upload?path=' + encodeURIComponent(p), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: '' });
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        } finally {
+          this.changing = null;
+        }
+        this.changed(dir, p, p);
+        this.status.textContent = t('editor.new.done', { name });
+        if (!folder) this.open(p);
+      }
+
+      // rename gives p another name in its folder; its open files close
+      // (the shown one opens again under the new name).
+      async rename(p) {
+        if (this.busy() || this.unsavedUnder(p)) return;
+        const name = await this.askName(t('editor.rename.prompt', { name: baseName(p) }), baseName(p), t('editor.rename'));
+        if (name === null || name === baseName(p)) return;
+        const to = join(dirOf(p), name);
+        this.changing = baseName(p);
+        try {
+          await this.editorChange('rename', p, to);
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        } finally {
+          this.changing = null;
+        }
+        await this.moved(p, to);
+        this.status.textContent = t('editor.rename.done', { name: baseName(p), to: name });
+      }
+
+      // moved follows p's move or rename to to: its open files close (the
+      // one shown opens again there, the list staying where it is), pins
+      // and what is held follow.
+      async moved(p, to) {
+        const open = this.openUnder(p);
+        const again = open.includes(this.current) ? to + this.current.path.slice(p.length) : null;
+        // A phone stays in the list it was in (showing a file closes it).
+        const listed = this.listOpen;
+        for (const doc of open) await this.closeDoc(doc);
+        if (again) await this.open(again, null, true);
+        this.listOpen = listed;
+        this.changed(dirOf(p), p, to);
+      }
+
+      // setClip holds p to move or copy (op) until it is put somewhere,
+      // or lets go of it (op null).
+      setClip(op, p) {
+        this.clip = op ? { op, path: p } : null;
+        this.renderClip();
+      }
+
+      renderClip() {
+        const clip = this.clip;
+        this.clipBar.hidden = !clip;
+        if (!clip) return;
+        const move = clip.op === 'move';
+        this.clipText.textContent = t(move ? 'editor.clip.move' : 'editor.clip.copy', { name: baseName(clip.path) });
+        this.clipHere.textContent = t(move ? 'editor.clip.moveHere' : 'editor.clip.copyHere');
+        const why = this.pasteRefusal(this.dir, clip);
+        this.clipHere.disabled = !!why;
+        this.clipHere.title = why;
+      }
+
+      // pasteRefusal says why clip ({op, path}) cannot go into dir, '' when
+      // it can: not into itself, a move not out of or into where nothing
+      // changes, nor to where it is.
+      pasteRefusal(dir, clip) {
+        const p = clip.path;
+        if (dir === p || dir.startsWith(p + '/')) return t('error.editor_into_itself');
+        if (!this.writable(dir) || (clip.op === 'move' && !this.writable(dirOf(p)))) return t('error.editor_read_only');
+        if (clip.op === 'move' && dir === dirOf(p)) return t('editor.move.same', { name: baseName(p) });
+        return '';
+      }
+
+      paste() {
+        if (this.clip) this.transfer(this.clip.op, this.clip.path, this.dir);
+      }
+
+      // transfer moves or copies (op) p into dir. A move is a rename there,
+      // never over another name, and the status offers to move it back; a
+      // copy of a name taken there gets " (2)" (the server's), and stays
+      // held to be put elsewhere too, as a file explorer's.
+      async transfer(op, p, dir) {
+        if (this.busy() || (op === 'move' && this.unsavedUnder(p))) return;
+        const why = this.pasteRefusal(dir, { op, path: p });
+        if (why) { this.status.textContent = why; return; }
+        const name = baseName(p);
+        this.changing = name;
+        this.status.textContent = t(op === 'move' ? 'editor.move.progress' : 'editor.copy.progress', { name });
+        let res;
+        try {
+          res = await this.editorChange(op === 'move' ? 'rename' : 'copy', p, join(dir, name));
+        } catch (error) {
+          this.status.textContent = error.message;
+          // A copy that failed midway leaves what it copied: list it.
+          if (op === 'copy' && this.dirs[dir]) { this.dirs[dir].stale = true; this.renderList(); }
+          return;
+        } finally {
+          this.changing = null;
+        }
+        const to = typeof res?.path === 'string' && res.path.startsWith('/') ? res.path : join(dir, name);
+        if (this.dirs[dir]) this.dirs[dir].stale = true;
+        if (op === 'copy') {
+          this.renderList();
+          this.status.textContent = t('editor.copy.done', { name, path: tilde(to) });
+          return;
+        }
+        if (this.clip?.path === p) this.clip = null;
+        await this.moved(p, to);
+        this.status.replaceChildren(element('span', '', t('editor.move.done', { name, dir: tilde(dir) }) + ' '),
+          button('button-subtle editor-undo', t('editor.undo'), () => this.transfer('move', to, dirOf(p))));
+      }
+
+      // copyPath puts p on the clipboard (shown when the browser refuses,
+      // to copy by hand).
+      async copyPath(p) {
+        try {
+          await navigator.clipboard.writeText(p);
+          this.status.textContent = t('editor.path.copied', { path: p });
+        } catch (_) {
+          this.status.textContent = t('editor.path.copyFailed', { path: p });
+        }
+      }
+
+      // remove deletes p, a folder with what is in it, once confirmed.
+      async remove(p, folder) {
+        if (this.busy() || this.unsavedUnder(p)) return;
+        const name = baseName(p);
+        if (!await askConfirm(t(folder ? 'editor.delete.folderConfirm' : 'editor.delete.confirm', { name }), { ok: t('editor.delete'), danger: true })) return;
+        this.changing = name;
+        this.status.textContent = t('editor.delete.progress', { name });
+        try {
+          await this.editorChange('delete', p);
+        } catch (error) {
+          this.status.textContent = error.message;
+          return;
+        } finally {
+          this.changing = null;
+        }
+        const listed = this.listOpen;
+        for (const doc of this.openUnder(p)) await this.closeDoc(doc);
+        this.listOpen = listed;
+        this.changed(dirOf(p), p, null);
+        this.status.textContent = t('editor.delete.done', { name });
+      }
+
       // openMenu shows items ({label, run, disabled} or {label, href,
-      // download}) as a sheet from the bottom; a tap outside or Esc closes
-      // it, giving the keyboard back to opener.
-      openMenu(title, items, opener) {
+      // download}) as a sheet from the bottom, or with at ({x, y}: a PC's
+      // right click, the new button) as a small menu there; a tap or click
+      // outside or Esc closes it, giving the keyboard back to opener.
+      openMenu(title, items, opener, at = null) {
+        this.closeMenu();
         this.menuTitle.textContent = title;
         this.menuItems.replaceChildren(...[...items, { label: t('common.close') }].map((item) => {
           const b = item.href ? element('a', 'button button-subtle editor-menu-item', item.label) : button('button-subtle editor-menu-item', item.label, () => {});
@@ -1342,13 +1653,30 @@
           return b;
         }));
         this.menuOpener = opener;
+        // The row it is for stays marked while it is open.
+        this.menuRow = opener.closest('.editor-list-row');
+        this.menuRow?.classList.add('editor-menu-for');
+        // A row's (data-at row) lets other rows hover and open their own
+        // with a right click.
+        if (at) this.menuBox.dataset.at = this.menuRow ? 'row' : 'point';
+        else delete this.menuBox.dataset.at;
+        if (at && this.menuRow && typeof document !== 'undefined') for (const n of ['pointerdown', 'wheel']) document.addEventListener(n, this.menuOutside, true);
+        this.menu.style.left = this.menu.style.top = '';
         this.menuBox.hidden = false;
+        if (at) {
+          // Inside the window, as a browser places its own.
+          const r = this.menu.getBoundingClientRect();
+          this.menu.style.left = Math.max(4, Math.min(at.x, window.innerWidth - r.width - 4)) + 'px';
+          this.menu.style.top = Math.max(4, Math.min(at.y, window.innerHeight - r.height - 4)) + 'px';
+        }
         this.menuItems.children[0]?.disabled ? this.menuItems.children[1]?.focus() : this.menuItems.children[0]?.focus();
       }
 
       closeMenu(refocus = false) {
         if (this.menuBox.hidden) return;
         this.menuBox.hidden = true;
+        this.menuRow?.classList.remove('editor-menu-for');
+        if (typeof document !== 'undefined') for (const n of ['pointerdown', 'wheel']) document.removeEventListener(n, this.menuOutside, true);
         if (refocus) this.menuOpener?.focus();
       }
 
@@ -1389,23 +1717,65 @@
         }
         row.title = title;
         li.append(row);
+        // Renaming and deleting change the folder it is in (with the root
+        // at /, only in the home); a link is renamed or deleted itself.
+        const changes = this.writable(dirOf(p));
+        // A link is moved or copied as a link.
+        const copyable = file || folder || e.kind === 'symlink';
+        const items = () => [
+          ...file || folder ? [
+            { label: t('editor.menu.open'), run: () => row.click() },
+            { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: this.downloadURL(p), download: folder ? e.name + '.zip' : e.name },
+            ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
+          ] : [],
+          ...copyable ? [
+            { label: t('editor.menu.move'), run: () => this.setClip('move', p), disabled: !changes },
+            { label: t('editor.menu.copy'), run: () => this.setClip('copy', p) }
+          ] : [],
+          { label: t('editor.rename'), run: () => this.rename(p), disabled: !changes },
+          { label: t('editor.delete'), run: () => this.remove(p, e.kind === 'dir'), disabled: !changes },
+          { label: t('editor.menu.copyPath'), run: () => this.copyPath(p) }
+        ];
+        // A PC's right click (or the menu key) opens the menu where it is.
+        li.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          const r = row.getBoundingClientRect();
+          this.openMenu(e.name, items(), row, coarse() ? null : event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: r.left + 24, y: r.bottom });
+        });
+        row.addEventListener('keydown', (event) => {
+          const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+          const k = String(event.key || '').toLowerCase();
+          if (mod && k === 'c' && copyable) this.setClip('copy', p);
+          else if (mod && k === 'x' && copyable && changes) this.setClip('move', p);
+          else if (changes && event.key === 'F2') this.rename(p);
+          else if (changes && event.key === 'Delete') this.remove(p, e.kind === 'dir');
+          else return;
+          event.preventDefault();
+        });
+        // A PC drags it onto a folder: a row, a breadcrumb, a pin.
+        if (copyable && !coarse()) {
+          li.draggable = true;
+          li.addEventListener('dragstart', (event) => {
+            this.dragging = p;
+            event.dataTransfer.setData(dragType, p);
+            event.dataTransfer.effectAllowed = changes ? 'copyMove' : 'copy';
+          });
+          li.addEventListener('dragend', () => { this.dragging = null; this.markDrop(null); });
+        }
         if (file || folder) {
           const down = element('a', 'editor-download');
           down.href = this.downloadURL(p);
           down.download = folder ? e.name + '.zip' : e.name;
           down.title = t(folder ? 'editor.downloadZipOf' : 'editor.downloadOf', { name: e.name });
           down.setAttribute('aria-label', down.title);
-          // On a phone the row's buttons are in its menu instead.
-          const more = button('editor-more', '⋯', () => this.openMenu(e.name, [
-            { label: t('editor.menu.open'), run: () => row.click() },
-            { label: t(folder ? 'editor.menu.zip' : 'editor.media.download'), href: down.href, download: down.download },
-            ...folder ? [{ label: t(this.pins.includes(p) ? 'editor.pin.remove' : 'editor.pin.add'), run: () => this.togglePin(p) }] : []
-          ], more));
-          more.title = t('editor.menu.of', { name: e.name });
-          more.setAttribute('aria-label', more.title);
-          more.setAttribute('aria-haspopup', 'menu');
-          li.append(down, more);
+          li.append(down);
         }
+        // On a phone the row's buttons are in its menu instead.
+        const more = button('editor-more', '⋯', () => this.openMenu(e.name, items(), more));
+        more.title = t('editor.menu.of', { name: e.name });
+        more.setAttribute('aria-label', more.title);
+        more.setAttribute('aria-haspopup', 'menu');
+        li.append(more);
         if (folder) {
           const pinned = this.pins.includes(p);
           const star = button('editor-pin', '', () => this.togglePin(p));
@@ -1580,10 +1950,10 @@
       // open opens path as a tab: an image by its name, else as text, and
       // as an image when the server says it is not text. at ({line, col},
       // 1-based) puts the cursor there in a text.
-      async open(path, at) {
+      async open(path, at, stay = false) {
         // From elsewhere (the search, the terminal): the list shows its
-        // folder.
-        if (dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
+        // folder, unless stay (a file opened again after a move).
+        if (!stay && dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
         const go = (doc) => { if (at && !doc.image && !doc.blocked) this.text.goto(at.line, at.col || 1); };
         const known = this.docs.find((d) => d.path === path);
         if (known) { this.switchTo(known); go(known); return; }
@@ -2022,7 +2392,8 @@
           const tab = element('span', 'editor-tab');
           tab.setAttribute('aria-selected', String(doc === this.current));
           tab.dataset.dirty = String(dirty);
-          const select = button('editor-tab-select', baseName(doc.path), () => this.switchTo(doc));
+          // Its tab shows it and its folder in the list.
+          const select = button('editor-tab-select', baseName(doc.path), () => this.open(doc.path));
           select.setAttribute('role', 'tab');
           select.setAttribute('aria-selected', String(doc === this.current));
           select.title = tilde(doc.path) + (dirty ? t('editor.unsaved.title') : '');
@@ -2035,6 +2406,14 @@
           close.title = t('editor.closeTab', { path: tilde(doc.path) });
           close.setAttribute('aria-label', close.title);
           tab.append(select, close);
+          // A middle click closes it (without the browser's autoscroll, or
+          // Linux's paste into the text).
+          for (const n of ['mousedown', 'mouseup']) tab.addEventListener(n, (event) => { if (event.button === 1) event.preventDefault(); });
+          tab.addEventListener('auxclick', (event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            this.closeDoc(doc);
+          });
           return tab;
         }));
         // The current tab in view (the row scrolls sideways).

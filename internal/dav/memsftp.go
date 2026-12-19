@@ -16,7 +16,34 @@ import (
 // and the tests use it in place of a sandbox.
 type MemServer struct{ h sftp.Handlers }
 
-func NewMemServer() *MemServer { return &MemServer{h: sftp.InMemHandler()} }
+func NewMemServer() *MemServer {
+	h := sftp.InMemHandler()
+	h.FileCmd = dirSetstat{h.FileCmd, h.FileList}
+	return &MemServer{h: h}
+}
+
+// dirSetstat accepts a Setstat of a folder, which InMemHandler refuses and
+// the sandbox's server (rootsftp) applies; here it changes nothing.
+type dirSetstat struct {
+	sftp.FileCmder
+	list sftp.FileLister
+}
+
+func (d dirSetstat) Filecmd(r *sftp.Request) error {
+	err := d.FileCmder.Filecmd(r)
+	if err == nil || r.Method != "Setstat" {
+		return err
+	}
+	la, serr := d.list.Filelist(sftp.NewRequest("Stat", r.Filepath))
+	if serr != nil {
+		return err
+	}
+	fi := make([]os.FileInfo, 1)
+	if n, _ := la.ListAt(fi, 0); n == 1 && fi[0].IsDir() {
+		return nil
+	}
+	return err
+}
 
 // Transport is a new connection to the server.
 func (m *MemServer) Transport() Transport { return &memTransport{m: m} }

@@ -98,14 +98,19 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     // pick chooses label in the menu opener opens (a phone's ⋯).
     const pick = async (opener, label) => {
       await page.click(opener);
-      await page.locator(panelSel + ' .editor-menu-item', { hasText: label }).click();
+      await page.locator(panelSel + ' .editor-menu-item').filter({ hasText: new RegExp('^' + label + '$') }).click();
     };
     const rowSel = (p, part) => listSel + ' .editor-list-row:has(.editor-entry[data-path="' + p + '"]) ' + part;
     const typeDir = async (value) => {
       if (phone) await pick(panelSel + ' .editor-nav-more', 'パスを入力');
       else await page.click(panelSel + ' .editor-dir-edit');
       await page.fill(panelSel + ' .editor-dir', value);
+      // Enter asks whether it is a file first: wait for the answer and
+      // what the page does with it.
+      const asked = page.waitForResponse((r) => r.url().includes('/editor/stat?'));
       await page.keyboard.press('Enter');
+      await (await asked).finished();
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
     };
     await typeDir('./work/iwato/');
     check(await page.evaluate(() => localStorage.getItem('iwato-editor-dir:dev')) === '/home/dev/work/iwato', 'the folder is normalized and remembered (/home/dev/work/iwato)');
@@ -259,6 +264,10 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     check(await dirIs('/home/dev/work/iwato/docs') && await page.evaluate(() => localStorage.getItem('iwato-editor-pins:dev')) === '["/home/dev/work/iwato/docs"]', 'a pinned folder opens from its chip');
     await page.click(panelSel + ' .editor-pin-remove');
     check(await page.isHidden(panelSel + ' .editor-pins'), 'unpinning the last folder hides the bar');
+    // A file's path opens the file, its folder in the list.
+    await typeDir('~/work/iwato/docs/editor.md');
+    check(await dirIs('/home/dev/work/iwato/docs') && await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.getAttribute('aria-selected') === 'true' && t.textContent.includes('editor.md')), panelSel + ' .editor-tab', { timeout: 5000 }).then(() => true, () => false), 'a file\'s path opens the file, its folder in the list');
+    if (phone && await page.isHidden(listSel)) await listButton();
     await typeDir('~/work/iwato');
     // A file made elsewhere shows when the tab shows again.
     await page.evaluate(async () => {
@@ -319,7 +328,187 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
       check(zip.suggestedFilename() === 'docs.zip' && zipped.subarray(0, 2).toString() === 'PK' && zipped.includes('up2.bin') && zipped.includes('editor.md'), 'a folder\'s row downloads it as a zip (' + zip.suggestedFilename() + ', ' + zipped.length + ' bytes)');
       await typeDir('/tmp');
       check(phone ? await page.isHidden(panelSel + ' .editor-upload-fab') : await page.isDisabled(panelSel + ' .editor-upload'), 'no upload outside the home');
+      if (!phone) check(await page.isDisabled(panelSel + ' .editor-new'), 'nothing new outside the home');
       await typeDir('~/work/iwato');
+    }
+    {
+      // New, rename, delete: the + button (a phone's in the bar's ⋯), a
+      // name typed into the dialog and Enter; a row's right click (a
+      // phone's ⋯, a PC's Delete key) renames and deletes.
+      const stat = (p) => page.evaluate(async (p) => (await fetch('/api/sandboxes/dev/editor/stat?path=' + encodeURIComponent(p))).status, p);
+      const shown = (p, state = 'visible') => page.waitForSelector(item(p), { state, timeout: 5000 }).then(() => true, () => false);
+      const tabs = () => page.evaluate((sel) => [...document.querySelectorAll(sel)].map((t) => t.textContent).join(' '), panelSel + ' .editor-tab');
+      const answer = async (name) => {
+        await page.locator('#confirm-details input').waitFor();
+        await page.fill('#confirm-details input', name);
+        await page.keyboard.press('Enter');
+      };
+      const newItem = (label) => pick(panelSel + (phone ? ' .editor-nav-more' : ' .editor-new'), label);
+      const rowMenu = async (p, label) => {
+        if (phone) return pick(rowSel(p, '.editor-more'), label);
+        await page.click(item(p), { button: 'right' });
+        await page.locator(panelSel + ' .editor-menu-item').filter({ hasText: new RegExp('^' + label + '$') }).click();
+      };
+      await newItem('新しいフォルダー');
+      await answer('made');
+      check(await shown('/home/dev/work/iwato/made'), 'a new folder shows in the list');
+      await newItem('新しいファイル');
+      await answer('made.txt');
+      check(await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.textContent.includes('made.txt')), panelSel + ' .editor-tab', { timeout: 5000 }).then(() => true, () => false) && await read('/home/dev/work/iwato/made.txt') === '', 'a new file is made empty and opens');
+      if (phone && await page.isHidden(listSel)) await listButton(); // the new file shows instead
+      if (!phone) {
+        await page.click(item('/home/dev/work/iwato/made.txt'), { button: 'right' });
+        const box = await page.locator(panelSel + ' .editor-menu').boundingBox();
+        const row = await page.locator(item('/home/dev/work/iwato/made.txt')).boundingBox();
+        check(await page.getAttribute(panelSel + ' .editor-menu-backdrop', 'data-at') === 'row' && box.width < 400 && Math.abs(box.y - (row.y + row.height / 2)) < 30, 'a right click opens the menu where it is');
+        const marked = () => page.locator(listSel + ' .editor-list-row.editor-menu-for').evaluateAll((rows) => rows.map((r) => r.firstChild.dataset.path).join(' '));
+        check(await marked() === '/home/dev/work/iwato/made.txt', 'the row the menu is for is marked');
+        await shot('editor-context-menu.png');
+        await page.keyboard.press('Escape');
+        check(await marked() === '', 'and no longer once it closes');
+        // While it is open, the other rows still hover, and a right click
+        // on one opens its menu instead; a press elsewhere closes it.
+        const menuShown = () => page.isVisible(panelSel + ' .editor-menu');
+        await page.click(item('/home/dev/work/iwato/made.txt'), { button: 'right' });
+        await page.hover(item('/home/dev/work/iwato/docs'));
+        check(await page.evaluate((sel) => document.querySelector(sel).matches(':hover'), item('/home/dev/work/iwato/docs')), 'another row hovers while the menu is open');
+        await page.click(item('/home/dev/work/iwato/docs'), { button: 'right' });
+        check(await marked() === '/home/dev/work/iwato/docs' && await menuShown(), 'a right click on it opens its menu instead');
+        await page.click(panelSel + ' .editor-list-head');
+        check(await marked() === '' && !await menuShown(), 'a press elsewhere closes it');
+      }
+      await rowMenu('/home/dev/work/iwato/made.txt', '名前を変更');
+      await page.locator('#confirm-details input').waitFor();
+      check(await page.inputValue('#confirm-details input') === 'made.txt' && await page.evaluate(() => { const i = document.querySelector('#confirm-details input'); return i.selectionStart === 0 && i.selectionEnd === 4 && document.activeElement === i; }), 'the dialog has the name, its stem selected');
+      await shot('editor-rename.png');
+      await answer('renamed.txt');
+      check(await shown('/home/dev/work/iwato/renamed.txt') && await stat('/home/dev/work/iwato/made.txt') === 404, 'a rename shows under the new name, the list still shown');
+      check(/renamed\.txt/.test(await tabs()) && !/made\.txt/.test(await tabs()), 'the open file follows the rename');
+      await rowMenu('/home/dev/work/iwato/renamed.txt', '削除');
+      await page.locator('#confirm-panel').waitFor();
+      check(/renamed\.txt/.test(await page.innerText('#confirm-text')), 'a delete asks first');
+      await page.click('#confirm-ok');
+      const gone = [await shown('/home/dev/work/iwato/renamed.txt', 'detached'), await stat('/home/dev/work/iwato/renamed.txt'), await tabs()];
+      check(gone[0] && gone[1] === 404 && !/renamed\.txt/.test(gone[2]), 'a delete removes it and closes its tab (' + gone.join(', ') + ')');
+      if (phone) await rowMenu('/home/dev/work/iwato/made', '削除');
+      else {
+        await page.focus(item('/home/dev/work/iwato/made'));
+        await page.keyboard.press('Delete');
+      }
+      await page.locator('#confirm-panel').waitFor();
+      check(/フォルダー made/.test(await page.innerText('#confirm-text')), 'deleting a folder says what is in it goes too');
+      await page.click('#confirm-ok');
+      check(await shown('/home/dev/work/iwato/made', 'detached') && await stat('/home/dev/work/iwato/made') === 404, 'the folder is deleted');
+      // Move and copy: the row's menu holds it and the bar puts it in the
+      // folder opened (a copy beside it gets " (2)"); the status moves it
+      // back. A PC also holds it with Ctrl+X (Esc lets go) and drags a row
+      // onto a folder's row or a breadcrumb (Ctrl held copies). パスをコピー
+      // puts the path on the clipboard.
+      const eventually = async (fn) => { for (let i = 0; i < 50; i++) { if (await fn()) return true; await page.waitForTimeout(100); } return false; };
+      const clip = panelSel + ' .editor-clip';
+      const here = clip + ' .button-primary';
+      const iw = '/home/dev/work/iwato/';
+      await newItem('新しいフォルダー');
+      await answer('dest');
+      check(await shown(iw + 'dest'), 'a folder to move into');
+      await rowMenu(iw + 'README.md', 'コピー');
+      check(/README\.md をコピーします/.test(await page.innerText(clip)), 'the bar says what is held');
+      await shot('editor-clip.png');
+      await page.click(here);
+      check(await shown(iw + 'README (2).md') && await read(iw + 'README (2).md') === await read(iw + 'README.md'), 'a copy beside it gets (2)');
+      await page.click(clip + ' .button-subtle');
+      check(await page.isHidden(clip), 'キャンセル lets go');
+      if (!phone) {
+        // Ctrl+V into an empty folder just opened.
+        await page.focus(item(iw + 'README (2).md'));
+        await page.keyboard.press('Control+C');
+        await page.click(item(iw + 'dest'));
+        await page.waitForFunction((sel) => document.querySelector(sel).contains(document.activeElement), listSel);
+        await page.keyboard.press('Control+V');
+        check(await shown(iw + 'dest/README (2).md'), 'Ctrl+V pastes into an empty folder just opened');
+        await page.click(clip + ' .button-subtle');
+        await rowMenu(iw + 'dest/README (2).md', '削除');
+        await page.click('#confirm-ok');
+        await shown(iw + 'dest/README (2).md', 'detached');
+        await page.click(panelSel + ' .editor-up');
+        await shown(iw + 'README (2).md');
+      }
+      await rowMenu(iw + 'README (2).md', '移動');
+      check(await page.isDisabled(here), 'a move is not put where it already is');
+      await page.click(item(iw + 'dest'));
+      await page.click(here);
+      check(await shown(iw + 'dest/README (2).md') && await stat(iw + 'README (2).md') === 404 && await page.isHidden(clip), 'the bar moves it into the folder opened');
+      await shot('editor-moved.png');
+      await page.click(panelSel + ' .editor-status .editor-undo');
+      check(await eventually(async () => await stat(iw + 'README (2).md') === 200 && await stat(iw + 'dest/README (2).md') === 404), 'the status moves it back');
+      await page.click(panelSel + ' .editor-up');
+      await shown(iw + 'README (2).md');
+      if (!phone) {
+        await page.focus(item(iw + 'README (2).md'));
+        await page.keyboard.press('Control+X');
+        check(/README \(2\)\.md を移動します/.test(await page.innerText(clip)), 'Ctrl+X holds it to move');
+        await page.keyboard.press('Escape');
+        check(await page.isHidden(clip), 'Esc lets go');
+        await page.dragAndDrop(item(iw + 'README (2).md'), item(iw + 'dest'));
+        check(await eventually(async () => await stat(iw + 'dest/README (2).md') === 200 && await stat(iw + 'README (2).md') === 404), 'a row dragged onto a folder moves into it');
+        await page.click(item(iw + 'dest'));
+        await shown(iw + 'dest/README (2).md');
+        await page.hover(item(iw + 'dest/README (2).md'));
+        await page.mouse.down();
+        await page.keyboard.down('Control');
+        const crumb = page.locator(panelSel + ' .editor-crumb', { hasText: /^iwato$/ });
+        await crumb.hover();
+        await crumb.hover({ position: { x: 4, y: 4 } });
+        await page.mouse.up();
+        await page.keyboard.up('Control');
+        check(await eventually(async () => await stat(iw + 'README (2).md') === 200 && await stat(iw + 'dest/README (2).md') === 200), 'a row dragged with Ctrl onto a breadcrumb copies there');
+        await page.click(panelSel + ' .editor-up');
+        await shown(iw + 'README (2).md');
+      }
+      // A folder renamed with a file in it open: the file follows, the
+      // list stays where it is.
+      await page.click(item(iw + 'dest'));
+      await dirIs(iw + 'dest');
+      await newItem('新しいファイル');
+      await answer('in.txt');
+      await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.textContent.includes('in.txt')), panelSel + ' .editor-tab');
+      if (phone && await page.isHidden(listSel)) await listButton();
+      await page.click(panelSel + ' .editor-up');
+      await shown(iw + 'dest');
+      await rowMenu(iw + 'dest', '名前を変更');
+      await answer('dest2');
+      check(await shown(iw + 'dest2') && await dirIs('/home/dev/work/iwato') && await eventually(async () => /in\.txt/.test(await tabs())) && await stat(iw + 'dest2/in.txt') === 200, 'a folder renamed with a file in it open: the file follows, the list stays');
+      if (!phone) {
+        // A file's tab shows its folder in the list.
+        await click(page, panelSel + ' .editor-tabs', 'in.txt');
+        check(await dirIs(iw + 'dest2') && await shown(iw + 'dest2/in.txt'), 'a file\'s tab shows its folder in the list');
+        await page.click(panelSel + ' .editor-up');
+        await shown(iw + 'dest2');
+        // The mouse's back and forward buttons move in the folders, not
+        // in the browser; a middle click closes a tab.
+        const mouseButton = async (button) => {
+          const box = await page.locator(listSel).boundingBox();
+          const at = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height - 12) };
+          const c = await context.newCDPSession(page);
+          for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button, buttons: type === 'mousePressed' ? (button === 'back' ? 8 : 16) : 0, clickCount: 1, ...at });
+          await c.detach();
+        };
+        const before = page.url();
+        await mouseButton('back');
+        check(await dirIs(iw + 'dest2') && page.url() === before, 'the mouse\'s back button goes back in the folders, not in the browser');
+        await mouseButton('forward');
+        check(await dirIs('/home/dev/work/iwato') && page.url() === before, 'and its forward button forward');
+        await page.locator(panelSel + ' .editor-tab', { hasText: 'in.txt' }).click({ button: 'middle' });
+        check(await eventually(async () => !/in\.txt/.test(await tabs())), 'a middle click closes a tab');
+      }
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await rowMenu(iw + 'README (2).md', 'パスをコピー');
+      check(await eventually(async () => await page.evaluate(() => navigator.clipboard.readText()) === iw + 'README (2).md'), 'パスをコピー puts the path on the clipboard');
+      for (const p of [iw + 'README (2).md', iw + 'dest2']) {
+        await rowMenu(p, '削除');
+        await page.click('#confirm-ok');
+        await shown(p, 'detached');
+      }
     }
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the list does not make the page scroll sideways');
     await listButton();

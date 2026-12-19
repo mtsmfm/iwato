@@ -80,6 +80,9 @@ func TestEditorRaw(t *testing.T) {
 	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/a.png", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"mtime":`) || !strings.Contains(string(b), `"size":`) {
 		t.Fatal(res.StatusCode, string(b))
 	}
+	if res, b := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/dir", "GET", "", c, ""); res.StatusCode != 200 || !strings.Contains(string(b), `"dir":true`) {
+		t.Fatal("a folder:", res.StatusCode, string(b))
+	}
 	if res, _ := request(t, s, "/api/sandboxes/dev/editor/stat?path=/i/none.png", "GET", "", c, ""); res.StatusCode != 404 {
 		t.Fatal("a missing file:", res.StatusCode)
 	}
@@ -444,5 +447,151 @@ func TestEditorUploadDownload(t *testing.T) {
 	}
 	if want := map[string]string{"a.txt": "a", "src/": "", "src/b.txt": "bb"}; !maps.Equal(got, want) {
 		t.Errorf("zip entries: %v", got)
+	}
+}
+
+// Make a folder, rename, delete: only in the home, never over another
+// name, a link deleted without what it leads to; POST with the CSRF token.
+func TestEditorMkdirRenameDelete(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	do := func(what, p, to, token string) (int, string) {
+		u := "/api/sandboxes/dev/editor/" + what + "?path=" + url.QueryEscape(p)
+		if to != "" {
+			u += "&to=" + url.QueryEscape(to)
+		}
+		res, b := request(t, s, u, "POST", "", c, token)
+		return res.StatusCode, string(b)
+	}
+	read := func(p string) (int, string) {
+		res, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape(p), "GET", "", c, "")
+		return res.StatusCode, string(b)
+	}
+	if code, b := do("mkdir", "/home/dev/new/deep", "", csrf); code != 200 || !strings.Contains(b, `"/home/dev/new/deep"`) {
+		t.Fatalf("mkdir: %d %s", code, b)
+	}
+	if code, b := do("mkdir", "/home/dev/new/deep", "", csrf); code != 409 || !strings.Contains(b, "editor_exists") {
+		t.Errorf("mkdir again: %d %s", code, b)
+	}
+	// A new file is an empty upload.
+	for p, body := range map[string]string{"/home/dev/new/deep/a.txt": "a", "/home/dev/empty.txt": ""} {
+		if res, b := request(t, s, "/api/sandboxes/dev/editor/upload?path="+url.QueryEscape(p), "POST", body, c, csrf); res.StatusCode != 200 {
+			t.Fatalf("upload %s: %d %s", p, res.StatusCode, b)
+		}
+	}
+	if code, b := do("rename", "/home/dev/new", "/home/dev/renamed", csrf); code != 200 || !strings.Contains(b, `"/home/dev/renamed"`) {
+		t.Fatalf("rename: %d %s", code, b)
+	}
+	if code, b := read("/home/dev/renamed/deep/a.txt"); code != 200 || b != "a" {
+		t.Errorf("renamed folder's file: %d %q", code, b)
+	}
+	if code, _ := read("/home/dev/new/deep/a.txt"); code != 404 {
+		t.Errorf("the old path: %d", code)
+	}
+	for _, c := range []struct {
+		what, p, to string
+		want        int
+	}{
+		{"rename", "/home/dev/empty.txt", "/home/dev/renamed", 409}, // over another
+		{"rename", "/home/dev/empty.txt", "/tmp/empty.txt", 403},
+		{"rename", "/tmp", "/home/dev/tmp", 403},
+		{"rename", "/home/dev/nope", "/home/dev/nope2", 404},
+		{"mkdir", "/tmp/x", "", 403},
+		{"delete", "/home/dev", "", 403},
+		{"delete", "/tmp", "", 403},
+		{"delete", "/", "", 400},
+		{"delete", "home/dev/empty.txt", "", 400},
+	} {
+		if code, b := do(c.what, c.p, c.to, csrf); code != c.want {
+			t.Errorf("%s %s %s: %d %s", c.what, c.p, c.to, code, b)
+		}
+	}
+	if code, _ := do("delete", "/home/dev/empty.txt", "", ""); code != 403 {
+		t.Errorf("without CSRF: %d", code)
+	}
+	if res, _ := request(t, s, "/api/sandboxes/dev/editor/delete?path=/home/dev/empty.txt", "GET", "", c, ""); res.StatusCode != 405 {
+		t.Errorf("GET delete: %d", res.StatusCode)
+	}
+	for _, p := range []string{"/home/dev/renamed", "/home/dev/empty.txt", "/home/dev/iwato"} { // the last: a link to work/iwato
+		if code, b := do("delete", p, "", csrf); code != 200 {
+			t.Fatalf("delete %s: %d %s", p, code, b)
+		}
+	}
+	if code, _ := read("/home/dev/renamed/deep/a.txt"); code != 404 {
+		t.Errorf("deleted folder's file: %d", code)
+	}
+	if code, _ := read("/home/dev/work/iwato/README.md"); code != 200 {
+		t.Errorf("what the deleted link led to: %d", code)
+	}
+	res, b := request(t, s, "/api/sandboxes/dev/editor/dir?path=/home/dev", "GET", "", c, "")
+	if res.StatusCode != 200 || strings.Contains(string(b), `"iwato"`) || strings.Contains(string(b), `"empty.txt"`) {
+		t.Errorf("the home after: %d %s", res.StatusCode, b)
+	}
+}
+
+// Copy and move: a copy keeps both names (" (2)" before the extension), a
+// folder copies with what is in it and a link as a link, nothing goes into
+// itself, and a copy writes only in the home.
+func TestEditorCopyMove(t *testing.T) {
+	s, c, csrf := newFilesServer(t)
+	do := func(what, p, to string) (int, string) {
+		res, b := request(t, s, "/api/sandboxes/dev/editor/"+what+"?path="+url.QueryEscape(p)+"&to="+url.QueryEscape(to), "POST", "", c, csrf)
+		return res.StatusCode, string(b)
+	}
+	read := func(p string) (int, string) {
+		res, b := request(t, s, "/api/sandboxes/dev/editor/download?path="+url.QueryEscape(p), "GET", "", c, "")
+		return res.StatusCode, string(b)
+	}
+	for p, body := range map[string]string{"/home/dev/src/a.txt": "a", "/home/dev/src/sub/b.txt": "b", "/home/dev/a.tar.gz": "z", "/home/dev/.hidden": "h"} {
+		if res, b := request(t, s, "/api/sandboxes/dev/editor/upload?path="+url.QueryEscape(p), "POST", body, c, csrf); res.StatusCode != 200 {
+			t.Fatalf("upload %s: %d %s", p, res.StatusCode, b)
+		}
+	}
+	for _, c := range []struct{ p, to, want string }{
+		{"/home/dev/src", "/home/dev/dst", "/home/dev/dst"},
+		{"/home/dev/src", "/home/dev/dst", "/home/dev/dst (2)"},
+		{"/home/dev/src/a.txt", "/home/dev/src/a.txt", "/home/dev/src/a (2).txt"}, // in its own folder
+		{"/home/dev/a.tar.gz", "/home/dev/a.tar.gz", "/home/dev/a.tar (2).gz"},
+		{"/home/dev/.hidden", "/home/dev/.hidden", "/home/dev/.hidden (2)"},
+		{"/home/dev/iwato", "/home/dev/iwato-link", "/home/dev/iwato-link"}, // a link to work/iwato
+	} {
+		if code, b := do("copy", c.p, c.to); code != 200 || !strings.Contains(b, `"`+c.want+`"`) {
+			t.Errorf("copy %s to %s: %d %s, want %s", c.p, c.to, code, b, c.want)
+		}
+	}
+	for p, want := range map[string]string{"/home/dev/dst/sub/b.txt": "b", "/home/dev/dst (2)/a.txt": "a", "/home/dev/src/a (2).txt": "a", "/home/dev/src/a.txt": "a"} {
+		if code, b := read(p); code != 200 || b != want {
+			t.Errorf("%s: %d %q", p, code, b)
+		}
+	}
+	res, b := request(t, s, "/api/sandboxes/dev/editor/dir?path=/home/dev", "GET", "", c, "")
+	// The memory server does not follow a link inside a path: the listing
+	// tells the copy is a link.
+	if res.StatusCode != 200 || !strings.Contains(string(b), `"name":"iwato-link","kind":"symlink"`) {
+		t.Errorf("the copied link: %d %s", res.StatusCode, b)
+	}
+	if err := s.rt.(*Fake).files["dev"].Symlink("src/sub", "/home/dev/sublink"); err != nil {
+		t.Fatal(err)
+	}
+	// Move into another folder (a rename with another folder).
+	if code, b := do("rename", "/home/dev/src/a (2).txt", "/home/dev/dst/sub/a (2).txt"); code != 200 {
+		t.Errorf("move: %d %s", code, b)
+	}
+	if code, _ := read("/home/dev/dst/sub/a (2).txt"); code != 200 {
+		t.Errorf("moved file: %d", code)
+	}
+	for _, c := range []struct {
+		what, p, to string
+		want        int
+	}{
+		{"copy", "/home/dev/src", "/home/dev/src/sub/src", 400},         // into itself
+		{"copy", "/home/dev/sublink", "/home/dev/src/sub/sublink", 200}, // a link is copied as a link
+		{"rename", "/home/dev/src", "/home/dev/src/sub/src", 400},
+		{"copy", "/home/dev/src/a.txt", "/tmp/a.txt", 403},
+		{"copy", "/home/dev/nope", "/home/dev/nope2", 404},
+		{"rename", "/home/dev/src/a.txt", "/home/dev/dst/a.txt", 409}, // a move never replaces
+	} {
+		if code, b := do(c.what, c.p, c.to); code != c.want {
+			t.Errorf("%s %s %s: %d %s", c.what, c.p, c.to, code, b)
+		}
 	}
 }

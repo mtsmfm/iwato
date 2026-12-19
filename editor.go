@@ -38,12 +38,16 @@ import (
 //	GET  /api/sandboxes/NAME/editor/dir?path=DIR                 one directory's entries (the tree)
 //	GET  /api/sandboxes/NAME/editor/file?path=PATH              a file's text and version
 //	GET  /api/sandboxes/NAME/editor/raw?path=PATH               an image's bytes (the preview)
-//	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes)
+//	GET  /api/sandboxes/NAME/editor/stat?path=PATH              a file's size and modification time (the preview follows changes), or a folder's (dir)
 //	GET  /api/sandboxes/NAME/editor/media?path=PATH             audio or video, streamed (Range)
 //	GET  /api/sandboxes/NAME/editor/resolve?path=P&term=T       a path printed in terminal T, as a file under the root
 //	GET  /api/sandboxes/NAME/editor/download?path=PATH          a file to save (attachment, Range), a folder as a zip
 //	POST /api/sandboxes/NAME/editor/file                         save {path, content, base, force}
-//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file (its folders made)
+//	POST /api/sandboxes/NAME/editor/upload?path=PATH[&replace=1] write the body to the file (its folders made; empty: a new file)
+//	POST /api/sandboxes/NAME/editor/mkdir?path=PATH             make a folder (and the missing ones above it)
+//	POST /api/sandboxes/NAME/editor/delete?path=PATH            delete a file, a link (not what it leads to) or a folder with what is in it
+//	POST /api/sandboxes/NAME/editor/rename?path=PATH&to=PATH    rename or move a file or folder, never over another
+//	POST /api/sandboxes/NAME/editor/copy?path=PATH&to=PATH      copy a file or folder; a name taken gets " (2)" and so on
 //
 // Paths are absolute (resolve's is as the terminal printed it), under the
 // SFTP root (FilesRoot: / with the daemon's SFTP server). A version is the
@@ -76,6 +80,7 @@ var (
 	errEditorChanged    = errCode("editor_changed", nil, "ファイルはほかで変更されています")
 	errEditorExists     = errCode("editor_exists", nil, "同じ名前のファイルがあります")
 	errEditorNotFile    = errCode("editor_not_file", nil, "ファイルではありません")
+	errEditorIntoItself = errCode("editor_into_itself", nil, "フォルダーをその中へは移動もコピーもできません")
 	errEditorReadOnly   = errCode("editor_read_only", nil, "ホームの外は読み取り専用です")
 	errEditorImage      = errCode("editor_not_image", nil, "テキストでも画像でもない (バイナリの) ファイルは開けません")
 	errEditorMedia      = errCode("editor_not_media", nil, "音声・動画として開ける種類のファイルではありません")
@@ -409,7 +414,7 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 		jsonResponse(w, 409, map[string]any{"error": err.Error(), "code": "editor_changed", "changed": true})
 	case errors.Is(err, errEditorExists):
 		failErr(w, 409, err)
-	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir):
+	case errors.Is(err, errEditorPath), errors.Is(err, errEditorNotFile), errors.Is(err, errEditorNoDir), errors.Is(err, errEditorIntoItself):
 		failErr(w, 400, err)
 	case errors.Is(err, errEditorReadOnly):
 		failErr(w, 403, err)
@@ -429,12 +434,13 @@ func editorFail(w http.ResponseWriter, name, what string, err error) {
 
 // handleEditor serves the editor's routes (parts: NAME, "editor", what).
 func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []string) {
-	if len(parts) != 3 || !slices.Contains([]string{"search", "file", "dir", "raw", "stat", "media", "root", "resolve", "download", "upload"}, parts[2]) {
+	if len(parts) != 3 || !slices.Contains([]string{"search", "file", "dir", "raw", "stat", "media", "root", "resolve", "download", "upload", "mkdir", "delete", "rename", "copy"}, parts[2]) {
 		fail(w, 404, "unknown sandbox route")
 		return
 	}
-	write := r.Method == http.MethodPost && (parts[2] == "file" || parts[2] == "upload")
-	if !write && (r.Method != http.MethodGet || parts[2] == "upload") {
+	change := slices.Contains([]string{"upload", "mkdir", "delete", "rename", "copy"}, parts[2]) // POST only
+	write := r.Method == http.MethodPost && (parts[2] == "file" || change)
+	if !write && (r.Method != http.MethodGet || change) {
 		fail(w, 405, "method not allowed")
 		return
 	}
@@ -481,6 +487,8 @@ func (s *Server) handleEditor(w http.ResponseWriter, r *http.Request, parts []st
 		s.editorDownload(w, r, sb, root)
 	case parts[2] == "upload":
 		s.editorUpload(w, r, sb, root)
+	case change:
+		s.editorChange(w, r, sb, root, parts[2])
 	case write:
 		s.editorSave(w, r, sb, root)
 	default:
@@ -635,7 +643,7 @@ func (s *Server) editorStat(w http.ResponseWriter, r *http.Request, sb Sandbox, 
 		editorFail(w, sb.Name, "stat "+p, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"size": fi.Size(), "mtime": fi.ModTime().UnixMilli()})
+	jsonResponse(w, 200, map[string]any{"size": fi.Size(), "mtime": fi.ModTime().UnixMilli(), "dir": fi.IsDir()})
 }
 
 func (s *Server) editorRead(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot) {
@@ -882,6 +890,171 @@ func (s *Server) editorUpload(w http.ResponseWriter, r *http.Request, sb Sandbox
 		return
 	}
 	jsonResponse(w, 200, map[string]string{"path": root.abs(p)})
+}
+
+// editorChange makes a folder, deletes, renames or copies (what), each
+// path judged in the area first (with the root at /, only the home
+// changes; a copy reads from anywhere).
+func (s *Server) editorChange(w http.ResponseWriter, r *http.Request, sb Sandbox, root FilesRoot, what string) {
+	q := r.URL.Query()
+	p, err := root.sftpPath(q.Get("path"), false)
+	to := p
+	if err == nil && (what == "rename" || what == "copy") {
+		to, err = root.sftpPath(q.Get("to"), false)
+	}
+	if err != nil {
+		failErr(w, 400, err)
+		return
+	}
+	if to != p && strings.HasPrefix(to, strings.TrimSuffix(p, "/")+"/") {
+		failErr(w, 400, errEditorIntoItself)
+		return
+	}
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	err = s.files.DoAt(ctx, sb.Name, root.Path, "editor "+what+" "+p, func(c *sftp.Client) error {
+		inArea := func(p string) bool {
+			area, limited := root.area()
+			return !limited || dav.InArea(c, p, area, root.Path, false)
+		}
+		if what == "copy" {
+			if !inArea(to) {
+				return errEditorReadOnly
+			}
+			fi, err := c.Lstat(p)
+			if err != nil {
+				return err
+			}
+			if to, err = freeName(c, to, fi.IsDir()); err != nil {
+				return err
+			}
+			return copyTree(c, p, to, fi)
+		}
+		if what != "delete" {
+			// SFTP v3 tells no "exists"; a rename must not replace one.
+			if _, err := c.Lstat(to); err == nil {
+				return errEditorExists
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		switch what {
+		case "mkdir":
+			return mkdirs(c, p, inArea)
+		case "delete":
+			if !inArea(p) {
+				return errEditorReadOnly
+			}
+			return dav.RemoveAll(c, p)
+		}
+		if !inArea(p) || !inArea(to) {
+			return errEditorReadOnly
+		}
+		return c.Rename(p, to)
+	})
+	if err != nil {
+		editorFail(w, sb.Name, what+" "+p, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]string{"path": root.abs(to)})
+}
+
+// freeName is to, or, when that name is taken, to with " (2)", " (3)"
+// and so on before its extension (a folder's at the end), as a file
+// explorer keeps both.
+func freeName(c *sftp.Client, to string, dir bool) (string, error) {
+	ext := path.Ext(to)
+	if dir || ext == "" || ext == "."+strings.TrimPrefix(path.Base(to), ".") {
+		ext = "" // a folder, or a name such as .bashrc
+	}
+	stem := strings.TrimSuffix(to, ext)
+	for n := 1; n <= 1000; n++ {
+		p := to
+		if n > 1 {
+			p = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		}
+		if _, err := c.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+			return p, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", errEditorExists
+}
+
+// copyTree copies from (fi, as Lstat gives it) to to, which does not
+// exist: a folder with what is in it, a link as a link (not what it leads
+// to), a file with its permissions. The whole tree is listed before
+// anything is written, so a copy that lands inside from through a link is
+// copied once, not listed and copied again. Other kinds (sockets, devices)
+// are left out; a copy that fails midway leaves what it copied.
+func copyTree(c *sftp.Client, from, to string, fi fs.FileInfo) error {
+	type entry struct {
+		rel string // under from; "" for from itself
+		fi  fs.FileInfo
+	}
+	tree := []entry{{"", fi}}
+	for i := 0; i < len(tree); i++ { // each folder before what is in it
+		if !tree[i].fi.IsDir() {
+			continue
+		}
+		list, err := c.ReadDir(path.Join(from, tree[i].rel))
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			tree = append(tree, entry{path.Join(tree[i].rel, e.Name()), e})
+		}
+	}
+	for _, e := range tree {
+		src, dst, perm := path.Join(from, e.rel), path.Join(to, e.rel), e.fi.Mode().Perm()
+		var err error
+		switch {
+		case e.fi.Mode()&fs.ModeSymlink != 0:
+			var target string
+			if target, err = c.ReadLink(src); err == nil {
+				err = c.Symlink(target, dst)
+			}
+		case e.fi.IsDir():
+			err = c.Mkdir(dst)
+		case e.fi.Mode().IsRegular():
+			err = copySFTPFile(c, src, dst, perm)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// A folder's permissions once it is filled (a read-only one too).
+	for i := len(tree) - 1; i >= 0; i-- {
+		if e := tree[i]; e.fi.IsDir() {
+			if err := c.Chmod(path.Join(to, e.rel), e.fi.Mode().Perm()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// copySFTPFile copies the file from to to, which it makes (never over another
+// file), with the permissions perm.
+func copySFTPFile(c *sftp.Client, from, to string, perm fs.FileMode) error {
+	src, err := c.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := c.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	return c.Chmod(to, perm)
 }
 
 // mkdirs makes the folder dir and the missing ones above it, each judged

@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
+
 	"iwato/internal/dav"
+	"iwato/internal/rootsftp"
 )
 
 func TestFilesRootPath(t *testing.T) {
@@ -213,5 +219,51 @@ func TestFileIndexesRefreshDuringARead(t *testing.T) {
 	x, err := f.get(ctx, "dev", true, true, read2) // during read 2: read 3 follows, waited for
 	if err != nil || x.entries[0].Path != "/r3" {
 		t.Fatalf("got %v %v (reads %d)", x, err, reads)
+	}
+}
+
+// A folder copied into itself through a link, on the sandbox's SFTP
+// server (rootsftp), which follows links: the tree is listed before the
+// copy, so it is copied once and the copy ends.
+func TestCopyTreeIntoItselfThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "src", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "sub", "a.txt"), []byte("a"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("src/sub", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	toServer, fromClient := io.Pipe()
+	toClient, fromServer := io.Pipe()
+	go func() { _ = rootsftp.Serve(dir, nil, toServer, fromServer) }()
+	c, err := sftp.NewClientPipe(toClient, fromClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fi, err := c.Lstat("/src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- copyTree(c, "/src", "/link/src", fi) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the copy did not end")
+	}
+	for p, want := range map[string]bool{"src/sub/src/sub/a.txt": true, "src/sub/src/sub/src": false} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); (err == nil) != want {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "src/sub/src/sub/a.txt")); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("the copy's permissions: %v %v", fi, err)
 	}
 }
