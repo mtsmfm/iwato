@@ -43,6 +43,7 @@ class Element {
   focus() { this.focused = true; }
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   contains(node) { for (; node; node = node.parent) if (node === this) return true; return false; }
+  closest(selector) { for (let node = this; node; node = node.parent) if (node.className.split(' ').includes(selector.slice(1))) return node; return null; }
   scrollIntoView() {}
   click() { const event = {prevented: false, preventDefault() { this.prevented = true; }}; if (!this.disabled) this.listeners.click?.(event); return event; }
   set innerHTML(_) { throw new Error('UNSAFE HTML WRITE'); }
@@ -2399,8 +2400,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   changeHeld = null; release(); await deleting;
   assert.equal(p.status.textContent, 'web を削除しました');
   // Move and copy: the row's menu holds it and the bar (or Ctrl+V) puts
-  // it in the folder shown; a move follows the open file, lets go, and is
-  // moved back from the status; a copy takes the server's name and stays
+  // it in the folder shown (its row marked while the menu is open); a
+  // move follows the open file (the list staying where it is), lets go,
+  // and is moved back from the status; a copy takes the server's name and stays
   // held; nothing into itself or where it already is. A row dragged onto
   // a folder moves, or copies with Ctrl or Alt; files from elsewhere are
   // uploads.
@@ -2409,7 +2411,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const rowOf = (name) => p.listRows.children.find((li) => li.children[0]?.dataset?.path === '/home/dev/work/iwato/' + name);
   rowOf('README.md').children.find((c) => c.className.includes('editor-more')).click();
   assert.deepEqual([...p.menuItems.children.map((b) => b.textContent)], ['開く', 'ダウンロード', '移動', 'コピー', '名前を変更', '削除', 'パスをコピー', '閉じる']);
+  assert(rowOf('README.md').className.includes('editor-menu-for'), 'the row the menu is for is marked');
   p.menuItems.children[2].click(); await flush();
+  assert(!rowOf('README.md').className.includes('editor-menu-for'), 'and no longer once it closes');
   assert.equal(p.clipBar.hidden, false); assert.equal(p.clipText.textContent, 'README.md を移動します。移動先のフォルダーを開いて「ここに移動」を押してください');
   assert.equal(p.clipHere.disabled, true, 'not where it already is'); assert.equal(p.clipHere.title, 'README.md はもうこのフォルダーにあります');
   p.setDir('/home/dev/work/iwato/docs'); await flush();
@@ -2421,6 +2425,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(p.status.children[0].textContent, 'README.md を ~/work/iwato/docs に移動しました ');
   p.status.children[1].click(); await flush();
   assert.deepEqual(changes.splice(0), ['/api/sandboxes/dev/editor/rename?path=' + q('docs/README.md') + '&to=' + q('README.md')], 'moved back');
+  assert.equal(p.current?.path, '/home/dev/work/iwato/README.md'); assert.equal(p.dir, '/home/dev/work/iwato/docs', 'the list stays where it was');
   p.setClip('copy', '/home/dev/work/iwato/web');
   assert.equal(p.clipHere.textContent, 'ここにコピー');
   p.setDir('/home/dev/work/iwato'); await flush();

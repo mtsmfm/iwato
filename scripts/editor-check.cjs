@@ -352,8 +352,11 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
         const box = await page.locator(panelSel + ' .editor-menu').boundingBox();
         const row = await page.locator(item('/home/dev/work/iwato/made.txt')).boundingBox();
         check(await page.getAttribute(panelSel + ' .editor-menu-backdrop', 'data-at') === 'point' && box.width < 400 && Math.abs(box.y - (row.y + row.height / 2)) < 30, 'a right click opens the menu where it is');
+        const marked = () => page.locator(listSel + ' .editor-list-row.editor-menu-for').evaluateAll((rows) => rows.map((r) => r.firstChild.dataset.path).join(' '));
+        check(await marked() === '/home/dev/work/iwato/made.txt', 'the row the menu is for is marked');
         await shot('editor-context-menu.png');
         await page.keyboard.press('Escape');
+        check(await marked() === '', 'and no longer once it closes');
       }
       await rowMenu('/home/dev/work/iwato/made.txt', '名前を変更');
       await page.locator('#confirm-details input').waitFor();
@@ -428,10 +431,23 @@ const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
         await page.click(panelSel + ' .editor-up');
         await shown(iw + 'README (2).md');
       }
+      // A folder renamed with a file in it open: the file follows, the
+      // list stays where it is.
+      await page.click(item(iw + 'dest'));
+      await dirIs(iw + 'dest');
+      await newItem('新しいファイル');
+      await answer('in.txt');
+      await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].some((t) => t.textContent.includes('in.txt')), panelSel + ' .editor-tab');
+      if (phone && await page.isHidden(listSel)) await listButton();
+      await page.click(panelSel + ' .editor-up');
+      await shown(iw + 'dest');
+      await rowMenu(iw + 'dest', '名前を変更');
+      await answer('dest2');
+      check(await shown(iw + 'dest2') && await dirIs('/home/dev/work/iwato') && await eventually(async () => /in\.txt/.test(await tabs())) && await stat(iw + 'dest2/in.txt') === 200, 'a folder renamed with a file in it open: the file follows, the list stays');
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
       await rowMenu(iw + 'README (2).md', 'パスをコピー');
       check(await eventually(async () => await page.evaluate(() => navigator.clipboard.readText()) === iw + 'README (2).md'), 'パスをコピー puts the path on the clipboard');
-      for (const p of [iw + 'README (2).md', iw + 'dest']) {
+      for (const p of [iw + 'README (2).md', iw + 'dest2']) {
         await rowMenu(p, '削除');
         await page.click('#confirm-ok');
         await shown(p, 'detached');

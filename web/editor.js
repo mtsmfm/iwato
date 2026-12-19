@@ -1500,14 +1500,15 @@
       }
 
       // moved follows p's move or rename to to: its open files close (the
-      // one shown opens again there), pins and what is held follow.
+      // one shown opens again there, the list staying where it is), pins
+      // and what is held follow.
       async moved(p, to) {
         const open = this.openUnder(p);
         const again = open.includes(this.current) ? to + this.current.path.slice(p.length) : null;
         // A phone stays in the list it was in (showing a file closes it).
         const listed = this.listOpen;
         for (const doc of open) await this.closeDoc(doc);
-        if (again) await this.open(again);
+        if (again) await this.open(again, null, true);
         this.listOpen = listed;
         this.changed(dirOf(p), p, to);
       }
@@ -1635,6 +1636,9 @@
           return b;
         }));
         this.menuOpener = opener;
+        // The row it is for stays marked while it is open.
+        this.menuRow = opener.closest('.editor-list-row');
+        this.menuRow?.classList.add('editor-menu-for');
         if (at) this.menuBox.dataset.at = 'point';
         else delete this.menuBox.dataset.at;
         this.menu.style.left = this.menu.style.top = '';
@@ -1651,6 +1655,7 @@
       closeMenu(refocus = false) {
         if (this.menuBox.hidden) return;
         this.menuBox.hidden = true;
+        this.menuRow?.classList.remove('editor-menu-for');
         if (refocus) this.menuOpener?.focus();
       }
 
@@ -1924,10 +1929,10 @@
       // open opens path as a tab: an image by its name, else as text, and
       // as an image when the server says it is not text. at ({line, col},
       // 1-based) puts the cursor there in a text.
-      async open(path, at) {
+      async open(path, at, stay = false) {
         // From elsewhere (the search, the terminal): the list shows its
-        // folder.
-        if (dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
+        // folder, unless stay (a file opened again after a move).
+        if (!stay && dirOf(path) !== this.dir) this.setDir(dirOf(path), { show: false });
         const go = (doc) => { if (at && !doc.image && !doc.blocked) this.text.goto(at.line, at.col || 1); };
         const known = this.docs.find((d) => d.path === path);
         if (known) { this.switchTo(known); go(known); return; }
