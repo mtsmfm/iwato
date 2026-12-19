@@ -1183,9 +1183,17 @@
   // An MCP server's tools: those allowed from the start, the rest.
   // provider: in the list, the other tools are checkboxes the owner
   // allows them by (a policy proposal cannot name an MCP tool).
-  // mcpAllowNotes: the last save's result by provider, kept for the row as
-  // the list is drawn again.
+  // mcpAllowNotes: the last save's result by provider, and openFolds the
+  // list's open folds, kept as the list is drawn again.
   const mcpAllowNotes = {};
+  const openFolds = new Set();
+  function fold(key, summary, ...body) {
+    const box = element('details', 'provider-fold');
+    box.open = openFolds.has(key);
+    box.addEventListener('toggle', () => { if (box.open) openFolds.add(key); else openFolds.delete(key); });
+    box.append(element('summary', '', summary), ...body);
+    return box;
+  }
   function mcpToolsBox(m, provider) {
     const box = element('div', 'provider-mcp-tools');
     if (m.scope) box.append(element('p', 'panel-meta', t('providers.mcp.scope', { scope: m.scope })));
@@ -1193,11 +1201,14 @@
       box.append(element('p', 'panel-meta provider-warning', t('providers.mcp.toolsError', { error: m.toolsError })));
       return box;
     }
-    box.append(element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })));
-    if (!provider || !m.otherTools.length) {
-      box.append(element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') })));
-      return box;
-    }
+    const tools = [element('p', 'panel-meta', t('providers.mcp.readTools', { tools: m.readTools.join(', ') || t('providers.mcp.none') })),
+      provider && m.otherTools.length ? mcpAllowForm(m, provider) : element('p', 'panel-meta', t('providers.mcp.otherTools', { tools: m.otherTools.join(', ') || t('providers.mcp.none') }))];
+    // Folded in the list: a server can list dozens of tools.
+    if (!provider) box.append(...tools);
+    else box.append(fold('tools:' + provider, m.otherTools.length ? t('providers.mcp.toolsSummary', { read: m.readTools.length, other: m.otherTools.length, allowed: m.allowedTools.length }) : t('providers.mcp.toolsSummaryRead', { read: m.readTools.length }), ...tools));
+    return box;
+  }
+  function mcpAllowForm(m, provider) {
     const form = element('form', 'provider-mcp-allow');
     const list = element('div', 'provider-scopes');
     const inputs = m.otherTools.map((name) => {
@@ -1225,8 +1236,7 @@
       note.textContent = t('providers.mcp.allowSaving', { name: provider });
       allowMCPTools(provider, inputs.filter((x) => x.checked).map((x) => x.value));
     });
-    box.append(form);
-    return box;
+    return form;
   }
   const mcpHost = (url) => { try { return new URL(url).host; } catch { return url; } };
   function oauthBox(title) {
@@ -1628,7 +1638,7 @@
         actions.append(button('button-subtle provider-yaml-button', t('providers.yaml.view'), () => showProfileYAML(p.profile)));
         row.append(info, actions);
         group.append(row, edit);
-        if (p.mcp) group.append(guideBox(t('providers.guide'), p.mcp.guide));
+        if (p.mcp) group.append(fold('guide:' + p.name, t('providers.guideSummary'), guideBox(t('providers.guide'), p.mcp.guide)));
       }
       // What the proxy cannot narrow: the credential itself has to.
       if (window.IwatoI18n.has('providers.limit.' + profile.id)) group.append(element('p', 'panel-meta provider-limit', t('providers.limit.' + profile.id)));

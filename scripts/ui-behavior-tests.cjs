@@ -1888,8 +1888,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const group = at.els['provider-list'].children[0];
   assert.equal(group.children[0].textContent, 'MCP サーバー (OAuth)');
   const [workRow, , workGuide, ossRow] = group.children.slice(1);
-  assert.equal(workGuide.className, 'provider-guide'); assert.equal(workGuide.children[1].textContent, guideOf('atlassian-work'), 'the MCP command with single quotes');
+  assert.equal(workGuide.className, 'provider-fold'); assert.equal(workGuide.open, false, 'the command is folded'); assert.equal(workGuide.children[0].textContent, 'サンドボックスで MCP を登録するコマンド');
+  assert.equal(workGuide.children[1].className, 'provider-guide'); assert.equal(workGuide.children[1].children[1].textContent, guideOf('atlassian-work'), 'the MCP command with single quotes');
   assert.equal(workRow.children[0].children[2].textContent, mcpURL); assert.ok(walk(workRow.children[0].children[3], (n) => /getJiraIssue/.test(n.textContent)).length, 'its read tools');
+  const toolsFold = () => walk(at.els['provider-list'].children[0].children[1], (n) => n.tagName === 'details')[0];
+  assert.equal(toolsFold().open, false, 'the tools are folded'); assert.equal(toolsFold().children[0].textContent, 'ツール: 読み取り 1 個 (許可済み) · ほか 1 個のうち 0 個を許可');
+  toolsFold().open = true; toolsFold().listeners.toggle();
   const refreshOf = (row) => walk(row, (n) => /provider-refresh/.test(n.className))[0];
   assert.match(refreshOf(workRow).textContent, /ゲートウェイが更新しています · 期限/); assert.equal(refreshOf(workRow).dataset.reauthorize, 'false');
   assert.match(refreshOf(ossRow).textContent, /再認可が必要です \(oauth_invalid_grant\)/); assert.equal(refreshOf(ossRow).dataset.reauthorize, 'true');
@@ -1906,6 +1910,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(posts.at(-1), {path: '/api/providers/atlassian-work/tools', body: {tools: ['createJiraIssue']}, csrf: 'csrf123'});
   const allowNote = walk(at.els['provider-list'].children[0].children[1], (n) => /provider-mcp-allow-note/.test(n.className))[0];
   assert.equal(allowNote.textContent, 'atlassian-work の許可するツールを保存し、付けているサンドボックス (api) の規則に反映しました。', 'the result shows in the row, where the owner saved');
+  assert.equal(toolsFold().open, true, 'an open fold stays open as the list is drawn again');
   // The form: the URL, no value input; the button connects.
   at.els['provider-profile'].value = 'iwato-mcp'; at.els['provider-profile'].listeners.change();
   assert.equal(at.els['provider-values'].children.length, 0); assert.equal(at.els['provider-submit'].textContent, 'MCP サーバーに接続'); assert.equal(at.els['provider-url'].hidden, false);

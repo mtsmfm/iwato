@@ -184,7 +184,13 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     // the owner pastes its URL.
     const mcpGroup = group('MCP サーバー');
     await mcpGroup.waitFor();
-    check((await mcpGroup.locator('.provider-guide-command').allInnerTexts()).some((c) => c.endsWith("--header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'")), 'the MCP command is shown with single quotes');
+    check((await mcpGroup.locator('.provider-guide-command').allTextContents()).some((c) => c.endsWith("--header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'")), 'the MCP command is shown with single quotes');
+    {
+      const guide = mcpGroup.locator('.provider-fold', { has: page.locator('.provider-guide-command', { hasText: 'MCP_ATLASSIAN_WORK_TOKEN' }) });
+      check(!(await guide.locator('.provider-guide-command').isVisible()), 'the command is folded at first');
+      await guide.locator('summary').click();
+      check(await guide.locator('.provider-guide-command').isVisible(), 'the command opens');
+    }
     const oss = mcpGroup.locator('.provider-row', { hasText: 'atlassian-oss' });
     check((await oss.innerText()).includes('再認可が必要です'), 'a revoked grant asks for 再接続');
     check(await oss.getByRole('button', { name: '値を変更' }).count() === 0, 'a refreshed credential has no 値を変更');
@@ -196,6 +202,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       const work = mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' });
       const tool = work.locator('.provider-mcp-allow input[value=createJiraIssue]');
       check(!(await tool.isChecked()), 'a tool that is not read-only starts unchecked');
+      const summary = work.locator('.provider-fold > summary');
+      check(!(await tool.isVisible()) && (await summary.innerText()) === 'ツール: 読み取り 2 個 (許可済み) · ほか 1 個のうち 0 個を許可', 'the tools are folded under their counts');
+      await summary.click();
       await tool.check();
       const save = work.getByRole('button', { name: '許可を保存' });
       await save.scrollIntoViewIfNeeded();
@@ -205,6 +214,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       await shot('mcp-allowed.png');
       check(Math.abs((await work.boundingBox()).y - top) < 40, 'saving keeps the row where it was on the screen');
       check(await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).locator('.provider-mcp-allow input[value=createJiraIssue]').isChecked(), 'the allowed tool stays checked after the list is read again');
+      check((await summary.innerText()).endsWith('ほか 1 個のうち 1 個を許可'), 'the count of allowed tools follows');
     }
     // variable: the one the server's command names.
     const authorize = async (expect, variable) => {
@@ -249,7 +259,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const mcpBox = await panel.locator('#provider-oauth').innerText();
     check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
     await byName('MCP サーバー', 'board').waitFor();
-    check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allInnerTexts()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
+    check((await byName('MCP サーバー', 'board').locator('.provider-mcp-url').innerText()) === 'https://board.example.dev/mcp' && (await group('MCP サーバー').locator('.provider-guide-command').allTextContents()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     // A second server: its own variable, so a sandbox can have both.
