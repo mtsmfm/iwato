@@ -15,8 +15,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
-github.com/ai-openshell/sdk-go v0.1.10 h1:gx66TLKjyagtBB4Y23IpftfIzY7K/CvbxiAXcjhEM7A=
-github.com/ai-openshell/sdk-go v0.1.10/go.mod h1:HKJ4TQhsn0PpiI1YGB6UesF9e2rcZZF2BJqTn+VV0mI=
+github.com/ai-openshell/sdk-go v0.1.12 h1:RZpbLHF92OmRxt7XxBQjoepTxrXAD1Ak/4NbhbEMD6A=
+github.com/ai-openshell/sdk-go v0.1.12/go.mod h1:HKJ4TQhsn0PpiI1YGB6UesF9e2rcZZF2BJqTn+VV0mI=
 github.com/akutz/memconn v0.1.0 h1:NawI0TORU4hcOMsMr11g7vwlCdkYeLKXBcxWu2W/P8A=
 github.com/akutz/memconn v0.1.0/go.mod h1:Jo8rI7m0NieZyLI5e2CDlRdRqRRB4S7Xp77ukDjH+Fw=
 github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e h1:4dAU9FXIyQktpoUAgOJK3OTFc/xug0PCXYCqU0FgDKI=
