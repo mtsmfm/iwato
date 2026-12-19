@@ -204,8 +204,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/providers/", s.handleProviders)
 	mux.HandleFunc("/api/provider-profiles", s.handleProviderProfile)
 	mux.HandleFunc("/api/provider-profiles/", s.handleProviderProfile)
-	mux.HandleFunc("/api/oauth/atlassian", s.handleOAuth)
-	mux.HandleFunc("/api/oauth/atlassian/", s.handleOAuth)
 	mux.HandleFunc("/api/oauth/mcp", s.handleOAuth)
 	mux.HandleFunc("/api/oauth/mcp/", s.handleOAuth)
 	mux.HandleFunc("/api/oauth/xai/", s.handleXAIOAuth)

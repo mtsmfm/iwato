@@ -14,7 +14,7 @@ import (
 // provider in the fresh gateway.
 func TestResetCancelsOAuthFlows(t *testing.T) {
 	o := newOAuthTest(t)
-	v := o.start(`{"name":"atlassian-late","scopes":[]}`)
+	v := o.start(`{"name":"jobs-late","scopes":[]}`)
 	o.s.oauth.mu.Lock()
 	f := o.s.oauth.current
 	o.s.oauth.mu.Unlock()
@@ -23,7 +23,7 @@ func TestResetCancelsOAuthFlows(t *testing.T) {
 		t.Fatal("the redirect after the reset taken:", code)
 	}
 	b, _ := json.Marshal(map[string]string{"url": v.RedirectURI + "?code=good-code&state=" + stateOf(t, v.AuthorizeURL)})
-	if code, _ := o.do("POST", "/api/oauth/atlassian/flows/"+v.ID+"/callback", string(b)); code != 404 {
+	if code, _ := o.do("POST", "/api/oauth/mcp/flows/"+v.ID+"/callback", string(b)); code != 404 {
 		t.Fatal("the pasted redirect after the reset taken:", code)
 	}
 	waitClosed(t, v.RedirectURI)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,9 +13,9 @@ import (
 	"time"
 )
 
-// fakeAtlassian is Atlassian's protected resource and authorization server
-// (one TLS test server). No test reaches the network.
-type fakeAtlassian struct {
+// fakeMCPServer is an MCP server with its protected-resource metadata and
+// authorization server (one TLS test server). No test reaches the network.
+type fakeMCPServer struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	// tokenEndpoint overrides the advertised token endpoint.
@@ -30,33 +29,18 @@ type fakeAtlassian struct {
 	// exchange's Basic credentials.
 	authMethods []string
 	basic       string
+	// registration, when set, is the registration's whole answer.
+	registration map[string]any
 	// mcpCalls are the methods /mcp was asked.
 	mcpCalls []string
 }
 
-func (f *fakeAtlassian) oauth() *mcpOAuth {
+func (f *fakeMCPServer) oauth() *mcpOAuth {
 	return &mcpOAuth{Client: f.srv.Client()}
 }
 
-func (f *fakeAtlassian) resource() string { return f.srv.URL + "/v2/mcp" }
-func (f *fakeAtlassian) tokenURL() string { return f.srv.URL + "/oauth/token" }
-
-// backend is the flows' backend: this server in place of Atlassian's.
-func (f *fakeAtlassian) backend() oauthBackend {
-	return atlassianAt{f.oauth(), f.resource(), f.tokenURL()}
-}
-
-type atlassianAt struct {
-	*mcpOAuth
-	resource, tokenURL string
-}
-
-func (a atlassianAt) Discover(ctx context.Context, resource, tokenURL string) (oauthMetadata, error) {
-	if tokenURL == atlassianTokenURL {
-		resource, tokenURL = a.resource, a.tokenURL
-	}
-	return a.mcpOAuth.Discover(ctx, resource, tokenURL)
-}
+// url is the MCP server's URL.
+func (f *fakeMCPServer) url() string { return f.srv.URL + "/mcp" }
 
 func mapKeys(m map[string]string) []string {
 	var out []string
@@ -113,36 +97,10 @@ func waitClosed(t *testing.T, redirect string) {
 	}
 }
 
-// The profile: refresh by the gateway at Atlassian's token URL, the MCP
-// path only, mise's claude.
-func TestAtlassianProfile(t *testing.T) {
-	prof, ok := profileByID(atlassianProfileID)
-	if !ok || !prof.OAuth || prof.Guide != `claude mcp add --transport http atlassian 'https://mcp.atlassian.com/v2/mcp?tools=all' --header 'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'` {
-		t.Fatalf("%+v", prof)
-	}
-	p := prof.proto()
-	c := p.Credentials[0]
-	r := c.Refresh
-	if c.EnvVars[0] != "ATLASSIAN_ACCESS_TOKEN" || c.AuthStyle != "bearer" || r.TokenUrl != "https://auth.atlassian.com/oauth/token" || r.Strategy.String() != "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN" || len(r.Scopes) != 0 {
-		t.Fatal(c)
-	}
-	if len(r.Material) != 2 || r.Material[0].Name != "client_id" || r.Material[0].Secret || r.Material[1].Name != "refresh_token" || !r.Material[1].Secret {
-		t.Fatal(r.Material)
-	}
-	e := initialEndpoints(t, atlassianProfileID)
-	if len(e) != 1 || e[0].Host != "mcp.atlassian.com" || e[0].Port != 443 || e[0].Path != "/v2/mcp/**" || e[0].Protocol != "mcp" || e[0].Mcp == nil || e[0].Mcp.AllowAllKnownMcpMethods == nil || !*e[0].Mcp.AllowAllKnownMcpMethods ||
-		len(e[0].Rules) != 1 || e[0].Rules[0].Allow.Method != "tools/call" || !slices.Contains(e[0].Rules[0].Allow.Params["name"].Any, "searchJiraIssuesUsingJql") || slices.Contains(e[0].Rules[0].Allow.Params["name"].Any, "execute") {
-		t.Fatal(e)
-	}
-	if len(p.Binaries) != 2 || p.Binaries[0].Path != "/home/dev/.local/share/claude/versions/*" || p.Binaries[1].Path != "/home/dev/.local/share/mise/installs/claude/*/claude" {
-		t.Fatal(p.Binaries)
-	}
-}
-
 // serveMCP is the MCP server's endpoint: initialize opens a session,
 // tools/list answers two pages, the first as an event stream after a
 // notification.
-func (f *fakeAtlassian) serveMCP(w http.ResponseWriter, r *http.Request) {
+func (f *fakeMCPServer) serveMCP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer at-SECRET-1" {
 		w.WriteHeader(401)
 		return
@@ -187,27 +145,21 @@ func (f *fakeAtlassian) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// oauthFlowTest drives a sign-in flow through the server's API.
+// oauthFlowTest drives a sign-in flow through the server's API, for the
+// MCP server at url (start adds it to a body without one).
 type oauthFlowTest struct {
-	t  *testing.T
-	s  *Server
-	do func(method, path, body string) (int, string)
+	t   *testing.T
+	s   *Server
+	do  func(method, path, body string) (int, string)
+	url string
 }
 
-func newFakeAtlassian(t *testing.T) *fakeAtlassian {
-	f := &fakeAtlassian{}
+func newFakeMCPServer(t *testing.T) *fakeMCPServer {
+	f := &fakeMCPServer{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/oauth-protected-resource/v2/mcp", func(w http.ResponseWriter, r *http.Request) {
-		jsonResponse(w, 200, map[string]any{
-			"resource":                 f.srv.URL + "/v2/mcp",
-			"authorization_servers":    []string{f.srv.URL + "/tenant1"},
-			"bearer_methods_supported": []string{"header"},
-			"scopes_supported":         atlassianScopes,
-		})
-	})
-	// Another MCP server on the same authorization server, with tools.
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
-		jsonResponse(w, 200, map[string]any{"resource": f.srv.URL + "/mcp", "authorization_servers": []string{f.srv.URL + "/tenant1"}, "scopes_supported": []string{"jobs:read", "jobs:write"}})
+		jsonResponse(w, 200, map[string]any{"resource": f.srv.URL + "/mcp", "authorization_servers": []string{f.srv.URL + "/tenant1"},
+			"bearer_methods_supported": []string{"header"}, "scopes_supported": []string{"jobs:read", "jobs:write"}})
 	})
 	mux.HandleFunc("/mcp", f.serveMCP)
 	mux.HandleFunc("/.well-known/oauth-authorization-server/tenant1", func(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +192,12 @@ func newFakeAtlassian(t *testing.T) *fakeAtlassian {
 		}
 		f.mu.Lock()
 		f.registered = append(f.registered, body)
+		answer := f.registration
 		f.mu.Unlock()
+		if answer != nil {
+			jsonResponse(w, 201, answer)
+			return
+		}
 		resp := map[string]any{"client_id": "client-123", "token_endpoint_auth_method": "none", "redirect_uris": body["redirect_uris"]}
 		if m := body["token_endpoint_auth_method"]; m != "none" {
 			resp["token_endpoint_auth_method"], resp["client_secret"] = m, "cs-SECRET-1"
@@ -275,7 +232,15 @@ func newFakeAtlassian(t *testing.T) *fakeAtlassian {
 
 func (o *oauthFlowTest) start(body string) flowView {
 	o.t.Helper()
-	code, resp := o.do("POST", "/api/oauth/atlassian/start", body)
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) != nil {
+		o.t.Fatal(body)
+	}
+	if _, ok := m["url"]; !ok && o.url != "" {
+		m["url"] = o.url
+	}
+	b, _ := json.Marshal(m)
+	code, resp := o.do("POST", "/api/oauth/mcp/start", string(b))
 	var v flowView
 	if code != 200 || json.Unmarshal([]byte(resp), &v) != nil {
 		o.t.Fatal(code, resp)
@@ -285,7 +250,7 @@ func (o *oauthFlowTest) start(body string) flowView {
 
 func (o *oauthFlowTest) flow(id string) flowView {
 	o.t.Helper()
-	code, resp := o.do("GET", "/api/oauth/atlassian/flows/"+id, "")
+	code, resp := o.do("GET", "/api/oauth/mcp/flows/"+id, "")
 	var v flowView
 	if code != 200 || json.Unmarshal([]byte(resp), &v) != nil {
 		o.t.Fatal(code, resp)

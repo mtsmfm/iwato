@@ -240,13 +240,16 @@ func fakeValidate(rules map[string]v1.NetworkPolicyRule) error {
 }
 
 // fakeBindings refuses bindings as the gateway does: to a provider that is
-// not attached, or whose profile has endpoints. The caller holds d.mu.
+// not attached, or whose profile has endpoints (not Iwato's, nor an MCP
+// server's). The caller holds d.mu.
 func (d *Fake) fakeBindings(name string, rules map[string]v1.NetworkPolicyRule) error {
 	for _, p := range boundProviders(rules) {
 		if !slices.Contains(d.prov.attached[name], p) {
 			return fmt.Errorf("credential_binding references provider '%s', but that provider is not attached to the sandbox", p)
 		}
-		if _, ok := builtinProfile(d.prov.list[p].Profile); !ok && !d.prov.bare[d.prov.list[p].Profile] {
+		prof := d.prov.list[p].Profile
+		_, builtin := builtinProfile(prof)
+		if _, mcp := mcpServerOf(prof); !builtin && !mcp {
 			return fmt.Errorf("credential_binding provider '%s' profile already defines endpoints; profile endpoints remain the credential boundary", p)
 		}
 	}

@@ -18,8 +18,7 @@ Iwato のプロバイダーの種類:
 | 「Grok Build」 | `XAI_OAUTH_TOKEN` | xAI のアカウントでログイン (下記) |
 | 「Codex」 | `CODEX_CHATGPT_ACCESS_TOKEN`、`CODEX_CHATGPT_ACCOUNT_ID` | ChatGPT のアカウントでログイン (下記)。chatgpt.com/backend-api/codex と /backend-api/wham に送ります |
 | OpenRouter | `OPENROUTER_API_KEY` | openrouter.ai/api |
-| 「Atlassian」 | `ATLASSIAN_ACCESS_TOKEN` | OAuth (下記)。`claude` が mcp.atlassian.com/v2/mcp に送ります |
-| 「MCP サーバー (OAuth)」 | `MCP_名前_TOKEN` | URL で指定するリモートの MCP サーバーに OAuth で接続 (下記)。`claude` がその URL に送ります |
+| 「MCP サーバー (OAuth)」 | `MCP_名前_TOKEN` | URL で指定するリモートの MCP サーバー (Jira と Confluence の Atlassian のもの、Linear など) に OAuth で接続 (下記)。`claude` がその URL に送ります |
 | GitHub | `GH_TOKEN`、`GITHUB_TOKEN` | `gh` と HTTPS の git が使います。読み取りと clone・fetch。書き込みと push は提案の承認で |
 | Hugging Face | `HF_TOKEN`、`HUGGING_FACE_HUB_TOKEN` | ダウンロードだけ。アップロードはポリシーの提案の承認で。ファイルの CDN (`*.hf.co` など) には値を送らないので、その提案は読み取りで承認します |
 | Civitai | `CIVITAI_API_TOKEN`、`CIVITAI_TOKEN` | 読み取りとダウンロードだけ。生成 (Buzz を使う) は提案の承認で。ダウンロードの転送先には値を送らないので、その提案は読み取りで承認します |
@@ -30,7 +29,7 @@ Iwato のプロバイダーの種類:
 | Cloudflare | `CLOUDFLARE_API_TOKEN` | 読み取りだけ (api.cloudflare.com/client/v4)。デプロイや DNS の変更は提案の承認で。`CLOUDFLARE_ACCOUNT_ID` は秘密ではないので自分で設定 |
 | Backblaze B2 | `B2_APPLICATION_KEY_ID`、`B2_APPLICATION_KEY` (と `RCLONE_B2_ACCOUNT`、`RCLONE_B2_KEY`) | B2 のネイティブ API (`b2` CLI、b2sdk、rclone の b2)。キーは api.backblazeb2.com の認証にだけ送ります。読み取りとダウンロードだけで、アップロード・削除・バケットの変更は提案の承認で (アップロード先の `pod-*.backblaze.com` にはキーを送りません)。認証で 24 時間有効なトークンが返り、サンドボックスから見えます。キーは使うバケットと権限に絞って作ってください。S3 互換 API には使えません |
 
-実機で確かめたのは今のところ GitHub と「Atlassian」だけです。
+実機で確かめたのは今のところ GitHub と、専用の種類だったころの Atlassian (今は「MCP サーバー」に置き換え) だけです。
 
 種類ごとの OpenShell のプロファイルは「プロファイルを YAML で見る」で見られます。どこから来たものか (Iwato 同梱、カスタム、ゲートウェイから) を印で示します。OpenShell の CLI で取り込んだプロファイルはゲートウェイから読み、OpenShell の形式の YAML に書き出すので、元のファイルのコメントや書式は残りません。
 
@@ -38,15 +37,14 @@ Iwato にないプロファイルのプロバイダー (OpenShell の CLI で作
 
 ## 認証情報の送り先
 
-認証情報は、ポリシーの宛先のうち認証情報を付けたものにだけ送られます ([ADR 0022](../../adr/0022-iwato-owns-the-sandbox-policy.md))。Iwato の種類は自分の宛先を持たず、プロバイダーを付けるとその規則がサンドボックスのポリシーに加わり (「認証情報: 名前」と表示)、外すとその認証情報を付けた宛先がすべてポリシーから外れます。規則が許すのは種類に要るものです: GitHub は読み取り (API の GET、GraphQL の query) と clone・fetch、Claude Code・Grok Build・OpenRouter はそれぞれの API、「Atlassian」は読み取るだけのツール、MCP サーバーはサーバーが読み取り専用と示すツール、ほかは表のとおりです。規則はほかの規則と同じように直せます。
+認証情報は、ポリシーの宛先のうち認証情報を付けたものにだけ送られます ([ADR 0022](../../adr/0022-iwato-owns-the-sandbox-policy.md))。Iwato の種類は自分の宛先を持たず、プロバイダーを付けるとその規則がサンドボックスのポリシーに加わり (「認証情報: 名前」と表示)、外すとその認証情報を付けた宛先がすべてポリシーから外れます。規則が許すのは種類に要るものです: GitHub は読み取り (API の GET、GraphQL の query) と clone・fetch、Claude Code・Grok Build・OpenRouter はそれぞれの API、MCP サーバーはサーバーが読み取り専用と示すツール、ほかは表のとおりです。規則はほかの規則と同じように直せます。
 
 書き込みは提案から許可します。認証情報を付けた宛先の下への提案を承認すると、最初から認証情報が付きます。認証情報の宛先のホストへの提案では、承認の画面で付けるかを選べます (最初は付けません)。プロバイダーはどのサンドボックスでも共通ですが、規則はサンドボックスごとです。
 
 プロキシで絞れないものは、認証情報自体で絞ってください:
 
 - GitHub: GraphQL の引数と、push で書き込むブランチは見られません。使うリポジトリと権限に絞った [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens) を使います。
-- 「Atlassian」: ツールの引数 (どのサイト・プロジェクトか) は見られないので、OAuth のスコープで絞ります。MCP はプロバイダーの画面に出るコマンドで登録してください。URL の最後が `?tools=all` なので、どのツールも自分の名前で呼ばれます。付けないと Atlassian はほとんどのツールを `execute` 系のツール経由で呼び、そのツールは引数でツールの名前を渡すので読み取りのツールになりません。付けずに登録したものは `claude mcp remove atlassian` で消して登録し直せます。
-- MCP サーバー: ツールは名前でしか絞れず、読み取りとして許可するのはサーバー自身が読み取り専用 (`readOnlyHint`) と示すツールです。信頼できるサーバーだけをつなぎ、接続したときに出る一覧を確かめてください。
+- MCP サーバー: ツールは名前でしか絞れず、引数 (どのサイト・プロジェクトか) は見られないので、OAuth のスコープで絞ります。読み取りとして許可するのはサーバー自身が読み取り専用 (`readOnlyHint`) と示すツールです。信頼できるサーバーだけをつなぎ、接続したときに出る一覧を確かめてください。Atlassian の URL は最後が `?tools=all` なので、どのツールも自分の名前で呼ばれます。付けないと Atlassian はほとんどのツールを `execute` 系のツール経由で呼び、そのツールは引数でツールの名前を渡すので読み取りのツールになりません。
 
 これより前に作ったプロバイダー (それぞれ自分のプロファイルを持つもの) は、作ったときのまま動き、そう表示されます。規則をポリシーで扱うには追加し直してください。
 
@@ -56,17 +54,15 @@ Iwato にないプロファイルのプロバイダー (OpenShell の CLI で作
 
 ## OAuth のプロバイダー
 
-Atlassian、MCP サーバー、Claude のアカウントでのログイン、xAI のサブスクリプションでは、Iwato がログインを行い、refresh token をゲートウェイに渡し (以後はゲートウェイが更新します)、自分では持ちません ([ADR 0009](../../adr/0009-refresh-tokens-stay-in-the-gateway.md))。Iwato の設定フォルダーに refresh token が置かれることはありません。
-
-### Atlassian (Jira、Confluence)
-
-「Atlassian」のプロバイダーを追加すると、スコープ (既定は Jira と Confluence の読み書き・検索、ユーザー情報、更新用の `offline_access`) を選んで Atlassian の認可ページを開きます。スマホなど別の端末で許可したときは、許可のあとに開けなかったページのアドレスをコピーして Iwato に貼り付けます。サンドボックスでは、「プロバイダー」に表示されるコマンドで `claude` に MCP サーバーを登録します。「プロバイダー」には更新の状態が出て、「今すぐ更新」ですぐに更新できます。許可を取り直す必要があるときは「再接続」を使います (Claude のログインと xAI のサブスクリプションも同じ)。再接続するとプレースホルダーが変わるので、付けているサンドボックスは再起動が要ります。
+MCP サーバー、Claude のアカウントでのログイン、xAI のサブスクリプションでは、Iwato がログインを行い、refresh token をゲートウェイに渡し (以後はゲートウェイが更新します)、自分では持ちません ([ADR 0009](../../adr/0009-refresh-tokens-stay-in-the-gateway.md))。Iwato の設定フォルダーに refresh token が置かれることはありません。
 
 ### URL で指定する MCP サーバー
 
-「MCP サーバー (OAuth)」は、クライアントを自分で登録させる (dynamic client registration) リモートの MCP サーバー (Linear、Notion、Sentry、Cloudflare、Hugging Face など) につなぎます。URL を入れます。名前を空にするとホスト名から付け (`mcp.linear.app` なら `linear`)、変数は `MCP_名前_TOKEN` (`MCP_LINEAR_TOKEN`) です。Iwato は `Iwato (名前)` として登録するので、サーバーの許可の画面や接続済みアプリの一覧にプロバイダー名が出ます。スコープは最初、サーバーが示すものすべてに印が付いています。許可すると Iwato はサーバーのツールを一度読み、許可されたスコープ、最初から許可するツール (サーバーが読み取り専用と示すもの)、提案の承認が要るそれ以外のツール、サンドボックスの `claude` に登録するコマンドを表示します。クライアントにシークレットを発行するサーバーにもつなげます (シークレットは refresh token と一緒にゲートウェイに渡します)。事前にクライアントの登録が要るサーバー (GitHub、Asana のもの) にはこの方法ではつなげません。
+「MCP サーバー (OAuth)」は、クライアントを自分で登録させる (dynamic client registration) リモートの MCP サーバー (Atlassian の Jira と Confluence: `https://mcp.atlassian.com/v2/mcp?tools=all` (URL の欄の候補にあります)、Linear、Notion、Sentry、Cloudflare、Hugging Face など) につなぎます。URL を入れます。名前を空にするとホスト名から付け (`mcp.linear.app` なら `linear`)、変数は `MCP_名前_TOKEN` (`MCP_LINEAR_TOKEN`) です。Iwato は `Iwato (名前)` として登録するので、サーバーの許可の画面や接続済みアプリの一覧にプロバイダー名が出ます。スコープは最初、サーバーが示すものすべてに印が付いているので、要らないものは外します。サーバーのページで許可します。スマホなど別の端末で許可したときは、許可のあとに開けなかったページのアドレスをコピーして Iwato に貼り付けます。許可すると Iwato はサーバーのツールを一度読み、許可されたスコープ、最初から許可するツール (サーバーが読み取り専用と示すもの)、提案の承認が要るそれ以外のツール、サンドボックスの `claude` に登録するコマンドを表示します。クライアントにシークレットを発行するサーバーにもつなげます (シークレットは refresh token と一緒にゲートウェイに渡します)。事前にクライアントの登録が要るサーバー (GitHub、Asana のもの) にはこの方法ではつなげません。
 
-「再接続」はツールを読み直します。付けているサンドボックスの規則は変わらないので、新しい一覧にするにはプロバイダーを外して付け直します。プロバイダーを削除すると、その種類も消えます。
+「プロバイダー」には更新の状態が出て、「今すぐ更新」ですぐに更新できます。許可を取り直す必要があるときは「再接続」を使います (Claude のログインと xAI のサブスクリプションも同じ)。再接続するとプレースホルダーが変わるので、付けているサンドボックスは再起動が要ります。「再接続」はツールも読み直しますが、付けているサンドボックスの規則は変わらないので、新しい一覧にするにはプロバイダーを外して付け直します。プロバイダーを削除すると、その種類も消えます。違うサーバーのプロバイダーは 1 つのサンドボックスにいくつでも付けられますが、同じサーバーのプロバイダーを 2 つは付けられません (OpenShell が 1 つの宛先に 2 つの認証情報を認めないため)。
+
+以前の「Atlassian」の種類のプロバイダーは、Iwato がもう扱わない種類として表示されます。削除して Atlassian を URL でつなぎ直し、サンドボックスでは新しいコマンドで MCP を登録し直してください (変数は `MCP_名前_TOKEN` に変わります)。
 
 ### Claude Code の Claude のアカウントでのログイン
 

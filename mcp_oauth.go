@@ -17,22 +17,19 @@ import (
 	"time"
 )
 
-// Iwato's OAuth client for a remote MCP server (ADR 0036): Atlassian's
-// (atlassianResource) or one the owner names by its URL. Iwato runs on the
-// owner's PC, so the browser that authorizes it reaches its loopback
+// Iwato's OAuth client for a remote MCP server the owner names by its URL
+// (ADR 0036). Iwato runs on the owner's PC, so the browser that authorizes it reaches its loopback
 // redirect (http://127.0.0.1:PORT/callback); a phone pastes the failed
 // redirect's URL instead (mcp_oauth_flow.go).
 //
 //   - discovery: the resource's protected-resource metadata (RFC 9728),
 //     then its authorization server's metadata (RFC 8414, else OpenID
-//     Connect's). A known server's token endpoint must be the profile's
-//     token_url: the gateway refreshes there (OpenShell keeps token URLs in
-//     the profile), so a different one means the profile is out of date,
-//     and Iwato stops. Another server's becomes its profile's token_url.
+//     Connect's). Its token endpoint becomes the provider's profile's
+//     token_url (OpenShell keeps token URLs in the profile).
 //   - a client by dynamic client registration (RFC 7591), one per flow:
-//     the redirect's port changes. A public client when the server takes
-//     one, else a confidential one, whose secret goes to the gateway with
-//     the refresh token. Client ID Metadata Documents need an https URL
+//     the redirect's port changes. Public when the server answers without
+//     a secret, else confidential: its secret goes to the gateway with the
+//     refresh token. Client ID Metadata Documents need an https URL
 //     Iwato does not have.
 //   - PKCE S256, state, and the resource indicator (RFC 8707) on the
 //     authorization and the code exchange. Whether the server takes the
@@ -77,11 +74,9 @@ type oauthTokens struct {
 }
 
 // oauthBackend talks to the MCP server and its authorization server:
-// mcpOAuth, or the fake's (fake_atlassian.go).
+// mcpOAuth, or the fake's (fake_mcp_oauth.go).
 type oauthBackend interface {
-	// Discover reads the metadata of resource; tokenURL, when not empty,
-	// is the token endpoint the profile expects.
-	Discover(ctx context.Context, resource, tokenURL string) (oauthMetadata, error)
+	Discover(ctx context.Context, resource string) (oauthMetadata, error)
 	Register(ctx context.Context, md oauthMetadata, redirectURI, clientName string) (oauthClient, error)
 	Exchange(ctx context.Context, md oauthMetadata, client oauthClient, code, verifier, redirectURI string) (oauthTokens, error)
 	// Tools lists the MCP server's tools (mcp_tools.go).
@@ -95,10 +90,6 @@ type mcpOAuth struct {
 func newMCPOAuth() *mcpOAuth {
 	return &mcpOAuth{Client: &http.Client{Timeout: 30 * time.Second}}
 }
-
-// errTokenURL: the authorization server's token endpoint is not the
-// profile's.
-var errTokenURL = errors.New("token endpoint differs from the profile's token_url")
 
 const maxOAuthBody = 1 << 20
 
@@ -165,7 +156,7 @@ func resourceCovers(named, asked string) bool {
 	return p == "" || a.Path == p || strings.HasPrefix(a.Path, p+"/")
 }
 
-func (a *mcpOAuth) Discover(ctx context.Context, resource, tokenURL string) (oauthMetadata, error) {
+func (a *mcpOAuth) Discover(ctx context.Context, resource string) (oauthMetadata, error) {
 	res, err := httpsURL(resource)
 	if err != nil {
 		return oauthMetadata{}, err
@@ -214,30 +205,21 @@ func (a *mcpOAuth) Discover(ctx context.Context, resource, tokenURL string) (oau
 	if strings.TrimSuffix(as.Issuer, "/") != trimmed {
 		return oauthMetadata{}, fmt.Errorf("authorization server metadata names the issuer %q, not %q", as.Issuer, issuer)
 	}
-	if tokenURL != "" && as.TokenEndpoint != tokenURL {
-		return oauthMetadata{}, fmt.Errorf("%w: %q, the profile has %q", errTokenURL, as.TokenEndpoint, tokenURL)
-	}
-	tu, err := httpsURL(as.TokenEndpoint)
-	if err != nil || tu.RawQuery != "" {
+	if tu, err := httpsURL(as.TokenEndpoint); err != nil || tu.RawQuery != "" {
 		return oauthMetadata{}, fmt.Errorf("token_endpoint: not an https URL: %q", as.TokenEndpoint)
 	}
 	if as.RegistrationEndpoint == "" {
 		return oauthMetadata{}, errors.New("the authorization server does not offer dynamic client registration (no registration_endpoint)")
 	}
 	for what, e := range map[string]string{"authorization_endpoint": as.AuthorizationEndpoint, "registration_endpoint": as.RegistrationEndpoint} {
-		u, err := httpsURL(e)
-		if err != nil {
+		if _, err := httpsURL(e); err != nil {
 			return oauthMetadata{}, fmt.Errorf("%s: %w", what, err)
-		}
-		// A known server's token endpoint is Iwato's own: the browser goes
-		// and Iwato registers only on its host.
-		if tokenURL != "" && u.Host != tu.Host {
-			return oauthMetadata{}, fmt.Errorf("%s is on %s, not on the token endpoint's host %s", what, u.Host, tu.Host)
 		}
 	}
 	if !slices.Contains(as.ChallengeMethods, "S256") {
 		return oauthMetadata{}, errors.New("the authorization server does not support PKCE S256")
 	}
+	// What registration asks for; the answer decides (Register).
 	if len(as.AuthMethods) == 0 {
 		as.AuthMethods = []string{"client_secret_basic"} // RFC 8414's default
 	}
@@ -271,8 +253,10 @@ func (a *mcpOAuth) Discover(ctx context.Context, resource, tokenURL string) (oau
 
 var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9._~:/+=-]{1,256}$`)
 
-// Register registers a client for redirectURI (RFC 7591): public when
-// discovery found the server takes one.
+// Register registers a client for redirectURI (RFC 7591), asking for
+// md.AuthMethod. The answer decides: the method it names, else
+// confidential when it carries a secret (by the method asked, or RFC
+// 8414's default when that was none) and public when not.
 func (a *mcpOAuth) Register(ctx context.Context, md oauthMetadata, redirectURI, clientName string) (oauthClient, error) {
 	body, _ := json.Marshal(map[string]any{
 		"client_name":                clientName,
@@ -308,7 +292,13 @@ func (a *mcpOAuth) Register(ctx context.Context, md oauthMetadata, redirectURI, 
 	}
 	c := oauthClient{ID: reg.ClientID, AuthMethod: reg.AuthMethod}
 	if c.AuthMethod == "" {
-		c.AuthMethod = md.AuthMethod
+		c.AuthMethod = "none"
+		if reg.ClientSecret != "" {
+			c.AuthMethod = md.AuthMethod
+			if c.AuthMethod == "none" {
+				c.AuthMethod = "client_secret_basic"
+			}
+		}
 	}
 	switch c.AuthMethod {
 	case "none":
@@ -427,35 +417,6 @@ func safeCode(s string) string {
 }
 
 var scopePattern = regexp.MustCompile(`^[A-Za-z0-9:._/-]{1,128}$`)
-
-// atlassianScopes are the scopes Atlassian's metadata lists: the fake
-// backend's discovery (fake_atlassian.go) and the tests' Atlassian use them.
-var atlassianScopes = []string{
-	"offline_access", "read:me", "read:account", "email",
-	"read:jira:agent-interface", "write:jira:agent-interface", "search:jira:agent-interface",
-	"read:confluence:agent-interface", "write:confluence:agent-interface", "search:confluence:agent-interface",
-	"read:rovo:agent-interface", "read:bitbucket:agent-interface", "write:bitbucket:agent-interface",
-}
-
-// defaultAtlassianScopes are the ones the dialog checks first: refresh,
-// the user's identity and reading, writing and searching Jira and
-// Confluence through the MCP (*:agent-interface).
-func defaultAtlassianScopes(supported []string) []string {
-	out := []string{"offline_access"}
-	for _, s := range supported {
-		switch {
-		case s == "read:me":
-		case strings.HasSuffix(s, ":agent-interface") && (strings.HasPrefix(s, "read:") || strings.HasPrefix(s, "write:") || strings.HasPrefix(s, "search:")) &&
-			(strings.Contains(s, "jira") || strings.Contains(s, "confluence")):
-		default:
-			continue
-		}
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
 
 // checkScopes accepts the scopes the owner chose: known ones (when the
 // resource lists them) and, with offline, offline_access, which the

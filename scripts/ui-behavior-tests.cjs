@@ -1857,53 +1857,60 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
 
   {
-  // Atlassian: connected by OAuth (no value), the gateway's refresh state, 再接続, the flow with a pasted callback.
+  // An MCP server by its URL: connected by OAuth (no value), the gateway's refresh state, 再接続, the flow with a pasted callback.
   const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); n.children.forEach((c) => walk(c, pred, out)); return out; };
   const byText = (root, t) => walk(root, (n) => n.textContent === t)[0];
+  const mcpURL = 'https://mcp.atlassian.com/v2/mcp?tools=all';
+  const guideOf = (name) => 'claude mcp add --transport http ' + name + " '" + mcpURL + "' --header 'Authorization: Bearer ${MCP_" + name.toUpperCase().replace(/-/g, '_') + "_TOKEN}'";
+  const server = (name) => ({url: mcpURL, guide: guideOf(name), readTools: ['getJiraIssue'], otherTools: ['createJiraIssue'], scope: 'offline_access read:jira-work'});
   const profiles = [{id: 'iwato-github', label: 'GitHub', note: '', credentials: [{name: 'token', label: 'トークン'}]},
-    {id: 'iwato-atlassian', label: 'Atlassian', note: 'ATLASSIAN_ACCESS_TOKEN', oauth: true, guide: "claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp --header 'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'", credentials: [{name: 'access_token', label: 'x'}]}];
-  const provs = [{name: 'atlassian-work', profile: 'iwato-atlassian', keys: ['ATLASSIAN_ACCESS_TOKEN'], attached: ['api'], refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z', nextRefreshAt: '2026-10-08T04:55:00Z'}},
-    {name: 'atlassian-oss', profile: 'iwato-atlassian', keys: ['ATLASSIAN_ACCESS_TOKEN'], attached: [], refresh: {status: 'reauthorization_required', recovery: 'reauthorize', failureCode: 'oauth_invalid_grant'}}];
+    {id: 'iwato-mcp', label: 'MCP サーバー (OAuth)', note: '', oauth: true, oauthFlow: 'mcp', credentials: []}];
+  const provs = [{name: 'atlassian-work', profile: 'iwato-mcp-atlassian-work', mcp: server('atlassian-work'), keys: ['MCP_ATLASSIAN_WORK_TOKEN'], attached: ['api'], refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z', nextRefreshAt: '2026-10-08T04:55:00Z'}},
+    {name: 'atlassian-oss', profile: 'iwato-mcp-atlassian-oss', mcp: server('atlassian-oss'), keys: ['MCP_ATLASSIAN_OSS_TOKEN'], attached: [], refresh: {status: 'reauthorization_required', recovery: 'reauthorize', failureCode: 'oauth_invalid_grant'}}];
   const posts = []; let flow = null; let authorizeURL = 'https://auth.atlassian.com/authorize?client_id=c&state=s';
   const handler = (path, opt) => {
-    if (path === '/api/oauth/atlassian') return response({scopes: [{name: 'offline_access', default: true}, {name: 'read:me', default: true}, {name: 'read:rovo:agent-interface', default: false}]});
+    if (path === '/api/oauth/mcp?url=' + encodeURIComponent(mcpURL)) return response({scopes: [{name: 'offline_access', default: true}, {name: 'read:jira-work', default: true}, {name: 'write:jira-work', default: false}]});
     if (opt?.method === 'POST') {
       const body = JSON.parse(opt.body); posts.push({path, body, csrf: opt.headers['X-CSRF-Token']});
-      if (path === '/api/oauth/atlassian/start') { flow = {id: 'f'.repeat(32), name: body.name, status: 'waiting', authorizeURL, redirectURI: 'http://127.0.0.1:50123/callback', guide: profiles[1].guide}; return response(flow); }
+      if (path === '/api/oauth/mcp/start') { flow = {id: 'f'.repeat(32), name: body.name, status: 'waiting', authorizeURL, redirectURI: 'http://127.0.0.1:50123/callback', guide: guideOf(body.name)}; return response(flow); }
       if (path.endsWith('/callback')) { flow = {...flow, status: 'exchanging', authorizeURL: ''}; return response(flow); }
       if (path.endsWith('/cancel')) { flow = {...flow, status: 'canceled'}; return response(flow); }
       return response({ok: true});
     }
-    if (path.startsWith('/api/oauth/atlassian/flows/')) return response(flow);
+    if (path.startsWith('/api/oauth/mcp/flows/')) return response(flow);
     return response({profiles, providers: provs});
   };
   const at = await environment({fake: false, status: 'running'}); at.setProviderHandler(handler);
   at.els['provider-button'].listeners.click(); await flush();
   const group = at.els['provider-list'].children[0];
-  assert.equal(group.children[0].textContent, 'Atlassian');
-  const guide = group.children[1]; assert.equal(guide.className, 'provider-guide'); assert.equal(guide.children[1].textContent, profiles[1].guide, 'the MCP command with single quotes');
-  const [workRow, , ossRow] = group.children.slice(2);
-  assert.match(workRow.children[0].children[2].textContent, /ゲートウェイが更新しています · 期限/); assert.equal(workRow.children[0].children[2].dataset.reauthorize, 'false');
-  assert.match(ossRow.children[0].children[2].textContent, /再認可が必要です \(oauth_invalid_grant\)/); assert.equal(ossRow.children[0].children[2].dataset.reauthorize, 'true');
+  assert.equal(group.children[0].textContent, 'MCP サーバー (OAuth)');
+  const [workRow, , workGuide, ossRow] = group.children.slice(1);
+  assert.equal(workGuide.className, 'provider-guide'); assert.equal(workGuide.children[1].textContent, guideOf('atlassian-work'), 'the MCP command with single quotes');
+  assert.equal(workRow.children[0].children[2].textContent, mcpURL); assert.ok(walk(workRow.children[0].children[3], (n) => /getJiraIssue/.test(n.textContent)).length, 'its read tools');
+  const refreshOf = (row) => walk(row, (n) => /provider-refresh/.test(n.className))[0];
+  assert.match(refreshOf(workRow).textContent, /ゲートウェイが更新しています · 期限/); assert.equal(refreshOf(workRow).dataset.reauthorize, 'false');
+  assert.match(refreshOf(ossRow).textContent, /再認可が必要です \(oauth_invalid_grant\)/); assert.equal(refreshOf(ossRow).dataset.reauthorize, 'true');
   assert.deepEqual(ossRow.children[1].children.map((b) => b.textContent), ['再接続', '削除', 'プロファイルを YAML で見る'], 'no 値を変更 for a refreshed credential');
   assert.match(ossRow.children[1].children[0].className, /button-primary/);
   assert.deepEqual(workRow.children[1].children.map((b) => b.textContent), ['今すぐ更新', '再接続', '削除', 'プロファイルを YAML で見る']);
   workRow.children[1].children[0].click(); await flush();
   assert.equal(posts.at(-1).path, '/api/providers/atlassian-work/rotate'); assert.match(at.els['provider-status'].textContent, /atlassian-work のアクセストークンをゲートウェイが更新しました/);
-  // The form: no value input; the button connects.
-  at.els['provider-profile'].value = 'iwato-atlassian'; at.els['provider-profile'].listeners.change();
-  assert.equal(at.els['provider-values'].children.length, 0); assert.equal(at.els['provider-submit'].textContent, 'Atlassian に接続');
+  // The form: the URL, no value input; the button connects.
+  at.els['provider-profile'].value = 'iwato-mcp'; at.els['provider-profile'].listeners.change();
+  assert.equal(at.els['provider-values'].children.length, 0); assert.equal(at.els['provider-submit'].textContent, 'MCP サーバーに接続'); assert.equal(at.els['provider-url'].hidden, false);
   at.els['provider-name'].value = 'atlassian-work'; at.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
   assert.match(at.els['provider-form-status'].textContent, /もうあります/); assert.equal(at.els['provider-oauth'].hidden, true);
-  at.els['provider-name'].value = 'atlassian-new'; at.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
+  at.els['provider-name'].value = 'atlassian-new'; at.els['provider-url'].value = 'http://x'; at.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
+  assert.match(at.els['provider-form-status'].textContent, /https:\/\/ で始まる/); assert.equal(at.els['provider-oauth'].hidden, true);
+  at.els['provider-name'].value = 'atlassian-new'; at.els['provider-url'].value = ' ' + mcpURL; at.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
   const box = at.els['provider-oauth']; assert.equal(box.hidden, false);
-  assert.equal(box.children[0].children[0].textContent, 'Atlassian に接続: atlassian-new');
+  assert.equal(box.children[0].children[0].textContent, 'MCP サーバーに接続: atlassian-new');
   const form = box.children[1]; const checks = walk(form, (n) => n.type === 'checkbox');
-  assert.deepEqual(checks.map((c) => [c.value, c.checked, c.disabled]), [['offline_access', true, true], ['read:me', true, false], ['read:rovo:agent-interface', false, false]]);
-  checks[2].checked = true; walk(form, (n) => n.placeholder?.startsWith('ほかのスコープ'))[0].value = ' write:jira:agent-interface ';
+  assert.deepEqual(checks.map((c) => [c.value, c.checked, c.disabled]), [['offline_access', true, true], ['read:jira-work', true, false], ['write:jira-work', false, false]]);
+  checks[2].checked = true; walk(form, (n) => n.placeholder?.startsWith('ほかのスコープ'))[0].value = ' manage:jira-configuration ';
   form.listeners.submit({preventDefault() {}}); await flush();
-  assert.deepEqual(posts.at(-1), {path: '/api/oauth/atlassian/start', body: {name: 'atlassian-new', scopes: ['offline_access', 'read:me', 'read:rovo:agent-interface', 'write:jira:agent-interface'], reconnect: false}, csrf: 'csrf123'});
-  // Waiting: a link to Atlassian, a paste box for a phone.
+  assert.deepEqual(posts.at(-1), {path: '/api/oauth/mcp/start', body: {name: 'atlassian-new', scopes: ['offline_access', 'read:jira-work', 'write:jira-work', 'manage:jira-configuration'], reconnect: false, url: mcpURL}, csrf: 'csrf123'});
+  // Waiting: a link to the server, a paste box for a phone.
   const link = walk(box, (n) => n.tagName === 'a')[0];
   assert.equal(link.href, authorizeURL); assert.equal(link.target, '_blank'); assert.equal(link.rel, 'noopener noreferrer');
   assert.ok(byText(box, 'スマホなど別の端末で許可したときは、許可のあとに開けなかったページのアドレス (http://127.0.0.1:50123/callback?…) をコピーして、ここに貼り付けてください。'));
@@ -1911,35 +1918,37 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   paste.children[0].value = 'http://127.0.0.1:50123/callback?code=abc&state=s'; paste.listeners.submit({preventDefault() {}}); await flush();
   assert.deepEqual(posts.at(-1).body, {url: 'http://127.0.0.1:50123/callback?code=abc&state=s'}); assert.equal(paste.children[0].value, '', 'the pasted URL is cleared');
   assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /ゲートウェイに渡しています/);
-  // The page polls until the flow ends; done shows the sandbox-side command.
-  flow = {...flow, status: 'done', message: '接続しました。', refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z'}};
+  // The page polls until the flow ends; done shows the tools and the sandbox-side command.
+  flow = {...flow, status: 'done', message: '接続しました。', refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z'}, server: server('atlassian-new')};
   const listed = at.requests.filter((r) => r.path === '/api/providers').length;
   const poll = [...at.timeouts.entries()].find(([, t]) => t.ms === 1500); assert.ok(poll, 'polls the flow'); at.timeouts.delete(poll[0]); poll[1].fn(); await flush();
   assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^接続しました。ゲートウェイが更新しています/);
-  assert.equal(walk(box, (n) => n.className === 'provider-guide-command')[0].textContent, profiles[1].guide);
+  const tools = walk(box, (n) => n.className === 'provider-mcp-tools')[0];
+  assert.ok(walk(tools, (n) => /getJiraIssue/.test(n.textContent)).length && walk(tools, (n) => /createJiraIssue/.test(n.textContent)).length, 'its tools');
+  assert.equal(walk(box, (n) => n.className === 'provider-guide-command')[0].textContent, guideOf('atlassian-new'));
   assert.equal(at.requests.filter((r) => r.path === '/api/providers').length, listed + 1, 'the list is read again');
-  ok('Atlassian: OAuth instead of a value, scopes, the paste fallback, polling and the sandbox command');
+  ok('MCP server: OAuth instead of a value, its URL, scopes, the paste fallback, polling, its tools and the sandbox command');
 
-  // 再接続 starts a reconnecting flow; a non-https authorization URL is not offered; closing cancels a waiting flow.
+  // 再接続 starts a reconnecting flow at the server's URL; a non-https authorization URL is not offered; closing cancels a waiting flow.
   authorizeURL = 'javascript:alert(1)';
   const ossNow = at.els['provider-list'].children[0].children[4];
   ossNow.children[1].children[0].click(); await flush();
   assert.equal(box.children[0].children[0].textContent, '再接続: atlassian-oss');
   box.children[1].listeners.submit({preventDefault() {}}); await flush();
-  assert.deepEqual(posts.at(-1).body, {name: 'atlassian-oss', scopes: ['offline_access', 'read:me'], reconnect: true});
+  assert.deepEqual(posts.at(-1).body, {name: 'atlassian-oss', scopes: ['offline_access', 'read:jira-work'], reconnect: true, url: mcpURL});
   assert.equal(walk(box, (n) => n.tagName === 'a')[0].href, '', 'only an https authorization URL is linked');
   box.children[0].children[1].click(); await flush();
   assert.equal(box.hidden, true); assert.match(posts.at(-1).path, /\/flows\/f{32}\/cancel$/);
   ok('再接続 reconnects the same provider; closing cancels the waiting flow');
 
-  // The card's panel: the command where an Atlassian provider is attached, reauthorization noted.
+  // The card's panel: the command under an attached MCP server, reauthorization noted, another server attachable.
   const menuItem = (card, key) => { let found; const w = (n) => { if (n.dataset?.action === key) found = n; n.children.forEach(w); }; w(card); return found; };
   menuItem(at.card(), 'providers').click(); await flush();
-  const side = at.side('provider-panel'); const atlGroup = side.children[5].children.find((g) => g.children[0].textContent === 'Atlassian');
-  assert.equal(atlGroup.children.at(-1).className, 'provider-guide');
-  assert.match(atlGroup.children[2].children[0].children[2].textContent, /再認可が必要/);
-  assert.equal(atlGroup.children[2].children[1].disabled, true, 'one Atlassian provider per sandbox');
-  ok('the card panel shows the MCP command for an attached Atlassian provider');
+  const side = at.side('provider-panel'); const mcpGroup = side.children[5].children.find((g) => g.children[0].textContent === 'MCP サーバー (OAuth)');
+  assert.equal(mcpGroup.children[2].className, 'provider-guide'); assert.equal(mcpGroup.children[2].children[1].textContent, guideOf('atlassian-work'));
+  assert.match(mcpGroup.children[3].children[0].children[2].textContent, /再認可が必要/);
+  assert.equal(mcpGroup.children[3].children[1].disabled, false, 'each MCP server is attached on its own');
+  ok('the card panel shows the MCP command under an attached MCP server');
   }
 
   {
@@ -1947,22 +1956,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); n.children.forEach((c) => walk(c, pred, out)); return out; };
   const profiles = [{id: 'iwato-github', label: 'GitHub', note: '', defaultName: 'github', credentials: [{name: 'token', label: 'トークン'}]},
     {id: 'iwato-claude', label: 'Claude', note: '', defaultName: 'claude', credentials: [{name: 'oauth_token', label: 'トークン'}]},
-    {id: 'iwato-atlassian', label: 'Atlassian', note: '', oauth: true, defaultName: 'atlassian', guide: 'claude mcp add', credentials: []},
+    {id: 'iwato-mcp', label: 'MCP サーバー (OAuth)', note: '', oauth: true, oauthFlow: 'mcp', credentials: []},
     {id: 'iwato-odd', label: 'Odd', note: '', defaultName: 'Bad Name', credentials: [{name: 'token', label: 'x'}]}];
-  let provs = [{name: 'claude', profile: 'iwato-claude', keys: [], attached: []}, {name: 'claude-2', profile: 'iwato-claude', keys: [], attached: []}, {name: 'atlassian', profile: 'iwato-atlassian', keys: [], attached: []}];
+  let provs = [{name: 'claude', profile: 'iwato-claude', keys: [], attached: []}, {name: 'claude-2', profile: 'iwato-claude', keys: [], attached: []}];
   const posts = []; let flow = null;
   const handler = (path, opt) => {
-    if (path === '/api/oauth/atlassian') return response({scopes: [{name: 'offline_access', default: true}]});
+    if (path.startsWith('/api/oauth/mcp?url=')) return response({scopes: [{name: 'offline_access', default: true}]});
     if (opt?.method === 'POST') {
       const body = JSON.parse(opt.body); posts.push({path, body});
       if (path === '/api/providers') {
         const base = profiles.find((p) => p.id === body.profile).defaultName; let name = body.name; for (let i = 1; !name; i++) { const n = i === 1 ? base : base + '-' + i; if (!provs.some((p) => p.name === n)) name = n; }
         provs = provs.concat([{name, profile: body.profile, keys: [], attached: []}]); return response({ok: true, name});
       }
-      if (path === '/api/oauth/atlassian/start') { flow = {id: 'f'.repeat(32), name: body.name, status: 'waiting', authorizeURL: 'https://auth.atlassian.com/authorize?x', redirectURI: 'http://127.0.0.1:50123/callback'}; return response(flow); }
+      if (path === '/api/oauth/mcp/start') { flow = {id: 'f'.repeat(32), name: body.name || 'linear', status: 'waiting', authorizeURL: 'https://mcp.linear.app/authorize?x', redirectURI: 'http://127.0.0.1:50123/callback'}; return response(flow); }
       return response({ok: true});
     }
-    if (path.startsWith('/api/oauth/atlassian/flows/')) return response(flow);
+    if (path.startsWith('/api/oauth/mcp/flows/')) return response(flow);
     return response({profiles, providers: provs});
   };
   const nm = await environment({fake: false, status: 'running'}); nm.setProviderHandler(handler);
@@ -1977,18 +1986,17 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(nm.els['provider-name'].placeholder, '名前 (省略すると claude-3)');
   nm.els['provider-profile'].value = 'iwato-odd'; nm.els['provider-profile'].listeners.change();
   assert.equal(nm.els['provider-name'].placeholder, '名前 (例: github-personal)', 'an invalid default from the server is not shown');
-  // Atlassian: an empty name starts the flow; the title names the provider once created.
-  nm.els['provider-profile'].value = 'iwato-atlassian'; nm.els['provider-profile'].listeners.change();
-  assert.equal(nm.els['provider-name'].placeholder, '名前 (省略すると atlassian-2)');
-  nm.els['provider-name'].value = ''; nm.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
-  const box = nm.els['provider-oauth']; assert.equal(box.hidden, false); assert.equal(box.children[0].children[0].textContent, 'Atlassian に接続');
+  // An MCP server: an empty name starts the flow; the server names it from the host, and the title shows it.
+  nm.els['provider-profile'].value = 'iwato-mcp'; nm.els['provider-profile'].listeners.change();
+  assert.equal(nm.els['provider-name'].placeholder, '名前 (例: github-personal)');
+  nm.els['provider-name'].value = ''; nm.els['provider-url'].value = 'https://mcp.linear.app/mcp'; nm.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
+  const box = nm.els['provider-oauth']; assert.equal(box.hidden, false); assert.equal(box.children[0].children[0].textContent, 'MCP サーバーに接続');
   box.children[1].listeners.submit({preventDefault() {}}); await flush();
-  assert.deepEqual(posts.at(-1), {path: '/api/oauth/atlassian/start', body: {name: '', scopes: ['offline_access'], reconnect: false}});
-  assert.equal(box.children[0].children[0].textContent, 'Atlassian に接続');
-  flow = {...flow, name: 'atlassian-2', status: 'done', message: 'atlassian-2 として接続しました。', guide: 'claude mcp add'};
+  assert.deepEqual(posts.at(-1), {path: '/api/oauth/mcp/start', body: {name: '', scopes: ['offline_access'], reconnect: false, url: 'https://mcp.linear.app/mcp'}});
+  assert.equal(box.children[0].children[0].textContent, 'MCP サーバーに接続: linear');
+  flow = {...flow, status: 'done', message: 'linear として接続しました。', guide: 'claude mcp add'};
   const poll = [...nm.timeouts.entries()].find(([, t]) => t.ms === 1500); nm.timeouts.delete(poll[0]); poll[1].fn(); await flush();
-  assert.equal(box.children[0].children[0].textContent, 'Atlassian に接続: atlassian-2');
-  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^atlassian-2 として接続しました。/);
+  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^linear として接続しました。/);
   ok('the provider name is optional: the placeholder shows the generated one, the result and the flow name it');
   }
 

@@ -181,7 +181,7 @@ func (m MCPServer) profile() (providerProfile, error) {
 			AuthStyle: "bearer", HeaderName: "authorization",
 			Refresh: &refreshDoc{Strategy: "oauth2_refresh_token", TokenURL: m.TokenURL, RefreshBefore: "300s", MaxLifetime: "3600s", Material: material},
 		}},
-		// Claude Code, as Atlassian's (profiles/iwato-atlassian.yaml).
+		// Claude Code, as in profiles/iwato-claude-subscription.yaml.
 		Binaries: []binaryDoc{{Path: "/home/dev/.local/share/claude/versions/*"}, {Path: "/home/dev/.local/share/mise/installs/claude/*/claude"}},
 	}
 	b, err := yaml.Marshal(doc)
@@ -375,5 +375,9 @@ func (m MCPServer) view() *MCPView {
 
 // mcpType is the page's entry for a new MCP server in the type selector.
 var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", Group: groupAgent, OAuth: true, OAuthFlow: "mcp",
-	Note:        "リモートの MCP サーバーに URL で OAuth 接続します (dynamic client registration に対応したもの)。MCP_名前_TOKEN。サーバーが読み取り専用 (readOnlyHint) と示すツールだけを最初に許可します。",
+	Note: "リモートの MCP サーバーに URL で OAuth 接続します (dynamic client registration に対応したもの)。MCP_名前_TOKEN。サーバーが読み取り専用 (readOnlyHint) と示すツールだけを最初に許可します。",
+	// tools=all: Atlassian lists every tool under its own name, not behind
+	// its execute tools, which name the tool in their arguments (OpenShell
+	// matches only the name of the tool called).
+	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
 	Credentials: []profileCredential{}}

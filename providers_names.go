@@ -89,7 +89,12 @@ func createProviderNamed(ctx context.Context, rt providerRuntime, name, profile 
 			return n, err
 		}
 	}
-	return "", errCode("provider_names_taken", map[string]any{"first": base, "last": providerNameCandidate(base, providerNameRetries)}, fmt.Sprintf("%s から %s まで使われています。名前を入力してください", base, providerNameCandidate(base, providerNameRetries)))
+	return "", namesTakenError(base)
+}
+
+func namesTakenError(base string) error {
+	last := providerNameCandidate(base, providerNameRetries)
+	return errCode("provider_names_taken", map[string]any{"first": base, "last": last}, fmt.Sprintf("%s から %s まで使われています。名前を入力してください", base, last))
 }
 
 func init() {

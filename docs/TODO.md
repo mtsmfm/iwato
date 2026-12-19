@@ -43,12 +43,14 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## MCP servers by URL (ADR 0036)
 
-- [ ] Try on real hardware: a server with public clients (Linear) and one with confidential clients (Hugging Face): consent, refresh, rotation, the read tools allowed and a write denied (`docs/dev/providers.md` (p))
+- [ ] Try on real hardware: Atlassian, a server with public clients (Linear) and one with confidential clients (Hugging Face): consent, refresh, rotation, the read tools allowed and a write denied (`docs/dev/providers.md` (d))
+- [ ] Atlassian: whether its tools carry `readOnlyHint`. If none do, every Jira and Confluence tool takes a proposal: bring back a list of its read tools by name
+- [ ] Atlassian's default scopes are all it lists (42): a shorter default set for servers that list many
 - [ ] Two flows for the same new server at once (a second started while the first exchanges its code) take the same name; the second's failed create deletes the first's record and profile
 - [ ] Listing the tools shares the sign-in's 2 minutes: a server slow enough to use them up loses the grant (start over)
 - [ ] A reconnect that fails after its profile was made keeps the new profile and record: if the server changed its token endpoint or client type meanwhile, the old grant no longer refreshes (reconnect again)
-- [ ] A client the server registers with a secret but without saying `token_endpoint_auth_method`, when it listed `none`, is taken as public and its secret dropped
 - [ ] The tool lists of attached sandboxes follow a reconnect only after a detach and attach
+- [ ] Two providers of the same server cannot be attached to one sandbox (OpenShell refuses one endpoint bound to two providers)
 
 ## Images (ADR 0004)
 

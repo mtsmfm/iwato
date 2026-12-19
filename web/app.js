@@ -864,7 +864,7 @@
     // languages (profile.<id>.*). Custom ones show as written.
     const localized = (p, field, value) => p.custom === true ? value : window.IwatoI18n.localized('profile.' + text(p.id, 128) + '.' + field, value);
     providerView.profiles = (Array.isArray(data.profiles) ? data.profiles : []).filter((p) => p && typeof p.id === 'string').slice(0, 80).map((p) => ({
-      id: text(p.id, 128), label: localized(p, 'label', text(p.label, 100)), group: text(p.group, 64), note: localized(p, 'note', text(p.note, 500)), hint: localized(p, 'hint', text(p.hint, 500)), oauth: p.oauth === true, oauthFlow: text(p.oauthFlow, 32), guide: text(p.guide, 500),
+      id: text(p.id, 128), label: localized(p, 'label', text(p.label, 100)), group: text(p.group, 64), note: localized(p, 'note', text(p.note, 500)), hint: localized(p, 'hint', text(p.hint, 500)), oauth: p.oauth === true, oauthFlow: text(p.oauthFlow, 32),
       custom: p.custom === true, hosts: (Array.isArray(p.credentialHosts) ? p.credentialHosts : []).filter((h) => typeof h === 'string').slice(0, 16).map((h) => h.slice(0, 260)),
       defaultName: typeof p.defaultName === 'string' && /^[a-z][a-z0-9-]{0,40}$/.test(p.defaultName) ? p.defaultName : '',
       credentials: p.oauth === true ? [] : (Array.isArray(p.credentials) ? p.credentials : []).filter((c) => c && typeof c.name === 'string').slice(0, 8).map((c) => ({ name: text(c.name, 64), label: localized(p, 'credential.' + text(c.name, 64), text(c.label, 100)) }))
@@ -982,11 +982,11 @@
     // An MCP server is named by its URL, and has no profile until it connects.
     $('provider-url').hidden = profile?.oauthFlow !== 'mcp';
     $('provider-profile-yaml').hidden = profile?.oauthFlow === 'mcp';
-    // OAuth profiles take no value: Iwato asks Atlassian (or xAI) for one.
+    // OAuth profiles take no value: Iwato asks the server (or xAI) for one.
     window.IwatoI18n.bind($('provider-submit'), profile?.oauth ? connectKey(profile) : 'providers.add');
     window.IwatoI18n.bind($('provider-profile-yaml'), profile?.custom ? 'providers.yaml.edit' : 'providers.yaml.view');
   }
-  const connectKey = (profile) => ['xai', 'codex', 'claude', 'mcp'].includes(profile?.oauthFlow) ? 'providers.connect.' + profile.oauthFlow : 'providers.connect.atlassian';
+  const connectKey = (profile) => 'providers.connect.' + (['xai', 'codex', 'claude'].includes(profile?.oauthFlow) ? profile.oauthFlow : 'mcp');
   // The sign-ins with a pasted code (/api/oauth/KIND, code_flow.go).
   const codeFlows = ['claude'];
   // The gateway's refresh of an OAuth provider, in words.
@@ -1175,12 +1175,11 @@
     }
   }
 
-  // Connecting an Atlassian provider (/api/oauth/atlassian) or an MCP
-  // server by its URL (/api/oauth/mcp): the scopes, then the authorization
-  // in the server's page, which comes back to Iwato's own 127.0.0.1
-  // listener or, from another device, as a pasted URL. The page never sees
-  // a token; it polls the flow's state.
-  const oauthFlow = { id: '', timer: 0, device: '', code: '', kind: 'atlassian', poll: 0 };
+  // Connecting an MCP server by its URL (/api/oauth/mcp): the scopes, then
+  // the authorization in the server's page, which comes back to Iwato's
+  // own 127.0.0.1 listener or, from another device, as a pasted URL. The
+  // page never sees a token; it polls the flow's state.
+  const oauthFlow = { id: '', timer: 0, device: '', code: '', poll: 0 };
   // An MCP server's tools: those allowed from the start, the rest.
   function mcpToolsBox(m) {
     const box = element('div', 'provider-mcp-tools');
@@ -1204,7 +1203,7 @@
   function endOAuth() {
     if (oauthFlow.timer) clearTimeout(oauthFlow.timer);
     const id = oauthFlow.id;
-    const base = '/api/oauth/' + (oauthFlow.device || oauthFlow.code || oauthFlow.kind);
+    const base = '/api/oauth/' + (oauthFlow.device || oauthFlow.code || 'mcp');
     oauthFlow.id = ''; oauthFlow.timer = 0;
     $('provider-oauth').hidden = true;
     $('provider-oauth').replaceChildren();
@@ -1216,16 +1215,14 @@
   async function beginOAuth(name, reconnect, url) {
     if (!state.authorized) return;
     endOAuth();
-    const kind = url ? 'mcp' : 'atlassian';
-    oauthFlow.kind = kind;
-    const title = reconnect ? t('providers.oauth.reconnectTitle', { name }) : name ? t('providers.connect.' + kind + 'Named', { name }) : t('providers.connect.' + kind);
+    const title = reconnect ? t('providers.oauth.reconnectTitle', { name }) : name ? t('providers.connect.mcpNamed', { name }) : t('providers.connect.mcp');
     let box = oauthBox(title);
-    const status = element('p', 'panel-meta', kind === 'mcp' ? t('providers.oauth.mcp.loading', { server: mcpHost(url) }) : t('providers.oauth.atlassian.loading'));
+    const status = element('p', 'panel-meta', t('providers.oauth.mcp.loading', { server: mcpHost(url) }));
     status.setAttribute('role', 'status');
     box.append(status);
     let data;
     try {
-      data = await api('/api/oauth/' + kind + (url ? '?url=' + encodeURIComponent(url) : ''), { timeoutMs: 40000 });
+      data = await api('/api/oauth/mcp?url=' + encodeURIComponent(url), { timeoutMs: 40000 });
     } catch (error) {
       status.textContent = t('providers.oauth.startFailed', { message: error.message });
       if (error.status === 401 || error.status === 403) invalidateSession();
@@ -1266,7 +1263,7 @@
       go.disabled = true;
       status2.textContent = t('providers.oauth.registering');
       try {
-        const flow = await api('/api/oauth/' + kind + '/start', { method: 'POST', body: JSON.stringify(url ? { name, scopes: chosen, reconnect, url } : { name, scopes: chosen, reconnect }), timeoutMs: 60000 });
+        const flow = await api('/api/oauth/mcp/start', { method: 'POST', body: JSON.stringify({ name, scopes: chosen, reconnect, url }), timeoutMs: 60000 });
         oauthFlow.id = text(flow.id, 64);
         renderFlow(flow, title);
       } catch (error) {
@@ -1285,10 +1282,10 @@
     return m ? window.IwatoI18n.serverError(m[1], null, m[2]) : reason || '';
   };
   const flowMessage = (flow) => window.IwatoI18n.serverError(flow.messageCode, flow.messageParams, text(flow.message, 300));
-  // Only Atlassian's https page (or the fake's own) is offered to open.
+  // Only the server's https page (or the fake's own) is offered to open.
   function authorizeLink(url) {
     url = text(url, 8192);
-    return /^https:\/\/[^\s]+$/.test(url) || (url.startsWith(location.origin + '/fake/atlassian/') && !/\s/.test(url)) ? url : '';
+    return /^https:\/\/[^\s]+$/.test(url) || (url.startsWith(location.origin + '/fake/mcp/') && !/\s/.test(url)) ? url : '';
   }
   // pollFlow asks for the flow again every 1.5 s while it waits or
   // exchanges, and redraws only when its status changes: a redraw would
@@ -1318,8 +1315,7 @@
     const status = text(flow.status, 32);
     // A provider named by Iwato: the name is known once it is created.
     const named = typeof flow.name === 'string' && providerNamePattern.test(flow.name) ? flow.name : '';
-    const kind = flow.kind === 'mcp' ? 'mcp' : 'atlassian';
-    if (named && !flow.reconnect) title = t('providers.connect.' + kind + 'Named', { name: named });
+    if (named && !flow.reconnect) title = t('providers.connect.mcpNamed', { name: named });
     oauthFlow.waiting = status === 'waiting';
     const box = oauthBox(title);
     const message = element('p', 'panel-meta provider-oauth-status', '');
@@ -1327,8 +1323,8 @@
     if (status === 'waiting') {
       const url = authorizeLink(flow.authorizeURL);
       const redirect = text(flow.redirectURI, 100);
-      message.textContent = t('providers.oauth.' + kind + '.waiting');
-      const open = element('a', 'button button-primary provider-authorize', t('providers.oauth.' + kind + '.open'));
+      message.textContent = t('providers.oauth.mcp.waiting');
+      const open = element('a', 'button button-primary provider-authorize', t('providers.oauth.mcp.open'));
       open.href = url;
       open.target = '_blank';
       open.rel = 'noopener noreferrer';
@@ -1351,7 +1347,7 @@
         input.value = '';
         if (!value) return;
         try {
-          renderFlow(await api('/api/oauth/' + kind + '/flows/' + encodeURIComponent(oauthFlow.id) + '/callback', { method: 'POST', body: JSON.stringify({ url: value }) }), title);
+          renderFlow(await api('/api/oauth/mcp/flows/' + encodeURIComponent(oauthFlow.id) + '/callback', { method: 'POST', body: JSON.stringify({ url: value }) }), title);
         } catch (error) {
           pasteStatus.textContent = t('providers.oauth.pasteFailed', { message: error.message });
         }
@@ -1374,7 +1370,7 @@
       message.textContent = flowMessage(flow) || t('providers.oauth.ended');
       box.append(message);
     }
-    pollFlow('/api/oauth/' + kind + '/flows/', status, message, (next) => renderFlow(next, title));
+    pollFlow('/api/oauth/mcp/flows/', status, message, (next) => renderFlow(next, title));
   }
   // Signing in by device code (/api/oauth/xai for Grok Build,
   // /api/oauth/codex for Codex): Iwato asks the service for a device code;
@@ -1558,7 +1554,6 @@
       const group = element('section', 'volume-group');
       const head = element('h3', 'volume-sandbox', profile.label);
       group.append(head);
-      if (profile.guide) group.append(guideBox(t('providers.guide'), profile.guide));
       for (const p of list) {
         const row = element('div', 'volume-row provider-row');
         const info = element('div', 'volume-info');
@@ -1613,14 +1608,14 @@
       if (name && providerView.list.some((p) => p.name === name)) { $('provider-form-status').textContent = t('providers.exists', { name }); return; }
       $('provider-form-status').textContent = '';
       $('provider-name').value = '';
-      if (oauthProfile.oauthFlow === 'mcp') {
+      if (oauthProfile.oauthFlow === 'xai' || oauthProfile.oauthFlow === 'codex') beginDevice(oauthProfile.oauthFlow, name, false);
+      else if (codeFlows.includes(oauthProfile.oauthFlow)) beginCode(oauthProfile.oauthFlow, name, false);
+      else {
         const url = String($('provider-url').value || '').trim();
         if (!/^https:\/\/\S+$/.test(url)) { $('provider-form-status').textContent = t('error.mcp_url_invalid'); return; }
         $('provider-url').value = '';
         beginOAuth(name, false, url);
-      } else if (oauthProfile.oauthFlow === 'xai' || oauthProfile.oauthFlow === 'codex') beginDevice(oauthProfile.oauthFlow, name, false);
-      else if (codeFlows.includes(oauthProfile.oauthFlow)) beginCode(oauthProfile.oauthFlow, name, false);
-      else beginOAuth(name, false);
+      }
       return;
     }
     const values = collectValues(providerFormInputs);
@@ -1656,7 +1651,7 @@
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
   }
-  // The gateway refreshes now: checks the grant (and Atlassian's rotation).
+  // The gateway refreshes now: checks the grant (and the server's rotation).
   async function rotateProvider(p) {
     if (!state.authorized) return;
     $('provider-status').textContent = t('providers.rotating', { name: p.name });
@@ -5044,8 +5039,8 @@
           action.disabled = !state.authorized || (!on && !!holder);
           row.append(info, action);
           group.append(row);
+          if (on && p.mcp) group.append(guideBox(t('card.providers.guide'), p.mcp.guide));
         }
-        if (profile.guide && holder) group.append(guideBox(t('card.providers.guide'), profile.guide));
         nodes.push(group);
       }
       if (!nodes.length) nodes.push(element('p', 'panel-meta', t('card.providers.none')));

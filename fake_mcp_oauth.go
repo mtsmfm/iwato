@@ -12,26 +12,19 @@ import (
 	"strings"
 )
 
-// The fake's Atlassian and MCP servers: discovery, registration, the code
-// exchange and the tools without a network, and an authorization page
-// Iwato serves itself
-// (/fake/atlassian/authorize) that redirects to the flow's loopback
-// listener as Atlassian would.
+// The fake's MCP servers: discovery, registration, the code exchange and
+// the tools without a network, and an authorization page Iwato serves
+// itself (/fake/mcp/authorize) that redirects to the flow's loopback
+// listener as a server would.
 
 type fakeOAuth struct{ origin string }
 
-// Discover answers Atlassian's details for Atlassian, and for any other
-// URL a server with two scopes and a public client.
-func (d fakeOAuth) Discover(_ context.Context, resource, tokenURL string) (oauthMetadata, error) {
-	md := oauthMetadata{Resource: resource, Issuer: d.origin + "/fake/atlassian", AuthorizationEndpoint: d.origin + "/fake/atlassian/authorize",
-		TokenEndpoint: tokenURL, RegistrationEndpoint: d.origin + "/fake/atlassian/register", AuthMethod: "none", Scopes: []string{"jobs:read", "jobs:write"}}
-	if tokenURL != "" {
-		md.Scopes, md.Offline = atlassianScopes, true
-	} else {
-		u, _ := url.Parse(resource)
-		md.TokenEndpoint = "https://" + u.Host + "/token"
-	}
-	return md, nil
+// Discover answers for any URL a server with two scopes and a public
+// client.
+func (d fakeOAuth) Discover(_ context.Context, resource string) (oauthMetadata, error) {
+	u, _ := url.Parse(resource)
+	return oauthMetadata{Resource: resource, Issuer: d.origin + "/fake/mcp", AuthorizationEndpoint: d.origin + "/fake/mcp/authorize",
+		TokenEndpoint: "https://" + u.Host + "/token", RegistrationEndpoint: d.origin + "/fake/mcp/register", AuthMethod: "none", Scopes: []string{"jobs:read", "jobs:write"}}, nil
 }
 
 func (fakeOAuth) Register(context.Context, oauthMetadata, string, string) (oauthClient, error) {
@@ -52,10 +45,10 @@ func (fakeOAuth) Tools(context.Context, string, string) ([]mcpTool, error) {
 
 var fakeRedirectPattern = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}/callback$`)
 
-var fakeAuthorizePage = template.Must(template.New("").Parse(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Atlassian (テスト用の偽ページ)</title>
+var fakeAuthorizePage = template.Must(template.New("").Parse(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MCP サーバー (テスト用の偽ページ)</title>
 <body style="font:16px system-ui,sans-serif;margin:2em;max-width:36em">
-<h1 style="font-size:1.3em">Atlassian (テスト用の偽ページ)</h1>
-<p>Iwato が Atlassian の MCP へのアクセスを求めています。スコープ:</p>
+<h1 style="font-size:1.3em">MCP サーバー (テスト用の偽ページ)</h1>
+<p>Iwato が MCP サーバーへのアクセスを求めています。スコープ:</p>
 <p><code>{{.Scope}}</code></p>
 <p><a id="approve" href="{{.Approve}}" style="display:inline-block;padding:.5em 1em;background:#0c66e4;color:#fff;border-radius:4px;text-decoration:none">許可する</a>
 <a id="deny" href="{{.Deny}}" style="margin-left:1em">拒否する</a></p>

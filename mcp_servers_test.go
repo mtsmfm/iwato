@@ -106,7 +106,7 @@ func TestMCPToolsSplit(t *testing.T) {
 // initialized follows, tools/list is read page by page (an event stream,
 // then JSON), with the session and the negotiated version.
 func TestMCPTools(t *testing.T) {
-	f := newFakeAtlassian(t)
+	f := newFakeMCPServer(t)
 	tools, err := f.oauth().Tools(context.Background(), f.srv.URL+"/mcp", "at-SECRET-1")
 	if err != nil {
 		t.Fatal(err)
@@ -127,10 +127,10 @@ func TestMCPTools(t *testing.T) {
 // client_secret_basic): a confidential client, whose secret goes by Basic
 // authentication.
 func TestMCPConfidentialClient(t *testing.T) {
-	f := newFakeAtlassian(t)
+	f := newFakeMCPServer(t)
 	f.authMethods = []string{}
 	o, ctx := f.oauth(), context.Background()
-	md, err := o.Discover(ctx, f.srv.URL+"/mcp", "")
+	md, err := o.Discover(ctx, f.url())
 	if err != nil || md.AuthMethod != "client_secret_basic" || md.Offline || !slices.Equal(md.Scopes, []string{"jobs:read", "jobs:write"}) {
 		t.Fatalf("%+v %v", md, err)
 	}
@@ -144,9 +144,26 @@ func TestMCPConfidentialClient(t *testing.T) {
 	if f.exchanged[0].Has("client_id") || f.exchanged[0].Has("client_secret") || !strings.HasPrefix(f.basic, "Basic ") {
 		t.Fatal(f.exchanged[0], f.basic)
 	}
+	// An answer that names no method decides by its secret.
+	for _, c := range []struct {
+		asked, method string
+		answer        map[string]any
+	}{
+		{"client_secret_basic", "none", map[string]any{"client_id": "c1"}},
+		{"none", "client_secret_basic", map[string]any{"client_id": "c2", "client_secret": "cs-SECRET-2"}},
+		{"client_secret_post", "client_secret_post", map[string]any{"client_id": "c3", "client_secret": "cs-SECRET-3"}},
+	} {
+		f.registration = c.answer
+		md.AuthMethod = c.asked
+		got, err := o.Register(ctx, md, "http://127.0.0.1:5555/callback", "Iwato")
+		secret, _ := c.answer["client_secret"].(string)
+		if err != nil || got.AuthMethod != c.method || got.Secret != secret {
+			t.Fatal(c, got, err)
+		}
+	}
 	// Neither public nor a secret: refused.
 	f.authMethods = []string{"private_key_jwt"}
-	if _, err := o.Discover(ctx, f.srv.URL+"/mcp", ""); err == nil {
+	if _, err := o.Discover(ctx, f.url()); err == nil {
 		t.Fatal("private_key_jwt accepted")
 	}
 }

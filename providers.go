@@ -342,7 +342,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profiles := slices.Clone(providerProfiles)
-		profiles = slices.Insert(profiles, slices.IndexFunc(profiles, func(p providerProfile) bool { return p.ID == atlassianProfileID })+1, mcpType)
+		profiles = slices.Insert(profiles, slices.IndexFunc(profiles, func(p providerProfile) bool { return p.Group != groupAgent }), mcpType)
 		resp := map[string]any{"profiles": append(profiles, customProfiles()...), "providers": []ProviderView{}}
 		if !hasRT {
 			resp["error"] = "providers unavailable"
@@ -375,7 +375,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			}
 			sort.Strings(v.Attached)
 			sort.Strings(v.Keys)
-			if base := providerBase(p); profileOAuth(base) || base == s.oauthProfile() || base == s.xaiProfile() {
+			if base := providerBase(p); profileOAuth(base) || base == s.xaiProfile() {
 				if ref, ok := rt.(providerRefresher); ok {
 					if info, err := ref.RefreshStatus(ctx, p.Name, s.refreshKey(providerBase(p))); err != nil {
 						v.Refresh = &RefreshView{Status: "unknown", Error: truncate(safeCLIError(err), 300)}
@@ -440,10 +440,8 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prof.OAuth {
-			connect := "Atlassian に接続"
-			if prof.OAuthFlow == "mcp" {
-				connect = "再接続"
-			} else if prof.OAuthFlow == "xai" {
+			connect := "再接続" // an MCP server's
+			if prof.OAuthFlow == "xai" {
 				connect = "xAI に接続"
 			} else if prof.OAuthFlow == "codex" {
 				connect = "ChatGPT でログイン"
@@ -512,7 +510,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ref, ok := rt.(providerRefresher)
-		if base := providerBase(list[i]); !ok || !(profileOAuth(base) || base == s.oauthProfile() || base == s.xaiProfile()) {
+		if base := providerBase(list[i]); !ok || !(profileOAuth(base) || base == s.xaiProfile()) {
 			failCode(w, 409, "provider_not_refreshed", nil, "ゲートウェイが更新するプロバイダーではありません")
 			return
 		}
@@ -577,7 +575,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 // (docs/TODO.md). Their providers made before stay in the gateway until the
 // owner deletes them: the page says so, they cannot be attached again, and
 // the profile goes from the gateway with the last of them.
-var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true}
+var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true, "iwato-atlassian": true}
 
 // profileOAuth: the gateway refreshes the credential of the profile's
 // providers.

@@ -1,6 +1,6 @@
 'use strict';
 // The providers in a real browser against `serve -fake`: the panel (list
-// without values, add, change, delete; Atlassian's OAuth connection and
+// without values, add, change, delete; an MCP server's OAuth connection and
 // 再接続 through the fake's authorization page, pasting the redirect on a
 // phone), the create form's picker and CPU limit, a refused attach that names the
 // uninspected or ambiguous rule and its fix, the rules attaching adds, a
@@ -178,27 +178,27 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await page.innerText('#provider-profile-yaml')) === 'プロファイルを YAML で編集', 'a custom profile is edited, not just shown');
     await page.selectOption('#provider-profile', 'iwato-github');
 
-    // Atlassian: the gateway's refresh state, connecting by OAuth (the
-    // fake's authorization page), 再接続. On a phone the redirect to
-    // 127.0.0.1 cannot load, so the owner pastes its URL.
-    const atl = group('Atlassian');
-    await atl.waitFor();
-    check((await atl.locator('.provider-guide-command').innerText()).includes("--header 'Authorization: Bearer ${ATLASSIAN_ACCESS_TOKEN}'"), 'the MCP command is shown with single quotes');
-    const oss = atl.locator('.provider-row', { hasText: 'atlassian-oss' });
+    // MCP servers by URL: the gateway's refresh state of the seeded ones
+    // (at Atlassian's URL), connecting by OAuth (the fake's authorization
+    // page), 再接続. On a phone the redirect to 127.0.0.1 cannot load, so
+    // the owner pastes its URL.
+    const mcpGroup = group('MCP サーバー');
+    await mcpGroup.waitFor();
+    check((await mcpGroup.locator('.provider-guide-command').allInnerTexts()).some((c) => c.endsWith("--header 'Authorization: Bearer ${MCP_ATLASSIAN_WORK_TOKEN}'")), 'the MCP command is shown with single quotes');
+    const oss = mcpGroup.locator('.provider-row', { hasText: 'atlassian-oss' });
     check((await oss.innerText()).includes('再認可が必要です'), 'a revoked grant asks for 再接続');
     check(await oss.getByRole('button', { name: '値を変更' }).count() === 0, 'a refreshed credential has no 値を変更');
-    check((await atl.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
-    await atl.scrollIntoViewIfNeeded();
-    await shot('atlassian-list.png');
-    // mcp: the variable an MCP server's command names.
-    const authorize = async (expect, mcp) => {
+    check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
+    await mcpGroup.scrollIntoViewIfNeeded();
+    await shot('mcp-seeded.png');
+    // variable: the one the server's command names.
+    const authorize = async (expect, variable) => {
       const box = panel.locator('#provider-oauth');
       await box.locator('.provider-scope').first().waitFor();
-      if (mcp) check(await box.locator('input[value="jobs:read"]').isChecked() && await box.locator('input[value=offline_access]').count() === 0, 'an MCP server\'s scopes are all checked, without an offline_access it does not list');
-      else check(await box.locator('input[value=offline_access]').isDisabled() && await box.locator('input[value=offline_access]').isChecked(), 'offline_access is always asked');
+      check(await box.locator('input[value="jobs:read"]').isChecked() && await box.locator('input[value=offline_access]').count() === 0, 'an MCP server\'s scopes are all checked, without an offline_access it does not list');
       await shot(expect + '-scopes.png');
       await box.getByRole('button', { name: '許可を求める' }).click();
-      const link = box.getByRole('link', { name: mcp ? 'サーバーで許可する' : 'Atlassian で許可する' });
+      const link = box.getByRole('link', { name: 'サーバーで許可する' });
       await link.waitFor();
       check(await panel.locator('.login-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the flow does not scroll the panel sideways');
       await shot(expect + '-waiting.png');
@@ -218,30 +218,15 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
         await popup.screenshot({ path: path.join(dir, expect + '-callback.png') });
         await popup.close();
       }
-      await box.locator('.provider-oauth-status', { hasText: expect === 'atlassian-reconnect' ? '再接続しました' : '接続しました' }).waitFor({ timeout: 15000 });
-      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(mcp || 'ATLASSIAN_ACCESS_TOKEN'), expect + ': done, refreshed, with the sandbox command');
+      await box.locator('.provider-oauth-status', { hasText: expect === 'mcp-reconnect' ? '再接続しました' : '接続しました' }).waitFor({ timeout: 15000 });
+      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(variable), expect + ': done, refreshed, with the sandbox command');
       check(!/fake-(access|refresh)/.test(await page.content()), expect + ': no token reaches the page');
       await shot(expect + '-done.png');
     };
-    await page.selectOption('#provider-profile', 'iwato-atlassian');
-    check(await page.locator('#provider-values input').count() === 0 && (await page.locator('#provider-submit').innerText()) === 'Atlassian に接続', 'the Atlassian profile takes no value');
-    check(await page.getAttribute('#provider-name', 'placeholder') === '名前 (省略すると atlassian)', 'the Atlassian placeholder shows the generated name');
-    // Connected without a name: Iwato names it atlassian.
-    await page.fill('#provider-name', '');
-    await page.click('#provider-submit');
-    await authorize('atlassian-connect');
-    check(await panel.locator('#provider-oauth strong').first().innerText() === 'Atlassian に接続: atlassian', 'the flow names the created provider');
-    await byName('Atlassian', 'atlassian').waitFor();
-    check((await byName('Atlassian', 'atlassian').innerText()).includes('ゲートウェイが更新しています'), 'the new provider is listed with its refresh');
-    await oss.getByRole('button', { name: '再接続' }).click();
-    await authorize('atlassian-reconnect');
-    await page.waitForFunction(() => !document.querySelector('#provider-list').innerText.includes('再認可が必要'));
-    check(true, '再接続 restores the revoked grant');
-    await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
-
     // An MCP server by its URL: named from its host, its tools listed.
     await page.selectOption('#provider-profile', 'iwato-mcp');
     check(await page.isVisible('#provider-url') && !(await page.isVisible('#provider-profile-yaml')) && (await page.locator('#provider-submit').innerText()) === 'MCP サーバーに接続', 'the MCP server type asks for its URL');
+    check(await page.locator('#provider-url-known option').getAttribute('value') === 'https://mcp.atlassian.com/v2/mcp?tools=all' && (await page.innerText('#provider-hint')).includes('tools=all'), 'Atlassian\'s URL is suggested, with why tools=all');
     await page.fill('#provider-name', '');
     await page.fill('#provider-url', 'https://board.example.dev/mcp');
     await page.click('#provider-submit');
@@ -249,7 +234,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const mcpBox = await panel.locator('#provider-oauth').innerText();
     check(mcpBox.includes('MCP サーバーに接続: board') && mcpBox.includes('get_job, list_jobs') && mcpBox.includes('cancel_job, create_job'), 'the flow names the provider from the host and lists the read tools and the others');
     await byName('MCP サーバー', 'board').waitFor();
-    check((await byName('MCP サーバー', 'board').innerText()).includes('https://board.example.dev/mcp') && (await group('MCP サーバー').locator('.provider-guide-command').innerText()).includes("claude mcp add --transport http board 'https://board.example.dev/mcp'"), 'the server is listed with its URL and its command');
+    check((await byName('MCP サーバー', 'board').innerText()).includes('https://board.example.dev/mcp') && (await group('MCP サーバー').locator('.provider-guide-command').allInnerTexts()).some((c) => c.startsWith("claude mcp add --transport http board 'https://board.example.dev/mcp'")), 'the server is listed with its URL and its command');
     await shot('mcp-list.png');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     // A second server: its own variable, so a sandbox can have both.
@@ -257,6 +242,11 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#provider-submit');
     await authorize('mcp-connect-2', 'MCP_LINEAR_TOKEN');
     await byName('MCP サーバー', 'linear').waitFor();
+    await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
+    await oss.getByRole('button', { name: '再接続' }).click();
+    await authorize('mcp-reconnect', 'MCP_ATLASSIAN_OSS_TOKEN');
+    await page.waitForFunction(() => !document.querySelector('#provider-list').innerText.includes('再認可が必要'));
+    check(true, '再接続 restores the revoked grant');
     await panel.locator('#provider-oauth').getByRole('button', { name: '閉じる' }).click();
     await page.selectOption('#provider-profile', 'iwato-github');
 
@@ -327,7 +317,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(options.join(',') === 'なし,github-personal,github-work', 'the create form offers one GitHub provider at most (' + options.join(', ') + ')');
     await page.locator('#create-providers select[data-profile=iwato-github]').selectOption('github-work');
     const mcpSelects = page.locator('#create-providers select[data-profile=iwato-mcp]');
-    check(await mcpSelects.count() === 2 && (await mcpSelects.nth(1).locator('option').allInnerTexts()).length === 2, 'the create form offers each MCP server on its own');
+    check(await mcpSelects.count() === 4 && (await mcpSelects.nth(1).locator('option').allInnerTexts()).length === 2, 'the create form offers each MCP server on its own');
     // The presets: defaults, what a preset requires, and its rules behind 詳細.
     const preset = (id) => page.locator('#create-presets input[data-preset=' + id + ']');
     check(await page.locator('#create-presets input[type=radio]').count() === 0 && await preset('packages').isChecked() && await preset('tools').isChecked() && await preset('agents').isChecked() && !(await preset('research').isChecked()) && !(await preset('antigravity').isChecked()), 'packages, tools and agents start checked, references and the Antigravity CLI not');
