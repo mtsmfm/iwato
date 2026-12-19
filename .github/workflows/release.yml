@@ -24,9 +24,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "openshell=$(sed -n 's/^\s*OpenShellVersion\s*= "\(.*\)"$/\1/p' internal/openshell/wslc/driver.go)" >> "$GITHUB_OUTPUT"
   # Each image and architecture builds natively on its own runner (no QEMU)
-  # with a BuildKit cache per image and architecture (shared with image.yml)
-  # and pushes by digest; images-merge puts the two architectures under the
-  # version tag.
+  # with main's BuildKit cache per image and architecture (image.yml writes
+  # it) and pushes by digest; images-merge puts the two architectures under
+  # the version tag.
   images:
     needs: version
     strategy:
@@ -73,8 +73,7 @@ jobs:
           build-args: OPENSHELL_TAG=v${{ needs.version.outputs.openshell }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:buildcache-${{ matrix.arch }}
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
