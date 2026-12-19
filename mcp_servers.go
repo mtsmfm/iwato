@@ -416,7 +416,8 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	}
 	tools := []string{}
 	for _, t := range body.Tools {
-		if !slices.Contains(m.OtherTools, t) {
+		// The rule can name only what strict_tool_names takes.
+		if !slices.Contains(m.OtherTools, t) || !mcpToolName.MatchString(t) {
 			fail(w, 400, "unknown tool")
 			return
 		}
@@ -448,16 +449,21 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	for _, r := range initial {
 		endpoints = append(endpoints, r.Endpoints...)
 	}
-	applied := []string{}
+	applied, failed, detail := []string{}, []string{}, ""
 	for _, sb := range s.sandboxList() {
 		if !slices.Contains(inOpenShell[sb.Name], name) {
 			continue
 		}
 		if err := s.setProviderEndpoints(ctx, sb, name, endpoints); err != nil {
-			failCode(w, 409, "mcp_tools_apply_failed", map[string]any{"sandbox": sb.Name, "detail": safeCLIError(err)}, "保存しましたが、サンドボックス "+sb.Name+" の規則には反映できませんでした (もう一度保存すると反映し直します): "+safeCLIError(err))
-			return
+			log.Printf("provider %s: the tools for sandbox %s: %v", name, sb.Name, safeText(english(err)))
+			failed, detail = append(failed, sb.Name), safeCLIError(err)
+			continue
 		}
 		applied = append(applied, sb.Name)
+	}
+	if len(failed) > 0 {
+		failCode(w, 409, "mcp_tools_apply_failed", map[string]any{"sandboxes": failed, "detail": detail}, "保存しましたが、サンドボックス "+strings.Join(failed, ", ")+" の規則には反映できませんでした (もう一度保存すると反映し直します): "+detail)
+		return
 	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "sandboxes": applied})
 }

@@ -515,6 +515,10 @@ func TestMCPToolsAllowed(t *testing.T) {
 	if m := reconnect(); len(m.AllowedTools) != 0 {
 		t.Fatal("kept a tool the server no longer lists:", m.AllowedTools)
 	}
+	// Listed, but not a name the rule can carry (strict_tool_names).
+	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["bad name"]}`); code != 400 {
+		t.Fatal(code, body)
+	}
 	if code, body := o.do("POST", "/api/providers/atlassian-oss/tools", `{"tools":["create_job"]}`); code != 200 {
 		t.Fatal(code, body)
 	}

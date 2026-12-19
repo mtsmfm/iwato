@@ -1203,6 +1203,8 @@
       input.type = 'checkbox';
       input.value = name;
       input.checked = m.allowedTools.includes(name);
+      // OpenShell's strict_tool_names: the rule cannot name it.
+      input.disabled = !/^[A-Za-z0-9_.-]{1,128}$/.test(name);
       label.append(input, element('span', '', name));
       list.append(label);
       return input;

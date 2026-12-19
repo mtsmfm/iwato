@@ -487,9 +487,6 @@ func (s *Server) finishOAuth(f *oauthFlow, code string) {
 			log.Printf("mcp oauth: %s: tools/list: %v", f.name, m.ToolsError)
 		} else {
 			m.ReadTools, m.OtherTools = splitTools(tools)
-			if old, ok := mcpServerOf(mcpProfileID(f.name)); ok && f.reconnect {
-				m.AllowedTools = slices.DeleteFunc(slices.Clone(old.AllowedTools), func(t string) bool { return !slices.Contains(m.OtherTools, t) })
-			}
 			log.Printf("mcp oauth: %s: %d tools, %d read-only", f.name, len(m.ReadTools)+len(m.OtherTools), len(m.ReadTools))
 		}
 	}
@@ -498,6 +495,10 @@ func (s *Server) finishOAuth(f *oauthFlow, code string) {
 		noRefresh:   coded("oauth_no_refresh_mcp", nil, "refresh token がありません。ゲートウェイが更新できないので、プロバイダーは作りませんでした。"),
 		refreshCode: "oauth_first_refresh_mcp",
 		before: func(ctx context.Context) error {
+			// Under providerMu, as saving the allowed tools is.
+			if old, ok := mcpServerOf(mcpProfileID(f.name)); ok && f.reconnect {
+				m.AllowedTools = slices.DeleteFunc(slices.Clone(old.AllowedTools), func(t string) bool { return !slices.Contains(m.OtherTools, t) })
+			}
 			if err := s.connectMCPServer(ctx, m); err != nil {
 				return err
 			}
