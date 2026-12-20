@@ -139,6 +139,7 @@ func TestServiceProfiles(t *testing.T) {
 		{"iwato-cloudflare", "bearer", "authorization", []string{"CLOUDFLARE_API_TOKEN"}, []string{"api.cloudflare.com/client/v4/graphql", "api.cloudflare.com/client/v4/**"},
 			[]string{node, "/home/dev/.local/share/mise/installs/cloudflared/*/cloudflared", "/usr/bin/curl"}},
 		{"iwato-comfy-cloud", "header", "x-api-key", []string{"COMFY_CLOUD_API_KEY", "COMFY_API_KEY"}, []string{"cloud.comfy.org/api/**", "cloud.comfy.org/api/prompt", "cloud.comfy.org/ws", "api.comfy.org/**"}, append(slices.Clone(python), node)},
+		{"iwato-fal", "header", "authorization", []string{"FAL_KEY"}, []string{"fal.run/**", "queue.fal.run/**", "falrun.com/**", "queue.falrun.com/**", "rest.fal.ai/storage/**", "api.fal.ai/v1/**"}, append(slices.Clone(python), node)},
 	} {
 		p := mustProfile(t, c.id)
 		m := p.proto()
@@ -180,6 +181,28 @@ func TestServiceProfiles(t *testing.T) {
 		if a := r.Allow; a.Method != "GET" && a.Method != "HEAD" && a.Method != "OPTIONS" &&
 			!slices.Contains([]string{"/api/**/paths-info/**", "/**/info/lfs/objects/batch", "/**/git-upload-pack"}, a.Path) {
 			t.Error("huggingface.co allows", a)
+		}
+	}
+	// fal: runs, the starts of uploads and Platform API reads; its CDN
+	// (outputs, the uploads themselves) gets no key.
+	for _, e := range initialEndpoints(t, "iwato-fal") {
+		var allowed []string
+		for _, r := range e.Rules {
+			allowed = append(allowed, r.Allow.Method+" "+r.Allow.Path)
+		}
+		switch e.Host {
+		case "rest.fal.ai":
+			if !slices.Equal(allowed, []string{"POST /storage/auth/token", "POST /storage/upload/initiate", "POST /storage/upload/initiate-multipart"}) {
+				t.Error("rest.fal.ai allows", allowed)
+			}
+		case "api.fal.ai":
+			if e.Access != v1.NetworkAccessPresetReadOnly {
+				t.Error("api.fal.ai", e.Access)
+			}
+		default:
+			if e.Access != v1.NetworkAccessPresetReadWrite || strings.HasSuffix(e.Host, "fal.media") {
+				t.Error("fal", e.Host, e.Access)
+			}
 		}
 	}
 	// Civitai: read-only (generation spends Buzz).

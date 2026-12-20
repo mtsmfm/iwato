@@ -6,7 +6,7 @@ Run `providers-check.sh` inside the sandbox (it never prints tokens). To get it 
 
 ## Setup
 
-1. Start the new exe. The gateway image changes, so the gateway is recreated, and the log shows `imported the provider profile iwato-github` and `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-codex-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze` (not on later starts)
+1. Start the new exe. The gateway image changes, so the gateway is recreated, and the log shows `imported the provider profile iwato-github` and `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-codex-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze`, `iwato-fal` (not on later starts)
 2. Check that the key is on the volume (so values stay readable after the gateway is recreated):
 
        wslc container exec iwato-personal-gateway ls -l /var/lib/openshell/credentials
@@ -16,7 +16,7 @@ Run `providers-check.sh` inside the sandbox (it never prints tokens). To get it 
 
 ## Profile YAML (profiles/)
 
-Iwato's profiles are `profiles/ID.yaml` (`iwato-github`, `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze`), written in OpenShell's format (OpenShell's `providers/*.yaml`, `docs/how-it-works/providers/profiles.mdx`). They are embedded in the exe (go:embed), and `providers_yaml.go` turns them into protos with the same rules as OpenShell's CLI (enum names follow `crates/openshell-providers/src/profiles.rs` and `crates/openshell-policy/src/l7_validate.rs`). OpenShell silently ignores unknown keys; Iwato rejects them (to catch typos). What only the UI uses (display name, category heading, description, value field names, usage hints, experimental, OAuth, hint commands) is not in the YAML but in `providers_profiles.go`.
+Iwato's profiles are `profiles/ID.yaml` (`iwato-github`, `iwato-claude-subscription`, `iwato-grok-subscription`, `iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze`, `iwato-fal`), written in OpenShell's format (OpenShell's `providers/*.yaml`, `docs/how-it-works/providers/profiles.mdx`). They are embedded in the exe (go:embed), and `providers_yaml.go` turns them into protos with the same rules as OpenShell's CLI (enum names follow `crates/openshell-providers/src/profiles.rs` and `crates/openshell-policy/src/l7_validate.rs`). OpenShell silently ignores unknown keys; Iwato rejects them (to catch typos). What only the UI uses (display name, category heading, description, value field names, usage hints, experimental, OAuth, hint commands) is not in the YAML but in `providers_profiles.go`.
 
 Checks:
 
@@ -134,11 +134,11 @@ On failure:
 
 ## Model hubs, generation, GPU clouds and hosting (common)
 
-`iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare` and `iwato-backblaze` are not checked against real OpenShell (substitution). The comment at the top of each YAML gives the sources (official code and docs) and what could not be checked.
+`iwato-openrouter`, `iwato-huggingface`, `iwato-civitai`, `iwato-comfy-cloud`, `iwato-vastai`, `iwato-runpod`, `iwato-modal`, `iwato-cloudflare`, `iwato-backblaze` and `iwato-fal` are not checked against real OpenShell (substitution). The comment at the top of each YAML gives the sources (official code and docs) and what could not be checked.
 
 - **Substitution**: in OpenShell v0.1.4 a static value is an environment-variable placeholder (`openshell:` followed by `resolve:env:KEY`). Since OpenShell v0.1.8 it is replaced only where the profile's credential places it (`auth_style`: `bearer`/`basic` in `Authorization`, which also takes Basic and token; `header` in `header_name`; `query` in `query_param`; `path` in `path_template`'s `{credential}`), in requests to the policy's endpoints bound to the provider (host, port, path); without placement metadata only in `Authorization`. Iwato's profiles declare theirs. A custom profile that sends a key in another header, the query or the path must declare it. The body (JSON etc.) only for endpoints with `request_body_credential_rewrite: true` (UTF-8 JSON, form or text, up to 256 KiB; larger bodies fail, so Comfy Cloud enables it only for `/api/prompt`)
-- **Download hosts (no value needed)**: Hugging Face's `cdn-lfs*.huggingface.co` and `*.hf.co` (Xet: `cas-bridge.xethub.hf.co` etc.), Civitai's signed-URL storage and Comfy Cloud's output storage carry their own authorization in signed URLs, and clients send no value there. They are not in the providers' initial rules or `iwato/credential-hosts`: a bound endpoint would substitute the placeholder there too (the value could reach a CDN). They appear as ordinary proposals on the first download; check the host and approve the reads (inspected, so a stray placeholder stops at `credential_endpoint_mismatch`)
-- **Writes and billing**: Hugging Face uploads, Civitai generation (Buzz), creating or deleting Vast.ai instances and RunPod pods, Cloudflare deploys, and Backblaze B2 uploads and deletes are not allowed by the providers' initial rules. They show up as proposals; approving one with the credential attached allows it (ADR 0022). OpenRouter inference and running Comfy Cloud workflows are what those keys are for, so they are allowed
+- **Download hosts (no value needed)**: Hugging Face's `cdn-lfs*.huggingface.co` and `*.hf.co` (Xet: `cas-bridge.xethub.hf.co` etc.), Civitai's signed-URL storage, Comfy Cloud's output storage and fal's CDN (`v3.fal.media` and the like: outputs at public URLs, uploads at signed URLs or with the CDN token `rest.fal.ai` returns) carry their own authorization in signed URLs, and clients send no value there. They are not in the providers' initial rules or `iwato/credential-hosts`: a bound endpoint would substitute the placeholder there too (the value could reach a CDN). They appear as ordinary proposals on the first download; check the host and approve the reads (inspected, so a stray placeholder stops at `credential_endpoint_mismatch`)
+- **Writes and billing**: Hugging Face uploads, Civitai generation (Buzz), creating or deleting Vast.ai instances and RunPod pods, Cloudflare deploys, and Backblaze B2 uploads and deletes are not allowed by the providers' initial rules. They show up as proposals; approving one with the credential attached allows it (ADR 0022). OpenRouter inference, running Comfy Cloud workflows and fal runs are what those keys are for, so they are allowed
 
 To check (each with `sh providers-check.sh NAME`, never printing tokens; add a provider of the type, attach it and restart first):
 
@@ -278,3 +278,11 @@ Iwato.exe signs in at `auth.openai.com` with Codex's device code login (Codex's 
 2. The four variables are placeholders, and `b2 account get`, `b2 ls`, `b2 ls b2://BUCKET` and `b2 file download b2://BUCKET/NAME ./x` work: the sign-in at api.backblazeb2.com is Basic with both placeholders inside (OpenShell decodes and rewrites it), the rest goes to apiNNN and fNNN with the returned token. `rclone ls :b2:BUCKET` and `rclone cat :b2:BUCKET/NAME` work the same way (rclone signs in with GET)
 3. `b2 file upload BUCKET ./x NAME` is proposed: first `b2_get_upload_url` on apiNNN.backblazeb2.com (approve with the credential), then the upload to `pod-*.backblaze.com` (approve without it). `b2 rm` is proposed too
 4. See denied requests in the policy tab. A sign-in refused as `credential_placement_mismatch` means the placeholders were not in the Authorization header's Basic value
+
+## (p) fal (iwato-fal)
+
+1. Type **fal**, value: a key from fal.ai/dashboard/keys (`ID:SECRET`)
+2. `sh providers-check.sh fal`. Success: `FAL_KEY` is a placeholder and the billing JSON comes back: `Authorization: Key PLACEHOLDER` is substituted although the scheme is not Bearer (the profile places it as a header on `authorization`)
+3. A run (spends a little credit): `uv run --with fal-client python -c 'import fal_client; print(fal_client.subscribe("fal-ai/fast-sdxl", {"prompt": "a cat"}))'` goes through queue.fal.run (submit, status, result). Fetching the image it names on `v3.fal.media` is proposed: approve it without the credential
+4. `fal_client.upload_file("x.png")` asks rest.fal.ai for a CDN token (allowed) and then posts to `v3.fal.media`, which is proposed (without the credential)
+5. See denied requests in the policy tab. `credential_placement_mismatch` on fal.run means the placeholder was not in the Authorization header

@@ -14,6 +14,7 @@
 #   sh providers-check.sh vastai            # (h) the user and an offer search
 #   sh providers-check.sh comfy             # (i) /api/user, v1 and v2 auth
 #   sh providers-check.sh codex             # (j) codex exec with the iwato-codex-subscription provider
+#   sh providers-check.sh fal               # (p) the Platform API (Authorization: Key)
 set -u
 placeholder() {
   eval "v=\${$1:-}"
@@ -93,6 +94,11 @@ case ${1:-} in
     curl -sS -o /dev/null -w '%{http_code}\n' -H "X-API-Key: $COMFY_CLOUD_API_KEY" https://cloud.comfy.org/api/user
     echo "---- GET /api/queue (X-API-Key, v1)"
     curl -sS -H "X-API-Key: $COMFY_CLOUD_API_KEY" https://cloud.comfy.org/api/queue | head -c 300; echo
+    ;;
+  fal)
+    placeholder FAL_KEY
+    echo "---- GET api.fal.ai/v1/account/billing (Authorization: Key)"
+    curl -sS -H "Authorization: Key $FAL_KEY" 'https://api.fal.ai/v1/account/billing?expand=credits' | head -c 300; echo
     ;;
   codex)
     placeholder CODEX_CHATGPT_ACCESS_TOKEN; placeholder CODEX_CHATGPT_ACCOUNT_ID

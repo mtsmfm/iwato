@@ -236,6 +236,12 @@ var providerProfiles = []providerProfile{
 		Hint:        "Comfy の SDK は COMFY_API_KEY を読みます。出力の保存先 (署名付き URL) には値を送らないので、提案が出たら読み取りで承認します。",
 	},
 	{
+		ID: "iwato-fal", Label: "fal", Group: groupCloud,
+		Note:        "FAL_KEY。Authorization: Key で fal.run とキュー (queue.fal.run)、アップロードの開始 (rest.fal.ai)、Platform API (api.fal.ai、読み取りだけ) に送ります。モデルの実行 (クレジットを使う) もできます。アップロードで返る CDN のトークンは本物で、サンドボックスから見えます。",
+		Credentials: []profileCredential{{Name: "api_key", Label: "API キー (fal.ai/dashboard/keys)"}},
+		Hint:        "fal-client (Python) と @fal-ai/client (npm) は FAL_KEY を読みます。生成物とアップロード先は fal の CDN (v3.fal.media など) で値を送らないので、その提案は認証情報を付けずに承認します。リアルタイム (WebSocket) も提案で許可します。確かめるには curl -H \"Authorization: Key $FAL_KEY\" 'https://api.fal.ai/v1/account/billing?expand=credits'。",
+	},
+	{
 		ID: "iwato-vastai", Label: "Vast.ai", Group: groupCloud,
 		Note:        "VAST_API_KEY。console.vast.ai/api に送ります。読み取りとオファーの検索だけで、インスタンスの作成・削除 (費用がかかる) はポリシーの提案で許可します。",
 		Credentials: []profileCredential{{Name: "api_key", Label: "API キー"}},

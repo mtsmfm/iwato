@@ -1,0 +1,31 @@
+# The initial rule of a provider of profiles/iwato-fal.yaml (ADR 0022): attaching
+# the provider adds it to the sandbox's policy, every endpoint bound to the
+# provider (credential_binding), and detaching removes the endpoints bound
+# to it. The format is a network preset's (presets.go) with the parameter
+# provider, the provider's name.
+id: iwato-fal
+label: fal
+params:
+  - { name: provider, label: provider, pattern: "[a-z][a-z0-9-]*" }
+network_policies:
+  provider_${provider}:
+    binaries: ["/**"]
+    endpoints:
+      # Runs: POST /OWNER/APP waits for the result; the queue answers with a
+      # request whose status and result are GETs and whose cancel is a PUT.
+      - { host: fal.run, port: 443, path: "/**", protocol: rest, access: read-write, enforcement: enforce }
+      - { host: queue.fal.run, port: 443, path: "/**", protocol: rest, access: read-write, enforcement: enforce }
+      # fal-client's backups when fal.run cannot be reached.
+      - { host: falrun.com, port: 443, path: "/**", protocol: rest, access: read-write, enforcement: enforce }
+      - { host: queue.falrun.com, port: 443, path: "/**", protocol: rest, access: read-write, enforcement: enforce }
+      # Uploads start here; the file goes to fal's CDN without the key.
+      - host: rest.fal.ai
+        port: 443
+        path: /storage/**
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: POST, path: /storage/auth/token }
+          - allow: { method: POST, path: /storage/upload/initiate }
+          - allow: { method: POST, path: /storage/upload/initiate-multipart }
+      - { host: api.fal.ai, port: 443, path: /v1/**, protocol: rest, access: read-only, enforcement: enforce }
