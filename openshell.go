@@ -1383,7 +1383,7 @@ func (o *OpenShell) TerminalScreens(w Sandbox) map[string]termScreen {
 			continue
 		}
 		t := termScreen{attached: s.Started()}
-		t.cols, t.rows, t.lines = s.Screen()
+		_, _, t.lines = s.Screen()
 		t.activity = s.Activity()
 		out[name] = t
 	}

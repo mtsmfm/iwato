@@ -29,7 +29,7 @@ type Status struct {
 	CPUs int `json:"cpus,omitempty"`
 	// MemoryGiB: its memory limit (Sandbox.MemoryGiB).
 	MemoryGiB int `json:"memoryGiB,omitempty"`
-	// Stopped: the terminals that stopped changing (notifier.go), by name,
+	// Stopped: the terminals whose program reported done, a block or an error (notifier.go), by name,
 	// with when (Unix seconds); the page marks them until viewed.
 	Stopped map[string]int64 `json:"stopped,omitempty"`
 	// AutoStopAt: when the sandbox stops, after its last terminal ended

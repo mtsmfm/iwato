@@ -29,7 +29,6 @@ type presence struct {
 	mu    sync.Mutex
 	now   func() time.Time     // nil: time.Now
 	pages map[string]time.Time // page id → its last report of being in use
-	uses  uint64               // reports of being in use so far (used)
 }
 
 func (p *presence) clock() time.Time {
@@ -63,16 +62,7 @@ func (p *presence) report(page string, active bool) (changed bool) {
 		delete(p.pages, oldest)
 	}
 	p.pages[page] = now
-	p.uses++
 	return !had
-}
-
-// used counts the reports of being in use so far: a change between two
-// reads tells that a page was in use in between, though perhaps no more.
-func (p *presence) used() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.uses
 }
 
 // active reports whether some page is open and in use.

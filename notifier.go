@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"math/bits"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,7 +18,7 @@ import (
 
 // notifier polls the sandboxes' proposals waiting for the owner and
 // forwards new ones an agent made as Web Push messages, and tells when a
-// terminal is done (an agent finished its task: see idleAfter).
+// terminal's program is done, waits for the owner or rings (see observe).
 // It pushes only while at least one device is subscribed and no page is
 // open and in use (presence.go); without subscriptions it still watches the
 // terminals, for the marks on the page (stopped).
@@ -277,131 +276,65 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 	return append(out, n.watchTerms(w)...)
 }
 
-// Terminals (ADR 0017, 0018). Each poll compares a terminal's screen with the
-// last one, by the letters of each row (counters and spinner glyphs are no
-// change). Changes within ownerWindow after a client's input are the
-// owner's doing (a TUI redraws on a resize, a scroll, an attach). Rows that
-// change alone again and again (timers, spinners) are volatile: no change.
-// A terminal worked when it changed in workPolls polls over workSpan, and is
-// done idleAfter after its last change, or at once when an agent's working
-// hint goes away. A raw change (digits and glyphs too) in aliveTicks of the
-// last alivePolls polls makes it alive: idleAfter counts from when that
-// ticking stops. Done is pushed unless the screen is the one the owner saw
-// when they last left, volatile rows aside. A bell or a notification from
-// the program outside an input window is pushed at once, once per
-// alertEvery.
-//
-// A program that reports its own state (OSC 7501: Claude Code, Codex) is
-// judged by that alone: done, blocked (waiting for the owner) and error
-// are pushed (see reported); its screen and bells are not.
+// Terminals (ADR 0040). A program that reports its own state (OSC 7501:
+// Claude Code, Codex) is judged by that alone: done, blocked (waiting for
+// the owner) and error are pushed (see reported); its bells are not. Of
+// other programs, only a bell or a notification outside an input window
+// is pushed, at once, once per alertEvery. The screen is never judged.
 //
 // While a page is in use (presence.go) nothing is pushed: the page marks
-// the terminal instead.
+// a reported end instead (stopped); a bell is not marked.
 const (
-	termPoll    = 5 * time.Second
+	termPoll = 5 * time.Second
+	// A bell within ownerWindow after a client's input is the owner's doing.
 	ownerWindow = 5 * time.Second
-	workPolls   = 3
-	workSpan    = 20 * time.Second
-	idleAfter   = time.Minute
 	// Some agents report done between steps and work on.
 	statusSettle = 3 * time.Second
 	alertEvery   = time.Minute
-	// A clock that changes once a minute stays well below this.
-	alivePolls = 4
-	aliveTicks = 3
-	// A row is volatile after volatileHits polls within volatileWindow
-	// changed it alone.
-	volatileHits   = 3
-	volatileWindow = 2 * time.Minute
-	// hintRows are the last rows searched for workingHints.
-	hintRows = 12
 	// idleLines bounds the last screen lines a push about it shows.
 	idleLines = 5
 )
 
-// workingHints are what agents show near the bottom of the screen while
-// they work.
-var workingHints = []string{
-	"esc to interrupt", // Claude Code, Codex
-	"• Working (",      // Codex
-}
-
 // termWatch is what the notifier knows of one terminal.
 type termWatch struct {
-	lines              []string  // at the last poll (screenKeys)
-	raw                []string  // at the last poll, as shown
-	ticks              uint      // a bit per poll, newest lowest: the raw screen changed
-	ticked, alive      time.Time // the last raw change; the last one while alive
-	cols, rows         int
-	seen               []string // the screen when the owner last left, or when first seen (screenKeys)
-	polled             time.Time
-	hits               map[int][]time.Time // row → its last small changes
-	runStart, lastWork time.Time           // the current run of changes
-	runPolls           int
-	hinted             bool      // a working hint showed at the last poll
-	stopped            time.Time // when it was done, until it changes again
-	present            bool      // a page was in use at the last poll
-	uses               uint64    // presence.used at the last poll
-	attached           time.Time // the screen's attachment (termScreen.attached)
-	alerts             uint64    // termsync.Activity.Alerts seen
-	alerted            time.Time // the last alert pushed
-	ends               uint64    // termsync.Activity.Ends seen
+	stopped  time.Time // when it reported an end, until it reports work or quits
+	attached time.Time // the screen's attachment (termScreen.attached)
+	alerts   uint64    // termsync.Activity.Alerts seen
+	alerted  time.Time // the last alert pushed
+	ends     uint64    // termsync.Activity.Ends seen
 }
 
 type termEvent int
 
 const (
 	termNone termEvent = iota
-	termDone
 	termAlert
 	termFinished // the program reported done
 	termBlocked
 	termFailed
 )
 
-func newTermWatch(now time.Time, scr termScreen, present bool, uses uint64) *termWatch {
-	keys := screenKeys(scr.lines)
+func newTermWatch(now time.Time, scr termScreen) *termWatch {
 	ends := scr.activity.Ends
 	if now.Sub(scr.attached) < time.Minute {
 		ends = scr.activity.Replayed // reported since the attach (the first poll skips termSettle) is news
 	}
-	return &termWatch{lines: keys, raw: scr.lines, seen: keys, cols: scr.cols, rows: scr.rows, polled: now,
-		present: present, uses: uses, attached: scr.attached, alerts: scr.activity.Alerts, ends: ends}
+	return &termWatch{attached: scr.attached, alerts: scr.activity.Alerts, ends: ends}
 }
 
-// observe takes the terminal's screen at now and tells what is new: done,
-// rang, or the program's own report, with its text. present tells whether a page is
-// in use, uses is presence.used().
-func (t *termWatch) observe(now time.Time, scr termScreen, present bool, uses uint64) (termEvent, string) {
-	// A page used since the last poll and closed again (a look at a push
-	// between two polls) is a leave too.
-	left := (t.present || t.uses != uses) && !present
-	t.present, t.uses = present, uses
-	in := scr.activity.Input
-	owner := !in.IsZero() && in.After(t.polled.Add(-ownerWindow))
-	t.polled = now
-	alert, text := t.takeAlerts(scr.activity)
-	stopped := t.stopped
-	done := t.compare(now, scr, left, owner)
-	if a := scr.activity; a.Status.State != "" || a.Ends != t.ends {
-		// The program's report decides: its screen's work and its bells
-		// are not counted, and after a clear (it quit) the screen's
-		// judgement starts afresh.
-		t.stopped, t.runPolls = stopped, 0
-		return t.reported(now, scr.activity)
+// observe tells what the terminal's activity brings that is new at now: a
+// bell, or the program's own report, with its text.
+func (t *termWatch) observe(now time.Time, a termsync.Activity) (termEvent, string) {
+	alert, text := t.takeAlerts(a)
+	if a.Status.State != "" || a.Ends != t.ends {
+		return t.reported(now, a)
 	}
-	switch {
-	case alert:
-		t.runPolls, t.stopped = 0, now
-		if now.Sub(t.alerted) >= alertEvery {
-			t.alerted = now
-			return termAlert, text
-		}
-	case done:
-		t.stopped = now
-		return termDone, ""
+	t.stopped = time.Time{} // the program that reported went away
+	if !alert || now.Sub(t.alerted) < alertEvery {
+		return termNone, ""
 	}
-	return termNone, ""
+	t.alerted = now
+	return termAlert, text
 }
 
 // reported tells what the program's own report brings that is new: its
@@ -448,120 +381,8 @@ func (t *termWatch) takeAlerts(a termsync.Activity) (bool, string) {
 	return found, text
 }
 
-// compare takes the screen and tells whether the terminal is done.
-func (t *termWatch) compare(now time.Time, scr termScreen, left, owner bool) bool {
-	prev, prevRaw := t.lines, t.raw
-	t.lines, t.raw = screenKeys(scr.lines), scr.lines
-	hinted := t.hinted
-	t.hinted = workingHint(scr.lines)
-	if left {
-		if !slices.Equal(prev, t.lines) {
-			t.stopped = time.Time{}
-		}
-		t.seen, t.runPolls = t.lines, 0
-		return false
-	}
-	if scr.cols != t.cols || scr.rows != t.rows {
-		t.cols, t.rows, t.hits = scr.cols, scr.rows, nil
-		return false
-	}
-	t.ticks <<= 1
-	if !owner && !slices.Equal(prevRaw, scr.lines) {
-		t.ticks |= 1
-		t.ticked = now
-	}
-	if bits.OnesCount(t.ticks&(1<<alivePolls-1)) >= aliveTicks {
-		t.alive = t.ticked
-	}
-	work := t.hinted && !owner
-	if !owner {
-		var changed []int
-		for y, l := range t.lines {
-			if y >= len(prev) || prev[y] != l {
-				changed = append(changed, y)
-			}
-		}
-		for _, y := range changed {
-			if len(changed) == 1 {
-				t.hit(y, now)
-			}
-			if !t.volatile(y, now) {
-				work = true
-			}
-		}
-	}
-	if work {
-		if t.runPolls == 0 || now.Sub(t.lastWork) >= idleAfter {
-			t.runStart, t.runPolls = now, 0
-		}
-		t.runPolls++
-		t.lastWork, t.stopped = now, time.Time{}
-	}
-	worked := t.runPolls >= workPolls && t.lastWork.Sub(t.runStart) >= workSpan
-	gone := hinted && !owner // the working hint went away by itself
-	if !worked || t.hinted || !gone && (now.Sub(t.lastWork) < idleAfter || now.Sub(t.alive) < idleAfter) {
-		return false
-	}
-	t.runPolls = 0
-	return !t.asSeen(now)
-}
-
-func (t *termWatch) hit(y int, now time.Time) {
-	if t.hits == nil {
-		t.hits = map[int][]time.Time{}
-	}
-	h := append(t.hits[y], now)
-	if len(h) > volatileHits {
-		h = h[len(h)-volatileHits:]
-	}
-	t.hits[y] = h
-}
-
-func (t *termWatch) volatile(y int, now time.Time) bool {
-	h := t.hits[y]
-	return len(h) >= volatileHits && now.Sub(h[0]) < volatileWindow
-}
-
-// asSeen tells whether the screen is the one the owner saw, volatile rows
-// aside.
-func (t *termWatch) asSeen(now time.Time) bool {
-	if len(t.seen) != len(t.lines) {
-		return false
-	}
-	for y := range t.lines {
-		if t.lines[y] != t.seen[y] && !t.volatile(y, now) {
-			return false
-		}
-	}
-	return true
-}
-
-func screenKeys(lines []string) []string {
-	keys := make([]string, len(lines))
-	for y, l := range lines {
-		keys[y] = strings.Map(func(r rune) rune {
-			if unicode.IsLetter(r) {
-				return r
-			}
-			return -1
-		}, l)
-	}
-	return keys
-}
-
-func workingHint(lines []string) bool {
-	for _, l := range lines[max(0, len(lines)-hintRows):] {
-		for _, h := range workingHints {
-			if strings.Contains(l, h) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // watchTerms returns a message for each of the sandbox's terminals that is
-// done or rang (none while a page is in use: the page marks them).
+// done or rang (none while a page is in use: the page marks those done).
 // Terminals that ended are forgotten.
 func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 	rt, ok := n.s.rt.(screensRuntime)
@@ -570,7 +391,6 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 	}
 	screens := rt.TerminalScreens(w)
 	now := n.now()
-	uses := n.s.presence.used() // before active: a use in between shows in one of them
 	present := n.s.presence.active()
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -600,15 +420,14 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 		}
 		if t == nil || !t.attached.Equal(scr.attached) {
 			// First seen, or attached again (after an update of Iwato, a
-			// lost connection): what is on the screen already, and the
-			// replayed bells, are no news. A stop stays marked until the
-			// screen changes.
-			fresh := newTermWatch(now, scr, present, uses)
+			// lost connection): the replayed bells are no news. A stop
+			// stays marked.
+			fresh := newTermWatch(now, scr)
 			if t != nil {
 				fresh.stopped = t.stopped
 			}
 			t = fresh
-		} else if ev, text := t.observe(now, scr, present, uses); ev != termNone && !present {
+		} else if ev, text := t.observe(now, scr.activity); ev != termNone && !present {
 			out = append(out, termMessage(w.Name, name, place, scr.lines, ev, text))
 		}
 		current[name] = t
@@ -622,7 +441,7 @@ func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 }
 
 // stopped returns, for each of the sandbox's terminals that stopped and has
-// not changed since, when it stopped (the page marks it until the owner
+// not been taken up since, when it stopped (the page marks it until the owner
 // views it). n may be nil (no Web Push).
 func (n *notifier) stopped(sandbox string) map[string]int64 {
 	if n == nil {
@@ -660,7 +479,6 @@ func termMessage(sandbox, term, place string, lines []string, ev termEvent, text
 		label += " (" + place + ")"
 	}
 	words := map[termEvent][2]string{
-		termDone:     {"止まりました", "画面が変わらなくなりました"},
 		termAlert:    {"通知", "ベルが鳴りました"},
 		termFinished: {"完了", "作業が終わりました"},
 		termBlocked:  {"入力待ち", "入力を待っています"},
