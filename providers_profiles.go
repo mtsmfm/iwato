@@ -237,9 +237,9 @@ var providerProfiles = []providerProfile{
 	},
 	{
 		ID: "iwato-fal", Label: "fal", Group: groupCloud,
-		Note:        "FAL_KEY。Authorization: Key で fal.run とキュー (queue.fal.run)、アップロードの開始 (rest.fal.ai)、Platform API (api.fal.ai、読み取りだけ) に送ります。モデルの実行 (クレジットを使う) もできます。アップロードで返る CDN のトークンは本物で、サンドボックスから見えます。",
+		Note:        "FAL_KEY。Authorization: Key で fal.run とキュー (queue.fal.run)、アップロードの開始 (rest.fal.ai)、Platform API (api.fal.ai、読み取りだけ) に送ります。モデルの実行 (クレジットを使う) もできます。アップロードで返る CDN のトークンは本物で、サンドボックスから見えます。注意: 結果を任意の URL に送らせること (fal_webhook) や他人のアプリに入力を渡すことができるので、データの行き先はネットワークポリシーで制限できなくなります。",
 		Credentials: []profileCredential{{Name: "api_key", Label: "API キー (fal.ai/dashboard/keys)"}},
-		Hint:        "fal-client (Python) と @fal-ai/client (npm) は FAL_KEY を読みます。生成物とアップロード先は fal の CDN (v3.fal.media など) で値を送らないので、その提案は認証情報を付けずに承認します。リアルタイム (WebSocket) も提案で許可します。確かめるには curl -H \"Authorization: Key $FAL_KEY\" 'https://api.fal.ai/v1/account/billing?expand=credits'。",
+		Hint:        "fal-client (Python) と @fal-ai/client (npm) は FAL_KEY を読みます。生成物とアップロード先は fal の CDN (v3.fal.media など) で値を送らないので、その提案は認証情報を付けずに承認し、アップロードはやり直します (fal-client は CDN に届かないと別の保存先に切り替え、その提案にはキーが付いています。認証情報を付けて承認しないでください)。リアルタイム (WebSocket) も提案で許可します。確かめるには curl -H \"Authorization: Key $FAL_KEY\" 'https://api.fal.ai/v1/models/pricing?endpoint_id=fal-ai/flux/dev'。",
 	},
 	{
 		ID: "iwato-vastai", Label: "Vast.ai", Group: groupCloud,

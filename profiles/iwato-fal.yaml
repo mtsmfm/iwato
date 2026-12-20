@@ -23,6 +23,9 @@
 #                    uploads (POST /storage/auth/token, /storage/upload/
 #                    initiate and initiate-multipart). api.fal.ai/v1
 #                    read-only (models, pricing, usage, billing).
+# Data out:          a queued run's ?fal_webhook=URL has fal post the result
+#                    to any URL, and any owner's app gets the inputs: the
+#                    policy cannot limit where data goes (the docs say so).
 # Not included:      fal's CDN (v3.fal.media and the like): outputs are public
 #                    URLs, uploads go to signed URLs or carry the short-lived
 #                    CDN token rest.fal.ai returns, so no key goes there.
