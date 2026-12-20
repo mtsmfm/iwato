@@ -1,7 +1,7 @@
 #!/bin/sh
 # `init` creates the gateway PKI and JWT keys in the state volume and exits;
 # otherwise the gateway serves mTLS, with the relay to the WSLc driver
-# alongside, or (COMPUTE_DRIVER=docker) with upstream's Docker driver.
+# alongside, or (COMPUTE_DRIVER=docker) launching upstream's Docker driver.
 set -eu
 tls=/var/lib/openshell/tls
 mkdir -p /var/lib/openshell /run/openshell
@@ -22,7 +22,7 @@ mtls=$HOME/.config/openshell/gateways/iwato/mtls
 mkdir -p $mtls && cp $tls/ca.crt $mtls/ca.crt && cp $tls/client/tls.crt $tls/client/tls.key $mtls/
 config=/etc/openshell/gateway.toml
 if [ "${COMPUTE_DRIVER:-wslc}" = docker ]; then
-  # Upstream's Docker driver, in the gateway, on the engine's socket.
+  # Upstream's Docker driver, which the gateway launches, on the engine's socket.
   config=/run/openshell/gateway.toml
   # The driver keeps each sandbox's state (its runtime descriptor, JWT)
   # under XDG_STATE_HOME: in the state volume, so that it outlives a new

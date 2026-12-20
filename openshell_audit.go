@@ -106,7 +106,10 @@ func procName(s string) string {
 // parseLogged groups the logged L7 requests by rule, host and port, and
 // the method and path (a denied program by the program). The L7 relay's
 // lines name no process: the program is the one whose CONNECT to the same
-// rule, host and port was logged last before it.
+// rule, host and port was logged last before it. An L7 line names only
+// the policy that decided the request (v0.1.12, #6244): "-" for one no
+// rule allows, an audited one, or one several decided, which goes to the
+// rule of the last CONNECT to its host and port.
 func parseLogged(lines []v1.LogLine) loggedRequests {
 	lines = slices.Clone(lines)
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Timestamp.Before(lines[j].Timestamp) })
@@ -136,6 +139,7 @@ func parseLogged(lines []v1.LogLine) loggedRequests {
 		}
 	}
 	connected := map[observedKey]string{}
+	connRule := map[observedKey]string{}
 	for _, l := range lines {
 		if m := netOpen.FindStringSubmatch(l.Message); m != nil {
 			p, err := strconv.ParseUint(m[4], 10, 16)
@@ -144,8 +148,11 @@ func parseLogged(lines []v1.LogLine) loggedRequests {
 			}
 			host, binary := strings.ToLower(m[3]), procName(m[2])
 			if m[1] == "ALLOWED" {
-				if m[5] != "-" && binary != "" {
-					connected[observedKey{m[5], host, uint32(p)}] = binary
+				if m[5] != "-" {
+					connRule[observedKey{"", host, uint32(p)}] = m[5]
+					if binary != "" {
+						connected[observedKey{m[5], host, uint32(p)}] = binary
+					}
 				}
 				continue
 			}
@@ -171,6 +178,9 @@ func parseLogged(lines []v1.LogLine) loggedRequests {
 			path = "/"
 		}
 		k := observedKey{m[5], strings.ToLower(u.Hostname()), port}
+		if k.rule == "-" {
+			k.rule = connRule[observedKey{"", k.host, port}]
+		}
 		binary := procName(m[2])
 		if binary == "" {
 			binary = connected[k]
