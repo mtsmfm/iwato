@@ -1,6 +1,6 @@
 # 0034. Agents that report their own state are judged by it
 
-- Status: Accepted
+- Status: Accepted; its return to the screen's judgement superseded by [0040](0040-terminals-judged-by-what-programs-say.md)
 - Date: 2026-12-02
 
 ## Context

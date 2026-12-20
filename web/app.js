@@ -2157,7 +2157,7 @@
         memoryGiB: Number.isInteger(item.memoryGiB) && item.memoryGiB > 0 ? item.memoryGiB : 0,
         // When it stops after its terminals ended (autostop.go).
         autoStopAt: Number.isFinite(item.autoStopAt) ? item.autoStopAt : 0,
-        // Terminals that stopped changing (notifier.go): name → when.
+        // Terminals done, waiting or rung (notifier.go): name → when.
         stopped: Object.fromEntries(Object.entries(item.stopped && typeof item.stopped === 'object' ? item.stopped : {})
           .filter(([name, at]) => termNamePattern.test(name) && Number.isFinite(at)).slice(0, 32)),
         // The agent's proposals waiting (a running sandbox's only; PolicyPanel.setWaiting).
@@ -5716,7 +5716,7 @@
       }, 2000);
     }
 
-    // Terminals that stopped changing (notifier.go) and that the owner has
+    // Terminals done, waiting or rung (notifier.go) and that the owner has
     // not looked at since, here: the sandbox shown with that terminal, the
     // page visible. They are marked on the sidebar entry and their tabs.
     // While the owner uses some page no push tells it (presence.go).

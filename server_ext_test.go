@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"iwato/internal/screen"
 	"iwato/internal/termsync"
 )
 
@@ -147,28 +147,28 @@ func TestNotifierPushesATerminalThatStopped(t *testing.T) {
 	w := s.config.Sandboxes[0]
 	var activity termsync.Activity
 	show := func(lines ...string) {
-		rt.screens = map[string]termScreen{"2": {cols: 80, rows: 4, lines: lines, activity: activity}}
+		rt.screens = map[string]termScreen{"2": {lines: lines, activity: activity}}
 	}
 	poll := func(d time.Duration) []PushMessage {
 		clock = clock.Add(d)
 		return n.collect(context.Background(), w)
 	}
-	work := func(text string) {
-		for i := range 6 {
-			show(fmt.Sprintf("%s %c", text, 'a'+i), fmt.Sprintf("output %c", 'b'+i), "╭──╮", "│ > │")
-			poll(termPoll)
-		}
+	done := func() {
+		activity.Ends++
+		activity.Status = screen.Status{State: "done"}
+		activity.Ended, activity.EndAt = activity.Status, clock.Add(-statusSettle)
 	}
 	show("$ claude", "")
 	poll(0)
-	work("Working")
-	show("Done: fixed the bug.", "", "╭──╮", "│ > │")
-	poll(termPoll)
-	if got := poll(idleAfter - time.Second); len(got) != 0 {
-		t.Fatalf("too early: %+v", got)
+	activity.Status = screen.Status{State: "working"}
+	show("Working", "", "╭──╮", "│ > │")
+	if got := poll(10 * time.Minute); len(got) != 0 {
+		t.Fatalf("pushed while working: %+v", got)
 	}
-	got := poll(time.Second)
-	if len(got) != 1 || got[0].Title != w.Name+": 止まりました" || got[0].Body != "Done: fixed the bug." || got[0].Path != "/?sandbox="+w.Name+"&term=2" {
+	done()
+	show("Done: fixed the bug.", "", "╭──╮", "│ > │")
+	got := poll(termPoll)
+	if len(got) != 1 || got[0].Title != w.Name+": 完了" || got[0].Body != "Done: fixed the bug." || got[0].Path != "/?sandbox="+w.Name+"&term=2" {
 		t.Fatalf("%+v", got)
 	}
 	if got := poll(2 * time.Minute); len(got) != 0 || n.stopped(w.Name)["2"] == 0 {
@@ -178,20 +178,23 @@ func TestNotifierPushesATerminalThatStopped(t *testing.T) {
 	// While a page is in use, a stop is marked, not pushed.
 	page := strings.Repeat("a", 32)
 	s.presence.report(page, true)
-	work("Again")
-	show("Done again.")
+	activity.Status = screen.Status{State: "working"}
+	show("Again")
 	poll(termPoll)
-	if got := poll(idleAfter); len(got) != 0 || n.stopped(w.Name)["2"] != clock.Unix() {
+	done()
+	show("Done again.")
+	if got := poll(termPoll); len(got) != 0 || n.stopped(w.Name)["2"] != clock.Unix() {
 		t.Fatalf("a stop while in use must be marked, not pushed: %+v %v", got, n.stopped(w.Name))
 	}
 	s.presence.report(page, false)
 
-	// A bell: pushed at once, with the notification's text.
+	// The agent quit; a bell: pushed at once, with the notification's text.
+	activity.Status = screen.Status{}
 	activity.Alerts++
-	activity.Recent = append(activity.Recent, termsync.Alert{At: clock, Text: "Claude is waiting for your input"})
-	show("Done again.")
+	activity.Recent = append(activity.Recent, termsync.Alert{At: clock, Text: "Build finished"})
+	show("$ ")
 	got = poll(termPoll)
-	if len(got) != 1 || got[0].Title != w.Name+": 通知" || got[0].Body != "Claude is waiting for your input" {
+	if len(got) != 1 || got[0].Title != w.Name+": 通知" || got[0].Body != "Build finished" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -262,7 +265,7 @@ func TestOrderTerms(t *testing.T) {
 	if strings.Join(names, ",") != "main,3" {
 		t.Fatalf("%v", names)
 	}
-	if m := termMessage("dev", "main", "2", nil, termDone, ""); m.Title != "dev (2): 止まりました" || m.Path != "/?sandbox=dev&term=main" {
+	if m := termMessage("dev", "main", "2", nil, termFinished, ""); m.Title != "dev (2): 完了" || m.Path != "/?sandbox=dev&term=main" {
 		t.Fatalf("%+v", m)
 	}
 }

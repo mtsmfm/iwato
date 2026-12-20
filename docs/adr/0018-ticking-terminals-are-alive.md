@@ -1,6 +1,6 @@
 # 0018. A terminal that keeps ticking is not done
 
-- Status: Accepted; its judgement of programs that report their own state superseded by [0034](0034-agents-report-their-own-state.md)
+- Status: Superseded by [0034](0034-agents-report-their-own-state.md) (programs that report their own state) and [0040](0040-terminals-judged-by-what-programs-say.md)
 - Date: 2026-10-21
 
 ## Context

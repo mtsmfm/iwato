@@ -288,7 +288,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 		if fw := d.watches[w.Name+"/"+name]; fw != nil {
 			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
 			s.activity.Input = fw.input
-			s.cols, s.rows, s.lines = fw.hub.Screen()
+			_, _, s.lines = fw.hub.Screen()
 			out[name] = s
 		}
 	}
