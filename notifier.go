@@ -40,9 +40,9 @@ type notifier struct {
 	idle     func() (time.Duration, bool)     // since this PC's last input (hostIdle)
 }
 
-// pcActive: the owner who used the PC within it is at the PC, and phones
-// stay quiet while a PC gets the push (as Slack holds mobile pushes while
-// the desktop is active).
+// pcActive: the owner who used this PC within it is at the PC, and the
+// other devices stay quiet while a browser on it gets the push (as Slack
+// holds mobile pushes while the desktop is active).
 const pcActive = 5 * time.Minute
 
 func newNotifier(s *Server) *notifier {

@@ -52,8 +52,8 @@ type PushSubscription struct {
 	P256dh   string `json:"p256dh"`
 	Auth     string `json:"auth"`
 	Created  int64  `json:"created"`
-	// Mobile: a touch screen's browser (a phone, a tablet).
-	Mobile bool `json:"mobile,omitempty"`
+	// Local: made in a browser on this PC (loopbackDirect).
+	Local bool `json:"local,omitempty"`
 }
 
 type pushFile struct {
@@ -193,17 +193,17 @@ type PushMessage struct {
 }
 
 // Send delivers to every subscription; gone subscriptions (404/410) are
-// removed. atPC (the owner uses the PC) leaves the mobile ones out when
-// another one gets it.
+// removed. atPC (the owner uses this PC) leaves the other devices out when
+// a browser on this PC gets it.
 func (s *PushStore) Send(ctx context.Context, m PushMessage, atPC bool) error {
 	payload, _ := json.Marshal(m)
 	s.mu.Lock()
 	subs := append([]PushSubscription(nil), s.subs...)
 	s.mu.Unlock()
-	pcOnly := atPC && slices.ContainsFunc(subs, func(sub PushSubscription) bool { return !sub.Mobile })
+	localOnly := atPC && slices.ContainsFunc(subs, func(sub PushSubscription) bool { return sub.Local })
 	var errs []error
 	for _, sub := range subs {
-		if pcOnly && sub.Mobile {
+		if localOnly && !sub.Local {
 			continue
 		}
 		code, err := s.deliver(ctx, sub, payload)

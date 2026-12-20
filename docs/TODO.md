@@ -66,6 +66,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Notifications (ADR 0040, 0041)
 
 - [ ] Verify on real hardware: `GetLastInputInfo` from the tray app (typing on the PC keeps the phone quiet; a phone rings again once the PC is left 5 minutes; a locked PC)
+- [ ] Limit: at the PC, a push to this PC's subscription that fails (404/410 after its browser data was cleared, or another error) is not sent to the other devices instead
 
 - [ ] Limit: a terminal's mark goes after a reattach when its program's last OSC 7501 report fell out of the daemon's 1 MiB replay (over 1 MiB of output since, with no new report), though the agent still sits at done or blocked
 - [ ] Limit: a one-shot agent run (`claude -p`) that ends while a page is in use leaves no mark (it quits within a poll) and is not pushed, as with the screen's judgement before

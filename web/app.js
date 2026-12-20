@@ -2117,7 +2117,7 @@
 
   function saveSubscription(subscription) {
     const json = subscription.toJSON();
-    return api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }, mobile: touchScreen() }) });
+    return api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } }) });
   }
 
   async function pushAction() {

@@ -113,8 +113,8 @@ func TestPushDeliveryVAPIDAndCleanup(t *testing.T) {
 	}
 }
 
-// At the PC, phones are left out while a PC gets the push; with no PC
-// subscribed, they still get it.
+// At the PC, the other devices are left out while a browser on it gets the
+// push; with none subscribed there, they still get it.
 func TestPushAtThePCLeavesPhonesOut(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
@@ -132,7 +132,7 @@ func TestPushAtThePCLeavesPhonesOut(t *testing.T) {
 	store.client = ts.Client()
 	pc, _, _ := testSubscription(t, ts.URL+"/pc")
 	phone, _, _ := testSubscription(t, ts.URL+"/phone")
-	phone.Mobile = true
+	pc.Local = true
 	for _, c := range []struct {
 		subs []PushSubscription
 		atPC bool
