@@ -108,23 +108,23 @@ func TestTerminalEvents(t *testing.T) {
 }
 
 // The page's mark: set by a reported end, gone when the program works
-// again; a bell does not mark.
+// again or quits (its state cleared); a bell does not mark.
 func TestStopMark(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	var a termsync.Activity
 	w := newTermWatch(now, termScreen{})
-	for _, st := range []string{"done", "working"} {
+	for _, st := range []string{"done", "working", "done", ""} {
 		now = now.Add(termPoll)
 		a.Status = screen.Status{State: st}
 		if st == "done" {
-			a.Ended, a.Ends, a.EndAt = a.Status, 1, now.Add(-statusSettle)
+			a.Ended, a.EndAt = a.Status, now.Add(-statusSettle)
+			a.Ends++
 		}
 		w.observe(now, a)
-		if w.stopped.IsZero() != (st == "working") {
-			t.Fatalf("after %s: stopped %v", st, w.stopped)
+		if w.stopped.IsZero() != (st != "done") {
+			t.Fatalf("after %q: stopped %v", st, w.stopped)
 		}
 	}
-	a.Status = screen.Status{}
 	now = now.Add(termPoll)
 	a.Alerts++
 	a.Recent = append(a.Recent, termsync.Alert{At: now})

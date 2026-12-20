@@ -297,7 +297,7 @@ const (
 
 // termWatch is what the notifier knows of one terminal.
 type termWatch struct {
-	stopped  time.Time // when it reported an end, until it reports work
+	stopped  time.Time // when it reported an end, until it reports work or quits
 	attached time.Time // the screen's attachment (termScreen.attached)
 	alerts   uint64    // termsync.Activity.Alerts seen
 	alerted  time.Time // the last alert pushed
@@ -329,6 +329,7 @@ func (t *termWatch) observe(now time.Time, a termsync.Activity) (termEvent, stri
 	if a.Status.State != "" || a.Ends != t.ends {
 		return t.reported(now, a)
 	}
+	t.stopped = time.Time{} // the program that reported went away
 	if !alert || now.Sub(t.alerted) < alertEvery {
 		return termNone, ""
 	}
