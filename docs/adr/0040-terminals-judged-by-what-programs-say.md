@@ -17,7 +17,7 @@ This supersedes ADR 0017 and 0018, and the screen's judgement that ADR 0034 retu
 
 - A terminal is pushed about only when its program says so: the state it reports (ADR 0034), or, from a program that reports none, a bell or a desktop notification (BEL, OSC 9, OSC 777 `notify`, OSC 99) outside the owner's input windows (5 seconds after any client input), at once and at most once a minute per terminal
 - The screen is never judged: output that stops changing pushes nothing
-- The page's stopped mark is set by a reported done, block or error, or by a bell; it goes when the program reports work, or, for a program that reports no state, at the owner's next input to the terminal (keys, paste, scroll, resize, attach)
+- The page's stopped mark follows the reported state only (ADR 0034: set on done, blocked and error, gone on working). A bell pushes and leaves no mark: with no screen to watch, nothing would tell when the owner took the terminal up again
 
 ## Consequences
 
@@ -25,3 +25,4 @@ This supersedes ADR 0017 and 0018, and the screen's judgement that ADR 0034 retu
 - A long command in a shell is pushed only if it rings (`make; printf '\a'`)
 - Claude Code before 2.1.295 and sandboxes created before ADR 0034's daemon get no done push, only their bells (Claude Code's "Terminal bell" notifications): update Claude Code, recreate the sandbox
 - An agent that neither reports its state nor rings is never pushed
+- A bell while a page is in use shows nothing: it is not pushed then, and not marked

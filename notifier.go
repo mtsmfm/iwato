@@ -283,7 +283,7 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 // is pushed, at once, once per alertEvery. The screen is never judged.
 //
 // While a page is in use (presence.go) nothing is pushed: the page marks
-// the terminal instead.
+// a reported end instead (stopped); a bell is not marked.
 const (
 	termPoll = 5 * time.Second
 	// A bell within ownerWindow after a client's input is the owner's doing.
@@ -297,7 +297,7 @@ const (
 
 // termWatch is what the notifier knows of one terminal.
 type termWatch struct {
-	stopped  time.Time // when it was done or rang, until it works again or the owner's input
+	stopped  time.Time // when it reported an end, until it reports work
 	attached time.Time // the screen's attachment (termScreen.attached)
 	alerts   uint64    // termsync.Activity.Alerts seen
 	alerted  time.Time // the last alert pushed
@@ -329,14 +329,7 @@ func (t *termWatch) observe(now time.Time, a termsync.Activity) (termEvent, stri
 	if a.Status.State != "" || a.Ends != t.ends {
 		return t.reported(now, a)
 	}
-	if a.Input.After(t.stopped) {
-		t.stopped = time.Time{}
-	}
-	if !alert {
-		return termNone, ""
-	}
-	t.stopped = now
-	if now.Sub(t.alerted) < alertEvery {
+	if !alert || now.Sub(t.alerted) < alertEvery {
 		return termNone, ""
 	}
 	t.alerted = now
@@ -388,7 +381,7 @@ func (t *termWatch) takeAlerts(a termsync.Activity) (bool, string) {
 }
 
 // watchTerms returns a message for each of the sandbox's terminals that is
-// done or rang (none while a page is in use: the page marks them).
+// done or rang (none while a page is in use: the page marks those done).
 // Terminals that ended are forgotten.
 func (n *notifier) watchTerms(w Sandbox) []PushMessage {
 	rt, ok := n.s.rt.(screensRuntime)

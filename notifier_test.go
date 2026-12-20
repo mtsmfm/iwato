@@ -107,8 +107,8 @@ func TestTerminalEvents(t *testing.T) {
 	}
 }
 
-// The page's mark: set by a reported end or a bell, gone when the program
-// works again or, for a bell, at the owner's input.
+// The page's mark: set by a reported end, gone when the program works
+// again; a bell does not mark.
 func TestStopMark(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	var a termsync.Activity
@@ -128,16 +128,8 @@ func TestStopMark(t *testing.T) {
 	now = now.Add(termPoll)
 	a.Alerts++
 	a.Recent = append(a.Recent, termsync.Alert{At: now})
-	if w.observe(now, a); w.stopped.IsZero() {
-		t.Fatal("a bell must mark")
-	}
-	now = now.Add(termPoll)
-	if w.observe(now, a); w.stopped.IsZero() {
-		t.Fatal("the mark must stay without input")
-	}
-	a.Input = now
-	if w.observe(now.Add(termPoll), a); !w.stopped.IsZero() {
-		t.Fatal("the owner's input must take the mark away")
+	if ev, _ := w.observe(now, a); ev != termAlert || !w.stopped.IsZero() {
+		t.Fatalf("a bell is pushed, not marked: %v %v", ev, w.stopped)
 	}
 }
 
