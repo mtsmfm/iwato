@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,8 @@ type PushSubscription struct {
 	P256dh   string `json:"p256dh"`
 	Auth     string `json:"auth"`
 	Created  int64  `json:"created"`
+	// Local: made in a browser on this PC (loopbackDirect).
+	Local bool `json:"local,omitempty"`
 }
 
 type pushFile struct {
@@ -189,14 +192,20 @@ type PushMessage struct {
 	idle bool
 }
 
-// Send delivers to every subscription; gone subscriptions (404/410) are removed.
-func (s *PushStore) Send(ctx context.Context, m PushMessage) error {
+// Send delivers to every subscription; gone subscriptions (404/410) are
+// removed. atPC (the owner uses this PC) leaves the other devices out when
+// a browser on this PC gets it.
+func (s *PushStore) Send(ctx context.Context, m PushMessage, atPC bool) error {
 	payload, _ := json.Marshal(m)
 	s.mu.Lock()
 	subs := append([]PushSubscription(nil), s.subs...)
 	s.mu.Unlock()
+	localOnly := atPC && slices.ContainsFunc(subs, func(sub PushSubscription) bool { return sub.Local })
 	var errs []error
 	for _, sub := range subs {
+		if localOnly && !sub.Local {
+			continue
+		}
 		code, err := s.deliver(ctx, sub, payload)
 		if code == http.StatusNotFound || code == http.StatusGone {
 			_ = s.Unsubscribe(sub.Endpoint)

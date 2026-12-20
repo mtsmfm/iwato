@@ -812,7 +812,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	}
 	var e error
 	if op == "subscribe" {
-		e = s.push.Subscribe(PushSubscription{Endpoint: body.Endpoint, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth})
+		e = s.push.Subscribe(PushSubscription{Endpoint: body.Endpoint, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth, Local: loopbackDirect(r)})
 	} else {
 		e = s.push.Unsubscribe(body.Endpoint)
 	}
