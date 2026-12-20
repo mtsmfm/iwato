@@ -26,4 +26,4 @@ This supersedes ADR 0017 and 0018, and the screen's judgement that ADR 0034 retu
 - Claude Code before 2.1.295 and sandboxes created before ADR 0034's daemon get no done push, only their bells (Claude Code's "Terminal bell" notifications): update Claude Code, recreate the sandbox
 - An agent that neither reports its state nor rings is never pushed
 - A bell while a page is in use shows nothing: it is not pushed then, and not marked
-- A one-shot agent run (`claude -p`) loses its mark once it quits; its push still goes out
+- A one-shot agent run (`claude -p`) loses its mark once it quits, usually before a page shows it: its end is pushed only while no page is in use
