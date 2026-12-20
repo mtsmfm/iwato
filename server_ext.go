@@ -805,6 +805,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 			P256dh string `json:"p256dh"`
 			Auth   string `json:"auth"`
 		} `json:"keys"`
+		Mobile bool `json:"mobile"`
 	}
 	if decode(w, r, &body) != nil {
 		fail(w, 400, "invalid subscription")
@@ -812,7 +813,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	}
 	var e error
 	if op == "subscribe" {
-		e = s.push.Subscribe(PushSubscription{Endpoint: body.Endpoint, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth})
+		e = s.push.Subscribe(PushSubscription{Endpoint: body.Endpoint, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth, Mobile: body.Mobile})
 	} else {
 		e = s.push.Unsubscribe(body.Endpoint)
 	}

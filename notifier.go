@@ -37,10 +37,16 @@ type notifier struct {
 	held     []PushMessage                    // new messages not pushed yet (poll only)
 	sent     time.Time                        // when the last push went out (poll only)
 	terms    map[string]map[string]*termWatch // sandbox → terminal
+	idle     func() (time.Duration, bool)     // since this PC's last input (hostIdle)
 }
 
+// pcActive: the owner who used the PC within it is at the PC, and phones
+// stay quiet while a PC gets the push (as Slack holds mobile pushes while
+// the desktop is active).
+const pcActive = 5 * time.Minute
+
 func newNotifier(s *Server) *notifier {
-	return &notifier{s: s, interval: 15 * time.Second, window: time.Minute, now: time.Now, seen: map[string]map[string]bool{}, pending: map[string]int{}, terms: map[string]map[string]*termWatch{}}
+	return &notifier{s: s, interval: 15 * time.Second, window: time.Minute, now: time.Now, seen: map[string]map[string]bool{}, pending: map[string]int{}, terms: map[string]map[string]*termWatch{}, idle: hostIdle}
 }
 
 func (n *notifier) run(ctx context.Context) {
@@ -193,17 +199,19 @@ func (n *notifier) push(ctx context.Context, list []Sandbox, messages []PushMess
 		badge += n.pending[w.Name]
 	}
 	n.mu.Unlock()
+	idle, known := n.idle()
+	atPC := known && idle < pcActive
 	for _, m := range messages {
 		m.Local = n.s.origin
 		m.Badge = &badge
 		sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		start := time.Now()
-		err := n.s.push.Send(sendCtx, m)
+		err := n.s.push.Send(sendCtx, m, atPC)
 		cancel()
 		if err != nil {
-			log.Printf("push: sent in %v; failed: %s", time.Since(start).Round(time.Millisecond), strings.ReplaceAll(err.Error(), "\n", "; "))
+			log.Printf("push: sent in %v (at the PC: %v); failed: %s", time.Since(start).Round(time.Millisecond), atPC, strings.ReplaceAll(err.Error(), "\n", "; "))
 		} else {
-			log.Printf("push: sent in %v", time.Since(start).Round(time.Millisecond))
+			log.Printf("push: sent in %v (at the PC: %v)", time.Since(start).Round(time.Millisecond), atPC)
 		}
 	}
 }

@@ -82,7 +82,7 @@ func TestPushDeliveryVAPIDAndCleanup(t *testing.T) {
 	store.client = ts.Client()
 	sub, ua, auth := testSubscription(t, ts.URL+"/push/abc")
 	store.subs = []PushSubscription{sub}
-	if err = store.Send(context.Background(), PushMessage{Title: "t", Body: "b"}); err != nil {
+	if err = store.Send(context.Background(), PushMessage{Title: "t", Body: "b"}, false); err != nil {
 		t.Fatal(err)
 	}
 	var m PushMessage
@@ -107,9 +107,49 @@ func TestPushDeliveryVAPIDAndCleanup(t *testing.T) {
 		t.Fatal("VAPID signature invalid")
 	}
 	status = 410
-	store.Send(context.Background(), PushMessage{Title: "x"})
+	store.Send(context.Background(), PushMessage{Title: "x"}, false)
 	if store.Count() != 0 {
 		t.Fatal("gone subscription kept")
+	}
+}
+
+// At the PC, phones are left out while a PC gets the push; with no PC
+// subscribed, they still get it.
+func TestPushAtThePCLeavesPhonesOut(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(201)
+	}))
+	defer ts.Close()
+	store, err := OpenPushStore(filepath.Join(t.TempDir(), "push.json"), "mailto:owner@example.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.client = ts.Client()
+	pc, _, _ := testSubscription(t, ts.URL+"/pc")
+	phone, _, _ := testSubscription(t, ts.URL+"/phone")
+	phone.Mobile = true
+	for _, c := range []struct {
+		subs []PushSubscription
+		atPC bool
+		want string
+	}{
+		{[]PushSubscription{pc, phone}, false, "/pc /phone"},
+		{[]PushSubscription{pc, phone}, true, "/pc"},
+		{[]PushSubscription{phone}, true, "/phone"},
+	} {
+		got = nil
+		store.subs = c.subs
+		if err := store.Send(context.Background(), PushMessage{Title: "t"}, c.atPC); err != nil {
+			t.Fatal(err)
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("at the PC %v, %d subscriptions: %q, want %q", c.atPC, len(c.subs), s, c.want)
+		}
 	}
 }
 

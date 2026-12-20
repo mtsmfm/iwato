@@ -59,6 +59,8 @@ Turn on push notifications with **Turn on notifications** in the sidebar on each
 
 Like Slack, notifications are sent only when no device is using Iwato (a page that is shown, has the focus, and was used within the last 5 minutes; a page left on screen while you work in another window does not count). While you use it, pending approvals are counted on their sandbox in the sidebar and in the page title, and stopped terminals get a mark in the sidebar and on the terminal's tab.
 
+On Windows, while you use the PC Iwato runs on (its keyboard or mouse within the last 5 minutes), notifications go only to PCs' browsers, not to phones and tablets, unless no PC has notifications on. After an update, open Iwato once on each phone so that it is known as one.
+
 Push notifications need a secure context: `http://127.0.0.1` on the PC, or the HTTPS address through Tailscale on a phone ([phone access](publishing.md#use-iwato-from-your-phone)).
 
 ## Terminal recordings
