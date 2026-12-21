@@ -35,6 +35,57 @@ index 2429f255c..1aeb46552 100644
  }
  
  /// Fetch sandbox policy from `OpenShell` server via gRPC.
+diff --git a/crates/openshell-policy-runtime-interface/src/l7/mod.rs b/crates/openshell-policy-runtime-interface/src/l7/mod.rs
+index 722a9363e..33fff46e8 100644
+--- a/crates/openshell-policy-runtime-interface/src/l7/mod.rs
++++ b/crates/openshell-policy-runtime-interface/src/l7/mod.rs
+@@ -301,6 +301,16 @@ impl L7EndpointConfig {
+         openshell_core::endpoint_path::path_specificity(&self.path)
+     }
+ 
++    /// Whether a request with `method` can be routed to this endpoint. A
++    /// WebSocket endpoint takes only its upgrade (`GET`) and client messages
++    /// (`WEBSOCKET_TEXT`), so other requests on its path go to the most
++    /// specific endpoint of another protocol, such as a REST fallback.
++    pub fn routes_method(&self, method: &str) -> bool {
++        self.protocol != L7Protocol::Websocket
++            || method.eq_ignore_ascii_case("GET")
++            || method.eq_ignore_ascii_case("WEBSOCKET_TEXT")
++    }
++
+     pub fn deny_uninspected_body_credentials(&self, has_resolver: bool) -> bool {
+         !self.allow_uninspected_credentials && (self.provider_credentialed || has_resolver)
+     }
+diff --git a/crates/openshell-prover/tests/runtime_parity.rs b/crates/openshell-prover/tests/runtime_parity.rs
+index 6279f397d..540f71351 100644
+--- a/crates/openshell-prover/tests/runtime_parity.rs
++++ b/crates/openshell-prover/tests/runtime_parity.rs
+@@ -52,7 +52,7 @@ fn runtime_engine_with_identity(policy: &str, require_binary_identity: bool) ->
+     engine
+         .add_extension(
+             "openshell.selected_l7_protocol".into(),
+-            2,
++            3,
+             Box::new(|params: Vec<Value>| {
+                 // These fixtures use validated endpoint modes. Share route
+                 // matching, ranking, and tie behavior with the runtime without
+@@ -74,9 +74,14 @@ fn runtime_engine_with_identity(policy: &str, require_binary_identity: bool) ->
+                         Some((protocol, path))
+                     })
+                     .collect::<Vec<_>>();
++                let method = params[1].as_string()?;
+                 let selected = openshell_core::endpoint_path::select_most_specific(
+-                    &configs,
+-                    params[1].as_string()?,
++                    configs.iter().filter(|config| {
++                        config.0 != "websocket"
++                            || method.eq_ignore_ascii_case("GET")
++                            || method.eq_ignore_ascii_case("WEBSOCKET_TEXT")
++                    }),
++                    params[2].as_string()?,
+                     |config| config.1,
+                 );
+                 Ok(selected.map_or(Value::Undefined, |config| Value::from(config.0.as_str())))
 diff --git a/crates/openshell-supervisor-network/Cargo.toml b/crates/openshell-supervisor-network/Cargo.toml
 index d1d443507..e70957e38 100644
 --- a/crates/openshell-supervisor-network/Cargo.toml
@@ -47,9 +98,22 @@ index d1d443507..e70957e38 100644
  base64 = { workspace = true }
  bytes = { workspace = true }
  flate2 = "1"
+diff --git a/crates/openshell-supervisor-network/data/sandbox-policy.rego b/crates/openshell-supervisor-network/data/sandbox-policy.rego
+index f4101acef..950e60ac4 100644
+--- a/crates/openshell-supervisor-network/data/sandbox-policy.rego
++++ b/crates/openshell-supervisor-network/data/sandbox-policy.rego
+@@ -239,7 +239,7 @@ _policy_allowed_l7_endpoints(policy) := [ep |
+ # endpoint can contribute an allow only when it uses the selected protocol;
+ # all matching endpoints of that protocol retain additive allow semantics.
+ # The native selector shares config parsing and path ranking with Rust.
+-_selected_l7_request_protocol := openshell.selected_l7_protocol(_matching_endpoint_configs, object.get(input.request, "path", ""))
++_selected_l7_request_protocol := openshell.selected_l7_protocol(_matching_endpoint_configs, object.get(input.request, "method", ""), object.get(input.request, "path", ""))
+ 
+ endpoint_uses_selected_request_protocol(endpoint) if {
+ 	object.get(input.request, "command", "") == ""
 diff --git a/crates/openshell-supervisor-network/src/l7/http2.rs b/crates/openshell-supervisor-network/src/l7/http2.rs
 new file mode 100644
-index 000000000..5de616c96
+index 000000000..7a0ecd70f
 --- /dev/null
 +++ b/crates/openshell-supervisor-network/src/l7/http2.rs
 @@ -0,0 +1,1306 @@
@@ -352,7 +416,7 @@ index 000000000..5de616c96
 +    let config = if shared.configs.len() == 1 {
 +        &shared.configs[0]
 +    } else {
-+        select_l7_config_for_path(shared.configs, &req.target).ok_or_else(|| {
++        select_l7_config_for_path(shared.configs, &req.action, &req.target).ok_or_else(|| {
 +            Refusal::json(
 +                StatusCode::FORBIDDEN,
 +                "policy_denied",
@@ -1372,7 +1436,7 @@ index d656b1205..3fc8792ff 100644
  pub(crate) mod mcp;
  pub(crate) mod middleware;
 diff --git a/crates/openshell-supervisor-network/src/l7/relay.rs b/crates/openshell-supervisor-network/src/l7/relay.rs
-index 6bb0de966..1b6153d6a 100644
+index 6bb0de966..f59d1af29 100644
 --- a/crates/openshell-supervisor-network/src/l7/relay.rs
 +++ b/crates/openshell-supervisor-network/src/l7/relay.rs
 @@ -171,7 +171,7 @@ fn scoped_context_for_request(
@@ -1393,7 +1457,32 @@ index 6bb0de966..1b6153d6a 100644
      request: &crate::l7::provider::L7Request,
      ctx: &L7EvalContext,
  ) -> bool {
-@@ -2302,7 +2302,7 @@ fn l7_rejection_rule(ctx: &L7EvalContext, rule_type: &str) -> FirewallRule {
+@@ -1720,7 +1720,7 @@ where
+                 return Ok(());
+             }
+         };
+-        let Some(config) = select_l7_config_for_path(configs, &route_target) else {
++        let Some(config) = select_l7_config_for_path(configs, &req.action, &route_target) else {
+             let reason = "no L7 endpoint path matched request";
+             let no_route = L7Decision::deny(reason, Vec::new());
+             correlation.record_rejection(403, HttpOutcome::Denied, None);
+@@ -2290,9 +2290,14 @@ where
+ 
+ pub(crate) fn select_l7_config_for_path<'a>(
+     configs: &'a [L7EndpointConfig],
++    method: &str,
+     path: &str,
+ ) -> Option<&'a L7EndpointConfig> {
+-    openshell_core::endpoint_path::select_most_specific(configs, path, |config| &config.path)
++    openshell_core::endpoint_path::select_most_specific(
++        configs.iter().filter(|config| config.routes_method(method)),
++        path,
++        |config| &config.path,
++    )
+ }
+ 
+ /// Firewall rule naming the connection's policy for an L7 record that no
+@@ -2302,7 +2307,7 @@ fn l7_rejection_rule(ctx: &L7EvalContext, rule_type: &str) -> FirewallRule {
      FirewallRule::new(&ctx.policy_name, rule_type)
  }
  
@@ -1402,6 +1491,229 @@ index 6bb0de966..1b6153d6a 100644
      ctx: &L7EvalContext,
      action: &str,
      redacted_target: &str,
+@@ -10502,6 +10507,198 @@ network_policies:
+         assert_websocket_endpoint_rejects_plain_http(true).await;
+     }
+ 
++    /// A WebSocket endpoint on a path that a less specific REST endpoint also
++    /// covers, as for a client that falls back from the WebSocket to `POST`.
++    fn websocket_beside_rest_relay() -> (Vec<L7EndpointConfig>, TunnelPolicyEngine, L7EvalContext) {
++        let data = r"
++network_policies:
++  api:
++    name: api
++    endpoints:
++      - host: gateway.example.test
++        port: 443
++        path: /api/**
++        protocol: rest
++        access: read-write
++        enforcement: enforce
++      - host: gateway.example.test
++        port: 443
++        path: /api/responses
++        protocol: websocket
++        enforcement: enforce
++        rules:
++          - allow: { method: GET, path: /api/responses }
++          - allow: { method: WEBSOCKET_TEXT, path: /api/responses }
++    binaries:
++      - { path: /usr/bin/node }
++";
++        let engine = OpaEngine::from_strings(TEST_POLICY, data).unwrap();
++        let input = NetworkInput {
++            host: "gateway.example.test".into(),
++            port: 443,
++            binary_path: PathBuf::from("/usr/bin/node"),
++            binary_sha256: "unused".into(),
++            ancestors: vec![],
++            cmdline_paths: vec![],
++        };
++        let (endpoints, generation) = engine
++            .query_endpoint_configs_with_generation(&input)
++            .unwrap();
++        let configs: Vec<_> = endpoints
++            .iter()
++            .map(|endpoint| crate::l7::parse_l7_config(endpoint).unwrap())
++            .collect();
++        assert_eq!(configs.len(), 2);
++        let ctx = L7EvalContext {
++            host: "gateway.example.test".into(),
++            port: 443,
++            request_default_port: Some(443),
++            policy_name: "api".into(),
++            binary_path: "/usr/bin/node".into(),
++            ..Default::default()
++        };
++        (
++            configs,
++            engine.clone_engine_for_tunnel(generation).unwrap(),
++            ctx,
++        )
++    }
++
++    #[tokio::test]
++    async fn route_selected_post_on_websocket_path_goes_to_rest_endpoint() {
++        let (configs, tunnel_engine, ctx) = websocket_beside_rest_relay();
++        let (mut app, mut relay_client) = tokio::io::duplex(8192);
++        let (mut relay_upstream, mut upstream) = tokio::io::duplex(8192);
++        let relay = tokio::spawn(async move {
++            relay_with_route_selection(
++                &configs,
++                tunnel_engine,
++                &mut relay_client,
++                &mut relay_upstream,
++                &ctx,
++            )
++            .await
++        });
++
++        app.write_all(
++            b"POST /api/responses HTTP/1.1\r\nHost: gateway.example.test\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
++        )
++        .await
++        .unwrap();
++        let forwarded = tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            read_http_headers(&mut upstream),
++        )
++        .await
++        .expect("the POST should reach the upstream under the REST endpoint");
++        assert!(
++            String::from_utf8_lossy(&forwarded).starts_with("POST /api/responses HTTP/1.1\r\n")
++        );
++        relay.abort();
++        let _ = relay.await;
++    }
++
++    #[tokio::test]
++    async fn route_selected_upgrade_beside_rest_endpoint_goes_to_websocket_endpoint() {
++        let (configs, tunnel_engine, ctx) = websocket_beside_rest_relay();
++        let (mut app, mut relay_client) = tokio::io::duplex(8192);
++        let (mut relay_upstream, mut upstream) = tokio::io::duplex(8192);
++        let relay = tokio::spawn(async move {
++            relay_with_route_selection(
++                &configs,
++                tunnel_engine,
++                &mut relay_client,
++                &mut relay_upstream,
++                &ctx,
++            )
++            .await
++        });
++
++        app.write_all(
++            b"GET /api/responses HTTP/1.1\r\nHost: gateway.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
++        )
++        .await
++        .unwrap();
++        let forwarded = tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            read_http_headers(&mut upstream),
++        )
++        .await
++        .expect("the upgrade should reach the upstream");
++        assert!(String::from_utf8_lossy(&forwarded).contains("Upgrade: websocket\r\n"));
++        upstream
++            .write_all(
++                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
++            )
++            .await
++            .unwrap();
++        let response = tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            read_http_headers(&mut app),
++        )
++        .await
++        .expect("the client should receive the 101");
++        assert!(String::from_utf8_lossy(&response).contains("101 Switching Protocols"));
++
++        app.write_all(&masked_text_frame(br#"{"type":"response.create"}"#))
++            .await
++            .unwrap();
++        let (_, text) = tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            read_text_frame(&mut upstream),
++        )
++        .await
++        .expect("the message should pass under the WEBSOCKET_TEXT rule")
++        .unwrap();
++        assert_eq!(text, r#"{"type":"response.create"}"#);
++        drop(app);
++        drop(upstream);
++        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), relay).await;
++    }
++
++    #[tokio::test]
++    async fn route_selected_plain_get_on_websocket_path_is_still_denied() {
++        // The REST endpoint allows GET, but a GET on the WebSocket path stays
++        // the WebSocket endpoint's, which refuses it without an upgrade.
++        let (configs, tunnel_engine, ctx) = websocket_beside_rest_relay();
++        let (mut app, mut relay_client) = tokio::io::duplex(8192);
++        let (mut relay_upstream, mut upstream) = tokio::io::duplex(8192);
++        let relay = tokio::spawn(async move {
++            relay_with_route_selection(
++                &configs,
++                tunnel_engine,
++                &mut relay_client,
++                &mut relay_upstream,
++                &ctx,
++            )
++            .await
++        });
++
++        app.write_all(
++            b"GET /api/responses HTTP/1.1\r\nHost: gateway.example.test\r\nConnection: close\r\n\r\n",
++        )
++        .await
++        .unwrap();
++        let response = tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            read_http_headers(&mut app),
++        )
++        .await
++        .expect("the denial should reach the client");
++        assert!(String::from_utf8_lossy(&response).contains("403 Forbidden"));
++        let mut upstream_bytes = [0u8; 16];
++        assert!(matches!(
++            tokio::time::timeout(
++                std::time::Duration::from_millis(100),
++                upstream.read(&mut upstream_bytes)
++            )
++            .await,
++            Err(_) | Ok(Ok(0))
++        ));
++        drop(app);
++        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), relay).await;
++    }
++
+     #[tokio::test]
+     async fn passthrough_relay_injects_token_grant_authorization_header() {
+         let (generation_guard, ctx, fixture) =
+@@ -11521,7 +11718,9 @@ network_policies:
+         assert_eq!(configs.len(), 2);
+         if denied {
+             assert_eq!(
+-                select_l7_config_for_path(&configs, path).unwrap().path,
++                select_l7_config_for_path(&configs, method, path)
++                    .unwrap()
++                    .path,
+                 selector
+             );
+         }
+diff --git a/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs b/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
+index c22379c35..4860f2d94 100644
+--- a/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
++++ b/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
+@@ -1419,7 +1419,7 @@ fn body_protocol_context(
+         .iter()
+         .map(|config| crate::l7::parse_l7_config(config).expect("body endpoint config"))
+         .collect::<Vec<_>>();
+-    let config = select_l7_config_for_path(&configs, target)
++    let config = select_l7_config_for_path(&configs, "POST", target)
+         .expect("selected body endpoint")
+         .clone();
+     let tunnel = engine
 diff --git a/crates/openshell-supervisor-network/src/l7/rest.rs b/crates/openshell-supervisor-network/src/l7/rest.rs
 index c19428de6..a95777d4d 100644
 --- a/crates/openshell-supervisor-network/src/l7/rest.rs
@@ -1524,8 +1836,49 @@ index df2b5c678..a7bdf7f0c 100644
  }
  
  /// Accept TLS from a sandbox client, presenting a dynamic cert for the hostname.
+diff --git a/crates/openshell-supervisor-network/src/opa.rs b/crates/openshell-supervisor-network/src/opa.rs
+index c065d98d2..182a50c6b 100644
+--- a/crates/openshell-supervisor-network/src/opa.rs
++++ b/crates/openshell-supervisor-network/src/opa.rs
+@@ -72,7 +72,7 @@ fn new_regorus_engine() -> Result<regorus::Engine> {
+     engine
+         .add_extension(
+             "openshell.selected_l7_protocol".into(),
+-            2,
++            3,
+             Box::new(|params: Vec<regorus::Value>| {
+                 let configs = params[0]
+                     .as_array()?
+@@ -80,17 +80,16 @@ fn new_regorus_engine() -> Result<regorus::Engine> {
+                     .filter_map(|value| from_rego::<EndpointConfig>(value, "endpoint config").ok())
+                     .filter_map(|config| crate::l7::parse_l7_config(&config))
+                     .collect::<Vec<_>>();
+-                let path = params[1].as_string()?;
+-                let protocol =
+-                    crate::l7::relay::select_l7_config_for_path(&configs, path).map(|config| {
+-                        match config.protocol {
+-                            crate::l7::L7Protocol::Rest => "rest",
+-                            crate::l7::L7Protocol::Websocket => "websocket",
+-                            crate::l7::L7Protocol::Graphql => "graphql",
+-                            crate::l7::L7Protocol::Sql => "sql",
+-                            crate::l7::L7Protocol::JsonRpc => "json-rpc",
+-                            crate::l7::L7Protocol::Mcp => "mcp",
+-                        }
++                let method = params[1].as_string()?;
++                let path = params[2].as_string()?;
++                let protocol = crate::l7::relay::select_l7_config_for_path(&configs, method, path)
++                    .map(|config| match config.protocol {
++                        crate::l7::L7Protocol::Rest => "rest",
++                        crate::l7::L7Protocol::Websocket => "websocket",
++                        crate::l7::L7Protocol::Graphql => "graphql",
++                        crate::l7::L7Protocol::Sql => "sql",
++                        crate::l7::L7Protocol::JsonRpc => "json-rpc",
++                        crate::l7::L7Protocol::Mcp => "mcp",
+                     });
+                 Ok(protocol.map_or(regorus::Value::Undefined, regorus::Value::from))
+             }),
 diff --git a/crates/openshell-supervisor-network/src/proxy.rs b/crates/openshell-supervisor-network/src/proxy.rs
-index ece7c1a68..454fdf79a 100644
+index ece7c1a68..ab19ad107 100644
 --- a/crates/openshell-supervisor-network/src/proxy.rs
 +++ b/crates/openshell-supervisor-network/src/proxy.rs
 @@ -3591,18 +3591,26 @@ async fn handle_mediated_connection(
@@ -1574,6 +1927,58 @@ index ece7c1a68..454fdf79a 100644
                  relay::relay_http_stream(&mut tls_client, &mut tls_upstream, relay_context).await
              };
              if let Err(e) = Box::pin(tls_result).await {
+@@ -4503,11 +4519,14 @@ fn query_l7_route_snapshot(
+ 
+ fn select_l7_config_for_path<'a>(
+     configs: &'a [L7ConfigSnapshot],
++    method: &str,
+     path: &str,
+ ) -> Option<&'a L7ConfigSnapshot> {
+     configs
+         .iter()
+-        .filter(|snapshot| snapshot.config.matches_path(path))
++        .filter(|snapshot| {
++            snapshot.config.routes_method(method) && snapshot.config.matches_path(path)
++        })
+         .max_by_key(|snapshot| snapshot.config.path_specificity())
+ }
+ 
+@@ -6420,7 +6439,8 @@ async fn handle_forward_proxy_inner(
+             .await?;
+             return Ok(());
+         };
+-        let Some(l7_config) = select_l7_config_for_path(&route.configs, &redacted_path) else {
++        let Some(l7_config) = select_l7_config_for_path(&route.configs, method, &redacted_path)
++        else {
+             correlation.record_rejection(403, HttpOutcome::Denied, None);
+             emit_activity_simple(activity_tx, true, "l7_policy");
+             respond(
+@@ -14863,7 +14883,7 @@ network_policies:
+             cmdline_paths: vec![],
+         };
+         let route = query_l7_route_snapshot(&decision, host, port).expect("L7 route should match");
+-        let config = select_l7_config_for_path(&route.configs, path)
++        let config = select_l7_config_for_path(&route.configs, "GET", path)
+             .expect("path-specific L7 config should match")
+             .config
+             .clone();
+@@ -15344,12 +15364,12 @@ network_policies:
+             },
+         ];
+ 
+-        let selected =
+-            select_l7_config_for_path(&configs, "/graphql").expect("expected path-specific route");
++        let selected = select_l7_config_for_path(&configs, "POST", "/graphql")
++            .expect("expected path-specific route");
+         assert_eq!(selected.config.protocol, crate::l7::L7Protocol::Graphql);
+ 
+-        let selected =
+-            select_l7_config_for_path(&configs, "/repos/org/repo").expect("expected REST route");
++        let selected = select_l7_config_for_path(&configs, "GET", "/repos/org/repo")
++            .expect("expected REST route");
+         assert_eq!(selected.config.protocol, crate::l7::L7Protocol::Rest);
+     }
+ 
 diff --git a/crates/openshell-supervisor-network/src/proxy/relay.rs b/crates/openshell-supervisor-network/src/proxy/relay.rs
 index 85af4fc95..6f514e66a 100644
 --- a/crates/openshell-supervisor-network/src/proxy/relay.rs

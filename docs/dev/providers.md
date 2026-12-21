@@ -268,7 +268,8 @@ Iwato.exe signs in at `auth.openai.com` with Codex's device code login (Codex's 
 3. Attach it and restart; install codex with mise (`mise use -g codex`, the Agent CLIs preset)
 4. In a new terminal: `sh providers-check.sh codex` (both variables are placeholders, `auth.json` is Iwato's, `codex exec` replies; `selected workspace missing from routing discovery` means `auth.json` has no real account id)
 5. Interactive `codex` starts without a login screen and answers; `/status` shows the ChatGPT account
-6. Denied requests (apps `/backend-api/ps/mcp`, plugins, telemetry on `ab.chatgpt.com`) show in the policy tab; decide whether they are needed
+6. `codex exec 'hello'` answers at once, without `Reconnecting... N/5` or `Falling back from WebSockets to HTTPS` (the Responses WebSocket passes, ADR 0042). The HTTP fallback on the same path passes too: `curl -sS -X POST -H "Authorization: Bearer $CODEX_CHATGPT_ACCESS_TOKEN" -H "chatgpt-account-id: $CODEX_CHATGPT_ACCOUNT_ID" -H 'Content-Type: application/json' -d '{}' https://chatgpt.com/backend-api/codex/responses` gets OpenAI's answer (a 400 for the empty request), not OpenShell's 403
+7. Denied requests (apps `/backend-api/ps/mcp`, plugins, telemetry on `ab.chatgpt.com`) show in the policy tab; decide whether they are needed
 
 ## (o) Backblaze B2 (iwato-backblaze)
 
