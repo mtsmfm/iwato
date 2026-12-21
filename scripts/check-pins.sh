@@ -51,6 +51,14 @@ for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do
     published=0
   fi
 done
+# The Docker driver comes from the older release the gateway Dockerfile names.
+dv=$(sed -n 's|.* \(v[0-9.]*\)/openshell-driver-docker-.*|\1|p' internal/openshell/gateway/Dockerfile)
+if fetch -o "$tmp/driver.txt" "https://github.com/ai-openshell/openshell/releases/download/$dv/openshell-checksums-sha256.txt"; then
+  grep ' \*\{0,1\}openshell-driver-docker-' "$tmp/driver.txt" >>"$tmp/raw"
+else
+  unavailable "openshell-checksums-sha256.txt of $dv"
+  published=0
+fi
 sed 's/ \*/  /' "$tmp/raw" >"$tmp/published"
 grep -o "'[0-9a-f]\{64\}  openshell[^']*\.tar\.gz'" internal/openshell/gateway/Dockerfile | tr -d "'" >"$tmp/pinned"
 [ "$(wc -l <"$tmp/pinned")" -eq 10 ] || bad "the gateway Dockerfile pins $(wc -l <"$tmp/pinned") tarballs, not 10"
