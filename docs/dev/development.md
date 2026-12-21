@@ -94,6 +94,8 @@ Run one with (`<repo>` is the checkout):
 
 Checks that look for strings already moved to the dictionary pin the context's locale (`locale: 'ja-JP'`); otherwise Playwright's default `en-US` shows English.
 
+To look at pixels at a fractional scale (150%), launch Chromium with `--force-device-scale-factor=1.5` and open the page with `newContext({ viewport: null })`: screenshots are then in device pixels, as a desktop browser at that scale draws them. Playwright's `deviceScaleFactor` only emulates the scale (laid out in CSS pixels, the picture scaled), which blurs box edges a real browser snaps to pixels.
+
 ### Other checks
 
 - The terminal model: `internal/termsync`'s `TestRandomOutput` applies frames the way the browser does and compares with the server's state after random output, resizes and screen switches. Go tests read a screen with `internal/termsync/termsynctest`
