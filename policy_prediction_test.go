@@ -29,6 +29,11 @@ func TestTranslateGatewayError(t *testing.T) {
 			t.Fatal(w, "\n", got.text)
 		}
 	}
+	// v0.1.13's wording when the more selective endpoint is looser.
+	looser := "network endpoint ambiguity validation failed:; network policies 'e' endpoint[0] (x.example.com:443/v1/**) and 'f' endpoint[0] (x.example.com:443) overlap on port(s) 443 with conflicting metadata: enforcement=\"audit\" on the more selective endpoint is less restrictive than \"enforce\" on the broader endpoint"
+	if got, ok = translateGatewayError(looser, nil); !ok || !strings.Contains(got.text, "検査のモード: e は 監査 (audit)、f は 遮断 (enforce)") {
+		t.Fatal(got.text)
+	}
 	if _, ok := translateGatewayError("some other failure", nil); ok {
 		t.Fatal("translated another error")
 	}

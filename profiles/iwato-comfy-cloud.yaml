@@ -21,7 +21,8 @@
 #                      endpoint alone sets request_body_credential_rewrite
 #                      (OpenShell rewrites UTF-8 JSON, form and text bodies up
 #                      to 256 KiB and fails larger ones: image uploads must not
-#                      go through it);
+#                      go through it, so the other /api paths are endpoints
+#                      that do not overlap it);
 #                    - as X-API-KEY to api.comfy.org by a ComfyUI in the
 #                      sandbox that runs Partner Nodes (ComfyUI's
 #                      comfy_api_nodes/util/_helpers.py).
@@ -37,8 +38,7 @@
 #                    read-only rule when proposed.
 # Verified:          from Comfy-Org/docs (development/cloud/overview.mdx,
 #                    api-reference.mdx, api-reference/v2/overview.mdx, via
-#                    GitHub). Not verified: choosing the /api/prompt endpoint
-#                    (more specific) over /api/**.
+#                    GitHub).
 # Endpoints:         none (ADR 0022): the credential goes only to the sandbox
 #                    policy's endpoints bound to the provider
 #                    (credential_binding). Attaching adds presets/providers/

@@ -138,7 +138,8 @@ func TestServiceProfiles(t *testing.T) {
 			append([]string{"/home/dev/.local/share/mise/installs/github-runpod-runpodctl/*/runpodctl", "/usr/local/bin/runpodctl"}, append(slices.Clone(python), node)...)},
 		{"iwato-cloudflare", "bearer", "authorization", []string{"CLOUDFLARE_API_TOKEN"}, []string{"api.cloudflare.com/client/v4/graphql", "api.cloudflare.com/client/v4/**"},
 			[]string{node, "/home/dev/.local/share/mise/installs/cloudflared/*/cloudflared", "/usr/bin/curl"}},
-		{"iwato-comfy-cloud", "header", "x-api-key", []string{"COMFY_CLOUD_API_KEY", "COMFY_API_KEY"}, []string{"cloud.comfy.org/api/**", "cloud.comfy.org/api/prompt", "cloud.comfy.org/ws", "api.comfy.org/**"}, append(slices.Clone(python), node)},
+		{"iwato-comfy-cloud", "header", "x-api-key", []string{"COMFY_CLOUD_API_KEY", "COMFY_API_KEY"}, []string{"cloud.comfy.org/api/[!p]*", "cloud.comfy.org/api/p[!r]*", "cloud.comfy.org/api/pr[!o]*", "cloud.comfy.org/api/pro[!m]*",
+			"cloud.comfy.org/api/prom[!p]*", "cloud.comfy.org/api/promp[!t]*", "cloud.comfy.org/api/prompt?*", "cloud.comfy.org/api/prompt", "cloud.comfy.org/ws", "api.comfy.org/**"}, append(slices.Clone(python), node)},
 		{"iwato-fal", "header", "authorization", []string{"FAL_KEY"}, []string{"fal.run/**", "queue.fal.run/**", "falrun.com/**", "queue.falrun.com/**", "rest.fal.ai/storage/**", "api.fal.ai/v1/**"}, append(slices.Clone(python), node)},
 	} {
 		p := mustProfile(t, c.id)

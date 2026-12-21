@@ -40,11 +40,7 @@ func refFindAmbiguities(rules map[string]v1.NetworkPolicyRule) []EndpointAmbigui
 			if len(ports) == 0 || !hostPatternsOverlap(l.e.Host, r.e.Host) {
 				continue
 			}
-			conflicts := connectionConflicts(l.e, r.e)
-			if contributesRequestMetadata(l.e) && contributesRequestMetadata(r.e) &&
-				pathPatternsOverlap(l.e.Path, r.e.Path) && pathSpecificity(l.e.Path) == pathSpecificity(r.e.Path) {
-				conflicts = append(conflicts, requestConflicts(l.e, r.e)...)
-			}
+			conflicts := endpointConflicts(l.e, r.e)
 			if len(conflicts) == 0 {
 				continue
 			}

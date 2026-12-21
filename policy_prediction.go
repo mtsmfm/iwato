@@ -595,7 +595,10 @@ func translateGatewayError(msg string, providers map[string]RuleProvider) (gatew
 		var details []string
 		for _, c := range strings.Split(conflicts, "; ") {
 			field, values, _ := strings.Cut(strings.TrimSpace(c), "=")
-			a, b, _ := strings.Cut(values, " vs ")
+			a, b, ok := strings.Cut(values, " vs ")
+			if !ok {
+				a, b, _ = strings.Cut(strings.TrimSuffix(values, " on the broader endpoint"), " on the more selective endpoint is less restrictive than ")
+			}
 			d := AmbiguityDiff{Field: field, Value: gatewayValue(field, a), WithValue: gatewayValue(field, b)}
 			g.Diffs = append(g.Diffs, d)
 			details = append(details, d.detail(g.Rule, g.With))
