@@ -403,7 +403,7 @@
             for (const im of this.images.values()) if (im.url) URL.revokeObjectURL(im.url);
             this.images.clear();
             this.asked = 0; this.toAsk = [];
-            this.styleSheet.textContent = '';
+            for (const sheet = this.styleSheet.sheet; sheet.cssRules.length;) sheet.deleteRule(sheet.cssRules.length - 1);
             this.hist.first = r.u(); this.hist.next = r.u();
             this.clearHistory();
             this.hist.requested = -1;
@@ -1123,13 +1123,17 @@
         if (st.underline) rules.push('text-decoration-style:' + (styles[st.underline] || 'solid'));
         if (st.ul) rules.push('text-decoration-color:' + color(st.ul, theme));
       }
-      let css = '.iw-t' + this.id + ' .iw-s' + id + '{' + rules.join(';') + '}\n';
+      // One rule at a time: rewriting the text re-parses every rule, and
+      // apps with gradients (Codex) define hundreds in seconds. The rules
+      // live only in the CSSOM, so re-inserting the element would drop them.
+      const sheet = this.styleSheet.sheet;
+      const add = (rule) => sheet.insertRule(rule, sheet.cssRules.length);
+      add('.iw-t' + this.id + ' .iw-s' + id + '{' + rules.join(';') + '}');
       // On the screen (rows never wrap) a background is a box the row's
       // height, whatever the fonts of its glyphs (Japanese, box drawing),
       // reaching half a pixel into the next row so no line shows between rows
       // at fractional device pixels; that row paints over it.
-      if (bg) css += '.iw-t' + this.id + ' .iw-row .iw-s' + id + '{display:inline-block;vertical-align:top;height:calc(var(--iw-ch) + .5px);padding-block:0}\n';
-      this.styleSheet.textContent += css;
+      if (bg) add('.iw-t' + this.id + ' .iw-row .iw-s' + id + '{display:inline-block;vertical-align:top;height:calc(var(--iw-ch) + .5px);padding-block:0}');
     }
 
     // ------------------------------------------------------------ input
@@ -1272,7 +1276,7 @@
       const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
       const part = document.createRange();
       for (let n = walker.currentNode.nodeType === 3 ? walker.currentNode : walker.nextNode(); n; n = walker.nextNode()) {
-        if (!range.intersectsNode(n) || !this.root.contains(n) || n.parentNode === this.styleSheet) continue;
+        if (!range.intersectsNode(n) || !this.root.contains(n)) continue;
         part.selectNodeContents(n);
         if (n === range.startContainer) part.setStart(n, range.startOffset);
         if (n === range.endContainer) part.setEnd(n, range.endOffset);
