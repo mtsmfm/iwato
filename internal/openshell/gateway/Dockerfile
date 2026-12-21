@@ -66,10 +66,10 @@ FROM fetch AS supervisor-release
 # rustup-init is pinned by SHA-256 per architecture; rustup checks the
 # toolchain itself.
 # openshell.patch is the diff of the iwato/v0.1.12 branch of
-# github.com/mtsmfm/openshell (178e851a07c7) from v0.1.12, regenerated with
-#   git diff v0.1.12 178e851a07c7044603c0b54dd9f9d07a2863c257
-# (HTTP/2 for opted-in endpoints, a 64 MiB gRPC receive limit in the
-# supervisor's client).
+# github.com/mtsmfm/openshell (cfc815102522) from v0.1.12, regenerated with
+#   git diff v0.1.12 cfc815102522d9b46a15b1cebf7a49d82c4d1eb4
+# (HTTP/2 for opted-in endpoints, routing by method beside WebSocket
+# endpoints, a 64 MiB gRPC receive limit in the supervisor's client).
 FROM base AS supervisor-patched
 ARG OPENSHELL_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential clang cmake pkg-config \

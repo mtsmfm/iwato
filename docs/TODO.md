@@ -39,7 +39,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## Providers
 
-- [ ] Codex sign-in: OpenShell refuses Codex's Responses WebSocket (`wss://chatgpt.com/backend-api/codex/responses`, 403 `unsupported_l7_protocol`: a REST endpoint takes no HTTP upgrade). codex retries five times and falls back to HTTPS, about 10 s at each start. Add a `protocol: websocket` endpoint with message rules to the rule, or turn off codex's WebSocket in the terminals' environment
+- [ ] Codex's Responses WebSocket relies on the patched supervisor's routing by method (ADR 0042). Drop that part of `openshell.patch` once upstream ships it (ai-openshell/openshell#6787).
 - [ ] Claude Code sign-in (`iwato-claude-subscription`): on real hardware, check that Anthropic takes the sign-in without `org:create_api_key` and the gateway's refresh (a form body; Claude Code sends JSON), and the access token's lifetime; review the type against Anthropic's legal and compliance page on subscription OAuth tokens
 
 ## MCP servers by URL (ADR 0036)
