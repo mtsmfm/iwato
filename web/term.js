@@ -92,6 +92,12 @@
   const blankCell = () => ({ t: ' ', w: 1, s: 0 });
   const blankCells = (n) => Array.from({ length: n }, blankCell);
 
+  // Units of Chrome's layout (1/64 device pixel) per CSS pixel. A length
+  // measured is a float a hair off the layout's (one a hair short loses a
+  // whole unit): in units, a row's height and what is counted in rows are
+  // exact.
+  const layoutUnit = () => 64 * (window.devicePixelRatio || 1);
+
   // Emoji_Presentation (internal/screen/width.go's emojiPresentation), as lo, hi pairs.
   const emojiPresentation = [0x231a,0x231b,0x23e9,0x23ec,0x23f0,0x23f0,0x23f3,0x23f3,0x25fd,0x25fe,0x2614,0x2615,0x2648,0x2653,0x267f,0x267f,0x2693,0x2693,0x26a1,0x26a1,0x26aa,0x26ab,0x26bd,0x26be,0x26c4,0x26c5,0x26ce,0x26ce,0x26d4,0x26d4,0x26ea,0x26ea,0x26f2,0x26f3,0x26f5,0x26f5,0x26fa,0x26fa,0x26fd,0x26fd,0x2705,0x2705,0x270a,0x270b,0x2728,0x2728,0x274c,0x274c,0x274e,0x274e,0x2753,0x2755,0x2757,0x2757,0x2795,0x2797,0x27b0,0x27b0,0x27bf,0x27bf,0x2b1b,0x2b1c,0x2b50,0x2b50,0x2b55,0x2b55,0x1f004,0x1f004,0x1f0cf,0x1f0cf,0x1f18e,0x1f18e,0x1f191,0x1f19a,0x1f201,0x1f201,0x1f21a,0x1f21a,0x1f22f,0x1f22f,0x1f232,0x1f236,0x1f238,0x1f23a,0x1f250,0x1f251,0x1f300,0x1f320,0x1f32d,0x1f335,0x1f337,0x1f37c,0x1f37e,0x1f393,0x1f3a0,0x1f3ca,0x1f3cf,0x1f3d3,0x1f3e0,0x1f3f0,0x1f3f4,0x1f3f4,0x1f3f8,0x1f43e,0x1f440,0x1f440,0x1f442,0x1f4fc,0x1f4ff,0x1f53d,0x1f54b,0x1f54e,0x1f550,0x1f567,0x1f57a,0x1f57a,0x1f595,0x1f596,0x1f5a4,0x1f5a4,0x1f5fb,0x1f64f,0x1f680,0x1f6c5,0x1f6cc,0x1f6cc,0x1f6d0,0x1f6d2,0x1f6d5,0x1f6d7,0x1f6dc,0x1f6df,0x1f6eb,0x1f6ec,0x1f6f4,0x1f6fc,0x1f7e0,0x1f7eb,0x1f7f0,0x1f7f0,0x1f90c,0x1f93a,0x1f93c,0x1f945,0x1f947,0x1f9ff,0x1fa70,0x1fa7c,0x1fa80,0x1fa89,0x1fa8f,0x1fac6,0x1face,0x1fadc,0x1fadf,0x1fae9,0x1faf0,0x1faf8];
   // The cells a character takes: 0 for a combining mark, 2 for East Asian wide,
@@ -285,9 +291,7 @@
       this.root.append(probe);
       const box = text.getBoundingClientRect();
       probe.remove();
-      // In Chrome's unit (1/64 device pixel): the float measured is a hair
-      // off, and a length a hair short loses a whole unit.
-      const unit = 64 * (window.devicePixelRatio || 1);
+      const unit = layoutUnit();
       const cellW = box.width > 0 ? box.width / 100 : this.cellW || o.fontSize * 0.6;
       const cellH = box.height > 0 ? Math.round(box.height * unit) / unit : this.cellH || o.fontSize * 1.25;
       const s = this.root.style;
@@ -325,11 +329,13 @@
       const width = this.root.clientWidth;
       // Not clientHeight, which rounds: a screen half a pixel taller than
       // the view leaves no whole-pixel scroll position at its bottom.
-      const height = this.root.getBoundingClientRect().height;
+      const unit = layoutUnit();
+      const height = Math.round(this.root.getBoundingClientRect().height * unit);
+      const row = Math.round(this.cellH * unit);
       // The pixels short of a row go below the screen, as other terminals
       // leave them: above it, they would show a slice of the history.
-      this.screen.style.paddingBottom = height % this.cellH + 'px';
-      return { cols: Math.max(2, Math.floor(width / this.cellW)), rows: Math.max(2, Math.floor(height / this.cellH)) };
+      this.screen.style.paddingBottom = height % row / unit + 'px';
+      return { cols: Math.max(2, Math.floor(width / this.cellW)), rows: Math.max(2, Math.floor(height / row)) };
     }
 
     // ------------------------------------------------------------ messages
@@ -1263,6 +1269,7 @@
       }
       const base = this.root.getBoundingClientRect();
       const ch = this.cellH;
+      const unit = layoutUnit();
       // The selected text's boxes, grown to their rows and joined per row.
       const bands = new Map();
       const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
@@ -1280,7 +1287,7 @@
           if (r.width < 0.5) continue;
           const mid = r.top + r.height / 2;
           const rowTop = lineTop === null ? mid - ch / 2 : lineTop + Math.floor((mid - lineTop) / ch) * ch;
-          const top = Math.round((rowTop - base.top + this.root.scrollTop) * 2) / 2;
+          const top = Math.round((rowTop - base.top + this.root.scrollTop) * unit) / unit;
           if (!bands.has(top)) bands.set(top, []);
           bands.get(top).push([r.left - base.left, r.right - base.left]);
         }
