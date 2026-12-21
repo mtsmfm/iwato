@@ -8,8 +8,8 @@ import (
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
-// The cases of OpenShell v0.1.6's (unchanged since v0.1.2) crates/openshell-policy/src/ambiguity.rs
-// tests, in the same order and with the same names.
+// The cases of OpenShell v0.1.13's crates/openshell-policy/src/ambiguity.rs
+// tests, with the same names.
 
 func ambEndpoint(host string, port uint32) v1.PolicyNetworkEndpoint {
 	return v1.PolicyNetworkEndpoint{Host: host, Port: port}
@@ -125,13 +125,95 @@ func TestAmbiguityNegatedCharacterClassPaths(t *testing.T) {
 	}
 }
 
-func TestAmbiguityMoreSpecificPathMayOverrideRequestMetadata(t *testing.T) {
-	left := ambEndpoint("api.example.com", 443)
-	left.Protocol, left.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
-	right := ambEndpoint("api.example.com", 443)
-	right.Path, right.Protocol, right.Enforcement = "/graphql", "graphql", v1.NetworkEnforcementModeEnforce
-	if a := findEndpointAmbiguities(ambPolicy(left, right)); len(a) != 0 {
+func TestAmbiguityMoreSpecificPathMaySelectAnotherHTTPL7ProtocolButNotDropInspection(t *testing.T) {
+	rest := ambEndpoint("api.example.com", 443)
+	rest.Protocol, rest.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+	graphql := ambEndpoint("api.example.com", 443)
+	graphql.Path, graphql.Protocol, graphql.Enforcement = "/graphql", "graphql", v1.NetworkEnforcementModeEnforce
+	if a := findEndpointAmbiguities(ambPolicy(rest, graphql)); len(a) != 0 {
 		t.Fatal(a)
+	}
+	sql := ambEndpoint("api.example.com", 443)
+	sql.Path, sql.Protocol = "/v1/**", "sql"
+	assertLooser(t, sql, rest, "protocol")
+}
+
+func ambHostless(port uint32, ips ...string) v1.PolicyNetworkEndpoint {
+	return v1.PolicyNetworkEndpoint{Port: port, AllowedIPs: ips}
+}
+
+// assertLooser: the pair, in either order, is refused only because the
+// more selective endpoint loosens field.
+func assertLooser(t *testing.T, narrower, broader v1.PolicyNetworkEndpoint, field string) {
+	t.Helper()
+	for _, p := range []map[string]v1.NetworkPolicyRule{ambPolicy(narrower, broader), ambPolicy(broader, narrower)} {
+		a := findEndpointAmbiguities(p)
+		if len(a) != 1 || !strings.HasPrefix(a[0].Conflicts[0], field+"=") || !strings.Contains(a[0].Conflicts[0], "less restrictive") {
+			t.Fatalf("%s: %v", field, a)
+		}
+	}
+}
+
+func TestAmbiguityHostedEndpointTakesPrecedenceOverHostlessConnectionMetadata(t *testing.T) {
+	pinned := ambEndpoint("example.com", 443)
+	pinned.AllowedIPs, pinned.Protocol, pinned.Path = []string{"172.66.147.243"}, "rest", "/v1/**"
+	if a := findEndpointAmbiguities(ambPolicy(ambHostless(443, "172.0.0.0/6"), pinned)); len(a) != 0 {
+		t.Fatal(a)
+	}
+	if a := findEndpointAmbiguities(ambPolicy(ambHostless(443, "10.0.0.0/8"), ambHostless(443, "192.168.0.0/16"))); !hasConflict(a, "allowed_ips") {
+		t.Fatal("hostless endpoints must still agree with each other:", a)
+	}
+}
+
+func TestAmbiguityHostedEndpointMustNotBeLooserThanHostless(t *testing.T) {
+	inspecting := ambHostless(443, "8.0.0.0/8")
+	inspecting.Protocol, inspecting.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+	github := ambEndpoint("github.com", 443)
+	assertLooser(t, github, inspecting, "protocol")
+	audit := ambEndpoint("example.com", 443)
+	audit.Protocol, audit.Enforcement = "rest", v1.NetworkEnforcementModeAudit
+	assertLooser(t, audit, inspecting, "enforcement")
+	skip := ambEndpoint("*.example.com", 443)
+	skip.TLS = v1.NetworkTLSModeSkip
+	assertLooser(t, skip, ambHostless(443, "8.0.0.0/8"), "tls")
+}
+
+// Iwato's Comfy Cloud rule before v0.1.13: only the more specific path
+// rewrote credentials in the body.
+func TestAmbiguityMoreSelectiveEndpointsCannotChangeCredentialTransformations(t *testing.T) {
+	broader := ambEndpoint("cloud.comfy.org", 443)
+	broader.Path, broader.Protocol = "/api/**", "rest"
+	narrower := broader
+	narrower.Path, narrower.RequestBodyCredentialRewrite = "/api/prompt", true
+	if a := findEndpointAmbiguities(ambPolicy(broader, narrower)); !hasConflict(a, "request_body_credential_rewrite") {
+		t.Fatal(a)
+	}
+}
+
+func TestAmbiguityMoreSelectiveEndpointsMayStrengthenButNotRelaxRestrictions(t *testing.T) {
+	broader := ambEndpoint("api.example.com", 443)
+	broader.Protocol, broader.Enforcement, broader.AllowEncodedSlash = "mcp", v1.NetworkEnforcementModeAudit, true
+	narrower := broader
+	narrower.Path, narrower.Enforcement, narrower.AllowEncodedSlash, narrower.JSONRPCMaxBodyBytes = "/v1/**", v1.NetworkEnforcementModeEnforce, false, 1024
+	if a := findEndpointAmbiguities(ambPolicy(broader, narrower)); len(a) != 0 {
+		t.Fatal(a)
+	}
+	broader.Enforcement, broader.AllowEncodedSlash = v1.NetworkEnforcementModeEnforce, false
+	narrower.Enforcement = v1.NetworkEnforcementModeAudit
+	assertLooser(t, narrower, broader, "enforcement")
+}
+
+func TestAmbiguityIdenticalRoutesMustAgreeOnNewFields(t *testing.T) {
+	left := ambEndpoint("api.example.com", 443)
+	left.Protocol = "mcp"
+	right := left
+	right.ForwardRequestID, right.AllowUninspectedCredentials = true, true
+	right.Mcp = &types.McpOptions{Versions: []string{"2025-03-26"}}
+	a := findEndpointAmbiguities(ambPolicy(left, right))
+	for _, f := range []string{"forward_request_id", "allow_uninspected_credentials", "mcp.versions"} {
+		if !hasConflict(a, f) {
+			t.Fatal(f, a)
+		}
 	}
 }
 

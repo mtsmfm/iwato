@@ -13,7 +13,7 @@ import (
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
-// OpenShell (v0.1.6) refuses a policy in which two endpoints can match the
+// OpenShell (v0.1.13) refuses a policy in which two endpoints can match the
 // same connection or request but disagree on how to handle it
 // (crates/openshell-policy/src/ambiguity.rs, find_endpoint_ambiguities;
 // the gateway runs it on every candidate effective policy, the providers'
@@ -32,13 +32,12 @@ import (
 // skip or not, allowed_ips as a set); and when both endpoints inspect
 // requests (a protocol other than tcp, allowed_ips, tls, or a credential
 // binding) and their paths can match the same request with the same
-// specificity (the non-* characters of the path: a more specific path
-// wins at runtime), so must the request's (protocol, enforcement,
-// allow_encoded_slash, the credential rewrites and signing, the credential
-// binding's provider, and per protocol the body limits, MCP's
-// strict_tool_names and websocket's GraphQL classification). Access
-// presets and rules may differ. Iwato runs the same check before it asks
-// the gateway, to name the rules and offer a way out.
+// specificity (the non-* characters of the path), so must the request's
+// (requestConflicts). The more selective endpoint (one naming a host over a
+// hostless one, else the more specific path) handles the requests both
+// match, so it need not agree, but must not be looser (looserConflicts).
+// Access presets and rules may differ. Iwato runs the same check before it
+// asks the gateway, to name the rules and offer a way out.
 
 // EndpointAmbiguity is a pair of endpoints OpenShell would refuse, as its
 // EndpointAmbiguity: the rules (as named in the policy), the endpoints'
@@ -91,17 +90,15 @@ func findEndpointAmbiguities(rules map[string]v1.NetworkPolicyRule) []EndpointAm
 
 // endpointRef is an endpoint with what the pair check needs computed once.
 type endpointRef struct {
-	key         string
-	rule        string
-	index       int
-	e           v1.PolicyNetworkEndpoint
-	ports       []uint32
-	host        string
-	plainHost   bool
-	hostTokens  []globToken
-	request     bool
-	specificity int
-	changed     bool
+	key        string
+	rule       string
+	index      int
+	e          v1.PolicyNetworkEndpoint
+	ports      []uint32
+	host       string
+	plainHost  bool
+	hostTokens []globToken
+	changed    bool
 }
 
 type refID struct {
@@ -126,8 +123,7 @@ func endpointRefs(rules map[string]v1.NetworkPolicyRule, prior map[refID]*endpoi
 			}
 			host := strings.ToLower(e.Host)
 			out = append(out, &endpointRef{key: key, rule: name, index: i, e: e, ports: effectivePorts(e), host: host,
-				plainHost: !strings.Contains(host, "*") && utf8.ValidString(host), hostTokens: hostGlobTokens(host),
-				request: contributesRequestMetadata(e), specificity: pathSpecificity(e.Path), changed: prior != nil})
+				plainHost: !strings.Contains(host, "*") && utf8.ValidString(host), hostTokens: hostGlobTokens(host), changed: prior != nil})
 		}
 	}
 	return out
@@ -185,15 +181,33 @@ func pairAmbiguity(l, r *endpointRef) (EndpointAmbiguity, bool) {
 	if len(ports) == 0 || !refHostsOverlap(l, r) {
 		return EndpointAmbiguity{}, false
 	}
-	conflicts := connectionConflicts(l.e, r.e)
-	if l.request && r.request && l.specificity == r.specificity && pathPatternsOverlap(l.e.Path, r.e.Path) {
-		conflicts = append(conflicts, requestConflicts(l.e, r.e)...)
-	}
+	conflicts := endpointConflicts(l.e, r.e)
 	if len(conflicts) == 0 {
 		return EndpointAmbiguity{}, false
 	}
 	return EndpointAmbiguity{LeftRule: l.rule, LeftIndex: l.index, LeftSelector: endpointSelector(l.e),
 		RightRule: r.rule, RightIndex: r.index, RightSelector: endpointSelector(r.e), Ports: ports, Conflicts: conflicts, left: l.e, right: r.e}, true
+}
+
+// endpointConflicts is what two overlapping endpoints disagree on.
+func endpointConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+	switch lh, rh := l.Host != "", r.Host != ""; {
+	case lh && !rh:
+		return looserHostConflicts(l, r)
+	case rh && !lh:
+		return looserHostConflicts(r, l)
+	}
+	conflicts := connectionConflicts(l, r)
+	if !contributesRequestMetadata(l) || !contributesRequestMetadata(r) || !pathPatternsOverlap(l.Path, r.Path) {
+		return conflicts
+	}
+	switch ls, rs := pathSpecificity(l.Path), pathSpecificity(r.Path); {
+	case ls > rs:
+		return append(conflicts, looserConflicts(l, r)...)
+	case ls < rs:
+		return append(conflicts, looserConflicts(r, l)...)
+	}
+	return append(conflicts, requestConflicts(l, r)...)
 }
 
 func refHostsOverlap(l, r *endpointRef) bool {
@@ -310,6 +324,135 @@ func connectionConflicts(l, r v1.PolicyNetworkEndpoint) []string {
 
 func isExplicitTCP(p string) bool { return strings.EqualFold(p, "tcp") }
 
+func isL7(p string) bool { return p != "" && !isExplicitTCP(p) }
+
+func isHTTPL7(p string) bool {
+	return slices.ContainsFunc([]string{"rest", "graphql", "json-rpc", "mcp", "websocket"}, func(q string) bool { return strings.EqualFold(p, q) })
+}
+
+func looser(field string, narrower, broader any) string {
+	return field + "=" + debugValue(narrower) + " on the more selective endpoint is less restrictive than " + debugValue(broader) + " on the broader endpoint"
+}
+
+// looserHostConflicts is OpenShell's less_restrictive_host_override_conflicts:
+// an endpoint naming a host over a hostless one.
+func looserHostConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
+	var out []string
+	if !isL7(broader.Protocol) && isExplicitTCP(narrower.Protocol) && !isExplicitTCP(broader.Protocol) {
+		out = append(out, looser("protocol", narrower.Protocol, broader.Protocol))
+	}
+	if normalizedTLS(narrower.TLS) == int32(v1.NetworkTLSModeSkip) && normalizedTLS(broader.TLS) != int32(v1.NetworkTLSModeSkip) {
+		out = append(out, looser("tls", "skip", "terminate"))
+	}
+	return append(out, looserConflicts(narrower, broader)...)
+}
+
+// looserConflicts is OpenShell's less_restrictive_request_pipeline_conflicts:
+// the more selective endpoint keeps the broader one's inspection, its
+// enforcement and hardening, and its credential transformations.
+func looserConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
+	if !isL7(broader.Protocol) {
+		return nil
+	}
+	var out []string
+	if narrower.AllowUninspectedCredentials && !broader.AllowUninspectedCredentials {
+		out = append(out, looser("allow_uninspected_credentials", true, false))
+	}
+	out = append(out, credentialTransformConflicts(narrower, broader)...)
+	if !preservesL7Protocol(narrower, broader) {
+		return append(out, looser("protocol", narrower.Protocol, broader.Protocol))
+	}
+	if normalizedEnforcement(broader.Enforcement) == int32(v1.NetworkEnforcementModeEnforce) && normalizedEnforcement(narrower.Enforcement) != int32(v1.NetworkEnforcementModeEnforce) {
+		out = append(out, looser("enforcement", "audit", "enforce"))
+	}
+	if narrower.AllowEncodedSlash && !broader.AllowEncodedSlash {
+		out = append(out, looser("allow_encoded_slash", true, false))
+	}
+	if !strings.EqualFold(narrower.Protocol, broader.Protocol) {
+		return out
+	}
+	if strings.EqualFold(narrower.Protocol, "websocket") && websocketGraphQLPolicy(narrower) != websocketGraphQLPolicy(broader) {
+		out = append(out, conflict("websocket_graphql_policy", websocketGraphQLPolicy(narrower), websocketGraphQLPolicy(broader)))
+	}
+	out = append(out, parserOptionConflicts(narrower, broader)...)
+	if strings.EqualFold(narrower.Protocol, "graphql") && bodyLimit(narrower.GraphqlMaxBodyBytes) > bodyLimit(broader.GraphqlMaxBodyBytes) {
+		out = append(out, looser("graphql_max_body_bytes", bodyLimit(narrower.GraphqlMaxBodyBytes), bodyLimit(broader.GraphqlMaxBodyBytes)))
+	}
+	if isJSONRPCFamily(narrower.Protocol) && bodyLimit(narrower.JSONRPCMaxBodyBytes) > bodyLimit(broader.JSONRPCMaxBodyBytes) {
+		out = append(out, looser("json_rpc_max_body_bytes", bodyLimit(narrower.JSONRPCMaxBodyBytes), bodyLimit(broader.JSONRPCMaxBodyBytes)))
+	}
+	if strings.EqualFold(narrower.Protocol, "mcp") && strictToolNames(broader) && !strictToolNames(narrower) {
+		out = append(out, looser("mcp.strict_tool_names", false, true))
+	}
+	return out
+}
+
+// preservesL7Protocol is OpenShell's override_preserves_l7_protocol: another
+// HTTP protocol keeps what a broader REST endpoint matches (method, path,
+// query), and another broader HTTP endpoint's only when it has no deny rules.
+func preservesL7Protocol(narrower, broader v1.PolicyNetworkEndpoint) bool {
+	switch {
+	case !isL7(narrower.Protocol):
+		return false
+	case strings.EqualFold(narrower.Protocol, broader.Protocol):
+		return true
+	}
+	return isHTTPL7(narrower.Protocol) && (strings.EqualFold(broader.Protocol, "rest") || isHTTPL7(broader.Protocol) && len(broader.DenyRules) == 0)
+}
+
+// credentialTransformConflicts: signing and rewrites apply to every request
+// forwarded on the connection, so overlapping endpoints must agree on them.
+func credentialTransformConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+	var out []string
+	push := func(field string, a, b any) {
+		if a != b {
+			out = append(out, conflict(field, a, b))
+		}
+	}
+	push("websocket_credential_rewrite", l.WebsocketCredentialRewrite, r.WebsocketCredentialRewrite)
+	push("request_body_credential_rewrite", l.RequestBodyCredentialRewrite, r.RequestBodyCredentialRewrite)
+	push("credential_signing", l.CredentialSigning, r.CredentialSigning)
+	push("signing_service", l.SigningService, r.SigningService)
+	push("signing_region", l.SigningRegion, r.SigningRegion)
+	return out
+}
+
+// parserOptionConflicts: MCP's protocol versions and GraphQL's persisted
+// queries.
+func parserOptionConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+	var out []string
+	if strings.EqualFold(l.Protocol, "mcp") && strings.EqualFold(r.Protocol, "mcp") {
+		if a, b := mcpVersions(l), mcpVersions(r); !slices.Equal(a, b) {
+			out = append(out, conflict("mcp.versions", a, b))
+		}
+	}
+	if strings.EqualFold(l.Protocol, r.Protocol) && (strings.EqualFold(l.Protocol, "graphql") || strings.EqualFold(l.Protocol, "websocket")) {
+		if a, b := persistedQueries(l), persistedQueries(r); a != b {
+			out = append(out, conflict("persisted_queries", a, b))
+		}
+		if a, b := l.GraphqlPersistedQueries, r.GraphqlPersistedQueries; (len(a) > 0 || len(b) > 0) && !reflect.DeepEqual(a, b) {
+			out = append(out, conflict("graphql_persisted_queries", a, b))
+		}
+	}
+	return out
+}
+
+// mcpVersions are the versions an MCP endpoint takes, OpenShell's default
+// when none are set.
+func mcpVersions(e v1.PolicyNetworkEndpoint) []string {
+	if e.Mcp == nil || len(e.Mcp.Versions) == 0 {
+		return []string{"2025-11-25"}
+	}
+	return normalizedStrings(e.Mcp.Versions)
+}
+
+func persistedQueries(e v1.PolicyNetworkEndpoint) string {
+	if e.PersistedQueries == "" {
+		return "deny"
+	}
+	return e.PersistedQueries
+}
+
 // contributesRequestMetadata is OpenShell's
 // endpoint_contributes_request_pipeline_metadata: a plain L4 endpoint
 // authorizes a destination but does not compete for request handling.
@@ -327,14 +470,16 @@ func requestConflicts(l, r v1.PolicyNetworkEndpoint) []string {
 	push("protocol", normalizedRequestProtocol(l.Protocol), normalizedRequestProtocol(r.Protocol))
 	push("enforcement", normalizedEnforcement(l.Enforcement), normalizedEnforcement(r.Enforcement))
 	push("allow_encoded_slash", l.AllowEncodedSlash, r.AllowEncodedSlash)
-	push("websocket_credential_rewrite", l.WebsocketCredentialRewrite, r.WebsocketCredentialRewrite)
-	push("request_body_credential_rewrite", l.RequestBodyCredentialRewrite, r.RequestBodyCredentialRewrite)
+	push("forward_request_id", l.ForwardRequestID, r.ForwardRequestID)
+	push("forward_trace_context", l.ForwardTraceContext, r.ForwardTraceContext)
+	out = append(out, credentialTransformConflicts(l, r)...)
+	out = append(out, parserOptionConflicts(l, r)...)
+	if isL7(l.Protocol) && isL7(r.Protocol) {
+		push("allow_uninspected_credentials", l.AllowUninspectedCredentials, r.AllowUninspectedCredentials)
+	}
 	if strings.EqualFold(l.Protocol, "websocket") && strings.EqualFold(r.Protocol, "websocket") {
 		push("websocket_graphql_policy", websocketGraphQLPolicy(l), websocketGraphQLPolicy(r))
 	}
-	push("credential_signing", l.CredentialSigning, r.CredentialSigning)
-	push("signing_service", l.SigningService, r.SigningService)
-	push("signing_region", l.SigningRegion, r.SigningRegion)
 	push("credential_binding.provider", bindingProvider(l), bindingProvider(r))
 	if strings.EqualFold(l.Protocol, "graphql") && strings.EqualFold(r.Protocol, "graphql") {
 		push("graphql_max_body_bytes", bodyLimit(l.GraphqlMaxBodyBytes), bodyLimit(r.GraphqlMaxBodyBytes))

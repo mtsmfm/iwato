@@ -77,7 +77,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## OpenShell
 
-- [ ] Past v0.1.12: v0.1.13 no longer publishes the Docker driver (moved to ai-openshell/desktop, no release yet). Bump once a driver release matches the version. Until then `OPENSHELL_TAG=dev` (the gateway's Dockerfile) has no Docker driver to download
+- [ ] The gateway image runs v0.1.12's Docker driver under the v0.1.13 gateway: v0.1.13 publishes no drivers (moved to ai-openshell/desktop, no release yet; #6042, #6705). Take desktop's driver (or its gateway image, ai-openshell/packages#29) once published
 - [ ] Since v0.1.12 an L7 log line names only the policy that decided the request (`[policy:- engine:l7]` for a request no rule allows, and for an audited one); `parseLogged` takes the rule of the last allowed CONNECT to the host and port. A denial on the plain-HTTP forward proxy has no CONNECT before it, so it shows on no rule; with two rules on one host and port and their connections overlapping, a request can show on the other rule
 - [ ] Since v0.1.11 OpenShell keeps a connection open across a policy reload only when the whole matched endpoint (its L7 rules included), its middleware and the credentials it used are unchanged (#5361). Iwato's patch, dropped in v0.1.12, kept it open whenever the connection-level admission was: approving a path on an inspected endpoint now closes that endpoint's open connections. Bring a readmission back only if this cuts streams in practice
 

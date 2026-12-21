@@ -244,8 +244,8 @@ func TestDockerfilePinsOpenShell(t *testing.T) {
 	}
 	pins := text[strings.Index(text, tag+") printf"):strings.Index(text, "> pinned.sha256 ;;")]
 	pinLine := regexp.MustCompile(`'[0-9a-f]{64}  (openshell[a-z-]*-(x86_64|aarch64)-unknown-linux-(gnu|musl)\.tar\.gz)'`)
-	if got := len(pinLine.FindAllString(pins, -1)); got != 10 {
-		t.Errorf("%d tarballs pinned for %s, want 5 per architecture", got, tag)
+	if got := len(pinLine.FindAllString(pins, -1)); got != 8 {
+		t.Errorf("%d tarballs pinned for %s, want 4 per architecture", got, tag)
 	}
 	for _, from := range regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(text, -1) {
 		if from[1] != "base" && from[1] != "fetch" && from[1] != "scratch" && from[1] != "supervisor-${OPENSHELL_PATCH}" && !regexp.MustCompile(`^ubuntu:24\.04@sha256:[0-9a-f]{64}$`).MatchString(from[1]) {

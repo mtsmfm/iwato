@@ -180,7 +180,7 @@ To check (each with `sh providers-check.sh NAME`, never printing tokens; add a p
 2. `sh providers-check.sh comfy`. Success: `COMFY_CLOUD_API_KEY` and `COMFY_API_KEY` are placeholders, `/api/user` is 200 and `/api/queue` answers (substituted in `X-API-Key`)
 3. Running a workflow: run Comfy's documented example (`POST /api/prompt`, `wss://cloud.comfy.org/ws?clientId=…&token=$COMFY_CLOUD_API_KEY`, fetching outputs from where `GET /api/view`'s 302 points) in python. To check:
    - the WebSocket's `?token=` is not substituted since OpenShell v0.1.8 (the profile places the key in `X-API-Key`); whether the WebSocket works without it
-   - Partner Nodes: whether `/api/prompt` with the placeholder in `extra_data.api_key_comfy_org` passes (body substitution is enabled for `/api/prompt` only; whether the more specific `/api/prompt` wins over `/api/**`)
+   - Partner Nodes: whether `/api/prompt` with the placeholder in `extra_data.api_key_comfy_org` passes (body substitution is enabled for `/api/prompt` only; the other `/api` paths are endpoints that do not overlap it)
    - the output storage (the 302's target, unknown) shows up as a proposal; approve the reads and add the host name to this document and the profile's comment
    - image uploads (`POST /api/upload/image`, multipart) over 256 KiB pass (body substitution only on `/api/prompt`)
 

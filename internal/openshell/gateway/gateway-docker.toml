@@ -41,5 +41,5 @@ app_armor_profile   = "Unconfined"
 # The official runtime images, pinned by digest: the same as the WSLc
 # driver's (DefaultSupervisorImage and DefaultSandboxImage in
 # internal/openshell/wslc/driver.go; TestDockerfilePinsOpenShell).
-supervisor_image      = "quay.io/ai-openshell/supervisor:0.1.12@sha256:3750e2cb0dfda4b7985cec1e3975520174483b42561517a6971d838c1f47916f"
-sandbox_runtime_image = "quay.io/ai-openshell/sandbox:0.1.12@sha256:df6123b3de3b546e669165facec25e66fd949da08ba458effb90e48746f20362"
+supervisor_image      = "quay.io/ai-openshell/supervisor:0.1.13@sha256:ada21677d2a9c8eb5b7ae10bc626f354cd83e1c96cef7d314c407b4975353433"
+sandbox_runtime_image = "quay.io/ai-openshell/sandbox:0.1.13@sha256:426df4feed4afa294ffcd9c942381d3cbdf55d05cb32ea48c4f9d418715631e8"

@@ -593,9 +593,16 @@ func translateGatewayError(msg string, providers map[string]RuleProvider) (gatew
 			g.WithProvider = &p
 		}
 		var details []string
+		swap := moreSelective(msg[m[12]:m[13]], g.Endpoint)
 		for _, c := range strings.Split(conflicts, "; ") {
 			field, values, _ := strings.Cut(strings.TrimSpace(c), "=")
-			a, b, _ := strings.Cut(values, " vs ")
+			a, b, vs := strings.Cut(values, " vs ")
+			if !vs {
+				a, b, _ = strings.Cut(strings.TrimSuffix(values, " on the broader endpoint"), " on the more selective endpoint is less restrictive than ")
+			}
+			if swap && !(vs && slices.Contains([]string{"transparent_tcp_eligible", "tls", "allowed_ips"}, field)) {
+				a, b = b, a
+			}
 			d := AmbiguityDiff{Field: field, Value: gatewayValue(field, a), WithValue: gatewayValue(field, b)}
 			g.Diffs = append(g.Diffs, d)
 			details = append(details, d.detail(g.Rule, g.With))
@@ -604,6 +611,23 @@ func translateGatewayError(msg string, providers map[string]RuleProvider) (gatew
 		parts = append(parts, g.Endpoint+" で "+ruleOwner(g.Rule, g.Provider)+" と "+ruleOwner(g.With, g.WithProvider)+" の設定が食い違います ("+strings.Join(details, "、")+")")
 	}
 	return gatewayRefusal{text: "OpenShell が拒否しました: " + strings.Join(parts, "。") + "。同じ宛先 (ホスト・ポート・パス) に当たる規則どうしで、検査のしかたがそろっている必要があります。承認一覧で、プロバイダーではない方の規則の宛先をもう一方に合わせる (監査なら「遮断に切り替え」) か、外してください。", pairs: pairs}, true
+}
+
+// moreSelective tells whether selector x (OpenShell's host:ports/path)
+// takes precedence over y: naming a host over a hostless one, else a more
+// specific path. Of such a pair OpenShell writes the values of the more
+// selective endpoint first, except in the connection's conflicts.
+func moreSelective(x, y string) bool {
+	if xh, yh := !strings.HasPrefix(x, "<any-host>:"), !strings.HasPrefix(y, "<any-host>:"); xh != yh {
+		return xh
+	}
+	path := func(s string) string {
+		if i := strings.IndexByte(s, '/'); i >= 0 {
+			return s[i:]
+		}
+		return ""
+	}
+	return pathSpecificity(path(x)) > pathSpecificity(path(y))
 }
 
 // gatewayValue reads a value of OpenShell's message (Rust's Debug) as a
