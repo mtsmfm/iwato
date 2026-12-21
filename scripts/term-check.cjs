@@ -528,6 +528,16 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const hist = await card.locator('.iw-hist').innerText();
     check(hist.includes('001 履歴の行です'), 'the first history line was fetched by scrolling up');
     check(traffic.pages > before.pages, 'history came in pages (' + (traffic.pages - before.pages) + ' more)');
+    // The diff's rows went to the history, where a background is inline: it
+    // covers its row exactly (no line between colored rows, nothing over the
+    // next).
+    const histColored = await page.evaluate(() => {
+      const segs = [...document.querySelectorAll('.terminal-card.selected .iw-hist .iw-seg')].filter((s) => /^36[78] /.test(s.textContent));
+      const spans = segs.map((s) => [...s.children].find((e) => getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)'));
+      if (segs.length !== 3 || spans.some((s) => !s)) return false;
+      return spans.every((s, i) => { const a = s.getBoundingClientRect(); const r = segs[i].closest('.iw-line').getBoundingClientRect(); return Math.abs(a.top - r.top) < 0.01 && Math.abs(a.bottom - r.bottom) < 0.01; });
+    });
+    check(histColored, 'colored rows in the history cover their rows exactly');
     const histPics = await card.locator('.iw-hist .iw-pic').evaluateAll((els) => els.filter((e) => getComputedStyle(e).backgroundImage.startsWith('url("blob:')).length);
     check(histPics >= 3, 'the image scrolled into the history with its rows (' + histPics + ' rows)');
     await page.screenshot({ path: path.join(dir, 'history-top.png') });

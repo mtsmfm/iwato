@@ -15,22 +15,23 @@
     brightBlack: '#748597', brightRed: '#ffabb3', brightGreen: '#b8f1c8', brightYellow: '#f9d7a3',
     brightBlue: '#b1d0f2', brightMagenta: '#e1bfee', brightCyan: '#abe3e8', brightWhite: '#f1f5fa'
   };
-  // Moralerspace Neon HW (web/vendor/fonts, @font-face in styles.css) has the
-  // Japanese and Nerd Font glyphs eza and starship print. The terminal
-  // measures its cells with the font it opens with, so a terminal opened
-  // before the font loads starts on the fallback and switches afterwards.
+  // Iwato Term (@font-face in styles.css) is Moralerspace Neon HW
+  // (web/vendor/fonts: the Japanese and Nerd Font glyphs eza and starship
+  // print) made 1.25em high, the terminal's row. The terminal measures its
+  // cells with the font it opens with, so a terminal opened before the font
+  // loads starts on the fallback and switches afterwards.
   const terminalFont = {
     fallback: '"Iwato Emoji", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
     // Moralerspace lacks Claude Code's spinner symbols (⏺ ✻ ✶ ✳ ✢); naming a
     // font that has them spares Chrome a search through every system font.
-    family: '"Iwato Emoji", "Moralerspace Neon HW", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", "Segoe UI Symbol", monospace',
+    family: '"Iwato Emoji", "Iwato Term", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", "Segoe UI Symbol", monospace',
     ready: false, loading: Promise.resolve()
   };
   // Debug options (/debug.js turns them on in debug builds only).
   const debugParams = new URLSearchParams(window.IwatoDebug === true ? location.search : '');
   // /?font=fallback keeps the fallback fonts (to compare rendering cost).
   if (debugParams.get('font') !== 'fallback' && typeof document.fonts?.load === 'function') {
-    terminalFont.loading = Promise.all(['12px', 'bold 12px'].map((font) => document.fonts.load(font + ' "Moralerspace Neon HW"')))
+    terminalFont.loading = Promise.all(['12px', 'bold 12px'].map((font) => document.fonts.load(font + ' "Iwato Term"')))
       .then((faces) => { terminalFont.ready = faces.every((list) => list.length > 0); }, () => { /* not served: the fallback stays */ });
   }
 
@@ -6315,7 +6316,7 @@
       this.host.addEventListener('pointerup', mark, true);
       this.host.addEventListener('keyup', mark, true);
       this.terminal = new window.IwatoTerminal(this.host, {
-        theme, fontFamily: terminalFont.ready ? terminalFont.family : terminalFont.fallback, fontSize: 12, lineHeight: 1.25,
+        theme, fontFamily: terminalFont.ready ? terminalFont.family : terminalFont.fallback, fontSize: 12,
         send: (bytes) => this.sendRaw(bytes),
         input: (text) => {
           if (text.includes('\r')) this.forgetRelativePaths();

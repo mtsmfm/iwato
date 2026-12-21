@@ -92,10 +92,6 @@
   const blankCell = () => ({ t: ' ', w: 1, s: 0 });
   const blankCells = (n) => Array.from({ length: n }, blankCell);
 
-  // Box drawing and block elements are stretched to the row's height so
-  // that lines join across rows.
-  const isBox = (t) => { const c = t.codePointAt(0); return c >= 0x2500 && c <= 0x257f; };
-
   // Emoji_Presentation (internal/screen/width.go's emojiPresentation), as lo, hi pairs.
   const emojiPresentation = [0x231a,0x231b,0x23e9,0x23ec,0x23f0,0x23f0,0x23f3,0x23f3,0x25fd,0x25fe,0x2614,0x2615,0x2648,0x2653,0x267f,0x267f,0x2693,0x2693,0x26a1,0x26a1,0x26aa,0x26ab,0x26bd,0x26be,0x26c4,0x26c5,0x26ce,0x26ce,0x26d4,0x26d4,0x26ea,0x26ea,0x26f2,0x26f3,0x26f5,0x26f5,0x26fa,0x26fa,0x26fd,0x26fd,0x2705,0x2705,0x270a,0x270b,0x2728,0x2728,0x274c,0x274c,0x274e,0x274e,0x2753,0x2755,0x2757,0x2757,0x2795,0x2797,0x27b0,0x27b0,0x27bf,0x27bf,0x2b1b,0x2b1c,0x2b50,0x2b50,0x2b55,0x2b55,0x1f004,0x1f004,0x1f0cf,0x1f0cf,0x1f18e,0x1f18e,0x1f191,0x1f19a,0x1f201,0x1f201,0x1f21a,0x1f21a,0x1f22f,0x1f22f,0x1f232,0x1f236,0x1f238,0x1f23a,0x1f250,0x1f251,0x1f300,0x1f320,0x1f32d,0x1f335,0x1f337,0x1f37c,0x1f37e,0x1f393,0x1f3a0,0x1f3ca,0x1f3cf,0x1f3d3,0x1f3e0,0x1f3f0,0x1f3f4,0x1f3f4,0x1f3f8,0x1f43e,0x1f440,0x1f440,0x1f442,0x1f4fc,0x1f4ff,0x1f53d,0x1f54b,0x1f54e,0x1f550,0x1f567,0x1f57a,0x1f57a,0x1f595,0x1f596,0x1f5a4,0x1f5a4,0x1f5fb,0x1f64f,0x1f680,0x1f6c5,0x1f6cc,0x1f6cc,0x1f6d0,0x1f6d2,0x1f6d5,0x1f6d7,0x1f6dc,0x1f6df,0x1f6eb,0x1f6ec,0x1f6f4,0x1f6fc,0x1f7e0,0x1f7eb,0x1f7f0,0x1f7f0,0x1f90c,0x1f93a,0x1f93c,0x1f945,0x1f947,0x1f9ff,0x1fa70,0x1fa7c,0x1fa80,0x1fa89,0x1fa8f,0x1fac6,0x1face,0x1fadc,0x1fadf,0x1fae9,0x1faf0,0x1faf8];
   // The cells a character takes: 0 for a combining mark, 2 for East Asian wide,
@@ -169,7 +165,7 @@
   let instances = 0;
 
   class IwatoTerminal {
-    // options: theme, fontFamily, fontSize, lineHeight, and callbacks
+    // options: theme, fontFamily, fontSize, and callbacks
     // send(bytes) for protocol messages, input(text) for the program
     // (typed text goes through mapInput(text) first), onLink(url, event),
     // openable(path link): whether it opens (a boolean or its promise),
@@ -271,37 +267,39 @@
 
     // ------------------------------------------------------------ layout
 
-    // Measures the cell from the font as it renders now. A terminal not laid
+    // Measures the cell from the font as it renders now. A row is the font's
+    // height (its ascent and descent, as the browser rounds them to device
+    // pixels), the box an inline background covers: colored rows then meet
+    // with no line or overlap between them at any scale. A terminal not laid
     // out (display:none) measures nothing and keeps its cell until fit runs
     // again once shown (a guess of 0.6em is wider than the font's half-width
     // glyphs and spreads boxed characters, the cursor and the composing
     // text apart). Returns whether the cell changed.
     measure() {
       const o = this.options;
-      const probe = document.createElement('span');
+      // An inline box: a span placed absolutely is a block, as tall as its line.
+      const probe = document.createElement('div');
       probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font-family:' + o.fontFamily + ';font-size:' + o.fontSize + 'px';
-      probe.textContent = 'W'.repeat(100);
+      const text = probe.appendChild(document.createElement('span'));
+      text.textContent = 'W'.repeat(100);
       this.root.append(probe);
-      const box = probe.getBoundingClientRect();
+      const box = text.getBoundingClientRect();
       probe.remove();
+      // In Chrome's unit (1/64 device pixel): the float measured is a hair
+      // off, and a length a hair short loses a whole unit.
+      const unit = 64 * (window.devicePixelRatio || 1);
       const cellW = box.width > 0 ? box.width / 100 : this.cellW || o.fontSize * 0.6;
-      const cellH = Math.ceil(o.fontSize * o.lineHeight);
-      const glyph = box.height > 0 ? box.height : this.glyphH || o.fontSize * 1.2;
+      const cellH = box.height > 0 ? Math.round(box.height * unit) / unit : this.cellH || o.fontSize * 1.25;
       const s = this.root.style;
       s.fontFamily = o.fontFamily;
       s.fontSize = o.fontSize + 'px';
       s.color = o.theme.foreground;
       s.background = o.theme.background;
-      if (cellW === this.cellW && cellH === this.cellH && glyph === this.glyphH) return false;
+      if (cellW === this.cellW && cellH === this.cellH) return false;
       this.cellW = cellW;
       this.cellH = cellH;
-      this.glyphH = glyph;
       s.setProperty('--iw-cw', cellW + 'px');
       s.setProperty('--iw-ch', cellH + 'px');
-      s.setProperty('--iw-box', String(Math.max(1, cellH / glyph)));
-      // An inline background covers only the glyphs' height; padding
-      // stretches it over the whole row, so colored rows have no gaps.
-      s.setProperty('--iw-pad', Math.max(0, (cellH - glyph) / 2) + 'px');
       return true;
     }
 
@@ -968,7 +966,7 @@
         flush();
         const box = document.createElement('span');
         const block = t.length === 1 ? blockShapes.get(code) : undefined;
-        box.className = (c.w === 2 ? 'iw-c2' : 'iw-c1') + (isBox(t) ? ' iw-box' : block ? ' iw-blk' : '');
+        box.className = (c.w === 2 ? 'iw-c2' : 'iw-c1') + (block ? ' iw-blk' : '');
         if (block) box.style.cssText = block;
         box.textContent = t;
         span.append(box);
@@ -1108,7 +1106,7 @@
       if (st.flags & FLAG.inverse) [fg, bg] = [bg || theme.background, fg || theme.foreground];
       const rules = [];
       if (fg) rules.push('color:' + fg);
-      if (bg) rules.push('background:' + bg, 'padding-block:var(--iw-pad)', '-webkit-box-decoration-break:clone', 'box-decoration-break:clone');
+      if (bg) rules.push('background:' + bg);
       if (st.flags & FLAG.bold) rules.push('font-weight:bold');
       if (st.flags & FLAG.italic) rules.push('font-style:italic');
       if (st.flags & FLAG.dim) rules.push('opacity:.6');
@@ -1127,13 +1125,7 @@
       // apps with gradients (Codex) define hundreds in seconds. The rules
       // live only in the CSSOM, so re-inserting the element would drop them.
       const sheet = this.styleSheet.sheet;
-      const add = (rule) => sheet.insertRule(rule, sheet.cssRules.length);
-      add('.iw-t' + this.id + ' .iw-s' + id + '{' + rules.join(';') + '}');
-      // On the screen (rows never wrap) a background is a box the row's
-      // height, whatever the fonts of its glyphs (Japanese, box drawing),
-      // reaching half a pixel into the next row so no line shows between rows
-      // at fractional device pixels; that row paints over it.
-      if (bg) add('.iw-t' + this.id + ' .iw-row .iw-s' + id + '{display:inline-block;vertical-align:top;height:calc(var(--iw-ch) + .5px);padding-block:0}');
+      sheet.insertRule('.iw-t' + this.id + ' .iw-s' + id + '{' + rules.join(';') + '}', sheet.cssRules.length);
     }
 
     // ------------------------------------------------------------ input
