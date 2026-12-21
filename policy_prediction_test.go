@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,17 +23,35 @@ func TestTranslateGatewayError(t *testing.T) {
 		t.Fatalf("%+v", got.pairs)
 	}
 	// Two pairs, with several conflicts each, flattened by "; ".
-	two := "network endpoint ambiguity validation failed:; network policies 'a' endpoint[0] (x.example.com:443) and 'b' endpoint[1] (x.example.com:443,8443/v1) overlap on port(s) 443 with conflicting metadata: tls=1 vs 0; protocol=\"rest\" vs \"graphql\"; network policies 'c' endpoint[0] (<any-host>:80) and 'd' endpoint[0] (y:80) overlap on port(s) 80 with conflicting metadata: allowed_ips=[\"10.0.0.0/8\"] vs []"
+	two := "network endpoint ambiguity validation failed:; network policies 'a' endpoint[0] (x.example.com:443) and 'b' endpoint[1] (x.example.com:443,8443) overlap on port(s) 443 with conflicting metadata: tls=1 vs 0; protocol=\"rest\" vs \"graphql\"; network policies 'c' endpoint[0] (<any-host>:80) and 'd' endpoint[0] (y:80) overlap on port(s) 80 with conflicting metadata: allowed_ips=[\"10.0.0.0/8\"] vs []"
 	got, ok = translateGatewayError(two, nil)
 	for _, w := range []string{"x.example.com:443 で 規則 a と 規則 b", "TLS の扱い: a は tls: skip (中を見ない)、b は 既定 (中を見る)", "検査の種類 (protocol): a は rest、b は graphql", "<any-host>:80 で 規則 c と 規則 d", "解決先 IP の限定 (allowed_ips): c は [\"10.0.0.0/8\"]"} {
 		if !ok || !strings.Contains(got.text, w) {
 			t.Fatal(w, "\n", got.text)
 		}
 	}
-	// v0.1.13's wording when the more selective endpoint is looser.
-	looser := "network endpoint ambiguity validation failed:; network policies 'e' endpoint[0] (x.example.com:443/v1/**) and 'f' endpoint[0] (x.example.com:443) overlap on port(s) 443 with conflicting metadata: enforcement=\"audit\" on the more selective endpoint is less restrictive than \"enforce\" on the broader endpoint"
-	if got, ok = translateGatewayError(looser, nil); !ok || !strings.Contains(got.text, "検査のモード: e は 監査 (audit)、f は 遮断 (enforce)") {
-		t.Fatal(got.text)
+	// Of a pair where one endpoint is more selective (by host or path),
+	// v0.1.13 writes its values first, except in the connection's conflicts.
+	for _, c := range []struct {
+		e, f    string
+		swapped bool
+	}{
+		{"x.example.com:443/v1/**", "x.example.com:443", false},
+		{"x.example.com:443", "x.example.com:443/v1/**", true},
+		{"x.example.com:443", "<any-host>:443/v1/**", false},
+	} {
+		msg := "network endpoint ambiguity validation failed:; network policies 'e' endpoint[0] (" + c.e + ") and 'f' endpoint[0] (" + c.f + ") overlap on port(s) 443 with conflicting metadata: " +
+			"tls=1 vs 0; credential_signing=\"aws\" vs \"\"; enforcement=\"audit\" on the more selective endpoint is less restrictive than \"enforce\" on the broader endpoint"
+		want := []AmbiguityDiff{{"tls", gatewayValue("tls", "1"), gatewayValue("tls", "0")},
+			{"credential_signing", gatewayValue("credential_signing", `"aws"`), gatewayValue("credential_signing", `""`)}, {"enforcement", "audit", "enforce"}}
+		if c.swapped {
+			for i := 1; i < len(want); i++ {
+				want[i].Value, want[i].WithValue = want[i].WithValue, want[i].Value
+			}
+		}
+		if got, ok = translateGatewayError(msg, nil); !ok || len(got.pairs) != 1 || !slices.Equal(got.pairs[0].Diffs, want) {
+			t.Fatal(c, got.pairs)
+		}
 	}
 	if _, ok := translateGatewayError("some other failure", nil); ok {
 		t.Fatal("translated another error")
