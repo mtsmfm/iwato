@@ -313,6 +313,7 @@
     if (!card) return;
     card.root.classList.add('selected');
     card.nav.classList.add('active');
+    card.nav.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     card.armAutoConnect();
     if (card.policyShown) card.policy.refresh();
   }
@@ -373,7 +374,9 @@
     [...running, ...rest].forEach((node, i) => { node.title = i < 9 ? 'Ctrl+' + (i + 1) : ''; });
     const order = [...running, navSeparator, ...rest];
     const nav = $('sandbox-nav');
-    if (nav.children.length !== order.length || order.some((node, i) => nav.children[i] !== node)) nav.replaceChildren(...order);
+    if (nav.children.length === order.length && order.every((node, i) => nav.children[i] === node)) return;
+    nav.replaceChildren(...order);
+    cards.get(state.selected)?.nav.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
   // Dragging an entry within its group reorders it: a mouse once it moves,
