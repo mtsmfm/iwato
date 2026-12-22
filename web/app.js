@@ -439,14 +439,16 @@
       if (edge < 24) nav[across ? 'scrollLeft' : 'scrollTop'] -= 12;
       else if (edge > size - 24) nav[across ? 'scrollLeft' : 'scrollTop'] += 12;
       const dragged = navDrag.card.nav;
-      const others = [...nav.children].filter((node) => node !== dragged && cardOf(node) && navGroup(cardOf(node)) === navGroup(navDrag.card));
+      const others = [...nav.children].map(cardOf).filter((card) => card && card !== navDrag.card && navGroup(card) === navGroup(navDrag.card));
       if (!others.length) return;
-      const before = others.find((node) => {
-        const r = node.getBoundingClientRect();
-        return at < (across ? r.left + r.width / 2 : r.top + r.height / 2);
+      // An entry moves with its terminals, past the middle of another's.
+      const before = others.find(({ nav: entry, termTabs }) => {
+        const from = entry.getBoundingClientRect(), to = (termTabs.hidden ? entry : termTabs).getBoundingClientRect();
+        return at < (across ? from.left + to.right : from.top + to.bottom) / 2;
       });
-      const target = before || others[others.length - 1].nextSibling;
-      if (target !== dragged && dragged.nextSibling !== target) nav.insertBefore(dragged, target);
+      const target = before ? before.nav : others[others.length - 1].termTabs.nextSibling;
+      const { termTabs } = navDrag.card;
+      if (target !== dragged && termTabs.nextSibling !== target) { nav.insertBefore(dragged, target); nav.insertBefore(termTabs, target); }
     });
     nav.addEventListener('pointerup', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(true); });
     nav.addEventListener('pointercancel', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(false); });
@@ -5786,9 +5788,17 @@
 
     // From the sidebar.
     showTerm(name) {
-      if (state.selected !== this.sandbox.name) selectCard(this);
+      const isNew = !name;
+      if (isNew) name = this.addTerm();
+      if (state.selected !== this.sandbox.name) {
+        // Chosen first: selecting connects the card's terminal and counts it as seen.
+        if (name !== this.termName) this.leaveFor(name);
+        this.termNew = isNew;
+        selectCard(this);
+      }
       closeMenu();
-      if (name) this.openTerm(name); else this.newTerm();
+      this.switchTerm(name, isNew);
+      if (!this.desired) this.connect();
       if (!touchScreen()) this.terminal?.focus();
     }
 
@@ -5926,15 +5936,22 @@
       if (!this.desired) this.connect();
     }
 
-    newTerm() {
+    // The terminal to show once the card is selected.
+    leaveFor(name) {
+      this.stopSocket();
+      this.desired = false;
+      this.termName = name;
+      saveTerm(this.sandbox.name, name);
+    }
+
+    addTerm() {
       // The smallest free number (1 is main, when it has ended).
       const used = new Set(this.termNames);
       let n = 2;
       while (used.has(String(n))) n += 1;
       const name = used.has('main') ? String(n) : 'main';
       this.termNames = [...this.termNames, name];
-      this.switchTerm(name, true);
-      if (!this.desired) this.connect();
+      return name;
     }
 
     async killTerm(name) {
@@ -5949,7 +5966,8 @@
       try {
         await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/terminals/' + encodeURIComponent(name) + '/kill', { method: 'POST', body: '{}' });
       } catch (error) {
-        this.showError(t('term.close.failed', { message: error.message }));
+        const text = t('term.close.failed', { message: error.message });
+        if (state.selected === this.sandbox.name) this.showError(text); else showNotice(this.sandbox.name, text);
         if (error.status === 401 || error.status === 403) invalidateSession();
       }
       try {
@@ -5978,6 +5996,7 @@
     showTermAfter(index) {
       const rest = this.termNames.filter((name) => name !== this.termName);
       const next = rest[Math.min(Math.max(index - 1, 0), rest.length - 1)] || 'main';
+      if (state.selected !== this.sandbox.name) { this.leaveFor(next); this.renderTermTabs(); return; }
       this.termName = '';
       this.switchTerm(next);
     }
