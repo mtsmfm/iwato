@@ -5938,8 +5938,8 @@
 
     // The terminal to show once the card is selected.
     leaveFor(name) {
-      this.stopSocket();
-      this.desired = false;
+      this.disconnect();
+      this.termNew = false;
       this.termName = name;
       saveTerm(this.sandbox.name, name);
     }
