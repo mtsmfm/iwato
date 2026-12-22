@@ -927,7 +927,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const afp = 'https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html';
     const rows = ['│        │ https://iwato-afp-2.tail9610 │', '│ report │ ad.ts.net:8150/report/faces/ │', '│        │ index.html                   │'];
     assert.deepEqual(table(...rows), [afp], 'three rows in the last column');
-    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: afp, group: '0:12'}]])}], 'only the column\'s cells');
+    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: afp}]])}], 'only the column\'s cells');
     assert.deepEqual(table('⏺ コードブロックの表:', '', '  │ report │ https://iwato-afp-2.tail9610 │', '  │        │ ad.ts.net:8150/report/faces/ │', '  │        │ index.html                   │', '', '> '), [afp], 'rows in a code block, indented by the message');
     assert.deepEqual(table('│ 1 │ https://a.example/iw │ 中央 │', '│   │ ato/middle           │      │'), ['https://a.example/iwato/middle'], 'a middle column');
     assert.deepEqual(table('│ 表 │ 開く https:/ │', '│    │ /a.example/x │', '│    │ /scheme      │'), ['https://a.example/x/scheme'], 'broken inside the scheme');
@@ -974,8 +974,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(pathOf(hyperlinkTarget('file://host/home/dev/x.go')).path, '/home/dev/x.go');
     assert.equal(hyperlinkTarget('https://a.example/x.png'), 'https://a.example/x.png'); }
   ok('an OSC 8 hyperlink to a file:// URL opens as its path');
-  { // Scanning only the lines with a changed row finds what a full scan finds.
-    const {screenLines} = side.win.IwatoLinks;
+  { // Scanning only the lines with a changed row (and after scrolling up) finds what a full scan finds.
+    const {screenLines, shiftLines} = side.win.IwatoLinks;
     let seed = 7; const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
     const words = ['https://a.example/', 'https:/', 'http', 'h', '/x/y', 'aaaa', 'b?q=1', ' ', '  ', '│ ', ' │', '|', '日本', '、', 'see ', '─'];
     // A table row: the screen's borders, each column filled with words.
@@ -997,7 +997,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       const r = row2(t, !rand(3)); r.cells = r.cells.filter((c) => c.x < cols); return r;
     };
     const flat = (lines) => JSON.stringify(Array.from(lines, (l) => Array.from(l.pieces, ([y, list]) => [y, Array.from(list, (p) => ({...p}))])).flat());
-    let joined = 0, tables = 0;
+    let joined = 0, tables = 0, scrolled = 0;
     for (let screen = 0; screen < 80; screen++) {
       const cols = 8 + rand(30), n = 3 + rand(20);
       xs = [];
@@ -1007,17 +1007,32 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       let lines = screenLines(row, n, cols, null, new Set());
       for (let frame = 0; frame < 30; frame++) {
         const dirty = new Set();
+        if (!rand(3)) {
+          const shift = 1 + rand(n);
+          rows.splice(0, shift);
+          for (let i = 0; i < shift; i++) rows.push(randomRow(cols));
+          lines = shiftLines(lines, shift);
+          for (let y = n - shift; y < n; y++) dirty.add(y);
+          scrolled++;
+        }
         for (let k = rand(4); k > 0; k--) { const y = rand(n); rows[y] = randomRow(cols); dirty.add(y); }
         if (!rand(5)) dirty.add(rand(n));
         lines = screenLines(row, n, cols, lines, dirty);
         const full = screenLines(row, n, cols, null, new Set());
         assert.equal(flat(lines), flat(full), `screen ${screen} frame ${frame}`);
-        const groups = Array.from(full, (l) => Array.from(l.pieces, ([, list]) => Array.from(list, (p) => p.group + ' ' + p.url))).flat(2);
-        assert.deepEqual([...new Set(groups)], Array.from(wrappedLinks(rows, cols, 0, false), (l) => l.start.y + ':' + l.start.x + ' ' + l.url));
+        const gotPieces = Array.from(full, (l) => Array.from(l.pieces, ([y, list]) => Array.from(list, (p) => y + ' ' + p.url))).flat(2).sort();
+        const links = wrappedLinks(rows, cols, 0, false);
+        const wantPieces = Array.from(links, (l) => {
+          const out = [];
+          for (let y = l.start.y; y <= l.end.y; y++) out.push(y + ' ' + l.url);
+          return out;
+        }).flat().sort();
+        assert.deepEqual(gotPieces, wantPieces, `pieces screen ${screen} frame ${frame}`);
         joined += full.filter((l) => l.end - l.start > 1 && l.pieces.length > 1).length;
-        tables += full.filter((l) => l.pieces.some(([y, list]) => list.some((p) => p.to < cols - 3 && l.pieces.some(([y2, l2]) => y2 > y && l2.some((q) => q.group === p.group))))).length;
+        tables += links.filter((l) => l.end.y > l.start.y && l.end.x <= cols - 3).length;
       }
     }
+    assert(scrolled > 500, 'scrolled frames: ' + scrolled);
     assert(joined > 100, 'URLs over several rows: ' + joined);
     assert(tables > 20, 'URLs over rows of a table column: ' + tables); }
   ok('screenLines rescans only the lines with a changed row and keeps a full scan\'s result');

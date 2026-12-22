@@ -110,9 +110,9 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.keyboard.press('Enter');
     await page.waitForTimeout(400);
     const framed = await card.locator('.iw-screen .iw-url').evaluateAll((els) => {
-      const group = els.at(-1)?.dataset.group;
-      const pieces = els.filter((e) => e.dataset.group === group);
-      return pieces.length >= 2 && pieces.every((e) => e.dataset.url.startsWith('https://example.com/iwato/fake/a-very-long-path-that-wraps-across-terminal-lines?with=query&and=more-parameters&pad=xx') && e.dataset.url === pieces[0].dataset.url) && !pieces.some((e) => e.textContent.includes('│'));
+      const url = els.at(-1)?.dataset.url;
+      const pieces = els.filter((e) => e.dataset.url === url);
+      return pieces.length >= 2 && url?.startsWith('https://example.com/iwato/fake/a-very-long-path-that-wraps-across-terminal-lines?with=query&and=more-parameters&pad=xx') && !pieces.some((e) => e.textContent.includes('│'));
     });
     check(framed, 'a URL an application wrapped inside a frame is one link');
     // A touch screen has no hover: a tap lights nothing.
