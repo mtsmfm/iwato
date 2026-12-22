@@ -30,10 +30,11 @@ button,.key{touch-action:manipulation}
 @font-face{font-family:"Iwato Emoji";src:local("Segoe UI Emoji"),local("Apple Color Emoji"),local("Noto Color Emoji");unicode-range:U+200D,U+20E3,U+FE0F,U+E0020-E007F,U+231A-231B,U+23E9-23EC,U+23F0,U+23F3,U+25FD-25FE,U+2614-2615,U+2648-2653,U+267F,U+2693,U+26A1,U+26AA-26AB,U+26BD-26BE,U+26C4-26C5,U+26CE,U+26D4,U+26EA,U+26F2-26F3,U+26F5,U+26FA,U+26FD,U+2705,U+270A-270B,U+2728,U+274C,U+274E,U+2753-2755,U+2757,U+2795-2797,U+27B0,U+27BF,U+2B1B-2B1C,U+2B50,U+2B55,U+1F004,U+1F0CF,U+1F18E,U+1F191-1F19A,U+1F1E6-1F1FF,U+1F201,U+1F21A,U+1F22F,U+1F232-1F236,U+1F238-1F23A,U+1F250-1F251,U+1F300-1F320,U+1F32D-1F335,U+1F337-1F37C,U+1F37E-1F393,U+1F3A0-1F3CA,U+1F3CF-1F3D3,U+1F3E0-1F3F0,U+1F3F4,U+1F3F8-1F43E,U+1F440,U+1F442-1F4FC,U+1F4FF-1F53D,U+1F54B-1F54E,U+1F550-1F567,U+1F57A,U+1F595-1F596,U+1F5A4,U+1F5FB-1F64F,U+1F680-1F6C5,U+1F6CC,U+1F6D0-1F6D2,U+1F6D5-1F6D7,U+1F6DC-1F6DF,U+1F6EB-1F6EC,U+1F6F4-1F6FC,U+1F7E0-1F7EB,U+1F7F0,U+1F90C-1F93A,U+1F93C-1F945,U+1F947-1F9FF,U+1FA70-1FA7C,U+1FA80-1FA89,U+1FA8F-1FAC6,U+1FACE-1FADC,U+1FADF-1FAE9,U+1FAF0-1FAF8}
 /* Layout: the page fits the window and never scrolls. The selected sandbox fills the main area; its tabs replace the terminal; long lists scroll inside their own box. */
 html,body{height:100%;overflow:hidden;overscroll-behavior:none}
-/* The list scrolls, not the sidebar; the sidebar itself only when the window is too short for a few rows */
-.sidebar,.sandbox-nav{scrollbar-width:none}
+/* A long list scrolls, not the sidebar; the sidebar only when the window is too short for a few rows (4.5: the cut row shows there is more) */
+.sidebar{scrollbar-width:thin;scrollbar-color:#3a444f transparent}
 .sidebar>*{flex:none}
-.sidebar>.sandbox-nav{flex:1 1 0;min-height:128px}
+.sandbox-nav{flex:1 0 auto;scrollbar-width:none}
+@media(min-width:721px){.sandbox-nav:has(>:nth-child(6)){flex:1 1 0;min-height:190px}}
 .menu-button{display:none}.sidebar-actions{display:flex;flex-direction:column;gap:6px}.sidebar-actions .button{width:100%;text-align:left}
 .main-shell>.banner{flex:none;margin:0;padding:7px 12px}.main-shell>.banner p{margin:1px 0 0}#notice{max-height:6.5em;overflow:auto;cursor:pointer}
 .main-shell>:is(.banner-pair,.banner-login){position:fixed;inset:0;z-index:30;margin:0;padding:16px;border:0;border-radius:0;background:#05070ad0;display:flex;align-items:center;justify-content:center}
@@ -44,7 +45,7 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .card-footer{grid-area:footer}
 .terminal-card>:is(.info-panel,.side-panel){grid-area:body;min-height:0;overflow:auto}.delete-panel{position:relative;z-index:1}.terminal-surface{isolation:isolate}
 .terminal-card:not([data-tab=terminal]):not([data-split=true])>:is(.terminal-surface,.card-footer),.terminal-card:not([data-tab=policy])>.policy-panel{display:none}
-@media(max-width:720px){.app-shell{flex-direction:column}.sidebar{width:auto;flex:none;flex-direction:row;align-items:center;gap:8px;padding:6px 10px;border-right:0;border-bottom:1px solid var(--border);position:relative;overflow:visible}.sidebar>:is(.brand,.sidebar-bottom){display:none}.sidebar>.sandbox-nav{min-width:0;min-height:0;flex-direction:row;overflow-x:auto;gap:6px}.nav-sandbox{flex:0 0 auto;max-width:60vw;min-height:36px;padding:6px 12px}.nav-arrow{display:none}
+@media(max-width:720px){.app-shell{flex-direction:column}.sidebar{width:auto;flex:none;flex-direction:row;align-items:center;gap:8px;padding:6px 10px;border-right:0;border-bottom:1px solid var(--border);position:relative;overflow:visible}.sidebar>:is(.brand,.sidebar-bottom){display:none}.sidebar>.sandbox-nav{flex:1 1 0;min-width:0;flex-direction:row;overflow-x:auto;gap:6px}.nav-sandbox{flex:0 0 auto;max-width:60vw;min-height:36px;padding:6px 12px}.nav-arrow{display:none}
 .menu-button{display:inline-flex;flex:none;min-width:40px;justify-content:center;font-size:16px}.sidebar-actions{display:none;position:absolute;top:100%;right:8px;z-index:25;min-width:210px;padding:8px;background:#14171c;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px #0009}.sidebar.menu-open .sidebar-actions{display:flex}
 .main-shell{padding:6px 0 0;gap:6px}.main-shell>.banner{margin:0 8px}.terminal-card.selected{border-radius:0;border-left:0;border-right:0;border-bottom:0;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto auto auto minmax(0,1fr) auto;grid-template-areas:"header toolbar" "detail detail" "tabs tabs" "proposals proposals" "message message" "body body" "footer footer"}
 .card-header{padding:8px 10px 0}.sandbox-icon{display:none}.card-toolbar{padding:8px 10px 0}.card-detail{margin:4px 10px 6px}}

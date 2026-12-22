@@ -313,6 +313,7 @@
     if (!card) return;
     card.root.classList.add('selected');
     card.nav.classList.add('active');
+    card.nav.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     card.armAutoConnect();
     if (card.policyShown) card.policy.refresh();
   }
