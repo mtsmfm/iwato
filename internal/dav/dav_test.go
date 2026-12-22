@@ -587,6 +587,51 @@ func TestGetPastShortReads(t *testing.T) {
 	}))
 }
 
+// endingReader ends between two packets, as a process that exits does:
+// pkg/sftp reads each packet's 4-byte length first.
+type endingReader struct {
+	r       io.Reader
+	packets int
+}
+
+func (e *endingReader) Read(b []byte) (int, error) {
+	if len(b) == 4 {
+		if e.packets == 0 {
+			return 0, io.EOF
+		}
+		e.packets--
+	}
+	return e.r.Read(b)
+}
+
+// A source whose SFTP channel ends midway (a COPY reads one while it writes
+// another) fails the copy: the file it would replace stays.
+func TestCopyFromLostChannel(t *testing.T) {
+	mem := NewMemServer()
+	must(t, mem.WriteFile("big.bin", make([]byte, 1<<20)))
+	must(t, mem.WriteFile("dst.bin", []byte("old")))
+	tr := mem.Transport()
+	defer tr.Close()
+	client := func(packets int) *sftp.Client {
+		r, w, err := tr.OpenSFTP()
+		must(t, err)
+		c, err := sftp.NewClientPipe(&endingReader{r, packets}, w, sftp.UseConcurrentWrites(true))
+		must(t, err)
+		return c
+	}
+	from, to := client(8), client(1<<20)
+	r, err := from.Open("big.bin")
+	must(t, err)
+	old, err := to.Stat("dst.bin")
+	must(t, err)
+	if err := WriteFrom(to, "dst.bin", r, old); err == nil {
+		t.Error("a copy cut off midway succeeded")
+	}
+	if fi, err := to.Stat("dst.bin"); err != nil || fi.Size() != 3 {
+		t.Errorf("the destination was replaced: %v %v", fi, err)
+	}
+}
+
 // Limited to an area (the home), requests change only what lies below it,
 // links followed: the rest, the area and what is above it are read-only,
 // and a replacing MOVE from outside leaves its destination.
