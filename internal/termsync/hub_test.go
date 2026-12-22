@@ -33,6 +33,8 @@ type model struct {
 	modes               uint64 // the mode flags
 	title               string
 	frames, pages       int
+	moveRowsOps         int
+	rowOps, imgRowOps   int
 	places              map[uint64]bool
 	histImg             map[uint64][]screen.Frag // OpHistImg for lines not there yet
 }
@@ -211,6 +213,23 @@ func (m *model) apply(p []byte, page bool) error {
 					delete(m.hist, id)
 				}
 			}
+		case OpMoveRows:
+			src, dst, count := r.u(), r.u(), r.u()
+			if count == 0 || src == dst || src > uint64(m.rows) || dst > uint64(m.rows) || count > uint64(m.rows) || src+count > uint64(m.rows) || dst+count > uint64(m.rows) {
+				return fmt.Errorf("invalid move rows: src=%d dst=%d count=%d rows=%d", src, dst, count, m.rows)
+			}
+			s, d, n := int(src), int(dst), int(count)
+			copy(m.grid[d:d+n], m.grid[s:s+n])
+			if d < s {
+				for y := max(s, d+n); y < s+n; y++ {
+					m.grid[y] = mrow{cells: pad(nil, m.cols)}
+				}
+			} else {
+				for y := s; y < min(s+n, d); y++ {
+					m.grid[y] = mrow{cells: pad(nil, m.cols)}
+				}
+			}
+			m.moveRowsOps++
 		case OpPlace:
 			m.places[r.u()] = true
 			for i := 0; i < 13; i++ {
@@ -227,6 +246,7 @@ func (m *model) apply(p []byte, page bool) error {
 				return err
 			}
 			m.grid[y].img = fs
+			m.imgRowOps++
 		case OpHistImg:
 			id := r.u()
 			fs, err := m.frags(r)
@@ -238,6 +258,7 @@ func (m *model) apply(p []byte, page bool) error {
 			y, cont, data := r.u(), r.byte1() == 1, r.bytes()
 			m.need(data)
 			m.grid[y] = mrow{cells: pad(cells(data), m.cols), cont: cont}
+			m.rowOps++
 		case OpPatch:
 			y, x, data := int(r.u()), int(r.u()), r.bytes()
 			m.need(data)
@@ -641,8 +662,10 @@ func TestCursorKeysMode(t *testing.T) {
 
 // Random output, resizes and screen switches against the model.
 func TestRandomOutput(t *testing.T) {
+	var totalMoveRows, ran int
 	for seed := int64(1); seed <= 20; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			ran++
 			rng := rand.New(rand.NewSource(seed))
 			h, _, _ := newHub(30, 8)
 			defer h.Close()
@@ -652,13 +675,21 @@ func TestRandomOutput(t *testing.T) {
 			h.Feed([]byte("\x1b_Ga=t,i=1,f=32,s=1,v=1,q=2;AAAAAA==\x1b\\"))
 			for step := 0; step < 400; step++ {
 				var b strings.Builder
-				switch rng.Intn(16) {
+				switch rng.Intn(20) {
 				case 14:
 					fmt.Fprintf(&b, "\x1b_Ga=p,i=1,c=%d,r=%d,C=%d,q=2\x1b\\", rng.Intn(4)+1, rng.Intn(4)+1, rng.Intn(2))
 				case 15:
 					if rng.Intn(3) == 0 {
 						b.WriteString([]string{"\x1b_Ga=d,q=2\x1b\\", "\x1b_Ga=d,d=c,q=2\x1b\\"}[rng.Intn(2)])
 					}
+				case 16:
+					b.WriteString("\x1bM")
+				case 17:
+					fmt.Fprintf(&b, "\x1b[%dM", rng.Intn(3)+1)
+				case 18:
+					fmt.Fprintf(&b, "\x1b[%dS", rng.Intn(3)+1)
+				case 19:
+					fmt.Fprintf(&b, "\x1b[%dT", rng.Intn(3)+1)
 				case 0:
 					fmt.Fprintf(&b, "\x1b[%d;%dH", rng.Intn(10)+1, rng.Intn(35)+1)
 				case 1:
@@ -668,11 +699,15 @@ func TestRandomOutput(t *testing.T) {
 				case 3:
 					fmt.Fprintf(&b, "\x1b[%dJ", rng.Intn(4))
 				case 4:
-					if rng.Intn(4) == 0 {
+					if rng.Intn(3) == 0 {
 						b.WriteString([]string{"\x1b[?1049h", "\x1b[?1049l"}[rng.Intn(2)])
 					}
 				case 5:
-					fmt.Fprintf(&b, "\x1b[%d;%dr", rng.Intn(3)+1, rng.Intn(4)+5)
+					if rng.Intn(4) == 0 {
+						b.WriteString("\x1b[r")
+					} else {
+						fmt.Fprintf(&b, "\x1b[%d;%dr", rng.Intn(3)+1, rng.Intn(4)+5)
+					}
 				case 6:
 					fmt.Fprintf(&b, "\x1b[%dS\x1b[r", rng.Intn(3)+1)
 				case 7:
@@ -705,10 +740,14 @@ func TestRandomOutput(t *testing.T) {
 			if c.err != nil {
 				t.Fatal(c.err)
 			}
+			totalMoveRows += c.m.moveRowsOps
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			compare(t, c.m, h.term)
 		})
+	}
+	if ran == 20 && totalMoveRows == 0 {
+		t.Fatal("TestRandomOutput did not exercise OpMoveRows")
 	}
 }
 
@@ -1189,4 +1228,303 @@ func TestPostInputEchoAndSyncUpdate(t *testing.T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	compare(t, mc.m, h.term)
+}
+
+// buildFrame runs c.frame() synchronously against a hub and applies it to m.
+func buildFrame(t *testing.T, cl *client, m *model) []byte {
+	t.Helper()
+	f := cl.frame()
+	if f == nil {
+		return nil
+	}
+	if err := m.apply(f, false); err != nil {
+		t.Fatalf("model.apply: %v", err)
+	}
+	return f
+}
+
+func TestMoveRows(t *testing.T) {
+	newSyncClient := func(cols, rows int) (*Hub, *client, *model) {
+		h, _, _ := newHub(cols, rows)
+		t.Cleanup(h.Close)
+		cl := &client{h: h}
+		m := &model{}
+		buildFrame(t, cl, m)
+		return h, cl, m
+	}
+	check := func(t *testing.T, h *Hub, m *model) {
+		t.Helper()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		compare(t, m, h.term)
+	}
+
+	t.Run("alt screen scroll up and down", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 12)
+		var init strings.Builder
+		init.WriteString("\x1b[?1049h\x1b[H")
+		for i := range 12 {
+			if i > 0 {
+				init.WriteString("\r\n")
+			}
+			fmt.Fprintf(&init, "row %02d: content here", i)
+		}
+		h.Feed([]byte(init.String()))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		// Scroll up by 1 row via newline at bottom.
+		movesBefore, rowsBefore := m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\r\nrow 12: newly revealed bottom"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 {
+			t.Fatalf("scroll up 1: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.rowOps-rowsBefore > 1 {
+			t.Fatalf("scroll up 1: rowOps delta = %d, want <= 1", m.rowOps-rowsBefore)
+		}
+
+		// Scroll down by 1 row via Reverse Index (ESC M) at top.
+		movesBefore, rowsBefore = m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[H\x1bMrow -1: newly revealed top"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 {
+			t.Fatalf("scroll down 1: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.rowOps-rowsBefore > 1 {
+			t.Fatalf("scroll down 1: rowOps delta = %d, want <= 1", m.rowOps-rowsBefore)
+		}
+
+		// Multi-row scroll up (3 rows) and scroll down (2 rows).
+		movesBefore, rowsBefore = m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[3S\x1b[10;1Hnew A\x1b[11;1Hnew B\x1b[12;1Hnew C"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 || m.rowOps-rowsBefore > 3 {
+			t.Fatalf("scroll up 3: moveRows=%d rowOps=%d", m.moveRowsOps-movesBefore, m.rowOps-rowsBefore)
+		}
+		movesBefore, rowsBefore = m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[2T\x1b[1;1Htop A\x1b[2;1Htop B"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 || m.rowOps-rowsBefore > 2 {
+			t.Fatalf("scroll down 2: moveRows=%d rowOps=%d", m.moveRowsOps-movesBefore, m.rowOps-rowsBefore)
+		}
+	})
+
+	t.Run("partial scroll region with fixed header and footer", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 12)
+		var b strings.Builder
+		b.WriteString("\x1b[?1049h")
+		b.WriteString("\x1b[1;1H=== FIXED HEADER 0 ===")
+		b.WriteString("\x1b[2;1H=== FIXED HEADER 1 ===")
+		for i := 2; i < 10; i++ {
+			fmt.Fprintf(&b, "\x1b[%d;1Hbody line %02d", i+1, i)
+		}
+		b.WriteString("\x1b[11;1H--- FIXED FOOTER 0 ---")
+		b.WriteString("\x1b[12;1H--- FIXED FOOTER 1 ---")
+		b.WriteString("\x1b[3;10r")
+		h.Feed([]byte(b.String()))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		// Scroll up inside rows 2..9 (1-based 3..10).
+		movesBefore, rowsBefore := m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[10;1H\r\nbody line 10"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 || m.rowOps-rowsBefore > 1 {
+			t.Fatalf("partial scroll up: moveRows=%d rowOps=%d", m.moveRowsOps-movesBefore, m.rowOps-rowsBefore)
+		}
+
+		// Scroll down inside rows 2..9 via Reverse Index at row 2.
+		movesBefore, rowsBefore = m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[3;1H\x1bMbody line 01"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore+1 || m.rowOps-rowsBefore > 1 {
+			t.Fatalf("partial scroll down: moveRows=%d rowOps=%d", m.moveRowsOps-movesBefore, m.rowOps-rowsBefore)
+		}
+	})
+
+	t.Run("primary screen scroll with fixed footer combines OpScroll and OpMoveRows", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 10)
+		var b strings.Builder
+		for i := range 7 {
+			fmt.Fprintf(&b, "\x1b[%d;1Hbody line %02d", i+1, i)
+		}
+		b.WriteString("\x1b[8;1H--- FIXED FOOTER 0 ---")
+		b.WriteString("\x1b[9;1H--- FIXED FOOTER 1 ---")
+		b.WriteString("\x1b[10;1H--- FIXED FOOTER 2 ---")
+		h.Feed([]byte(b.String()))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		// Scroll primary screen up by 1 (emitting OpScroll) and redraw the 3-row
+		// fixed footer at rows 7..9 (emitting OpMoveRows src=6 dst=7 count=3).
+		movesBefore, rowsBefore := m.moveRowsOps, m.rowOps
+		histBefore := m.histNext
+		h.Feed([]byte("\x1b[10;1H\r\n" +
+			"\x1b[7;1Hbody line 07\x1b[K" +
+			"\x1b[8;1H--- FIXED FOOTER 0 ---\x1b[K" +
+			"\x1b[9;1H--- FIXED FOOTER 1 ---\x1b[K" +
+			"\x1b[10;1H--- FIXED FOOTER 2 ---\x1b[K"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.histNext != histBefore+1 {
+			t.Fatalf("histNext = %d, want %d", m.histNext, histBefore+1)
+		}
+		if m.moveRowsOps != movesBefore+1 {
+			t.Fatalf("primary fixed footer: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.rowOps-rowsBefore > 1 {
+			t.Fatalf("primary fixed footer: rowOps delta = %d, want <= 1", m.rowOps-rowsBefore)
+		}
+	})
+
+	t.Run("two disjoint panes scroll in opposite directions", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 15)
+		var b strings.Builder
+		b.WriteString("\x1b[?1049h")
+		for i := 0; i < 7; i++ {
+			fmt.Fprintf(&b, "\x1b[%d;1Htop pane line %d", i+1, i)
+		}
+		b.WriteString("\x1b[8;1H======================")
+		for i := 8; i < 15; i++ {
+			fmt.Fprintf(&b, "\x1b[%d;1Hbot pane line %d", i+1, i)
+		}
+		h.Feed([]byte(b.String()))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		// Top pane scrolls up by 1, bottom pane scrolls down by 2, divider unchanged.
+		movesBefore, rowsBefore := m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[1;7r\x1b[7;1H\r\ntop pane line 7\x1b[9;15r\x1b[2T\x1b[9;1Hbot new 0\x1b[10;1Hbot new 1\x1b[r"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps-movesBefore != 2 {
+			t.Fatalf("split panes: moveRowsOps delta = %d, want 2", m.moveRowsOps-movesBefore)
+		}
+		if m.rowOps-rowsBefore > 3 {
+			t.Fatalf("split panes: rowOps delta = %d, want <= 3", m.rowOps-rowsBefore)
+		}
+	})
+
+	t.Run("blank lines inside region and trivial moves ignored", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 10)
+		// Consecutive blank lines in the middle of a scroll region stay in one move.
+		h.Feed([]byte("\x1b[?1049h\x1b[1;1Hfunc a()\x1b[4;1Hx := 1\x1b[5;1Hy := 2\x1b[7;1Hreturn\x1b[8;1H}\x1b[9;1Hfunc b()"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		movesBefore, rowsBefore := m.moveRowsOps, m.rowOps
+		h.Feed([]byte("\x1b[1S\x1b[10;1Hz := 3"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps-movesBefore != 1 {
+			t.Fatalf("blanks inside run: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.rowOps-rowsBefore > 1 {
+			t.Fatalf("blanks inside run: rowOps delta = %d, want <= 1", m.rowOps-rowsBefore)
+		}
+
+		// Blank-only screen with only 1 non-blank row shifting does not emit OpMoveRows.
+		h.Feed([]byte("\x1b[2J\x1b[3;1Honly one line"))
+		buildFrame(t, cl, m)
+		movesBefore = m.moveRowsOps
+		h.Feed([]byte("\x1b[1S"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps != movesBefore {
+			t.Fatalf("single non-blank row shift emitted %d OpMoveRows, want 0", m.moveRowsOps-movesBefore)
+		}
+	})
+
+	t.Run("kitty image fragments move with rows", func(t *testing.T) {
+		h, cl, m := newSyncClient(40, 10)
+		h.Feed([]byte("\x1b[?1049h\x1b_Ga=t,i=1,f=32,s=1,v=1,q=2;AAAAAA==\x1b\\"))
+		// Place a 4-row image at rows 2..5 (pure-image rows + text below).
+		h.Feed([]byte("\x1b[3;1H\x1b_Ga=p,i=1,c=6,r=4,q=2\x1b\\\x1b[7;1Hcaption line 1\x1b[8;1Hcaption line 2"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+
+		// Scroll up by 1: image rows and captions move without re-sending OpImgRow.
+		movesBefore, imgBefore := m.moveRowsOps, m.imgRowOps
+		h.Feed([]byte("\x1b[1S\x1b[10;1Hcaption line 3"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps-movesBefore != 1 {
+			t.Fatalf("image scroll up: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.imgRowOps != imgBefore {
+			t.Fatalf("image scroll up re-sent %d OpImgRow ops, want 0", m.imgRowOps-imgBefore)
+		}
+
+		// Scroll down by 1: image moves back down without re-sending OpImgRow.
+		movesBefore, imgBefore = m.moveRowsOps, m.imgRowOps
+		h.Feed([]byte("\x1b[1T\x1b[1;1Hheader above image"))
+		buildFrame(t, cl, m)
+		check(t, h, m)
+		if m.moveRowsOps-movesBefore != 1 {
+			t.Fatalf("image scroll down: moveRowsOps delta = %d, want 1", m.moveRowsOps-movesBefore)
+		}
+		if m.imgRowOps != imgBefore {
+			t.Fatalf("image scroll down re-sent %d OpImgRow ops, want 0", m.imgRowOps-imgBefore)
+		}
+	})
+
+	t.Run("real code scrolling byte reduction", func(t *testing.T) {
+		// Representative 80-column Go source lines (mix of code, indentation, blanks).
+		var code []string
+		for i := range 80 {
+			switch i % 6 {
+			case 0:
+				code = append(code, fmt.Sprintf("func processFrame%02d(c *client, body []byte, defs *[]byte) []byte {", i))
+			case 1:
+				code = append(code, fmt.Sprintf("\tfor y := 0; y < c.rows; y++ { cur := c.h.term.Row(y); _ = cur } // line %02d", i))
+			case 2:
+				code = append(code, fmt.Sprintf("\tif len(body) > maxUnackedBytes { return append(body, byte(%d)) }", i%10))
+			case 3:
+				code = append(code, "")
+			case 4:
+				code = append(code, fmt.Sprintf("\treturn appendBytes(body, screen.AppendRow(nil, c.grid[%d].C, true))", i%36))
+			case 5:
+				code = append(code, "}")
+			}
+		}
+		const cols, rows, steps = 80, 36, 20
+		h, cl, m := newSyncClient(cols, rows)
+		var init strings.Builder
+		init.WriteString("\x1b[?1049h\x1b[H")
+		for y := range rows {
+			if y > 0 {
+				init.WriteString("\r\n")
+			}
+			init.WriteString(code[y])
+		}
+		h.Feed([]byte(init.String()))
+		fullFrame := buildFrame(t, cl, m)
+		check(t, h, m)
+
+		totalWithMove := 0
+		movesBefore := m.moveRowsOps
+		for step := range steps {
+			h.Feed([]byte("\r\n" + code[rows+step]))
+			f := buildFrame(t, cl, m)
+			totalWithMove += len(f)
+			check(t, h, m)
+		}
+		// Without OpMoveRows, each step re-sends ~fullFrame bytes (~36 rows).
+		baseline := len(fullFrame) * steps
+		if m.moveRowsOps-movesBefore != steps {
+			t.Fatalf("code scroll: moveRowsOps = %d, want %d", m.moveRowsOps-movesBefore, steps)
+		}
+		if totalWithMove*5 >= baseline {
+			t.Fatalf("code scroll bytes = %d vs baseline %d (want >80%% reduction)", totalWithMove, baseline)
+		}
+		t.Logf("code scroll (%d steps on %dx%d): %d bytes with OpMoveRows vs ~%d full-frame baseline (%.1f%% reduction)",
+			steps, cols, rows, totalWithMove, baseline, 100*(1-float64(totalWithMove)/float64(baseline)))
+	})
 }

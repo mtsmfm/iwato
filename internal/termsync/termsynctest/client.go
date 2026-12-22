@@ -297,6 +297,22 @@ func (c *Client) apply(p []byte, page bool) (uint64, error) {
 					delete(c.hist, id)
 				}
 			}
+		case termsync.OpMoveRows:
+			src, dst, count := r.u(), r.u(), r.u()
+			if count == 0 || src == dst || src > uint64(c.rows) || dst > uint64(c.rows) || count > uint64(c.rows) || src+count > uint64(c.rows) || dst+count > uint64(c.rows) {
+				return 0, errors.New("move rows out of range")
+			}
+			s, d, n := int(src), int(dst), int(count)
+			copy(c.grid[d:d+n], c.grid[s:s+n])
+			if d < s {
+				for y := max(s, d+n); y < s+n; y++ {
+					c.grid[y] = c.blankRow()
+				}
+			} else {
+				for y := s; y < min(s+n, d); y++ {
+					c.grid[y] = c.blankRow()
+				}
+			}
 		case termsync.OpHistFirst:
 			first := r.u()
 			for id := range c.hist {

@@ -7,7 +7,7 @@
   // The UI's strings (web/i18n.js); the key itself where it is not loaded.
   const t = (key, params) => window.IwatoI18n ? window.IwatoI18n.t(key, params) : key;
 
-  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20, HISTCUT: 21 };
+  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20, HISTCUT: 21, MOVEROWS: 22 };
   const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, image: 0x69, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51, imageData: 0x49 };
   const MAX_IMAGE = 64 << 20; // bytes of one image the page takes
   const MAX_ASKED = 256; // images asked for and not come yet (the server takes 1024)
@@ -196,7 +196,8 @@
       this.toAsk = []; // and those waiting to be asked for
       this.grid = [];
       this.dirty = new Set();
-      this.moved = 0; // rowEls rotated to the bottom, moved in render()
+      this.rowsReordered = false; // rowEls reordered; synced to .iw-screen in render()
+      this.hotDropped = false;
       this.urlLines = new Set(); // history segments drawn since the last render
       this.alt = false;
       this.hist = { first: 0, next: 0, from: 0, requested: -1, segs: new Map() };
@@ -428,6 +429,7 @@
           case OP.SCROLL: this.scroll(r); break;
           case OP.HISTFIRST: this.dropBefore(r.u()); break;
           case OP.HISTCUT: this.cutHistory(r.u()); break;
+          case OP.MOVEROWS: this.moveRows(r.u(), r.u(), r.u()); break;
           case OP.ROW: {
             const y = r.u(); const cont = r.u() === 1; const cells = decodeCells(r.bytes());
             while (cells.length < this.cols) cells.push(blankCell());
@@ -492,7 +494,7 @@
         this.screen.insertBefore(el, this.cursorEl);
         return el;
       });
-      this.moved = 0;
+      this.rowsReordered = false;
       this.dirty.clear();
       for (let y = 0; y < this.rows; y++) this.dirty.add(y);
       this.screen.style.width = this.cols * this.cellW + 'px';
@@ -565,8 +567,13 @@
     // once in render() so scrolling while hidden does not touch .iw-screen.
     shiftScreen(known) {
       if (known <= 0) return;
-      this.rowEls.push(...this.rowEls.splice(0, known));
-      this.moved = Math.min(this.rows, this.moved + known);
+      const moved = this.rowEls.splice(0, known);
+      this.rowEls.push(...moved);
+      this.rowsReordered = true;
+      if (this.hotRow && moved.includes(this.hotRow)) {
+        this.hotRow = this.hotGroup = null;
+        this.hotDropped = true;
+      }
       const nextDirty = new Set();
       for (const y of this.dirty) if (y >= known) nextDirty.add(y - known);
       for (let y = this.rows - known; y < this.rows; y++) nextDirty.add(y);
@@ -586,6 +593,57 @@
       }
       if (this.linkLines && this.linkLines.n === this.rows && this.linkLines.cols === this.cols && window.IwatoLinks) {
         this.linkLines = { n: this.rows, cols: this.cols, lines: window.IwatoLinks.shiftLines(this.linkLines.lines, known) };
+      } else {
+        this.linkLines = null;
+      }
+    }
+
+    // Moves count screen rows from src to dst, recycling the overwritten row
+    // elements into the vacated slots. DOM reordering is deferred to render()
+    // so hidden terminals never touch .iw-screen.
+    moveRows(src, dst, count) {
+      if (!(count > 0 && src !== dst && src >= 0 && dst >= 0 && src <= this.rows - count && dst <= this.rows - count)) {
+        throw new Error('invalid move rows');
+      }
+      const delta = dst - src;
+      const k = Math.min(count, Math.abs(delta));
+      const overStart = dst < src ? dst : dst + count - k;
+      const vacStart = dst < src ? src + count - k : src;
+      const movedGrid = this.grid.slice(src, src + count);
+      for (let i = 0; i < count; i++) this.grid[dst + i] = movedGrid[i];
+      for (let i = 0; i < k; i++) this.grid[vacStart + i] = { cells: blankCells(this.cols), cont: false };
+      const movedEls = this.rowEls.slice(src, src + count);
+      const overEls = this.rowEls.slice(overStart, overStart + k);
+      for (let i = 0; i < count; i++) this.rowEls[dst + i] = movedEls[i];
+      for (let i = 0; i < k; i++) this.rowEls[vacStart + i] = overEls[i];
+      this.rowsReordered = true;
+      if (this.hotRow && overEls.includes(this.hotRow)) {
+        this.hotRow = this.hotGroup = null;
+        this.hotDropped = true;
+      }
+      const nextDirty = new Set();
+      for (const y of this.dirty) {
+        if (y >= src && y < src + count) nextDirty.add(y + delta);
+        else if (y < dst || y >= dst + count) nextDirty.add(y);
+      }
+      for (let i = 0; i < k; i++) nextDirty.add(vacStart + i);
+      if (this.under?.size) {
+        for (const y of this.under.keys()) {
+          if (y >= src && y < src + count) nextDirty.add(y + delta);
+          if ((y >= src && y < src + count) || (y >= dst && y < dst + count)) nextDirty.add(y);
+        }
+      }
+      this.dirty = nextDirty;
+      if (this.screenLinks) {
+        const next = new Map();
+        for (const [y, v] of this.screenLinks) {
+          if (y >= src && y < src + count) next.set(y + delta, v);
+          else if (y < dst || y >= dst + count) next.set(y, v);
+        }
+        this.screenLinks = next;
+      }
+      if (this.linkLines && this.linkLines.n === this.rows && this.linkLines.cols === this.cols && window.IwatoLinks) {
+        this.linkLines = { n: this.rows, cols: this.cols, lines: window.IwatoLinks.moveLines(this.linkLines.lines, src, dst, count) };
       } else {
         this.linkLines = null;
       }
@@ -812,12 +870,42 @@
       this.frame = requestAnimationFrame(() => { this.frame = null; this.render(); });
     }
 
+    // Syncs .iw-screen's row elements to this.rowEls with the minimum number
+    // of DOM moves: keeps a longest increasing subsequence in place so scroll
+    // regions, fixed footers and arbitrary permutations never detach steady rows.
+    syncRowOrder() {
+      const at = new Map();
+      for (let el = this.screen.firstChild; el && el !== this.cursorEl; el = el.nextSibling) at.set(el, at.size);
+      const pos = this.rowEls.map((el) => at.get(el));
+      const tails = [], prev = [];
+      for (let i = 0; i < pos.length; i++) {
+        const p = pos[i];
+        let lo = 0, hi = tails.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (pos[tails[mid]] < p) lo = mid + 1; else hi = mid;
+        }
+        prev[i] = lo > 0 ? tails[lo - 1] : -1;
+        tails[lo] = i;
+      }
+      const keep = new Set();
+      for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) keep.add(i);
+      let anchor = this.cursorEl;
+      for (let i = this.rowEls.length - 1; i >= 0; i--) {
+        const el = this.rowEls[i];
+        if (!keep.has(i)) this.screen.insertBefore(el, anchor);
+        anchor = el;
+      }
+    }
+
     render() {
-      if (this.moved) {
-        const moved = this.rowEls.slice(-this.moved);
-        this.moved = 0;
-        this.cursorEl.before(...moved);
-        if (moved.includes(this.hotRow)) { this.hotRow = this.hotGroup = null; this.lightLink(); }
+      if (this.rowsReordered) {
+        this.rowsReordered = false;
+        this.syncRowOrder();
+      }
+      if (this.hotDropped) {
+        this.hotDropped = false;
+        this.lightLink();
       }
       const drawn = this.dirty.size > 0;
       for (const y of this.dirty) {

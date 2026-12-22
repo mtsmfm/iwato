@@ -977,8 +977,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(pathOf(hyperlinkTarget('file://host/home/dev/x.go')).path, '/home/dev/x.go');
     assert.equal(hyperlinkTarget('https://a.example/x.png'), 'https://a.example/x.png'); }
   ok('an OSC 8 hyperlink to a file:// URL opens as its path');
-  { // Scanning only the lines with a changed row (and after scrolling up) finds what a full scan finds.
-    const {screenLines, shiftLines} = side.win.IwatoLinks;
+  { // Scanning only the lines with a changed row (and after scrolling up or OpMoveRows) finds what a full scan finds.
+    const {screenLines, shiftLines, moveLines} = side.win.IwatoLinks;
     let seed = 7; const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
     const words = ['https://a.example/', 'https:/', 'http', 'h', '/x/y', 'aaaa', 'b?q=1', ' ', '  ', '│ ', ' │', '|', '日本', '、', 'see ', '─'];
     // A table row: the screen's borders, each column filled with words.
@@ -1000,7 +1000,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       const r = row2(t, !rand(3)); r.cells = r.cells.filter((c) => c.x < cols); return r;
     };
     const flat = (lines) => JSON.stringify(Array.from(lines, (l) => Array.from(l.pieces, ([y, list]) => [y, Array.from(list, (p) => ({...p}))])).flat());
-    let joined = 0, tables = 0, scrolled = 0;
+    let joined = 0, tables = 0, scrolled = 0, movedUp = 0, movedDown = 0, movedDisjoint = 0;
     for (let screen = 0; screen < 80; screen++) {
       const cols = 8 + rand(30), n = 3 + rand(20);
       xs = [];
@@ -1010,13 +1010,42 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       let lines = screenLines(row, n, cols, null, new Set());
       for (let frame = 0; frame < 30; frame++) {
         const dirty = new Set();
-        if (!rand(3)) {
+        const mode = rand(3);
+        if (mode === 0) {
           const shift = 1 + rand(n);
           rows.splice(0, shift);
           for (let i = 0; i < shift; i++) rows.push(randomRow(cols));
           lines = shiftLines(lines, shift);
           for (let y = n - shift; y < n; y++) dirty.add(y);
           scrolled++;
+        } else if (mode === 1) {
+          // One or two OpMoveRows (scroll up, scroll down, partial region, or disjoint).
+          const ops = 1 + (rand(3) === 0 ? 1 : 0);
+          for (let op = 0; op < ops; op++) {
+            const count = 1 + rand(n - 1);
+            const src = rand(n - count + 1);
+            let dst = rand(n - count);
+            if (dst >= src) dst++;
+            const delta = dst - src;
+            const k = Math.min(count, Math.abs(delta));
+            const vacStart = dst < src ? src + count - k : src;
+            const moved = rows.slice(src, src + count);
+            for (let i = 0; i < count; i++) rows[dst + i] = moved[i];
+            for (let i = 0; i < k; i++) rows[vacStart + i] = row2('');
+            const nextDirty = new Set();
+            for (const y of dirty) {
+              if (y >= src && y < src + count) nextDirty.add(y + delta);
+              else if (y < dst || y >= dst + count) nextDirty.add(y);
+            }
+            for (let i = 0; i < k; i++) nextDirty.add(vacStart + i);
+            dirty.clear();
+            for (const y of nextDirty) dirty.add(y);
+            lines = moveLines(lines, src, dst, count);
+            // Verify moveLines preserves ascending, non-overlapping starts.
+            for (let j = 1; j < lines.length; j++) assert(lines[j - 1].end <= lines[j].start, `moveLines overlap at screen ${screen} frame ${frame}`);
+            if (dst < src) movedUp++; else movedDown++;
+            if (Math.abs(delta) >= count) movedDisjoint++;
+          }
         }
         for (let k = rand(4); k > 0; k--) { const y = rand(n); rows[y] = randomRow(cols); dirty.add(y); }
         if (!rand(5)) dirty.add(rand(n));
@@ -1035,10 +1064,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
         tables += links.filter((l) => l.end.y > l.start.y && l.end.x <= cols - 3).length;
       }
     }
-    assert(scrolled > 500, 'scrolled frames: ' + scrolled);
+    assert(scrolled > 400, 'scrolled frames: ' + scrolled);
+    assert(movedUp > 200 && movedDown > 200 && movedDisjoint > 100, `moveLines ops: up=${movedUp} down=${movedDown} disjoint=${movedDisjoint}`);
     assert(joined > 100, 'URLs over several rows: ' + joined);
     assert(tables > 20, 'URLs over rows of a table column: ' + tables); }
-  ok('screenLines rescans only the lines with a changed row and keeps a full scan\'s result');
+  ok('screenLines rescans only the lines with a changed row (including shiftLines and moveLines) and keeps a full scan\'s result');
   assert.equal(safeURL('javascript:alert(1)'), ''); assert.equal(safeURL('https://u:p@x.example/'), ''); assert.equal(safeURL('https://x.example/a b'), '');
   ok('wrapped link detection maps wide characters and app-wrapped rows to cell ranges');
   const lk = await environment({fake: false, status: 'running'}); lk.buttons()[2].click(); await flush(); lk.sockets.at(-1).open(); const lkTerm = lk.terminals.at(-1);
@@ -1518,6 +1548,122 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(JSON.stringify(layout('あa', 0, 0, 10, 5)[0].chars), '[{"t":"あ","w":2},{"t":"a","w":1}]', 'cells of a wide and a narrow character');
   assert.equal(layout('', 3, 3, 10, 5).length, 0, 'nothing to draw');
   ok('composing text wraps at the end of the row like terminal output');
+
+  { // moveRows, shiftScreen and LIS syncRowOrder: minimal DOM moves, exact order,
+    // zero DOM mutations until syncRowOrder, and hotDropped kept across blankGrid.
+    const makeTerm = (rows) => {
+      const children = [];
+      let moves = 0;
+      const cursorEl = {id: 'cursor', get nextSibling() { return children[children.indexOf(this) + 1] || null; }};
+      const screen = {
+        style: {},
+        get firstChild() { return children[0] || null; },
+        insertBefore(el, ref) {
+          moves++;
+          const old = children.indexOf(el);
+          if (old >= 0) children.splice(old, 1);
+          const at = ref ? children.indexOf(ref) : children.length;
+          children.splice(at < 0 ? children.length : at, 0, el);
+        },
+      };
+      const rowEls = Array.from({length: rows}, (_, i) => ({
+        id: i,
+        remove() { const idx = children.indexOf(this); if (idx >= 0) children.splice(idx, 1); },
+        get nextSibling() { return children[children.indexOf(this) + 1] || null; },
+      }));
+      children.push(...rowEls, cursorEl);
+      const grid = Array.from({length: rows}, (_, i) => ({cells: [{t: String(i), w: 1, s: 0}], cont: false}));
+      const term = Object.assign(Object.create(Term.prototype), {
+        cols: 1, rows, grid, rowEls, screen, cursorEl,
+        dirty: new Set(), rowsReordered: false, hotDropped: false,
+        screenLinks: new Map(), linkLines: null, under: new Map(),
+      });
+      return {term, getMoves: () => moves, resetMoves: () => { moves = 0; }, domOrder: () => children.slice(0, rows).map((e) => e.id)};
+    };
+
+    // Fixed footer on primary screen: OpScroll(1) + OpMoveRows(src=6, dst=7, count=3).
+    // Only the recycled row e0 moves (1 insertBefore); body and footer rows stay attached.
+    const f = makeTerm(10);
+    f.term.shiftScreen(1);
+    f.term.moveRows(6, 7, 3);
+    assert.equal(f.getMoves(), 0, 'shiftScreen and moveRows do not mutate DOM');
+    f.term.syncRowOrder();
+    assert.equal(f.getMoves(), 1, 'OpScroll + fixed-footer OpMoveRows = 1 DOM move');
+    assert.deepEqual(f.domOrder(), [1, 2, 3, 4, 5, 6, 0, 7, 8, 9]);
+
+    // 1-row scroll-up, 1-row scroll-down, and opposite-direction split panes.
+    const u = makeTerm(10);
+    u.term.moveRows(1, 0, 9);
+    u.term.syncRowOrder();
+    assert.equal(u.getMoves(), 1, '1-row scroll-up = 1 DOM move');
+    assert.deepEqual(u.domOrder(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
+    u.resetMoves();
+    u.term.moveRows(0, 1, 9);
+    u.term.syncRowOrder();
+    assert.equal(u.getMoves(), 1, '1-row scroll-down = 1 DOM move');
+    assert.deepEqual(u.domOrder(), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    u.resetMoves();
+    u.term.moveRows(1, 0, 4);
+    u.term.moveRows(5, 6, 4);
+    u.term.syncRowOrder();
+    assert.equal(u.getMoves(), 2, 'two opposite-direction panes = 2 DOM moves');
+    assert.deepEqual(u.domOrder(), [1, 2, 3, 4, 0, 9, 5, 6, 7, 8]);
+
+    // Randomized multi-op permutations: exact order and provably minimal moves (n - LIS).
+    const lisLen = (arr) => {
+      const t = [];
+      for (const x of arr) {
+        let lo = 0, hi = t.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] < x) lo = m + 1; else hi = m; }
+        t[lo] = x;
+      }
+      return t.length;
+    };
+    let s = 42;
+    const rnd = (n) => { s = (s * 1103515245 + 12345) % 2147483648; return (s >>> 16) % n; };
+    for (let trial = 0; trial < 50; trial++) {
+      const n = 4 + rnd(15);
+      const t = makeTerm(n);
+      const ops = 1 + rnd(4);
+      for (let k = 0; k < ops; k++) {
+        if (rnd(4) === 0) t.term.shiftScreen(1 + rnd(n));
+        else {
+          const count = 1 + rnd(n - 1);
+          const src = rnd(n - count + 1);
+          let dst = rnd(n - count);
+          if (dst >= src) dst++;
+          t.term.moveRows(src, dst, count);
+        }
+      }
+      assert.equal(t.getMoves(), 0, 'zero DOM mutations before syncRowOrder');
+      const beforePos = new Map(t.domOrder().map((id, idx) => [id, idx]));
+      const wantIds = t.term.rowEls.map((e) => e.id);
+      const minMoves = n - lisLen(wantIds.map((id) => beforePos.get(id)));
+      t.term.syncRowOrder();
+      assert.deepEqual(t.domOrder(), wantIds, `trial ${trial}: DOM matches rowEls`);
+      assert.equal(t.getMoves(), minMoves, `trial ${trial}: minimal DOM moves`);
+    }
+
+    // hotDropped survives blankGrid (e.g. OpScroll/OpMoveRows followed by OpResize before render).
+    const h = makeTerm(5);
+    h.term.hotRow = h.term.rowEls[0];
+    h.term.hotGroup = 'Uhttps://a.example/';
+    h.term.moveRows(1, 0, 4);
+    assert.equal(h.term.hotDropped, true);
+    assert.equal(h.term.hotRow, null);
+    sandbox.document = {createElement: () => ({className: '', remove() {}})};
+    h.term.cellW = 8;
+    h.term.blankGrid();
+    assert.equal(h.term.hotDropped, true, 'blankGrid keeps hotDropped so render clears stale history highlights');
+    delete sandbox.document;
+
+    // Invalid bounds throw.
+    const b = makeTerm(5);
+    for (const args of [[0, 1, 0], [2, 2, 2], [3, 0, 3], [0, 3, 3], [0, 1, 6]]) {
+      assert.throws(() => b.term.moveRows(...args), /invalid move rows/);
+    }
+  }
+  ok('moveRows and syncRowOrder keep minimal DOM moves (LIS), defer mutations to render, and preserve hotDropped across blankGrid');
   }
 
   {

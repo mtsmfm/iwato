@@ -337,6 +337,24 @@
     return out;
   }
 
+  // Updates screenLines's result for OpMoveRows(src, dst, count): lines whose
+  // rows and following row stay inside [src, src+count) shift by dst - src,
+  // lines whose rows and following row stay outside both [src, src+count) and
+  // [dst, dst+count) stay put, and lines touching any boundary are dropped so
+  // screenLines scans them again.
+  function moveLines(lines, src, dst, count) {
+    const srcEnd = src + count, dstEnd = dst + count, delta = dst - src;
+    const out = [];
+    for (const line of lines) {
+      if (line.start >= src && line.end < srcEnd) {
+        out.push({start: line.start + delta, end: line.end + delta, pieces: line.pieces.map(([y, list]) => [y + delta, list])});
+      } else if ((line.end < src || line.start >= srcEnd) && (line.end < dst || line.start >= dstEnd)) {
+        out.push(line);
+      }
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
   function safeURL(value) {
     if (typeof value !== 'string' || value.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(value)) return '';
     try {
@@ -345,5 +363,5 @@
     } catch (_) { return ''; }
   }
 
-  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, shiftLines, safeURL});
+  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, shiftLines, moveLines, safeURL});
 })();
