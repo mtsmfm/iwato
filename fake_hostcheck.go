@@ -9,17 +9,17 @@ import (
 )
 
 // fakeHostLookups stand in for the resolver and RDAP: fakeMalwareHost is
-// blocked and registered 6 days ago, a host with "unknown" in its name
+// blocked and registered 6 days ago, a domain with "unknown" in its name
 // gets no answers, and every other domain is old and clean.
 type fakeHostLookups struct{}
 
 const fakeMalwareHost = "cdn-x7k2q.top"
 
-func (fakeHostLookups) filter(_ context.Context, host string) string {
+func (fakeHostLookups) filter(_ context.Context, domain string) string {
 	switch {
-	case host == fakeMalwareHost:
+	case domain == fakeMalwareHost:
 		return "blocked"
-	case strings.Contains(host, "unknown"):
+	case strings.Contains(domain, "unknown"):
 		return "unknown"
 	}
 	return "clean"
