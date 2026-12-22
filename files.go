@@ -346,6 +346,23 @@ func loopbackDirect(r *http.Request) bool {
 	return true
 }
 
+// fromThisPC is a request from this PC: loopbackDirect, or to the page's
+// tailnet node from one of this PC's addresses (addrs), Tailscale's.
+func fromThisPC(r *http.Request, addrs []net.Addr) bool {
+	if loopbackDirect(r) {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil || ip.IsLoopback() {
+		return false
+	}
+	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		n, ok := a.(*net.IPNet)
+		return ok && n.IP.Equal(ip)
+	})
+}
+
 func davPath(p string) bool { return p == "/dav" || strings.HasPrefix(p, "/dav/") }
 
 // handleDAV serves /dav/. It comes before the page's checks that need an

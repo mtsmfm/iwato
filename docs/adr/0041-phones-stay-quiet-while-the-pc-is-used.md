@@ -1,6 +1,6 @@
 # 0041. Phones stay quiet while the PC is used
 
-- Status: Accepted
+- Status: Accepted; which browsers count as this PC's superseded by 0043
 - Date: 2026-12-20
 
 ## Context

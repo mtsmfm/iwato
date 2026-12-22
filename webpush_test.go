@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -149,6 +150,29 @@ func TestPushAtThePCLeavesPhonesOut(t *testing.T) {
 		}
 		if s := strings.Join(got, " "); s != c.want {
 			t.Errorf("at the PC %v, %d subscriptions: %q, want %q", c.atPC, len(c.subs), s, c.want)
+		}
+	}
+}
+
+func TestFromThisPC(t *testing.T) {
+	addrs := []net.Addr{&net.IPNet{IP: net.ParseIP("100.64.0.1"), Mask: net.CIDRMask(32, 32)}, &net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::1"), Mask: net.CIDRMask(128, 128)}}
+	for _, c := range []struct {
+		remote, forwarded string
+		want              bool
+	}{
+		{"127.0.0.1:5000", "", true},
+		{"127.0.0.1:5000", "100.64.0.2", false},
+		{"100.64.0.1:5000", "", true},
+		{"[fd7a:115c:a1e0::1]:5000", "", true},
+		{"100.64.0.2:5000", "", false},
+	} {
+		r := httptest.NewRequest("POST", "/api/push/subscribe", nil)
+		r.RemoteAddr = c.remote
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		if got := fromThisPC(r, addrs); got != c.want {
+			t.Errorf("%s (forwarded for %q): %v", c.remote, c.forwarded, got)
 		}
 	}
 }
