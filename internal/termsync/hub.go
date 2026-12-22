@@ -1061,6 +1061,8 @@ func (c *client) rowsDiff(body []byte, defs *[]byte) []byte {
 	full := c.grid == nil
 	if full {
 		c.grid = make([]screen.Row, c.rows)
+	} else if len(c.grid) == c.rows {
+		body = c.moveRows(body)
 	}
 	for y := 0; y < c.rows; y++ {
 		cur := t.Row(y)
@@ -1074,6 +1076,310 @@ func (c *client) rowsDiff(body []byte, defs *[]byte) []byte {
 		}
 	}
 	return body
+}
+
+// moveRows detects contiguous row shifts between c.grid and the current screen
+// (alt-screen scrolling, CSI scroll regions, reverse index, split panes) and
+// emits OpMoveRows before cellsDiff.
+func (c *client) moveRows(body []byte) []byte {
+	const (
+		maxMoves  = 8
+		maxShifts = 16
+		maxBucket = 16
+	)
+	rows := c.rows
+	if rows < 3 {
+		return body
+	}
+	t := c.h.term
+	cur := make([]*screen.Row, rows)
+	same := make([]bool, rows)
+	diffNonBlank := 0
+	for y := range rows {
+		cur[y] = t.Row(y)
+		if rowEqual(&c.grid[y], cur[y]) {
+			same[y] = true
+		} else if !isBlankRow(cur[y]) {
+			diffNonBlank++
+		}
+	}
+	if diffNonBlank < 2 {
+		return body
+	}
+	curBlank := make([]bool, rows)
+	curExactBlank := make([]bool, rows)
+	curHash := make([]uint64, rows)
+	for y := range rows {
+		curBlank[y] = isBlankRow(cur[y])
+		curExactBlank[y] = isExactBlankRow(cur[y])
+		curHash[y] = hashRow(cur[y])
+	}
+	prevHash := make([]uint64, rows)
+	prevBlank := make([]bool, rows)
+	for y := range rows {
+		prevHash[y] = hashRow(&c.grid[y])
+		prevBlank[y] = isBlankRow(&c.grid[y])
+	}
+	blankHash := hashRow(&screen.Row{C: blank(c.cols)})
+	votes := make([]int, 2*rows)
+	type shiftCand struct {
+		d, votes int
+	}
+	type moveCand struct {
+		src, dst, count int
+		nonBlank, gain  int
+		d               int
+	}
+	absInt := func(x int) int {
+		if x < 0 {
+			return -x
+		}
+		return x
+	}
+	for range maxMoves {
+		byHash := make(map[uint64][]int, rows)
+		for s := range rows {
+			if !prevBlank[s] {
+				byHash[prevHash[s]] = append(byHash[prevHash[s]], s)
+			}
+		}
+		clear(votes)
+		for y := range rows {
+			if same[y] || curBlank[y] {
+				continue
+			}
+			bucket := byHash[curHash[y]]
+			if len(bucket) == 0 {
+				continue
+			}
+			lo, hi := 0, len(bucket)
+			if len(bucket) > maxBucket {
+				pos, _ := slices.BinarySearch(bucket, y)
+				lo = max(0, pos-maxBucket/2)
+				hi = min(len(bucket), pos+maxBucket/2)
+			}
+			for _, s := range bucket[lo:hi] {
+				if s != y {
+					votes[s-y+rows]++
+				}
+			}
+		}
+		var shifts []shiftCand
+		for idx, v := range votes {
+			if v >= 2 {
+				shifts = append(shifts, shiftCand{d: idx - rows, votes: v})
+			}
+		}
+		if len(shifts) == 0 {
+			break
+		}
+		slices.SortFunc(shifts, func(a, b shiftCand) int {
+			if a.votes != b.votes {
+				return b.votes - a.votes
+			}
+			if da, db := absInt(a.d), absInt(b.d); da != db {
+				return da - db
+			}
+			return a.d - b.d
+		})
+		if len(shifts) > maxShifts {
+			shifts = shifts[:maxShifts]
+		}
+		var best moveCand
+		for _, sc := range shifts {
+			d := sc.d
+			yLo := max(0, -d)
+			yHi := min(rows, rows-d)
+			for y := yLo; y < yHi; {
+				if prevHash[y+d] != curHash[y] || !rowEqual(&c.grid[y+d], cur[y]) {
+					y++
+					continue
+				}
+				rStart := y
+				y++
+				for y < yHi && prevHash[y+d] == curHash[y] && rowEqual(&c.grid[y+d], cur[y]) {
+					y++
+				}
+				rEnd := y
+				// Trim ends so already-matching rows are not moved or vacated.
+				for rStart < rEnd {
+					for rStart < rEnd && same[rStart] {
+						rStart++
+					}
+					for rStart < rEnd && same[rEnd-1] {
+						rEnd--
+					}
+					if rStart >= rEnd {
+						break
+					}
+					src := rStart + d
+					count := rEnd - rStart
+					trimmed := false
+					if d > 0 {
+						for v := max(src, rEnd); v < src+count; v++ {
+							if same[v] && !curExactBlank[v] {
+								rEnd = v - d
+								trimmed = true
+								break
+							}
+						}
+					} else {
+						for v := min(src+count, rStart) - 1; v >= src; v-- {
+							if same[v] && !curExactBlank[v] {
+								rStart = v - d + 1
+								trimmed = true
+								break
+							}
+						}
+					}
+					if !trimmed {
+						break
+					}
+				}
+				count := rEnd - rStart
+				if count < 2 {
+					continue
+				}
+				nonBlank, gain := 0, 0
+				for k := rStart; k < rEnd; k++ {
+					if !same[k] {
+						gain++
+						if !curBlank[k] {
+							nonBlank++
+						}
+					}
+				}
+				if nonBlank < 2 {
+					continue
+				}
+				src := rStart + d
+				if d > 0 {
+					for v := max(src, rEnd); v < src+count; v++ {
+						if !same[v] && curExactBlank[v] {
+							gain++
+						}
+					}
+				} else {
+					for v := src; v < min(src+count, rStart); v++ {
+						if !same[v] && curExactBlank[v] {
+							gain++
+						}
+					}
+				}
+				if nonBlank > best.nonBlank ||
+					(nonBlank == best.nonBlank && gain > best.gain) ||
+					(nonBlank == best.nonBlank && gain == best.gain && count > best.count) ||
+					(nonBlank == best.nonBlank && gain == best.gain && count == best.count && absInt(d) < absInt(best.d)) {
+					best = moveCand{src: src, dst: rStart, count: count, nonBlank: nonBlank, gain: gain, d: d}
+				}
+			}
+		}
+		if best.count == 0 {
+			break
+		}
+		body = append(body, OpMoveRows)
+		body = append(body, uvarints(uint64(best.src), uint64(best.dst), uint64(best.count))...)
+		applyMoveRows(c.grid, c.cols, best.src, best.dst, best.count)
+		copy(prevHash[best.dst:best.dst+best.count], prevHash[best.src:best.src+best.count])
+		copy(prevBlank[best.dst:best.dst+best.count], prevBlank[best.src:best.src+best.count])
+		for y := best.dst; y < best.dst+best.count; y++ {
+			same[y] = true
+		}
+		var vacStart, vacEnd int
+		if best.dst < best.src {
+			vacStart, vacEnd = max(best.src, best.dst+best.count), best.src+best.count
+		} else {
+			vacStart, vacEnd = best.src, min(best.src+best.count, best.dst)
+		}
+		for v := vacStart; v < vacEnd; v++ {
+			prevHash[v] = blankHash
+			prevBlank[v] = true
+			same[v] = curExactBlank[v]
+		}
+		diffNonBlank = 0
+		for y := range rows {
+			if !same[y] && !curBlank[y] {
+				diffNonBlank++
+			}
+		}
+		if diffNonBlank < 2 {
+			break
+		}
+	}
+	return body
+}
+
+// applyMoveRows moves count rows from src to dst in grid, setting every vacated
+// row to a fresh blank slice so no two rows ever alias the same backing array.
+func applyMoveRows(grid []screen.Row, cols, src, dst, count int) {
+	copy(grid[dst:dst+count], grid[src:src+count])
+	if dst < src {
+		for y := max(src, dst+count); y < src+count; y++ {
+			grid[y] = screen.Row{C: blank(cols)}
+		}
+	} else {
+		for y := src; y < min(src+count, dst); y++ {
+			grid[y] = screen.Row{C: blank(cols)}
+		}
+	}
+}
+
+func rowEqual(a, b *screen.Row) bool {
+	return a.Cont == b.Cont && slices.Equal(a.Img, b.Img) && slices.Equal(a.C, b.C)
+}
+
+func isBlankRow(r *screen.Row) bool {
+	if r.Cont || len(r.Img) > 0 {
+		return false
+	}
+	for _, c := range r.C {
+		if (c.R != 0 && c.R != ' ') || c.Comb != "" || c.S != 0 || c.W != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func isExactBlankRow(r *screen.Row) bool {
+	if r.Cont || len(r.Img) > 0 {
+		return false
+	}
+	for _, c := range r.C {
+		if c != (screen.Cell{W: 1}) {
+			return false
+		}
+	}
+	return true
+}
+
+func hashRow(r *screen.Row) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mix := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	if r.Cont {
+		mix(1)
+	}
+	mix(uint64(len(r.C)))
+	for _, c := range r.C {
+		mix(uint64(c.R) | uint64(c.W)<<32 | uint64(c.S)<<40)
+		if c.Comb != "" {
+			for i := 0; i < len(c.Comb); i++ {
+				mix(uint64(c.Comb[i]))
+			}
+			mix(0xff)
+		}
+	}
+	mix(uint64(len(r.Img)))
+	for _, f := range r.Img {
+		mix(uint64(f.P)<<32 | uint64(uint32(f.Y)))
+	}
+	return h
 }
 
 // cellsDiff sends row y's cells where they differ (OpRow also drops the

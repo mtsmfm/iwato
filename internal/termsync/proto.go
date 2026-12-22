@@ -45,6 +45,8 @@
 //	OpHistFirst first: lines before first are gone
 //	OpHistCut   next: lines from next on are gone (a resize back gave them
 //	            to the screen); their ids are given to the next lines
+//	OpMoveRows  src dst count: move count screen rows from src to dst
+//	            (overlapping ranges handled safely); vacated rows become blank
 //	OpRow       y cont row: the whole row
 //	OpPatch     y x row: cells from column x
 //	OpCursor    x y flags(1 hidden, 2 blink) shape
@@ -114,6 +116,7 @@ const (
 	OpHistImg
 	OpUnplace
 	OpHistCut
+	OpMoveRows
 )
 
 // WriteMessage writes one message.
