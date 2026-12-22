@@ -81,7 +81,8 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await until('1', 'closing 1 leaves one tab, numbered 1');
     check(await rows.locator('.term-tab.closing').count() === 0, 'no tab is left closing');
     await page.unroute('**/terminals/*/kill');
-    check(await card.locator('.terminal-host', { hasText: 'second-terminal' }).count() > 0, 'the one left is the second terminal');
+    // On a phone the shown one was closed: the other attaches first.
+    check(await card.locator('.terminal-host', { hasText: 'second-terminal' }).waitFor({ timeout: 5000 }).then(() => true, () => false), 'the one left is the second terminal');
     await shot('closed.png');
 
     // A new one comes after it, as 2, also after a reload.
