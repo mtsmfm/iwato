@@ -40,6 +40,7 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 	policy := f.String("fake-policy", "", "with -fake: a YAML file with network_policies, dev's current rules")
 	gatewayLatency := f.Duration("fake-gateway-latency", 0, "with -fake: added to each gateway call")
 	demo := f.Bool("fake-demo", false, "with -fake: for demo videos, without the fake's banner and greeting, proposals, update, outdated sandbox or Tailscale offer")
+	agents := f.Bool("fake-agents", false, "with -fake: several sandboxes whose terminals run made-up agents (fake_agents.go)")
 	return func() (*fakeRun, error) {
 		if *engineDown && !*fake {
 			return nil, errors.New("-fake-engine-down needs -fake")
@@ -76,10 +77,16 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		} else {
 			d.oldRuntime, d.oldImage = map[string]bool{"dev": true}, map[string]bool{"dev": true}
 		}
+		if *agents {
+			seedAgentSandboxes(&c)
+		}
 		d.seedVolumes(c)
 		d.seedProviders()
 		// A provider of a profile Iwato no longer offers (retiredProfiles).
 		_ = d.CreateProvider(context.Background(), "antigravity-subscription", "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}, nil)
+		if *agents {
+			d.startAgents()
+		}
 		return &fakeRun{config: c, rt: d, setup: func(s *Server) {
 			// With -fake-engine-down the engine check fails until the
 			// page checks again (fake_checks.go).

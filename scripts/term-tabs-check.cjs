@@ -40,8 +40,10 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const startButton = card.getByRole('button', { name: '起動' });
     if (await startButton.isVisible()) await startButton.click();
     await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
-    const tabs = () => card.locator('.term-select').evaluateAll((list) => list.map((b) => b.firstChild.textContent));
-    const selected = () => card.locator('.term-tab[aria-selected=true] .term-select').evaluate((b) => b.firstChild.textContent);
+    // dev's terminals, under its entry in the sidebar.
+    const rows = page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs');
+    const tabs = () => rows.locator('.term-title').evaluateAll((list) => list.map((b) => b.textContent.replace('ターミナル ', '')));
+    const selected = () => rows.locator('.term-tab[aria-current=true] .term-title').evaluate((b) => b.textContent.replace('ターミナル ', ''));
     const until = async (want, what) => {
       let got;
       for (let i = 0; i < 50; i++) {
@@ -51,7 +53,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       }
       check(got === want, what + ' (' + got + ')');
     };
-    const add = async () => { await card.locator('.term-add').click(); };
+    const add = async () => { await rows.locator('.term-add').click(); };
     // A terminal's text tells it apart: what is typed into it.
     const mark = async (text) => {
       await card.locator('.terminal-host').click();
@@ -68,14 +70,16 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // Close 1: it shows it is closing until the list comes back; then the
     // second becomes 1. The fake ends at once: hold the request a moment.
     await page.route('**/terminals/*/kill', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
-    await card.locator('.term-tab').first().locator('.term-close').click();
+    // On a phone × shows on the shown terminal only, on a PC on the one under the pointer.
+    if (phone) await rows.locator('.term-select').first().click(); else await rows.locator('.term-tab').first().hover();
+    await rows.locator('.term-tab').first().locator('.term-close').click();
     await page.locator('#confirm-ok').click();
-    const closing = card.locator('.term-tab.closing');
+    const closing = rows.locator('.term-tab.closing');
     await closing.waitFor({ timeout: 2000 });
-    check(await closing.locator('.term-spinner').count() === 1 && await closing.locator('.term-close').isDisabled() && (await closing.locator('.term-select').evaluate((b) => b.firstChild.textContent)) === '1', 'the tab being closed shows a spinner and cannot be pressed');
+    check(await closing.locator('.term-spinner').count() === 1 && await closing.locator('.term-close').isDisabled() && (await closing.locator('.term-title').textContent()) === 'ターミナル 1', 'the tab being closed shows a spinner and cannot be pressed');
     await shot('closing.png');
     await until('1', 'closing 1 leaves one tab, numbered 1');
-    check(await card.locator('.term-tab.closing').count() === 0, 'no tab is left closing');
+    check(await rows.locator('.term-tab.closing').count() === 0, 'no tab is left closing');
     await page.unroute('**/terminals/*/kill');
     check(await card.locator('.terminal-host', { hasText: 'second-terminal' }).count() > 0, 'the one left is the second terminal');
     await shot('closed.png');

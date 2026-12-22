@@ -229,6 +229,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/resources", s.handleResources)
 	mux.HandleFunc("/api/resources/", s.handleResources)
 	mux.HandleFunc("/ws/", s.handleWS)
+	mux.HandleFunc("/api/terminals", s.handleTerminalStates)
 	// Turns on the page's debug option (?font) in debug builds only.
 	mux.HandleFunc("/debug.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

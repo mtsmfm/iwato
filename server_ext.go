@@ -73,6 +73,7 @@ type screensRuntime interface {
 // repaint, no news), and its clients' input and its alerts.
 type termScreen struct {
 	lines    []string
+	title    string
 	attached time.Time
 	activity termsync.Activity
 }

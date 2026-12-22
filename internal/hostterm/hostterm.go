@@ -146,6 +146,9 @@ func (s *Session) Err() error {
 // Screen returns the terminal's size and the text of the rows it shows.
 func (s *Session) Screen() (cols, rows int, lines []string) { return s.hub.Screen() }
 
+// Title is the title the program last set.
+func (s *Session) Title() string { return s.hub.Title() }
+
 // Dir is the terminal's working directory as far as known: the backend's
 // (Cwder), else the last one the shell reported (OSC 7); "" otherwise.
 func (s *Session) Dir(ctx context.Context) string {
