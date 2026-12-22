@@ -21,3 +21,4 @@ Not chosen: a hook or a plugin per agent (one implementation per CLI, and change
 - It costs one command per task and a few lines in every session's context; Claude Code asks for permission once unless allowed
 - Any program in the sandbox can set a terminal's name in the list, as it can its title
 - It needs an image with the command; inside tmux the command's parents do not lead to the owner's terminal
+- The daemon replays the last topic it read whole: one split between two reads is lost, or an older one shows, once Iwato attaches again after more than 1 MiB of output
