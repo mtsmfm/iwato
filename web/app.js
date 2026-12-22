@@ -29,10 +29,65 @@
   };
   // Debug options (/debug.js turns them on in debug builds only).
   const debugParams = new URLSearchParams(window.IwatoDebug === true ? location.search : '');
+  const connection = navigator.connection;
+  const skipWebfont = connection?.saveData === true || connection?.effectiveType === '2g' || connection?.effectiveType === 'slow-2g';
+  // Detach the CSS Bold @font-face for "Iwato Term" so bold text synthesizes
+  // from Regular (exact cell width, no 3s font-display:block FOIT or wider
+  // fallback shift) until Bold finishes loading on demand via FontFace.
+  function detachBoldFace() {
+    if (typeof FontFace !== 'function' || !document.styleSheets) return null;
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch (_) { continue; }
+      for (let i = rules.length - 1; i >= 0; i--) {
+        const rule = rules[i];
+        if (!rule || rule.type !== 5 || !rule.style) continue;
+        const family = rule.style.getPropertyValue('font-family').trim().replace(/^['"]|['"]$/g, '');
+        const weight = rule.style.getPropertyValue('font-weight').trim();
+        if (family !== 'Iwato Term' || (weight !== '700' && weight !== 'bold')) continue;
+        const src = rule.style.getPropertyValue('src').trim();
+        if (!src) continue;
+        const desc = { weight: '700', style: rule.style.getPropertyValue('font-style').trim() || 'normal' };
+        const ascent = rule.style.getPropertyValue('ascent-override').trim();
+        const descent = rule.style.getPropertyValue('descent-override').trim();
+        if (ascent) desc.ascentOverride = ascent;
+        if (descent) desc.descentOverride = descent;
+        try { sheet.deleteRule(i); } catch (_) { return null; }
+        return { src, desc };
+      }
+    }
+    return null;
+  }
+  let boldFaceRule = null;
+  let boldLoading = false;
+  function loadBoldFont() {
+    if (boldLoading || !boldFaceRule) return;
+    boldLoading = true;
+    const rule = boldFaceRule;
+    terminalFont.loading.then(() => {
+      if (!terminalFont.ready || state.disposed) return;
+      try {
+        const face = new FontFace('Iwato Term', rule.src, rule.desc);
+        face.load().then((loaded) => {
+          if (state.disposed) return;
+          document.fonts.add(loaded);
+          for (const card of cards.values()) card.scheduleFit();
+        }, () => { /* keep synthesized bold */ });
+      } catch (_) { /* keep synthesized bold */ }
+    });
+  }
+  function maybeLoadBold(terminal) {
+    if (boldLoading || !boldFaceRule || !terminal?.styles) return;
+    for (const st of terminal.styles.values()) {
+      if (st && (st.flags & 1)) { loadBoldFont(); return; }
+    }
+  }
   // /?font=fallback keeps the fallback fonts (to compare rendering cost).
-  if (debugParams.get('font') !== 'fallback' && typeof document.fonts?.load === 'function') {
-    terminalFont.loading = Promise.all(['12px', 'bold 12px'].map((font) => document.fonts.load(font + ' "Iwato Term"')))
-      .then((faces) => { terminalFont.ready = faces.every((list) => list.length > 0); }, () => { /* not served: the fallback stays */ });
+  // Skip the webfont on Data-Saver or 2G; Bold loads on demand when used.
+  if (debugParams.get('font') !== 'fallback' && !skipWebfont && typeof document.fonts?.load === 'function') {
+    boldFaceRule = detachBoldFace();
+    terminalFont.loading = document.fonts.load('12px "Iwato Term"')
+      .then((faces) => { terminalFont.ready = Array.isArray(faces) && faces.length > 0; }, () => { /* not served: the fallback stays */ });
   }
 
   function element(tag, className, text) {
@@ -4701,8 +4756,8 @@
     }).catch((error) => showNotice(t('guide.failed'), error.message));
   }
   // The sandboxes' resources (web/resources.js): read every 4 seconds while
-  // the page shows and something runs; the server reads the shown sandbox
-  // more often than the others.
+  // the page shows, something runs and the on-screen keyboard is closed;
+  // the server reads the shown sandbox more often than the others.
   const resUI = window.IwatoResources.make({ element, button, panelHeader, api, onAuth: () => invalidateSession() });
   const resStore = new window.IwatoResources.Store();
   const resTotals = new resUI.Totals($('res-totals'));
@@ -4720,9 +4775,12 @@
     }
   }
   let resourceSettings = null;
+  let keyboardOpen = false;
   const resPoll = { busy: false, at: 0 };
   async function refreshResources(force = false) {
     if (!state.authorized || state.disposed || document.hidden || resPoll.busy || !cards.size) return;
+    // Header and sidebar are hidden while typing on a phone keyboard.
+    if (!force && keyboardOpen) return;
     const running = [...cards.values()].some((card) => card.sandbox.status === 'running');
     // Hidden, or nothing running: only now and then (the settings, the homes).
     if (!force && resStore.loaded && (resStore.settings.hide || !running) && Date.now() - resPoll.at < 60000) return;
@@ -6709,7 +6767,10 @@
           this.termNew = false;
           this.loadTerms();
         }
-        try { this.terminal.receive(data); } catch (error) {
+        try {
+          this.terminal.receive(data);
+          maybeLoadBold(this.terminal);
+        } catch (error) {
           this.disconnect(t('conn.renderError'));
           this.showError(t('conn.renderError.error', { message: error.message }));
         }
@@ -7071,10 +7132,13 @@
     const open = viewport && viewport.scale < 1.05 && window.innerHeight - viewport.height > 120 ? viewport : null;
     const active = document.activeElement;
     const card = open && [...cards.values()].find((c) => c.surface.contains(active) || c.footer.contains(active)) || null;
+    const wasOpen = keyboardOpen;
+    keyboardOpen = Boolean(card);
     // Before the page shrinks: the terminal keeps the height it has now.
     for (const other of cards.values()) other.holdRows(other === card);
     const shell = $('app-shell');
     if (card) shell.classList.add('keyboard-open'); else shell.classList.remove('keyboard-open');
+    if (wasOpen && !keyboardOpen && (!resStore.loaded || Date.now() - resPoll.at >= 4000)) refreshResources();
     const top = card ? Math.round(viewport.offsetTop || 0) + 'px' : '';
     const height = card ? Math.floor(viewport.height) + 'px' : '';
     if (shell.style.top === top && shell.style.height === height) return;
