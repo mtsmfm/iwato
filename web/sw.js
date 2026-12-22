@@ -1,7 +1,12 @@
-/* Push-only service worker: no caching, no fetch interception. */
+/* Push-only service worker: no caching, no request interception. Firefox for
+ * Android requires a fetch listener to offer PWA install, so register an empty
+ * one there only. */
 'use strict';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+if (/Android/.test(self.navigator?.userAgent || '') && /Firefox\//.test(self.navigator?.userAgent || '')) {
+  self.addEventListener('fetch', () => {});
+}
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_) { data = {}; }

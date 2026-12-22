@@ -1480,9 +1480,7 @@
       const redirect = text(flow.redirectURI, 100);
       message.textContent = t('providers.oauth.mcp.waiting');
       const open = element('a', 'button button-primary provider-authorize', t('providers.oauth.mcp.open'));
-      open.href = url;
-      open.target = '_blank';
-      open.rel = 'noopener noreferrer';
+      linkAnchor(open, url);
       const copy = button('button-subtle', t('providers.oauth.copyURL'), () => { if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(url).then(() => { copy.textContent = t('common.copied'); }, () => {}); });
       const links = element('div', 'login-form');
       links.append(open, copy);
@@ -1571,9 +1569,7 @@
       const shown = element('p', 'provider-user-code', code);
       shown.setAttribute('aria-label', t('providers.oauth.xai.code'));
       const open = element('a', 'button button-primary provider-authorize', t('providers.oauth.' + kind + '.open'));
-      open.href = url;
-      open.target = '_blank';
-      open.rel = 'noopener noreferrer';
+      linkAnchor(open, url);
       const copy = button('button-subtle', t('providers.oauth.xai.copyCode'), () => { if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(code).then(() => { copy.textContent = t('common.copied'); }, () => {}); });
       const links = element('div', 'login-form');
       links.append(open, copy);
@@ -1647,9 +1643,7 @@
     message.setAttribute('role', 'status');
     const link = (url, key, cls) => {
       const a = element('a', 'button ' + cls + ' provider-authorize', t(key));
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
+      linkAnchor(a, url);
       return a;
     };
     if (status === 'waiting') {
@@ -2185,6 +2179,14 @@
     return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
   }
 
+  // Register on load on Android Firefox so it sees an active service worker
+  // (with its empty fetch listener) and offers PWA installation before push
+  // is set up.
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker &&
+      /Android/.test(navigator.userAgent || '') && /Firefox\//.test(navigator.userAgent || '')) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  }
+
   async function setupPush() {
     if (!pushSupported()) return;
     const info = await api('/api/push');
@@ -2398,11 +2400,13 @@
   const linkClick = (event) => !!(event && (event.ctrlKey || event.metaKey)) ||
     (typeof matchMedia === 'function' && matchMedia('(hover: none)').matches);
 
-  // Android opens an installed app's links in an in-app browser whatever
-  // the target (Chromium issue 40745354); there the share sheet comes up
-  // instead, where the owner picks a browser. Elsewhere: a new tab.
-  const androidApp = () => /Android/.test(navigator.userAgent || '') && typeof navigator.share === 'function' &&
+  const androidStandalone = () => /Android/.test(navigator.userAgent || '') &&
     typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches;
+  // Android Firefox PWAs hand intent:// URIs off to Android's default browser
+  // (a real tab); Chrome PWAs treat intent:// to themselves as internal and
+  // open a Custom Tab (Chromium issue 40745354), so they keep the share sheet.
+  const androidIntent = () => androidStandalone() && /Firefox\//.test(navigator.userAgent || '');
+  const androidApp = () => androidStandalone() && !androidIntent() && typeof navigator.share === 'function';
 
   // The last link opened, so that a program's open of the same link right
   // after (OSC 6464 from a click it also saw) opens nothing more.
@@ -2412,18 +2416,38 @@
     if (!url) return;
     lastOpened = { url, at: Date.now() };
     const open = () => window.open(url, '_blank', 'noopener,noreferrer');
+    if (androidIntent()) {
+      const intent = window.IwatoLinks.androidIntentURL(url);
+      if (!intent) return open();
+      // target="_blank" avoids triggering the connected terminal's beforeunload prompt.
+      const a = document.createElement('a');
+      a.href = intent;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.referrerPolicy = 'no-referrer';
+      (document.body || document.documentElement)?.append(a);
+      a.click();
+      a.remove();
+      return;
+    }
     if (!androidApp()) return open();
     // Closing the sheet opens nothing; a sheet that cannot open falls back.
     navigator.share({ url }).catch((error) => { if (error?.name !== 'AbortError') open(); });
   }
 
-  // A link element on the page opens the same way.
-  function linkAnchor(link, url) {
+  // A link element on the page opens the same way (share sheet on Android
+  // Chrome only where the UI explains it, i.e. the Links panel).
+  function linkAnchor(link, url, { share = false } = {}) {
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.referrerPolicy = 'no-referrer';
-    link.addEventListener('click', (event) => { if (androidApp()) { event.preventDefault(); openLink(url); } });
+    link.addEventListener('click', (event) => {
+      if ((androidIntent() || (share && androidApp())) && window.IwatoLinks?.safeURL(url)) {
+        event.preventDefault();
+        openLink(url);
+      }
+    });
   }
 
   // URLs ({url}) and file paths ({path}: IwatoLinks.findPaths) in the
@@ -4487,7 +4511,7 @@
             link.title = t('links.pathTitle');
           } else {
             link = element('a', 'terminal-link', url);
-            linkAnchor(link, url);
+            linkAnchor(link, url, { share: true });
           }
           item.append(link);
           this.list.append(item);
@@ -4763,7 +4787,7 @@
   }
 
   // Port exposure: the settings and the Ports tab (web/ingress.js).
-  const ingressUI = window.IwatoIngress.make({ element, button, panelHeader, api, askConfirm });
+  const ingressUI = window.IwatoIngress.make({ element, button, panelHeader, api, askConfirm, linkAnchor });
 
   // The offer to set up Tailscale with its guide: to the owner, until it is
   // set up or put off in this browser.
