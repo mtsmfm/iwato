@@ -277,9 +277,10 @@ type providerPolicyRuntime interface {
 	// SetBinding commits and applies one endpoint's binding.
 	SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error)
 	// SetProviderEndpoints commits and applies the rules and MCP options
-	// of endpoints to the matching endpoints bound to the provider
-	// (withProviderEndpoints), nothing when none matches.
-	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) (PolicyChange, error)
+	// of want to the matching endpoints bound to the provider and adds
+	// the rules it lacks (withProviderEndpoints), nothing when no
+	// MCP one matches.
+	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]v1.NetworkPolicyRule) (PolicyChange, error)
 }
 
 // listProvidersFor lists the providers (the fake's in the fake).
@@ -325,9 +326,9 @@ func (o *OpenShell) RemoveProvider(ctx context.Context, w Sandbox, provider stri
 	return change, err
 }
 
-func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) (PolicyChange, error) {
+func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]v1.NetworkPolicyRule) (PolicyChange, error) {
 	change, err := o.providerChange(ctx, w, "provider", "Change the tools provider "+provider+" allows", func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
-		out, changed := withProviderEndpoints(cur, provider, endpoints)
+		out, changed := withProviderEndpoints(cur, provider, want)
 		if !changed {
 			return nil, errNoChange
 		}
@@ -339,28 +340,41 @@ func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provide
 	return change, err
 }
 
-// withProviderEndpoints gives each endpoint bound to provider the rules
-// and MCP options of the endpoint in want on the same host, ports and
-// path. changed is false when none is.
-func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider string, want []v1.PolicyNetworkEndpoint) (out map[string]v1.NetworkPolicyRule, changed bool) {
+// withProviderEndpoints gives each MCP endpoint bound to provider the
+// rules and MCP options of the endpoint in want on the same host, ports
+// and path, and adds want's other rules whose endpoint is missing (bound
+// or not). changed is false when no MCP endpoint matches (the owner
+// removed it: it is not put back).
+func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider string, want map[string]v1.NetworkPolicyRule) (out map[string]v1.NetworkPolicyRule, changed bool) {
 	out = cloneRules(rules)
+	missing := cloneRules(want)
 	for k, r := range out {
 		for i, e := range r.Endpoints {
-			if e.CredentialBinding == nil || e.CredentialBinding.Provider != provider {
-				continue
+			for name, w := range want {
+				j := slices.IndexFunc(w.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
+					return strings.EqualFold(x.Host, e.Host) && x.Path == e.Path && slices.Equal(effectivePorts(x), effectivePorts(e))
+				})
+				if j < 0 {
+					continue
+				}
+				delete(missing, name)
+				if w.Endpoints[j].Mcp != nil && e.CredentialBinding != nil && e.CredentialBinding.Provider == provider {
+					r.Endpoints[i].Rules, r.Endpoints[i].Mcp = slices.Clone(w.Endpoints[j].Rules), w.Endpoints[j].Mcp
+					changed = true
+				}
 			}
-			j := slices.IndexFunc(want, func(x v1.PolicyNetworkEndpoint) bool {
-				return strings.EqualFold(x.Host, e.Host) && x.Path == e.Path && slices.Equal(effectivePorts(x), effectivePorts(e))
-			})
-			if j < 0 {
-				continue
-			}
-			r.Endpoints[i].Rules, r.Endpoints[i].Mcp = slices.Clone(want[j].Rules), want[j].Mcp
-			changed = true
 		}
 		out[k] = r
 	}
-	return out, changed
+	if !changed {
+		return out, false
+	}
+	for _, k := range slices.Sorted(maps.Keys(missing)) {
+		r := missing[k]
+		r.Name = freeRuleName(out, k)
+		out[r.Name] = r
+	}
+	return out, true
 }
 
 func (o *OpenShell) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error) {

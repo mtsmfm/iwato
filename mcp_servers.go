@@ -221,6 +221,12 @@ func (m MCPServer) profile() (providerProfile, error) {
 		Guide:       mcpGuide(m.Provider, m.URL, variable), DefaultName: m.Provider, CredentialHosts: []string{fmt.Sprintf("%s:%d", host, port)}, yaml: b}, nil
 }
 
+// mcpRESTPath and the provider's name are the path of the blocked REST
+// endpoint beside the MCP one (ADR 0045). OpenShell refuses a REST proposal on the host of an MCP
+// endpoint unless the policy has a REST endpoint there already. The name
+// keeps two providers on one host apart (their credentials differ).
+const mcpRESTPath = "/.iwato-blocked/"
+
 // rule is the provider's initial rule, a preset with the parameter
 // provider as presets/providers/*.yaml.
 func (m MCPServer) rule() (*networkPreset, error) {
@@ -245,9 +251,16 @@ func (m MCPServer) rule() (*networkPreset, error) {
 		rules = append(rules, ruleDoc{Allow: &matchDoc{Method: method}})
 	}
 	ep.Rules = &rules
+	// OpenShell takes no endpoint without an allow; the deny rule wins.
+	blocked := endpointDoc{Host: host, Port: port, Path: mcpRESTPath + m.Provider, Protocol: "rest", Enforcement: "enforce", Access: "read-only",
+		DenyRules: &[]matchDoc{{Method: "*", Path: "**"}}}
 	doc := presetDoc{ID: "mcp-server", Label: "MCP server",
-		Params:          []presetParamDoc{{Name: "provider", Label: "provider", Pattern: "[a-z][a-z0-9-]*"}},
-		NetworkPolicies: map[string]presetRuleDoc{"provider_${provider}": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: ep}}}}}
+		Params: []presetParamDoc{{Name: "provider", Label: "provider", Pattern: "[a-z][a-z0-9-]*"}},
+		NetworkPolicies: map[string]presetRuleDoc{
+			"provider_${provider}": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: ep}}},
+			// A rule of its own: the policy tab removes endpoints by host
+			// and port, which would take the MCP one too.
+			"provider_${provider}_blocked": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: blocked}}}}}
 	b, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, err
@@ -481,16 +494,12 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 		failErr(w, 500, err)
 		return
 	}
-	var endpoints []v1.PolicyNetworkEndpoint
-	for _, r := range initial {
-		endpoints = append(endpoints, r.Endpoints...)
-	}
 	applied, failed, detail := []string{}, []string{}, ""
 	for _, sb := range s.sandboxList() {
 		if !slices.Contains(inOpenShell[sb.Name], name) {
 			continue
 		}
-		if err := s.setProviderEndpoints(ctx, sb, name, endpoints); err != nil {
+		if err := s.setProviderEndpoints(ctx, sb, name, initial); err != nil {
 			log.Printf("provider %s: the tools for sandbox %s: %v", name, sb.Name, safeText(english(err)))
 			failed, detail = append(failed, sb.Name), safeCLIError(err)
 			continue
@@ -504,13 +513,13 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	jsonResponse(w, 200, map[string]any{"ok": true, "sandboxes": applied})
 }
 
-func (s *Server) setProviderEndpoints(ctx context.Context, sb Sandbox, provider string, endpoints []v1.PolicyNetworkEndpoint) error {
+func (s *Server) setProviderEndpoints(ctx context.Context, sb Sandbox, provider string, want map[string]v1.NetworkPolicyRule) error {
 	rt, ok := s.rt.(providerPolicyRuntime)
 	if !ok {
 		return nil
 	}
 	defer s.lockPolicy(sb.Name)()
-	change, err := rt.SetProviderEndpoints(ctx, sb, provider, endpoints)
+	change, err := rt.SetProviderEndpoints(ctx, sb, provider, want)
 	if err != nil {
 		return err
 	}

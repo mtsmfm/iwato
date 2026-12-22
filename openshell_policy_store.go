@@ -642,7 +642,9 @@ func shadowedSource(e v1.PolicyNetworkEndpoint, rules map[string]v1.NetworkPolic
 // endpoint's credential binding as the default (attach false drops it),
 // or the binding of a bound endpoint as specific as it (equalBinding).
 // An uninspected or audited source let every request through, so the
-// endpoint allows every method on its path.
+// endpoint allows every method on its path. An MCP source gives another
+// protocol's endpoint nothing: its rules name MCP methods, and its
+// credential is for MCP.
 func inheritShadowed(plan v1.NetworkPolicyRule, rules map[string]v1.NetworkPolicyRule, attach *bool) v1.NetworkPolicyRule {
 	for i := range plan.Endpoints {
 		e := &plan.Endpoints[i]
@@ -654,7 +656,7 @@ func inheritShadowed(plan v1.NetworkPolicyRule, rules map[string]v1.NetworkPolic
 			continue
 		}
 		src, ok := shadowedSource(*e, rules)
-		if !ok {
+		if !ok || strings.EqualFold(src.Protocol, "mcp") && !strings.EqualFold(e.Protocol, "mcp") {
 			continue
 		}
 		switch {

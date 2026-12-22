@@ -212,4 +212,13 @@ func TestOpenShellMCPOAuthE2E(t *testing.T) {
 	if code, body := do("POST", "/api/providers/mcp-e2e/tools", `{"tools":["list_jobs","create_job"],"methods":["events/list"]}`); code != 200 || !strings.Contains(body, `"sandboxes":["`+w.Name+`"]`) {
 		t.Fatal("allowed methods against the gateway:", code, body)
 	}
+
+	// OpenShell's own merge, which a proposal goes through, takes a REST
+	// rule beside the MCP endpoint (ADR 0045).
+	files := v1.NetworkPolicyRule{Name: "files", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{{
+		Host: "mcp.e2e.example", Port: 443, Ports: []uint32{443}, Path: "/files/**", Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce,
+		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/files/**"}}}}}}
+	if _, err := sdk.Config().Update(ctx, openshellWorkspace, &v1.ConfigUpdate{Name: w.Name, MergeOperations: []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: "files", Rule: files}}}}); err != nil {
+		t.Fatal("a REST rule beside the MCP endpoint:", err)
+	}
 }

@@ -25,7 +25,7 @@ func TestCredentialConflicts(t *testing.T) {
 	atl := scopes("atl", mcpProfileID("atl"))
 	gh := scopes("gh", "iwato-github")
 	b2 := scopes("b2", "iwato-backblaze")
-	if len(claude) != 1 || claude[0].Host != "api.anthropic.com" || len(gh) != 4 || len(atl) != 1 || atl[0].Path != "/v2/mcp/**" {
+	if len(claude) != 1 || claude[0].Host != "api.anthropic.com" || len(gh) != 4 || len(atl) != 2 || atl[0].Path != "/v2/mcp/**" {
 		t.Fatal(claude, gh, atl)
 	}
 	ep := func(host string, ports []uint32, protocol string) v1.PolicyNetworkEndpoint {
