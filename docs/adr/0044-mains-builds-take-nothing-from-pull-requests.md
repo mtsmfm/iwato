@@ -17,14 +17,16 @@ Alternatives: pull requests from forks only (needs a second account, and forks g
 
 This supersedes the image tags in ADR 0019 and ADR 0024; the rest of both stays.
 
-- main tags its images `main-src-<hash>` and takes only those; the edge exes pin only those. Pull requests tag theirs `src-<hash>`, and use main's when it has the same sources
+- main tags its images `main-src-<hash>` and takes only those; the edge exes and main's e2e pin only those. Pull requests tag theirs `src-<hash>`, and use main's when it has the same sources
 - main and pull requests write separate BuildKit caches. main and releases read only main's
-- No job whose token writes packages or releases runs code from a pull request. The scripts run in jobs with a read-only token, and what they pass on is checked. Dockerfiles run inside BuildKit, from a context without links
+- No job whose token writes packages or releases runs code from a pull request. The scripts run in jobs with a read-only token. Dockerfiles, and the daemon those jobs built, are used only inside BuildKit
 
 ## Consequences
 
 - After a merge that changes an image's sources, main builds it again: edge waits for it, though main's cache shortens the build
 - This holds only while a pull request cannot change the workflows, since GitHub runs the pull request's own version of them. The tokens given to agents must not have GitHub's `Workflows` permission, so the owner pushes workflow changes
 - A token with `Contents: write` can still replace a release through the API: in a sandbox, the owner refuses such a proposal
+- `release.yml` runs whatever commit a `v*` tag names, so those tags need a ruleset that keeps agents from creating them
+- A pull request can still publish an image under the hash of another's sources: `src-` images are only as trusted as every open pull request
 - A change to `scripts/pr-build-comment.sh` takes effect once merged
 - `pr-<N>` builds remain unmerged code, as ADR 0019 says

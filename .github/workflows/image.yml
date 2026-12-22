@@ -12,8 +12,8 @@
 # Nothing a pull request made may reach main's images (docs/adr/0044): main
 # neither takes `src-` images nor reads pull requests' cache, and as a token
 # that writes packages can write any tag, no job with `packages: write` runs
-# a pull request's code. Its scripts run in `sources` and `daemon`, whose
-# outputs are checked; its Dockerfiles run inside BuildKit.
+# a pull request's code. Its scripts run in `sources` and `daemon`; its
+# Dockerfiles, and the daemon they copy, are used only inside BuildKit.
 #
 # Each image and architecture builds natively on its own runner (no QEMU)
 # with a BuildKit cache per image and architecture, pushes by digest, and
@@ -22,11 +22,10 @@
 # ghcr.io; a build that does not publish writes the Actions cache.
 name: image
 on:
+  # Every push: an image whose tag exists is not built again, and one whose
+  # build failed is built by the next push.
   push:
     branches: [main]
-    paths: ["sandboximage/**", "cmd/iwato-entrypoint/**", "internal/agentsmd/**", "internal/termd/**", "internal/rootsftp/**", "internal/openshell/gateway/**", "internal/openshell/wslc/driver.go", "go.mod", "go.sum", "scripts/build-entrypoint.sh", "scripts/image-sources.sh", ".github/workflows/image.yml"]
-  # Every push, so that pr-<N> always exists; an image whose tag exists is
-  # not built again.
   pull_request:
   workflow_dispatch:
 permissions:

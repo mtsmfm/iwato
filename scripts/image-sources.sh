@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints a short hash of the sources of one of Iwato's images at HEAD (NAME is
-# gateway or sandbox; together they are image.yml's path filter). image.yml
+# gateway or sandbox). image.yml
 # tags what it publishes with it (main-src-HASH on main, src-HASH for a pull
 # request) and skips an image whose tag exists, and the published exes pin
 # the images of their own commit by it (image-digests.sh). Only what goes

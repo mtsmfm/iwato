@@ -167,12 +167,14 @@ jobs:
         env:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           ACTOR: ${{ github.actor }}
+          # main's run can write main's caches: no pull request's image there.
+          FROM: ${{ github.ref == 'refs/heads/main' && 'main' || 'any' }}
         run: |
           # image.yml does not publish Dependabot's pull requests (their
           # token cannot write packages): main's run tests the new image.
           tries=40
           [ "$ACTOR" != "dependabot[bot]" ] || tries=1
-          if ! digests=$(scripts/image-digests.sh any "$tries"); then
+          if ! digests=$(scripts/image-digests.sh "$FROM" "$tries"); then
             [ "$tries" = 1 ] || { echo "::error::the images are not published (image.yml publishes a pull request's images)"; exit 1; }
             echo "::notice::the images are not published for Dependabot: TestDockerE2E runs once it is merged"
             echo "skip=true" >> "$GITHUB_OUTPUT"
