@@ -52,7 +52,7 @@ type PushSubscription struct {
 	P256dh   string `json:"p256dh"`
 	Auth     string `json:"auth"`
 	Created  int64  `json:"created"`
-	// Local: made in a browser on this PC (loopbackDirect).
+	// Local: made in a browser on this PC (fromThisPC).
 	Local bool `json:"local,omitempty"`
 }
 
@@ -243,9 +243,9 @@ func (s *PushStore) deliver(ctx context.Context, sub PushSubscription, payload [
 		return 0, fmt.Errorf("%s: unreachable", who)
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+	reason, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	if res.StatusCode >= 300 {
-		return res.StatusCode, fmt.Errorf("%s: HTTP %d", who, res.StatusCode)
+		return res.StatusCode, fmt.Errorf("%s: HTTP %d %q", who, res.StatusCode, reason[:min(len(reason), 300)])
 	}
 	return res.StatusCode, nil
 }
