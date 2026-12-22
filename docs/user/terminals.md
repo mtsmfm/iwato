@@ -8,7 +8,7 @@ Iwato itself keeps each terminal's screen and scrollback, so you can close the b
 
 - Restarting or updating Iwato does not end the main terminal or the extra ones. When you open them again, the screen comes back from the last output (up to 1 MiB)
 - Ending the main shell with `exit` ends only that terminal; the next time you open it, a new shell starts
-- The sidebar lists every sandbox's terminals under its name; click one to show it. Open more with ＋ beside the sandbox's name (on a phone, after the shown sandbox's terminals), and end one with × on its row. A terminal shows the title its program set, or **Terminal N**. They are numbered in the order they started: closing one renumbers those after it, and a new one comes last
+- The sidebar lists every sandbox's terminals under its name; click one to show it. Open more with ＋ beside the sandbox's name (on a phone, after the shown sandbox's terminals), and end one with × on its row. A terminal shows the title its program set, or **Terminal N**. They are listed, and N counted, in the order they started; a new one comes last
 - The dot before a terminal says what its program reports of itself (Claude Code, Codex and others do): pulsing green while it works, amber while it waits for you, red after an error, a green ring when it is done, grey otherwise. Point at the row to read what it said
 - In a sandbox whose image has no daemon, extra terminals end when Iwato exits
 - When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back (the Files tab and the network drive show the working directory); recreating the sandbox brings the new daemon

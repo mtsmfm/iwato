@@ -18,6 +18,6 @@ Not chosen: one terminal per sandbox (an agent and a shell on the same files nee
 ## Consequences
 
 - A terminal of another sandbox is one press away, and which one waits shows from anywhere
-- A terminal shows the number only until its program sets a title; a program that reports nothing has a grey dot
+- A terminal goes by its title, and by a number ("Terminal 2") only until its program sets one; a program that reports nothing has a grey dot
 - The sidebar is wider (248px), and its list scrolls sooner
 - A state can be up to 3 seconds late

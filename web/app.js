@@ -5802,6 +5802,12 @@
       if (!touchScreen()) this.terminal?.focus();
     }
 
+    // How texts name a terminal: its title, else its number.
+    termCalled(name) {
+      const title = this.termTitleOf(name);
+      return title ? t('term.titled', { title: title.length > 60 ? title.slice(0, 60) + '…' : title }) : t('term.name', { name: this.termLabel(name) });
+    }
+
     // termLabel is a terminal's place in the list (the order it started),
     // not its name: closing one renumbers those after it, as Alt+N counts.
     termLabel(name) {
@@ -5836,7 +5842,7 @@
       const whole = this.sandboxRestart.includes(this.termName);
       this.termNotice.hidden = !!this.restarting || this.sandbox.status !== 'running' || (!this.termOutdated.includes(this.termName) && !providerStale);
       this.termNotice.dataset.kind = providerStale ? 'provider' : 'version';
-      const label = t('term.name', { name: this.termLabel(this.termName) });
+      const label = this.termCalled(this.termName);
       this.termNoticeText.textContent = !providerStale
         ? t(whole ? 'term.notice.outdatedSandbox' : 'term.notice.outdated', { name: label })
         : t(whole ? 'term.notice.providerSandbox' : 'term.notice.provider', { name: label });
@@ -5854,7 +5860,6 @@
         const select = button('term-select', '', () => this.showTerm(name));
         select.append(element('span', 'term-title', row.title || t('term.name', { name: label })));
         select.title = (row.title ? row.title + '\n' : '') + t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
-        if (row.title) select.append(element('span', 'term-number', label));
         if (row.outdated) {
           select.append(element('span', 'term-outdated', t('term.outdated')));
           select.title += t('term.outdated.title');
@@ -5872,7 +5877,7 @@
           select.title += '\n' + what + (row.msg ? ': ' + row.msg : '');
         }
         const close = button('term-close', '×', () => this.killTerm(name));
-        close.title = t(closing ? 'term.closing' : 'term.close', { name: label });
+        close.title = t(closing ? 'term.closing' : 'term.close', { name: this.termCalled(name) });
         close.setAttribute('aria-label', close.title);
         close.disabled = !state.authorized || closing;
         if (closing) {
@@ -5956,7 +5961,7 @@
 
     async killTerm(name) {
       if (!state.authorized) return;
-      if (!(await askConfirm(t('term.close.confirm', { name: this.termLabel(name) }), { ok: t('term.close.ok'), danger: true }))) return;
+      if (!(await askConfirm(t('term.close.confirm', { name: this.termCalled(name) }), { ok: t('term.close.ok'), danger: true }))) return;
       if (this.closingTerms.has(name)) return;
       const current = name === this.termName;
       const index = this.termNames.indexOf(name);
@@ -5983,7 +5988,7 @@
     async restartTerm() {
       const name = this.termName;
       if (!state.authorized) return;
-      if (!(await askConfirm(t('term.restart.confirm', { name: this.termLabel(name) }), { ok: t('term.restart.ok'), danger: true }))) return;
+      if (!(await askConfirm(t('term.restart.confirm', { name: this.termCalled(name) }), { ok: t('term.restart.ok'), danger: true }))) return;
       if (this.disposed || name !== this.termName) return;
       this.termOutdated = this.termOutdated.filter((n) => n !== name);
       this.providerOutdated = this.providerOutdated.filter((n) => n !== name);
@@ -6263,7 +6268,7 @@
         this.placeholder.hidden = false;
         this.placeholderTitle.textContent = t('card.restarting.title');
         this.placeholderText.textContent = this.restarting === 'terminal'
-          ? t('term.restarting.text', { name: t('term.name', { name: this.termLabel(this.termName) }) })
+          ? t('term.restarting.text', { name: this.termCalled(this.termName) })
           : t(currentStatus === 'stopping' ? 'card.restarting.stopping' : 'card.restarting.starting');
       } else if (this.terminal) this.placeholder.hidden = true;
       this.updateButtons();
@@ -7070,7 +7075,7 @@
   function showCard(card) {
     card.open(true);
     const name = card.sandbox.name;
-    showToast(card.sandbox.status === 'running' ? t('shortcut.toast', { sandbox: name, terminal: card.termLabel(card.termName) }) : name);
+    showToast(card.sandbox.status === 'running' ? t('shortcut.toast', { sandbox: name, terminal: card.termCalled(card.termName) }) : name);
   }
   let toastTimer = 0;
   function showToast(text) {
