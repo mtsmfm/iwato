@@ -253,7 +253,10 @@ if [ "${ONLY:-}" = ingress ]; then
 fi
 # ONLY=iwato skips the driver checks: just Iwato's Go e2e tests and the
 # profile lint (MODE=tls).
-if [ "${ONLY:-}" != iwato ]; then
+# PART=1 or PART=2 runs one half of the checks (e2e.yml runs both at once).
+case "${PART:-}" in ""|1|2) ;; *) echo "PART is 1 or 2" >&2; exit 2 ;; esac
+part() { [ -z "${PART:-}" ] || [ "$PART" = "$1" ]; }
+if [ "${ONLY:-}" != iwato ] && part 1; then
 section driver
 free_dns
 out=$(os sandbox create --name once --no-keep -- sh -c 'echo MARK-OK; id -u; cat /proc/self/coredump_filter')
@@ -304,7 +307,7 @@ check "delete removes containers and volumes" deleted
 
 fi
 
-if [ "$MODE" = tls ]; then
+if [ "$MODE" = tls ] && part 1; then
   # Iwato's OpenShell runtime: create, terminal, stop/start, delete.
   section TestOpenShellE2E
   free_dns
@@ -353,6 +356,9 @@ if [ "$MODE" = tls ]; then
   free_dns
   gotest TestOpenShellProvidersE2E
   TAIL=30 passed "iwato imports its profiles, and providers reach a sandbox as placeholders"
+fi
+
+if [ "$MODE" = tls ] && part 2; then
   # Iwato's OAuth flow for an MCP server against the gateway: a fake
   # server whose token endpoint is a loopback one in the test, so the
   # profile Iwato makes and the gateway's refresh (and the rotation of the

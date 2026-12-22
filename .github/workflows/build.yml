@@ -74,8 +74,14 @@ jobs:
       - run: go vet -tags uitest ./...
       - run: go test -tags uitest ./...
       # The tests on a Mac are macos.yml.
-      - run: GOOS=darwin GOARCH=arm64 go vet ./...
+      # -trimpath: the packages build-exe.sh compiles, not a second set.
+      - run: GOOS=darwin GOARCH=arm64 go vet -trimpath ./...
       - run: scripts/build-exe.sh
+      # Each save carries over what it restored, and unpacking the cache takes
+      # longer than the build: keep only what this job used. Go renews a used
+      # entry's mtime when it is over an hour old.
+      - if: github.ref == 'refs/heads/main'
+        run: find "${{ steps.go-env.outputs.cache }}" -type f -mmin +90 -delete
       - if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
