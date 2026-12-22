@@ -447,6 +447,17 @@ type unsized struct{ io.Reader }
 
 func (unsized) Size() int64 { return -1 }
 
+// Read keeps a source whose own SFTP channel was lost from passing for one
+// that ended: pkg/sftp's error for it wraps io.EOF, which its concurrent
+// writes take for the end of the file.
+func (u unsized) Read(b []byte) (int, error) {
+	n, err := u.Reader.Read(b)
+	if errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+		err = sftp.ErrSSHFxConnectionLost
+	}
+	return n, err
+}
+
 func (w *putFile) Read([]byte) (int, error)                         { return 0, os.ErrPermission }
 func (w *putFile) Seek(int64, int) (int64, error)                   { return 0, os.ErrPermission }
 func (w *putFile) Readdir(int) ([]fs.FileInfo, error)               { return nil, os.ErrInvalid }
