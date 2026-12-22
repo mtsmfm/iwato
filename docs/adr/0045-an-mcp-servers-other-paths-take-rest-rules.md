@@ -18,9 +18,9 @@
 
 ## Decision
 
-- An MCP provider's initial rules get a second rule, `provider_NAME_blocked`: a REST endpoint on the path `/.iwato-blocked` of the server's host that denies every request. It allows nothing; it is there so that REST proposals for the host reach the owner
+- An MCP provider's initial rules get a second rule, `provider_NAME_blocked`: a REST endpoint on the path `/.iwato-blocked/NAME` of the server's host that denies every request. It allows nothing; it is there so that REST proposals for the host reach the owner
 - It carries the provider's credential binding, so that detaching the provider removes it. Saving the provider's tools adds it to sandboxes attached before
-- A rule approved beside an MCP endpoint takes neither its rules nor its credential by default, also when the server's URL has no path and its endpoint covers the whole host
+- A rule approved for a path beside an MCP endpoint takes neither its rules nor its credential by default, also when the server's URL has no path and its endpoint covers the whole host
 
 ## Consequences
 
@@ -29,4 +29,6 @@
 - REST endpoints have no body limit, so large files pass; the MCP body limit stays on the MCP path
 - The policy tab shows one more rule per MCP provider. Removing it only brings back the refusal of proposals
 - A REST rule on a path more specific than the MCP endpoint's (`/mcp/x`) takes that path's requests from MCP inspection. The owner sees the path when approving
+- When the server's URL has no path, a REST rule needs a path on the endpoint itself (a proposal's methods and paths become that; one added by hand in the policy tab does not, and is refused): write it in YAML
+- With several rules on the host, a denied request can show on none of them in the policy tab (`docs/TODO.md`)
 - It relies on `merge_policy` accepting contracts already there; the e2e checks it on each OpenShell bump. Drop the rule once OpenShell compares contracts by path

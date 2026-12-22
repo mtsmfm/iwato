@@ -82,7 +82,7 @@ func TestMCPServerProfileAndRule(t *testing.T) {
 		len(e[0].Rules) != 1 || e[0].Rules[0].Allow.Method != "tools/call" || !slices.Equal(e[0].Rules[0].Allow.Params["name"].Any, []string{"get_job", "list_jobs"}) {
 		t.Fatalf("%+v", e)
 	}
-	if len(b) != 1 || b[0].Host != "board.example.dev" || b[0].Path != mcpRESTPath || b[0].Protocol != "rest" || b[0].CredentialBinding == nil || len(b[0].DenyRules) != 1 || b[0].DenyRules[0].Method != "*" || b[0].DenyRules[0].Path != "**" {
+	if len(b) != 1 || b[0].Host != "board.example.dev" || b[0].Path != "/.iwato-blocked/board" || b[0].Protocol != "rest" || b[0].CredentialBinding == nil || len(b[0].DenyRules) != 1 || b[0].DenyRules[0].Method != "*" || b[0].DenyRules[0].Path != "**" {
 		t.Fatalf("%+v", b)
 	}
 	// No read tool: the core methods one by one, tools/call not among them.
@@ -183,7 +183,7 @@ func TestMCPConfidentialClient(t *testing.T) {
 // existed gets it when the tools are saved, once.
 func TestProviderEndpointsAddsMissing(t *testing.T) {
 	bound := &types.NetworkCredentialBinding{Provider: "board"}
-	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", CredentialBinding: bound}
+	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", Mcp: &types.McpOptions{}, CredentialBinding: bound}
 	rest := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: mcpRESTPath, Protocol: "rest", CredentialBinding: bound}
 	want := map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}, "board_blocked": {Endpoints: []v1.PolicyNetworkEndpoint{rest}}}
 	rules := map[string]v1.NetworkPolicyRule{"board": want["board"]}
@@ -197,6 +197,13 @@ func TestProviderEndpointsAddsMissing(t *testing.T) {
 	// The owner removed the MCP rule: saving does not put it back.
 	if _, changed := withProviderEndpoints(map[string]v1.NetworkPolicyRule{"board_blocked": want["board_blocked"]}, "board", want); changed {
 		t.Fatal("the removed rule came back")
+	}
+	// One the owner edited (token off, an allow added) stays as it is.
+	edited := cloneRules(rules)
+	x := &edited["board_blocked"].Endpoints[0]
+	x.CredentialBinding, x.Rules = nil, []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/files/**"}}}
+	if out, changed := withProviderEndpoints(edited, "board", want); !changed || len(out) != 2 || len(out["board_blocked"].Endpoints[0].Rules) != 1 {
+		t.Fatalf("%v %+v", changed, out)
 	}
 	if out, changed := withProviderEndpoints(rules, "other", want); changed || len(out) != 2 {
 		t.Fatalf("%v %+v", changed, out)
@@ -214,5 +221,26 @@ func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
 		map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}}, nil)
 	if e := plan.Endpoints; len(e) != 1 || e[0].Path != "/files/**" || len(e[0].Rules) != 1 || e[0].CredentialBinding != nil {
 		t.Fatalf("%+v", e)
+	}
+}
+
+// Two servers on one host with paths of their own fit in one sandbox.
+func TestTwoMCPServersOnOneHost(t *testing.T) {
+	rules := map[string]v1.NetworkPolicyRule{}
+	for _, name := range []string{"a", "b"} {
+		if _, err := registerMCPServer(MCPServer{Provider: name, URL: "https://mcp.example.com/" + name + "/mcp", TokenURL: "https://mcp.example.com/token"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { unregisterMCPServer(name) })
+		add, err := providerInitialRules(mcpProfileID(name), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, r := range add {
+			rules[k] = r
+		}
+	}
+	if a := findEndpointAmbiguities(rules); len(rules) != 4 || len(a) != 0 {
+		t.Fatal(rules, a)
 	}
 }

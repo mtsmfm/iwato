@@ -221,10 +221,11 @@ func (m MCPServer) profile() (providerProfile, error) {
 		Guide:       mcpGuide(m.Provider, m.URL, variable), DefaultName: m.Provider, CredentialHosts: []string{fmt.Sprintf("%s:%d", host, port)}, yaml: b}, nil
 }
 
-// mcpRESTPath is the path of the blocked REST endpoint beside the MCP one
-// (ADR 0045). OpenShell refuses a REST proposal on the host of an MCP
-// endpoint unless the policy has a REST endpoint there already.
-const mcpRESTPath = "/.iwato-blocked"
+// mcpRESTPath and the provider's name are the path of the blocked REST
+// endpoint beside the MCP one (ADR 0045). OpenShell refuses a REST proposal on the host of an MCP
+// endpoint unless the policy has a REST endpoint there already. The name
+// keeps two providers on one host apart (their credentials differ).
+const mcpRESTPath = "/.iwato-blocked/"
 
 // rule is the provider's initial rule, a preset with the parameter
 // provider as presets/providers/*.yaml.
@@ -251,7 +252,7 @@ func (m MCPServer) rule() (*networkPreset, error) {
 	}
 	ep.Rules = &rules
 	// OpenShell takes no endpoint without an allow; the deny rule wins.
-	blocked := endpointDoc{Host: host, Port: port, Path: mcpRESTPath, Protocol: "rest", Enforcement: "enforce", Access: "read-only",
+	blocked := endpointDoc{Host: host, Port: port, Path: mcpRESTPath + m.Provider, Protocol: "rest", Enforcement: "enforce", Access: "read-only",
 		DenyRules: &[]matchDoc{{Method: "*", Path: "**"}}}
 	doc := presetDoc{ID: "mcp-server", Label: "MCP server",
 		Params: []presetParamDoc{{Name: "provider", Label: "provider", Pattern: "[a-z][a-z0-9-]*"}},

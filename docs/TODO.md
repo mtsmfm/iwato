@@ -53,7 +53,6 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] The tool lists of attached sandboxes follow a reconnect only after a detach and attach
 - [ ] Two providers of the same server cannot be attached to one sandbox (OpenShell refuses one endpoint bound to two providers)
 - [ ] MCP proposals for an MCP server's host are refused when submitted (ADR 0039: one MCP contract per host and port, none in `policy.local`'s proposals; REST ones pass, ADR 0045). Follow OpenShell PR #4736 (keeps `mcp.versions`, refuses `allow_all_known_mcp_methods`): once it is in, write the provider's rule without `allow_all_known_mcp_methods` (the core methods listed), so that a proposal with the same versions matches
-
 - [ ] The rule `provider_NAME_blocked` (ADR 0045) works around OpenShell comparing inspection contracts per host and port, not per path. Report it upstream, and drop the rule once fixed
 
 ## Images (ADR 0004)
@@ -82,7 +81,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## OpenShell
 
 - [ ] The gateway image runs v0.1.12's Docker driver under the v0.1.13 gateway: v0.1.13 publishes no drivers (moved to ai-openshell/desktop, no release yet; #6042, #6705). Take desktop's driver (or its gateway image, ai-openshell/packages#29) once published
-- [ ] Since v0.1.12 an L7 log line names only the policy that decided the request (`[policy:- engine:l7]` for a request no rule allows, and for an audited one); `parseLogged` takes the rule of the last allowed CONNECT to the host and port. A denial on the plain-HTTP forward proxy has no CONNECT before it, so it shows on no rule; with two rules on one host and port and their connections overlapping, a request can show on the other rule
+- [ ] Since v0.1.12 an L7 log line names only the policy that decided the request (`[policy:- engine:l7]` for a request no rule allows, and for an audited one); `parseLogged` takes the rule of the last allowed CONNECT to the host and port. A denial on the plain-HTTP forward proxy has no CONNECT before it, so it shows on no rule; with two rules on one host and port and their connections overlapping, a request can show on the other rule. The CONNECT names the first rule by name, so with rules for different paths of a host (an MCP server's and a REST one beside it, ADR 0045) a denial outside that rule's paths shows nowhere; and `endpointFor` does not match `/mcp` with `/mcp/**`, so a denied tool shows nowhere either
 - [ ] Since v0.1.11 OpenShell keeps a connection open across a policy reload only when the whole matched endpoint (its L7 rules included), its middleware and the credentials it used are unchanged (#5361). Iwato's patch, dropped in v0.1.12, kept it open whenever the connection-level admission was: approving a path on an inspected endpoint now closes that endpoint's open connections. Bring a readmission back only if this cuts streams in practice
 
 ## On hold

@@ -340,19 +340,16 @@ func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provide
 	return change, err
 }
 
-// withProviderEndpoints gives each endpoint bound to provider the rules
-// and MCP options of the endpoint in want on the same host, ports and
-// path, and adds the rules of want none of whose endpoints is there.
-// changed is false when no MCP endpoint matches (the owner removed it:
-// it is not put back).
+// withProviderEndpoints gives each MCP endpoint bound to provider the
+// rules and MCP options of the endpoint in want on the same host, ports
+// and path, and adds want's other rules whose endpoint is missing (bound
+// or not). changed is false when no MCP endpoint matches (the owner
+// removed it: it is not put back).
 func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider string, want map[string]v1.NetworkPolicyRule) (out map[string]v1.NetworkPolicyRule, changed bool) {
 	out = cloneRules(rules)
 	missing := cloneRules(want)
 	for k, r := range out {
 		for i, e := range r.Endpoints {
-			if e.CredentialBinding == nil || e.CredentialBinding.Provider != provider {
-				continue
-			}
 			for name, w := range want {
 				j := slices.IndexFunc(w.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
 					return strings.EqualFold(x.Host, e.Host) && x.Path == e.Path && slices.Equal(effectivePorts(x), effectivePorts(e))
@@ -360,9 +357,11 @@ func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider strin
 				if j < 0 {
 					continue
 				}
-				r.Endpoints[i].Rules, r.Endpoints[i].Mcp = slices.Clone(w.Endpoints[j].Rules), w.Endpoints[j].Mcp
 				delete(missing, name)
-				changed = changed || strings.EqualFold(e.Protocol, "mcp")
+				if w.Endpoints[j].Mcp != nil && e.CredentialBinding != nil && e.CredentialBinding.Provider == provider {
+					r.Endpoints[i].Rules, r.Endpoints[i].Mcp = slices.Clone(w.Endpoints[j].Rules), w.Endpoints[j].Mcp
+					changed = true
+				}
 			}
 		}
 		out[k] = r
