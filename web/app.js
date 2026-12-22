@@ -98,6 +98,8 @@
   }
   // Terminal sessions per sandbox: "main" (shown as 1) and numbered ones.
   const maxTerms = 8;
+  // What a program reports of itself (OSC 7501); a block says what it waits for.
+  const termStates = ['idle', 'working', 'blocked', 'done', 'error'], termKinds = ['permission', 'question', 'auth'];
   const termNamePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
   // The shown terminal is remembered per sandbox (not a secret: sign-in
   // stays in the HttpOnly cookie, never in storage scripts can read).
@@ -376,6 +378,25 @@
   function closeMenu() {
     $('sidebar').classList.remove('menu-open');
     $('menu-button').setAttribute('aria-expanded', 'false');
+    $('sidebar').classList.remove('list-open');
+    $('nav-current').setAttribute('aria-expanded', 'false');
+  }
+  // On phones the bar has the shown terminal, and how many others wait for
+  // the owner (a question, or an agent's proposal); a tap opens the list.
+  function renderNavCurrent() {
+    const card = cards.get(state.selected);
+    const title = card && !card.termTabs.hidden ? card.termTitleOf(card.termName) || t('term.name', { name: card.termLabel(card.termName) }) : '';
+    $('nav-current').dataset.state = title ? card.termStates.get(card.termName)?.state || '' : '';
+    $('nav-current-title').textContent = title || card?.sandbox.name || 'Iwato';
+    $('nav-current').disabled = !cards.size;
+    $('nav-current-sandbox').textContent = title ? card.sandbox.name : '';
+    let waiting = 0;
+    for (const other of cards.values()) {
+      for (const [name, item] of other.termStates) if (item.state === 'blocked' && (other !== card || name !== card.termName)) waiting += 1;
+      if (other !== card) waiting += other.policy?.waitingAgent?.length || 0;
+    }
+    $('nav-waiting').hidden = !waiting;
+    $('nav-waiting').textContent = t('nav.waiting', { count: waiting });
   }
 
   // Running sandboxes first; the rest below a separator; each group in the
@@ -423,11 +444,12 @@
   function orderNav() {
     if (!cards.size || navDrag?.moved) return;
     const all = ordered();
-    const running = all.filter(navGroup).map((card) => card.nav);
-    const rest = all.filter((card) => !navGroup(card)).map((card) => card.nav);
+    const running = all.filter(navGroup);
+    const rest = all.filter((card) => !navGroup(card));
     navSeparator.hidden = !running.length || !rest.length;
-    [...running, ...rest].forEach((node, i) => { node.title = i < 9 ? 'Ctrl+' + (i + 1) : ''; });
-    const order = [...running, navSeparator, ...rest];
+    [...running, ...rest].forEach((card, i) => { card.nav.title = i < 9 ? 'Ctrl+' + (i + 1) : ''; });
+    const entries = (card) => [card.nav, card.termTabs];
+    const order = [...running.flatMap(entries), navSeparator, ...rest.flatMap(entries)];
     const nav = $('sandbox-nav');
     if (nav.children.length === order.length && order.every((node, i) => nav.children[i] === node)) return;
     nav.replaceChildren(...order);
@@ -491,14 +513,16 @@
       if (edge < 24) nav[across ? 'scrollLeft' : 'scrollTop'] -= 12;
       else if (edge > size - 24) nav[across ? 'scrollLeft' : 'scrollTop'] += 12;
       const dragged = navDrag.card.nav;
-      const others = [...nav.children].filter((node) => node !== dragged && cardOf(node) && navGroup(cardOf(node)) === navGroup(navDrag.card));
+      const others = [...nav.children].map(cardOf).filter((card) => card && card !== navDrag.card && navGroup(card) === navGroup(navDrag.card));
       if (!others.length) return;
-      const before = others.find((node) => {
-        const r = node.getBoundingClientRect();
-        return at < (across ? r.left + r.width / 2 : r.top + r.height / 2);
+      // An entry moves with its terminals, past the middle of another's.
+      const before = others.find(({ nav: entry, termTabs }) => {
+        const from = entry.getBoundingClientRect(), to = (termTabs.hidden ? entry : termTabs).getBoundingClientRect();
+        return at < (across ? from.left + to.right : from.top + to.bottom) / 2;
       });
-      const target = before || others[others.length - 1].nextSibling;
-      if (target !== dragged && dragged.nextSibling !== target) nav.insertBefore(dragged, target);
+      const target = before ? before.nav : others[others.length - 1].termTabs.nextSibling;
+      const { termTabs } = navDrag.card;
+      if (target !== dragged && termTabs.nextSibling !== target) { nav.insertBefore(dragged, target); nav.insertBefore(termTabs, target); }
     });
     nav.addEventListener('pointerup', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(true); });
     nav.addEventListener('pointercancel', (event) => { if (navDrag && event.pointerId === navDrag.pointer) end(false); });
@@ -545,6 +569,7 @@
   }
 
   function summary() {
+    renderNavCurrent();
     orderNav();
     renderPendingTotal();
     $('connection-count').textContent = String([...cards.values()].filter((card) => card.connection === 'connected').length);
@@ -2257,6 +2282,7 @@
     state.openRequest = null;
     const card = cards.get(want.sandbox);
     if (!card) return;
+    closeMenu();
     selectCard(card);
     if (want.tab) card.selectTab(want.tab);
     else card.openTerm(want.term || card.termName);
@@ -2344,6 +2370,7 @@
         summary();
         renderResources();
         if (!resStore.loaded) refreshResources();
+        if (names.size && !terminalsRead) { terminalsRead = true; refreshTerminals(); }
         clearNotice();
         $('refresh-button').hidden = true;
         serverStatus(state.fake ? 'server.fake' : 'server.connected', 'ready');
@@ -4777,6 +4804,18 @@
   let resourceSettings = null;
   let keyboardOpen = false;
   const resPoll = { busy: false, at: 0 };
+  // The terminals' titles and states, for the sidebar.
+  let readingTerminals = false, terminalsRead = false;
+  async function refreshTerminals() {
+    if (readingTerminals || document.hidden || !state.authorized || !cards.size) return;
+    readingTerminals = true;
+    try {
+      const { terminals } = await api('/api/terminals');
+      if (!Array.isArray(terminals)) return;
+      for (const card of cards.values()) card.setTermStates(terminals.filter((item) => item.sandbox === card.sandbox.name && termNamePattern.test(item.term)));
+    } catch (_) { /* the next one */ } finally { readingTerminals = false; }
+  }
+
   async function refreshResources(force = false) {
     if (!state.authorized || state.disposed || document.hidden || resPoll.busy || !cards.size) return;
     // Header and sidebar are hidden while typing on a phone keyboard.
@@ -5346,6 +5385,7 @@
       this.termName = savedTerm(sandbox.name);
       this.resolved = new Map(); // terminal + '\n' + path → resolvePath's
       this.termNew = false;
+      this.termStates = new Map(); // by name, of GET /api/terminals
       // 'terminal' or 'sandbox' while one restarts (setRestarting).
       this.restarting = '';
       // When each stopped terminal stopped, as last seen here (stoppedUnseen).
@@ -5377,7 +5417,10 @@
       const titleText = element('div');
       titleText.style.minWidth = '0';
       this.title = element('h2', 'card-title');
-      titleText.append(this.title);
+      // The shown terminal's title, before the sandbox's name.
+      this.termTitle = element('span', 'card-term-title');
+      this.termTitle.hidden = true;
+      titleText.append(this.title, this.termTitle);
       titleWrap.append(icon, titleText);
       this.badge = element('span', 'badge');
       // A provider changed while it ran: restarting gives every terminal the change.
@@ -5540,7 +5583,7 @@
       this.proposalBar.append(this.proposalText, this.proposalReview, this.proposalLater);
       this.proposalsLater = new Set();
       this.termTabs = element('div', 'term-tabs');
-      this.termTabs.setAttribute('role', 'tablist');
+      this.termTabs.setAttribute('role', 'group');
       bindAttribute(this.termTabs, 'aria-label', 'tab.terminal');
       this.termTabs.hidden = true;
       this.termNotice = element('div', 'term-notice');
@@ -5549,7 +5592,7 @@
       this.termRestartButton = button('button-start', t('term.restart'), () => this.termNoticeAction());
       this.termNotice.append(this.termNoticeText, this.termRestartButton);
       this.termNotice.hidden = true;
-      this.root.append(header, this.detail, this.tabs, toolbar, this.termTabs, surface, footer, this.message, this.termNotice, this.proposalBar, this.divider);
+      this.root.append(header, this.detail, this.tabs, toolbar, surface, footer, this.message, this.termNotice, this.proposalBar, this.divider);
       this.setSplitAt(this.split.at);
       this.policy = new PolicyPanel(this.sandbox);
       this.policy.onChange = () => { this.renderTabs(); renderPendingTotal(); this.followPolicy(); };
@@ -5581,7 +5624,7 @@
       this.navPending = element('span', 'tab-badge');
       this.navPending.hidden = true;
       this.nav.append(this.navDot, this.navTitle, this.navPending, this.navStop, arrow);
-      $('sandbox-nav').append(this.nav);
+      $('sandbox-nav').append(this.nav, this.termTabs);
       this.navRecreate = element('span', 'recreate-mark', '↻');
       bindAttribute(this.navRecreate, 'title', 'card.recreateToUpdate.title');
       this.navRecreate.hidden = true;
@@ -5798,10 +5841,53 @@
     }
 
     termList() {
+      if (!this.desired && state.selected !== this.sandbox.name) return this.termNames;
       return this.termNames.includes(this.termName) ? this.termNames : [...this.termNames, this.termName];
     }
 
-    // termLabel is a terminal's place in the tabs (the order it started),
+    // What the server says of this sandbox's terminals. One it does not know
+    // yet, or one that went away, has the list read again.
+    setTermStates(list) {
+      const before = this.termStates;
+      this.termStates = new Map(list.map((item) => [item.term, item]));
+      const changed = list.some((item) => !this.termNames.includes(item.term)) || this.termNames.some((name) => before.has(name) && !this.termStates.has(name));
+      if (changed && !this.closingTerms.size && !this.readingTerms) {
+        this.readingTerms = true;
+        this.loadTerms().finally(() => { this.readingTerms = false; });
+      }
+      this.renderTermTabs();
+    }
+
+    // The title the terminal's program set, without its spinner or a shell's
+    // user and host.
+    termTitleOf(name) {
+      const title = (this.termStates.get(name)?.title || '').replace(/^[^\p{L}\p{N}/~.]+/u, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').trim();
+      return title === '~' ? '' : title;
+    }
+
+    // From the sidebar.
+    showTerm(name) {
+      const isNew = !name;
+      if (isNew) name = this.addTerm();
+      if (state.selected !== this.sandbox.name) {
+        // Chosen first: selecting connects the card's terminal and counts it as seen.
+        if (name !== this.termName) this.leaveFor(name);
+        this.termNew = isNew;
+        selectCard(this);
+      }
+      closeMenu();
+      this.switchTerm(name, isNew);
+      if (!this.desired) this.connect();
+      if (!touchScreen()) this.terminal?.focus();
+    }
+
+    // How texts name a terminal: its title, else its number.
+    termCalled(name) {
+      const title = this.termTitleOf(name);
+      return title ? t('term.titled', { title: title.length > 60 ? title.slice(0, 60) + '…' : title }) : t('term.name', { name: this.termLabel(name) });
+    }
+
+    // termLabel is a terminal's place in the list (the order it started),
     // not its name: closing one renumbers those after it, as Alt+N counts.
     termLabel(name) {
       const index = this.termList().indexOf(name);
@@ -5814,31 +5900,64 @@
     }
 
     renderTermTabs() {
+      renderNavCurrent();
       const unseen = this.stoppedUnseen();
       const names = this.termList();
       this.termTabs.hidden = !this.termMulti || this.sandbox.status !== 'running';
-      const nodes = names.map((name, index) => {
+      const shown = state.selected === this.sandbox.name ? this.termName : '';
+      const title = shown && !this.termTabs.hidden ? this.termTitleOf(shown) : '';
+      this.termTitle.hidden = !title;
+      this.termTitle.textContent = title;
+      const rows = names.map((name) => {
+        const { state: at = '', kind = '', msg = '' } = this.termStates.get(name) || {};
+        return { name, title: this.termTitleOf(name), at, kind, msg, shown: name === shown, outdated: !this.restarting && this.termOutdated.includes(name), provider: !this.restarting && this.providerOutdated.includes(name), unseen: unseen.includes(name), closing: this.closingTerms.has(name) };
+      });
+      const key = JSON.stringify([rows, state.authorized, window.IwatoI18n.language()]);
+      if (key !== this.termTabsKey) {
+        this.termTabsKey = key;
+        this.drawTermTabs(rows);
+      }
+      // A provider change outweighs a version note: it changes what works.
+      const providerStale = this.providerOutdated.includes(this.termName);
+      const whole = this.sandboxRestart.includes(this.termName);
+      this.termNotice.hidden = !!this.restarting || this.sandbox.status !== 'running' || (!this.termOutdated.includes(this.termName) && !providerStale);
+      this.termNotice.dataset.kind = providerStale ? 'provider' : 'version';
+      const label = this.termCalled(this.termName);
+      this.termNoticeText.textContent = !providerStale
+        ? t(whole ? 'term.notice.outdatedSandbox' : 'term.notice.outdated', { name: label })
+        : t(whole ? 'term.notice.providerSandbox' : 'term.notice.provider', { name: label });
+      this.termRestartButton.textContent = whole ? t('term.restartSandbox') : t('term.restart');
+      this.termRestartButton.disabled = !state.authorized;
+    }
+
+    drawTermTabs(rows) {
+      const nodes = rows.map((row, index) => {
+        const { name, closing } = row;
         const tab = element('span', 'term-tab');
-        tab.setAttribute('aria-selected', String(name === this.termName));
+        tab.dataset.state = row.at;
+        tab.setAttribute('aria-current', String(row.shown));
         const label = String(index + 1);
-        const select = button('term-select', label, () => this.switchTerm(name));
-        select.setAttribute('role', 'tab');
-        select.title = t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
-        if (!this.restarting && this.termOutdated.includes(name)) {
+        const select = button('term-select', '', () => this.showTerm(name));
+        select.append(element('span', 'term-title', row.title || t('term.name', { name: label })));
+        select.title = (row.title ? row.title + '\n' : '') + t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
+        if (row.outdated) {
           select.append(element('span', 'term-outdated', t('term.outdated')));
           select.title += t('term.outdated.title');
         }
-        if (!this.restarting && this.providerOutdated.includes(name)) {
+        if (row.provider) {
           select.append(element('span', 'term-outdated term-provider', t('card.restartPending')));
           select.title += t('term.providerOutdated.title');
         }
-        if (unseen.includes(name)) {
+        if (row.unseen) {
           select.append(element('span', 'stopped-mark'));
           select.title += t('term.stopped.title');
         }
-        const closing = this.closingTerms.has(name);
+        if (termStates.includes(row.at)) {
+          const what = t('term.state.' + (row.at === 'blocked' && termKinds.includes(row.kind) ? row.kind : row.at));
+          select.title += '\n' + what + (row.msg ? ': ' + row.msg : '');
+        }
         const close = button('term-close', '×', () => this.killTerm(name));
-        close.title = t(closing ? 'term.closing' : 'term.close', { name: label });
+        close.title = t(closing ? 'term.closing' : 'term.close', { name: this.termCalled(name) });
         close.setAttribute('aria-label', close.title);
         close.disabled = !state.authorized || closing;
         if (closing) {
@@ -5850,22 +5969,18 @@
         tab.append(select, close);
         return tab;
       });
-      const add = button('term-add', '＋', () => this.newTerm());
-      add.title = t('term.new');
+      const add = button('term-add', '＋', () => this.showTerm(''));
+      add.title = t('term.new.in', { name: this.sandbox.name });
       add.setAttribute('aria-label', add.title);
-      add.disabled = !state.authorized || names.length >= maxTerms;
+      add.disabled = !state.authorized || rows.length >= maxTerms;
+      const at = [...this.termTabs.children].findIndex((node) => document.activeElement && node.contains(document.activeElement));
       this.termTabs.replaceChildren(...nodes, add);
-      // A provider change outweighs a version note: it changes what works.
-      const providerStale = this.providerOutdated.includes(this.termName);
-      const whole = this.sandboxRestart.includes(this.termName);
-      this.termNotice.hidden = !!this.restarting || this.sandbox.status !== 'running' || (!this.termOutdated.includes(this.termName) && !providerStale);
-      this.termNotice.dataset.kind = providerStale ? 'provider' : 'version';
-      const label = t('term.name', { name: this.termLabel(this.termName) });
-      this.termNoticeText.textContent = !providerStale
-        ? t(whole ? 'term.notice.outdatedSandbox' : 'term.notice.outdated', { name: label })
-        : t(whole ? 'term.notice.providerSandbox' : 'term.notice.provider', { name: label });
-      this.termRestartButton.textContent = whole ? t('term.restartSandbox') : t('term.restart');
-      this.termRestartButton.disabled = !state.authorized;
+      if (at >= 0) (nodes[at]?.children[0] || add).focus({ preventScroll: true });
+      const current = nodes.find((node, i) => rows[i].shown);
+      // Its title can come later and make it wider.
+      const shown = current ? this.termName + '\n' + this.termTitleOf(this.termName) : '';
+      if (current && this.termTabsShown !== shown) current.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      this.termTabsShown = shown;
     }
 
     // Lists the running sessions; false when that failed.
@@ -5906,20 +6021,27 @@
       if (!this.desired) this.connect();
     }
 
-    newTerm() {
+    // The terminal to show once the card is selected.
+    leaveFor(name) {
+      this.disconnect();
+      this.termNew = false;
+      this.termName = name;
+      saveTerm(this.sandbox.name, name);
+    }
+
+    addTerm() {
       // The smallest free number (1 is main, when it has ended).
       const used = new Set(this.termNames);
       let n = 2;
       while (used.has(String(n))) n += 1;
       const name = used.has('main') ? String(n) : 'main';
       this.termNames = [...this.termNames, name];
-      this.switchTerm(name, true);
-      if (!this.desired) this.connect();
+      return name;
     }
 
     async killTerm(name) {
       if (!state.authorized) return;
-      if (!(await askConfirm(t('term.close.confirm', { name: this.termLabel(name) }), { ok: t('term.close.ok'), danger: true }))) return;
+      if (!(await askConfirm(t('term.close.confirm', { name: this.termCalled(name) }), { ok: t('term.close.ok'), danger: true }))) return;
       if (this.closingTerms.has(name)) return;
       const current = name === this.termName;
       const index = this.termNames.indexOf(name);
@@ -5929,7 +6051,8 @@
       try {
         await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/terminals/' + encodeURIComponent(name) + '/kill', { method: 'POST', body: '{}' });
       } catch (error) {
-        this.showError(t('term.close.failed', { message: error.message }));
+        const text = t('term.close.failed', { message: error.message });
+        if (state.selected === this.sandbox.name) this.showError(text); else showNotice(this.sandbox.name, text);
         if (error.status === 401 || error.status === 403) invalidateSession();
       }
       try {
@@ -5945,7 +6068,7 @@
     async restartTerm() {
       const name = this.termName;
       if (!state.authorized) return;
-      if (!(await askConfirm(t('term.restart.confirm', { name: this.termLabel(name) }), { ok: t('term.restart.ok'), danger: true }))) return;
+      if (!(await askConfirm(t('term.restart.confirm', { name: this.termCalled(name) }), { ok: t('term.restart.ok'), danger: true }))) return;
       if (this.disposed || name !== this.termName) return;
       this.termOutdated = this.termOutdated.filter((n) => n !== name);
       this.providerOutdated = this.providerOutdated.filter((n) => n !== name);
@@ -5958,6 +6081,7 @@
     showTermAfter(index) {
       const rest = this.termNames.filter((name) => name !== this.termName);
       const next = rest[Math.min(Math.max(index - 1, 0), rest.length - 1)] || 'main';
+      if (state.selected !== this.sandbox.name) { this.leaveFor(next); this.renderTermTabs(); return; }
       this.termName = '';
       this.switchTerm(next);
     }
@@ -6224,7 +6348,7 @@
         this.placeholder.hidden = false;
         this.placeholderTitle.textContent = t('card.restarting.title');
         this.placeholderText.textContent = this.restarting === 'terminal'
-          ? t('term.restarting.text', { name: t('term.name', { name: this.termLabel(this.termName) }) })
+          ? t('term.restarting.text', { name: this.termCalled(this.termName) })
           : t(currentStatus === 'stopping' ? 'card.restarting.stopping' : 'card.restarting.starting');
       } else if (this.terminal) this.placeholder.hidden = true;
       this.updateButtons();
@@ -6865,6 +6989,7 @@
       this.root.remove();
       this.closeActionMenu();
       this.nav.remove();
+      this.termTabs.remove();
     }
   }
 
@@ -6915,8 +7040,21 @@
     if (url && typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
   });
   $('push-button').addEventListener('click', pushAction);
+  $('nav-current').addEventListener('click', () => {
+    const open = $('nav-current').getAttribute('aria-expanded') !== 'true';
+    closeMenu();
+    if (!open) return;
+    $('sidebar').classList.add('list-open');
+    $('nav-current').setAttribute('aria-expanded', 'true');
+    $('sandbox-nav').querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  });
+  // A tap beside the open list closes it (a dialog over it keeps it).
+  document.addEventListener('pointerdown', (event) => {
+    if ($('nav-current').getAttribute('aria-expanded') === 'true' && $('app-shell').contains(event.target) && !$('sidebar').contains(event.target) && !shown($('confirm-panel'))) closeMenu();
+  }, true);
   $('menu-button').addEventListener('click', () => {
     const open = $('menu-button').getAttribute('aria-expanded') !== 'true';
+    closeMenu();
     if (open) $('sidebar').classList.add('menu-open'); else closeMenu();
     $('menu-button').setAttribute('aria-expanded', String(open));
   });
@@ -6940,6 +7078,8 @@
       ...[...cards.values()].map((c) => [c.actionMenu, () => { c.closeActionMenu(); c.restoreFocus(); }])
     ];
     if ($('menu-button').getAttribute('aria-expanded') === 'true') first.push([$('sidebar-actions'), closeMenu]);
+    // A wider window shows the list beside the terminal instead.
+    if ($('nav-current').getAttribute('aria-expanded') === 'true' && shown($('nav-current'))) first.push([$('sandbox-nav'), closeMenu]);
     const top = first.find(([node]) => shown(node));
     if (top) return top;
     if (at && [...cards.values()].some((c) => c.surface.contains(at) || c.editor.root.contains(at))) return null;
@@ -7005,7 +7145,7 @@
     event.stopPropagation();
     reportPresence(true);
     if (digit) {
-      const nav = [...$('sandbox-nav').children].filter((node) => node !== navSeparator)[digit[1] - 1];
+      const nav = [...$('sandbox-nav').children].filter((node) => node.className.includes('nav-sandbox'))[digit[1] - 1];
       const card = [...cards.values()].find((c) => c.nav === nav);
       if (card) showCard(card);
       return;
@@ -7033,7 +7173,7 @@
   function showCard(card) {
     card.open(true);
     const name = card.sandbox.name;
-    showToast(card.sandbox.status === 'running' ? t('shortcut.toast', { sandbox: name, terminal: card.termLabel(card.termName) }) : name);
+    showToast(card.sandbox.status === 'running' ? t('shortcut.toast', { sandbox: name, terminal: card.termCalled(card.termName) }) : name);
   }
   let toastTimer = 0;
   function showToast(text) {
@@ -7063,6 +7203,7 @@
   const probeAll = () => { for (const card of cards.values()) card.probe(); };
   const away = (since) => since && Date.now() - since > 5000;
   document.addEventListener('visibilitychange', () => {
+    refreshTerminals();
     logEvent(document.hidden ? 'hidden' : 'visible');
     reportPresence(!document.hidden);
     for (const card of cards.values()) card.renderTermTabs();
@@ -7114,6 +7255,7 @@
     if (!document.hidden) refreshSandboxes();
   }, 10000);
   setInterval(() => refreshResources(), 4000);
+  setInterval(() => refreshTerminals(), 3000);
   setInterval(() => refreshUsage(), 60000);
   // Ctrl+W cannot be intercepted in a normal tab; ask before leaving while a
   // terminal is connected so an accidental close can be cancelled.

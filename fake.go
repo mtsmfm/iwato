@@ -29,13 +29,15 @@ import (
 // -fake, build tag uitest; fake_hooks.go): sandboxes and terminals in memory,
 // with no command and no sandbox run. Most server tests use it too.
 type Fake struct {
-	watchMu sync.Mutex
-	watches map[string]*fakeWatch // sandbox/terminal → its held screen
-	mu      sync.Mutex
-	started map[string]bool
-	stopped map[string]bool
-	history map[string]string // by sandbox/terminal
-	dirs    map[string]string // the working directories cd set, by sandbox/terminal
+	watchMu   sync.Mutex
+	watches   map[string]*fakeWatch // sandbox/terminal → its held screen
+	mu        sync.Mutex
+	started   map[string]bool
+	stopped   map[string]bool
+	history   map[string]string        // by sandbox/terminal
+	agents    map[string]*fakeAgentRun // fake_agents.go, by the same key
+	typedLine map[string]string
+	dirs      map[string]string // the working directories cd set, by sandbox/terminal
 	// terms are each sandbox's running terminals and their attachments.
 	terms map[string]map[string][]*fakeTerm
 	// renewed are terminals restarted once; before that, "2" shows as one
@@ -177,6 +179,10 @@ func (d *Fake) Attach(_ context.Context, w Sandbox, ref TermRef, cols, rows int)
 	t := &fakeTerm{r: r, p: p, d: d, id: prompt, sandbox: w.Name, name: ref.Name, key: w.Name + "/" + ref.Name, done: make(chan struct{})}
 	terms[ref.Name] = append(terms[ref.Name], t)
 	history := d.history[t.key]
+	if d.agents[t.key] != nil {
+		go func() { _, _ = io.WriteString(t.p, history) }()
+		return &fakeAttach{Conn: termsync.Wrap(t, func(sz termsync.Size) error { return t.Resize(sz.Cols, sz.Rows) }, cols, rows)}, nil
+	}
 	go func() {
 		// Not through output: the held screen goes on from what it had, as
 		// Iwato's does across attachments, without the replay.
@@ -289,6 +295,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
 			s.activity.Input = fw.input
 			_, _, s.lines = fw.hub.Screen()
+			s.title = fw.hub.Title()
 			out[name] = s
 		}
 	}
@@ -318,6 +325,9 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 	}
 	if t.app != nil {
 		t.scrollInput(b)
+		return len(b), nil
+	}
+	if t.d.agentInput(t.key, b) {
 		return len(b), nil
 	}
 	// Mouse reports (SGR, after the "mouse" command enables them) are shown

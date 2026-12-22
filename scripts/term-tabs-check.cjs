@@ -35,13 +35,18 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const shot = (name) => page.screenshot({ path: path.join(dir, name) });
     await page.goto(url);
     const card = page.locator('.terminal-card.selected');
+    // On a phone the bar opens the list.
+    const openList = async () => { if (phone) await page.click('#nav-current'); };
+    await openList();
     await page.locator('#sandbox-nav .nav-sandbox', { has: page.locator('.nav-name', { hasText: /^dev$/ }) }).click();
-    await card.locator('.card-title', { hasText: 'dev' }).waitFor();
+    await card.locator('.card-title', { hasText: 'dev' }).waitFor({ state: 'attached' });
     const startButton = card.getByRole('button', { name: '起動' });
     if (await startButton.isVisible()) await startButton.click();
     await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
-    const tabs = () => card.locator('.term-select').evaluateAll((list) => list.map((b) => b.firstChild.textContent));
-    const selected = () => card.locator('.term-tab[aria-selected=true] .term-select').evaluate((b) => b.firstChild.textContent);
+    // dev's terminals, under its entry in the sidebar.
+    const rows = page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs');
+    const tabs = () => rows.locator('.term-title').evaluateAll((list) => list.map((b) => b.textContent.replace('ターミナル ', '')));
+    const selected = () => rows.locator('.term-tab[aria-current=true] .term-title').evaluate((b) => b.textContent.replace('ターミナル ', ''));
     const until = async (want, what) => {
       let got;
       for (let i = 0; i < 50; i++) {
@@ -51,7 +56,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       }
       check(got === want, what + ' (' + got + ')');
     };
-    const add = async () => { await card.locator('.term-add').click(); };
+    const add = async () => { await openList(); await rows.locator('.term-add').click(); };
     // A terminal's text tells it apart: what is typed into it.
     const mark = async (text) => {
       await card.locator('.terminal-host').click();
@@ -68,22 +73,31 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // Close 1: it shows it is closing until the list comes back; then the
     // second becomes 1. The fake ends at once: hold the request a moment.
     await page.route('**/terminals/*/kill', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
-    await card.locator('.term-tab').first().locator('.term-close').click();
+    // On a PC × shows on the row under the pointer.
+    await openList();
+    if (!phone) await rows.locator('.term-tab').first().hover();
+    await rows.locator('.term-tab').first().locator('.term-close').click();
     await page.locator('#confirm-ok').click();
-    const closing = card.locator('.term-tab.closing');
+    const closing = rows.locator('.term-tab.closing');
     await closing.waitFor({ timeout: 2000 });
-    check(await closing.locator('.term-spinner').count() === 1 && await closing.locator('.term-close').isDisabled() && (await closing.locator('.term-select').evaluate((b) => b.firstChild.textContent)) === '1', 'the tab being closed shows a spinner and cannot be pressed');
+    check(await closing.locator('.term-spinner').count() === 1 && await closing.locator('.term-close').isDisabled() && (await closing.locator('.term-title').textContent()) === 'ターミナル 1', 'the tab being closed shows a spinner and cannot be pressed');
     await shot('closing.png');
     await until('1', 'closing 1 leaves one tab, numbered 1');
-    check(await card.locator('.term-tab.closing').count() === 0, 'no tab is left closing');
+    check(await rows.locator('.term-tab.closing').count() === 0, 'no tab is left closing');
     await page.unroute('**/terminals/*/kill');
-    check(await card.locator('.terminal-host', { hasText: 'second-terminal' }).count() > 0, 'the one left is the second terminal');
+    check(await card.locator('.terminal-host', { hasText: 'second-terminal' }).waitFor({ timeout: 5000 }).then(() => true, () => false), 'the one left is the second terminal');
+    if (phone) {
+      check(await page.locator('#sandbox-nav').isVisible(), 'the list stays open while a terminal is closed');
+      await page.keyboard.press('Escape');
+      check(await page.locator('#sandbox-nav').isHidden(), 'Escape closes the list');
+    }
     await shot('closed.png');
 
     // A new one comes after it, as 2, also after a reload.
     await add();
     await until('1,2', 'a new terminal is 2');
     check(await selected() === '2', 'the new terminal is shown');
+    if (phone) check(await page.locator('#sandbox-nav').isHidden() && (await page.locator('#nav-current-title').innerText()) === 'ターミナル 2', 'the list closes and the bar names it');
     await page.reload();
     await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
     await until('1,2', 'after a reload the order stays');

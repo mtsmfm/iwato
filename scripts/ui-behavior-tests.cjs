@@ -48,11 +48,14 @@ class Element {
   click() { const event = {prevented: false, preventDefault() { this.prevented = true; }}; if (!this.disabled) this.listeners.click?.(event); return event; }
   set innerHTML(_) { throw new Error('UNSAFE HTML WRITE'); }
 }
+// The first sandbox's terminals in the sidebar, and a row's name.
+const termTabsOf = (env) => env.els['sandbox-nav'].children.find((n) => n.className === 'term-tabs');
+const termName = (row) => row.children[0]?.children[0]?.textContent;
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
 async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
-  const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
+  const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
     'provider-button', 'provider-panel', 'provider-close', 'provider-status', 'provider-list', 'provider-form', 'provider-profile', 'provider-note', 'provider-hint', 'provider-name', 'provider-url', 'provider-values', 'provider-submit', 'provider-form-status', 'create-providers', 'create-presets', 'create-gpu', 'create-gpu-label', 'create-recreate-note', 'create-cpus', 'create-cpus-label', 'create-cpus-value', 'create-memory', 'create-memory-label', 'create-memory-value', 'provider-oauth', 'provider-yaml', 'provider-profile-yaml', 'provider-custom-add',
@@ -178,7 +181,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
     policy: () => card().children.find(node => node.className === 'info-panel policy-panel'),
     card: () => card(),
     side: name => card().children.find(node => node.className === 'side-panel ' + name),
-    keys: () => card().children[6].children[0].children,
+    keys: () => card().children[5].children[0].children,
     tickPoll: async () => { intervals[0].fn(); await flush(); },
     tickReconnect: async () => { const entry = [...timeouts.entries()].find(([, timer]) => timer.ms < 31000); assert(entry, 'reconnect timer'); timeouts.delete(entry[0]); entry[1].fn(); await flush(); }
   };
@@ -263,12 +266,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert(env.sockets[0].sent.every((m) => m.type !== 'focus'), 'no per-terminal focus reports any more');
     D.now = realNow; }
   ok('the page reports whether the owner uses it (touched in 30 s steps, shown, hidden, focused, left), so pushes wait until nobody does');
-  env.sockets[0].close(1006); assert(env.card().children[5].children[2].children[1].textContent.includes('再接続')); assert.equal(env.card().children[5].children[2].hidden, false); await env.tickReconnect(); assert.equal(env.sockets.length, 2);
+  env.sockets[0].close(1006); assert(env.card().children[4].children[2].children[1].textContent.includes('再接続')); assert.equal(env.card().children[4].children[2].hidden, false); await env.tickReconnect(); assert.equal(env.sockets.length, 2);
   env.sockets[1].open(); assert.equal(env.els['connection-count'].textContent, '1');
   ok('abnormal close reconnects');
   { const exp = await environment({status: 'running'}); const stale = exp.sockets.at(-1); assert(stale); exp.setUnauthorized(true); await exp.tickPoll(); stale.open(); assert.equal(stale.readyState, 3); assert.equal([...exp.timeouts.values()].filter(t => t.ms < 31000).length, 0); }
   ok('a session that expires while connecting invalidates late callbacks and cancels reconnect');
-  connect.click(); const policy = env.sockets.at(-1); policy.open(); policy.close(1008); await flush(); assert.equal([...env.timeouts.values()].filter(t => t.ms < 31000).length, 0); assert.equal(env.card().children[7].hidden, false);
+  connect.click(); const policy = env.sockets.at(-1); policy.open(); policy.close(1008); await flush(); assert.equal([...env.timeouts.values()].filter(t => t.ms < 31000).length, 0); assert.equal(env.card().children[6].hidden, false);
   ok('policy close stops reconnect and displays useful error');
   const app = await environment({token: false, signedIn: false, search: '?launch=' + encodeURIComponent('web+iwato:' + 'b'.repeat(64))});
   assert.equal(app.location.search, ''); assert.equal(JSON.parse(app.requests.find(r => r.method === 'POST' && r.path === '/api/session').body).token, 'b'.repeat(64));
@@ -279,7 +282,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('tokenless reload uses cookie session; all fetches same-origin without redirects or caching');
   const reject = await environment({unauthorized: true}); assert.equal(reject.sockets.length, 0); assert.equal(reject.els.notice.hidden, false); assert.equal(reject.els['server-state'].dataset.state, 'error');
   ok('unauthorized session shows recoverable state and never opens socket');
-  const failed = await environment(); failed.setFailStart(true); failed.buttons()[0].click(); await flush(); assert.equal(failed.card().children[7].hidden, false); assert(failed.card().children[7].children[0].textContent.includes('<img src=x')); failed.card().children[7].children[1].listeners.click(); assert.equal(failed.card().children[7].hidden, true, 'the close button closes the error'); assert.equal(failed.buttons()[0].disabled, false);
+  const failed = await environment(); failed.setFailStart(true); failed.buttons()[0].click(); await flush(); assert.equal(failed.card().children[6].hidden, false); assert(failed.card().children[6].children[0].textContent.includes('<img src=x')); failed.card().children[6].children[1].listeners.click(); assert.equal(failed.card().children[6].hidden, true, 'the close button closes the error'); assert.equal(failed.buttons()[0].disabled, false);
   ok('start errors remain literal text; retry controls restored');
 
   const proposal = {id: 'a'.repeat(32), digest: 'd'.repeat(64), state: 'pending-approval', summary: '/usr/bin/git → github.com:443 <img src=x onerror=alert(1)>', createdAt: 1791036300, intent: 'push <b>it</b>', hits: 2,
@@ -826,7 +829,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(groups.filter((g) => nodes(g).some((n) => n.className === 'review-detail')).length, 2, 'each list opens one'); }
   draftsToggle(tabbed).click(); await flush();
   const readsBeforeTab = proposalReads(tabbed).length; policyTab.click(); await flush(); assert.equal(tabbed.card().dataset.tab, 'policy'); assert.equal(policyTab.getAttribute('aria-selected'), 'true'); assert.equal(termTab.getAttribute('aria-selected'), 'false'); assert(proposalReads(tabbed).length > readsBeforeTab);
-  assert.equal(tabbed.intervals.filter((i) => !i.cleared && i.ms !== 4000 && i.ms !== 60000).length, 1, 'the policy tab follows proposals with the sandbox list (every 10 seconds) while nothing waits');
+  assert.equal(tabbed.intervals.filter((i) => !i.cleared && i.ms !== 3000 && i.ms !== 4000 && i.ms !== 60000).length, 1, 'the policy tab follows proposals with the sandbox list (every 10 seconds) while nothing waits');
   const readsFollowing = proposalReads(tabbed).length; await tabbed.tickPoll(); assert(proposalReads(tabbed).length > readsFollowing);
   termTab.click(); assert.equal(tabbed.card().dataset.tab, 'terminal');
   tabbed.setProposalHandler(() => response({...proposalItem, pending: [{...proposal, source: 'auto'}]})); await readPolicy(tabbed); assert.equal(policyTab.children[0].hidden, true); assert.notEqual(tabbed.policy().dataset.state, 'pending-approval', 'only automatic proposals are not the waiting state'); assert.match(tabbed.policy().children[0].children[1].textContent, /^エージェントの提案はありません · OpenShell の下書き 1 件/);
@@ -1252,7 +1255,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('closing the tab (e.g. Ctrl+W) asks for confirmation only while a terminal is connected');
 
   const kb = await environment({status: 'running'}); kb.buttons()[2].click(); await flush(); kb.sockets.at(-1).open();
-  const kbSurface = kb.card().children[5], kbViewport = kb.win.visualViewport, shell = kb.els['app-shell'];
+  const kbSurface = kb.card().children[4], kbViewport = kb.win.visualViewport, shell = kb.els['app-shell'];
   assert(kbSurface.className.includes('terminal-surface'));
   kb.document.activeElement = kbSurface.children[0]; kbViewport.height = 450; kbViewport.offsetTop = 100; kbViewport.listeners.resize();
   assert.equal(shell.style.height, '450px'); assert.equal(shell.style.top, '100px'); assert(shell.className.includes('keyboard-open'));
@@ -1266,7 +1269,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   {
   // A phone: the terminal host is 640px high (40 rows of 16px) until the
   // keyboard leaves 300px for the terminal surface (12px + 7px padding).
-  const rows = await environment({status: 'running'}); const surface = rows.card().children[5], host = surface.children[0], viewport = rows.win.visualViewport, shell = rows.els['app-shell'];
+  const rows = await environment({status: 'running'}); const surface = rows.card().children[4], host = surface.children[0], viewport = rows.win.visualViewport, shell = rows.els['app-shell'];
   Object.defineProperty(surface, 'clientHeight', {get: () => shell.style.height ? 300 : 659});
   Object.defineProperty(host, 'clientHeight', {get: () => parseFloat(host.style.height) || surface.clientHeight - 19});
   host.getBoundingClientRect = () => ({left: 0, top: 0, width: 800, height: host.clientHeight});
@@ -1320,9 +1323,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   two.setSandboxHandler(() => response({fake: false, sandboxes: ['api', 'web'].map((id) => ({name: id, status: 'running', detail: ''}))})); await two.tickPoll();
   const twoCards = () => two.els['terminal-grid'].children.filter((n) => n.className.split(' ').includes('terminal-card')); const isSelected = (n) => n.className.split(' ').includes('selected');
   assert.equal(twoCards().length, 2); assert.deepEqual(twoCards().map(isSelected), [true, false], 'one sandbox is shown at a time');
-  const navItems = () => two.els['sandbox-nav'].children.map((n) => n.className === 'nav-separator' ? (n.hidden ? null : '|') : n.children[1].textContent).filter(Boolean);
+  const navItems = () => two.els['sandbox-nav'].children.filter((n) => n.className !== 'term-tabs').map((n) => n.className === 'nav-separator' ? (n.hidden ? null : '|') : n.children[1].textContent).filter(Boolean);
   assert.deepEqual(navItems(), ['api', 'web'], 'no separator while every sandbox runs');
-  two.els['sandbox-nav'].children.at(-2).click(); assert.deepEqual(twoCards().map(isSelected), [false, true], 'the sidebar switches it');
+  two.els['sandbox-nav'].children.at(-3).click(); assert.deepEqual(twoCards().map(isSelected), [false, true], 'the sidebar switches it');
   two.setSandboxHandler(() => response({fake: false, sandboxes: [{name: 'api', status: 'stopped', detail: ''}, {name: 'web', status: 'running', detail: ''}]})); await two.tickPoll();
   assert.deepEqual(navItems(), ['web', '|', 'api'], 'running sandboxes first, the stopped one below a separator');
   two.setSandboxHandler(() => response({fake: false, sandboxes: [{name: 'api', status: 'running', detail: ''}]})); await two.tickPoll(); assert.deepEqual(twoCards().map(isSelected), [true], 'a removed selection falls back to the first');
@@ -1365,7 +1368,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     live.win.listeners.blur(); clock += 6000; live.win.listeners.focus(); await flush(); assert.equal(pings().length, 3, 'focus after a long blur probes');
     const [id, timer] = probeTimers()[0]; live.timeouts.delete(id); timer.fn(); await flush();
     assert.equal(live.sockets[0].readyState, 3, 'no answer: the socket is dropped'); assert.equal(live.sockets.length, 2, 'and the terminal attaches again at once');
-    assert.equal(live.card().children[5].children[2].dataset.state, 'connecting', 'shown as reconnecting');
+    assert.equal(live.card().children[4].children[2].dataset.state, 'connecting', 'shown as reconnecting');
     live.sockets[1].open(); await flush();
     const logs = live.requests.filter((r) => r.path === '/api/page-log').map((r) => JSON.parse(r.body).events.map((e) => e.e));
     assert.equal(logs.length, 1, 'the socket opening after a timeout sends the page log'); assert.deepEqual(logs[0].slice(-4), ['probe-timeout', 'ws-close', 'ws-connect', 'ws-open']);
@@ -1384,34 +1387,34 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(phone.terminals.at(-1).focusCount, undefined, 'connecting must not pop up the on-screen keyboard');
   const fullscreenItem = (env) => { let found; const walk = (n) => { if (n.textContent === '全画面' && n.className?.includes('card-menu-item')) found = n; n.children.forEach(walk); }; walk(env.card().children[2]); return found; };
   assert.equal(fullscreenItem(phone).hidden, true, 'no fullscreen where the browser cannot'); assert.equal(fullscreenItem(desk).hidden, false, 'fullscreen sits in the ⋯ menu');
-  assert.equal(phone.card().children[5].children[2].hidden, true, 'being connected needs no label'); assert.equal(phone.card().children[5].children[3].hidden, true, 'nor the size');
+  assert.equal(phone.card().children[4].children[2].hidden, true, 'being connected needs no label'); assert.equal(phone.card().children[4].children[3].hidden, true, 'nor the size');
   phone.keys().find(b => b.textContent === '⇧Tab').click(); assert.deepEqual(phone.sockets.at(-1).sent.filter(m => m.type === 'input').map(m => m.data), ['\x1b[Z']);
   ok('touch screens: no automatic terminal focus, Shift+Tab key, and no fullscreen button where unsupported');
 
   {
   const old = await environment({status: 'running'}); await flush();
-  assert.equal(old.card().children[4].hidden, true, 'no terminal tabs where the image has only main');
+  assert.equal(termTabsOf(old).hidden, true, 'no terminal tabs where the image has only main');
   let names = ['main', '2'];
   const multi = await environment(); multi.setTermHandler((path, opt) => {
     if (opt?.method === 'POST') { names = names.filter(n => !path.endsWith('/terminals/' + n + '/kill')); return response({ok: true}); }
     return response({terminals: names, multi: true});
   });
   multi.buttons()[0].click(); await flush();
-  const termTabs = multi.card().children[4]; const tabs = () => termTabs.children; const tab = label => tabs().find(t => t.children?.[0]?.textContent === label);
-  assert.equal(termTabs.hidden, false); assert.deepEqual(tabs().map(t => t.children.length ? t.children[0].textContent : t.textContent), ['1', '2', '＋']);
-  assert.equal(tab('1').attributes['aria-selected'], 'true');
+  const termTabs = termTabsOf(multi); const tabs = () => termTabs.children; const tab = label => tabs().find(t => termName(t) === 'ターミナル ' + label);
+  assert.equal(termTabs.hidden, false); assert.deepEqual(tabs().map(t => termName(t) || t.textContent), ['ターミナル 1', 'ターミナル 2', '＋']);
+  assert.equal(tab('1').attributes['aria-current'], 'true');
   multi.buttons()[2].click(); await flush(); assert.match(multi.sockets.at(-1).url, /[?&]term=main(&|$)/); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/);
   multi.sockets.at(-1).open();
   tab('2').children[0].click(); await flush(); assert.equal(multi.sockets.at(-2).readyState, 3, 'the other session is detached'); assert.match(multi.sockets.at(-1).url, /term=2(&|$)/); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/);
-  tabs().at(-1).click(); await flush(); const created = multi.sockets.at(-1); assert.match(created.url, /term=3&new=1$/); assert.deepEqual(tabs().map(t => t.children[0]?.textContent), ['1', '2', '3', undefined]);
-  names = ['main', '2', '3']; created.open(); created.receive('$ '); await flush(); assert.deepEqual(tabs().map(t => t.children[0]?.textContent), ['1', '2', '3', undefined]);
+  tabs().at(-1).click(); await flush(); const created = multi.sockets.at(-1); assert.match(created.url, /term=3&new=1$/); assert.deepEqual(tabs().map(termName), ['ターミナル 1', 'ターミナル 2', 'ターミナル 3', undefined]);
+  names = ['main', '2', '3']; created.open(); created.receive('$ '); await flush(); assert.deepEqual(tabs().map(termName), ['ターミナル 1', 'ターミナル 2', 'ターミナル 3', undefined]);
   created.close(1006); await flush(); await multi.tickReconnect(); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/, 'a dropped connection does not start an ended session again');
   multi.sockets.at(-1).open();
   names = ['main', '2']; multi.sockets.at(-1).close(1000); await flush();
-  assert.match(multi.sockets.at(-1).url, /term=2(&|$)/, 'after exit the neighbouring session is shown'); assert.equal(tab('2').attributes['aria-selected'], 'true'); assert.equal(tab('3'), undefined);
+  assert.match(multi.sockets.at(-1).url, /term=2(&|$)/, 'after exit the neighbouring session is shown'); assert.equal(tab('2').attributes['aria-current'], 'true'); assert.equal(tab('3'), undefined);
   multi.sockets.at(-1).open(); multi.setConfirm(true); tab('2').children[1].click(); await flush();
   const kill = multi.requests.find(r => r.path === '/api/sandboxes/api/terminals/2/kill'); assert.equal(kill.method, 'POST'); assert.equal(kill.headers['X-CSRF-Token'], 'csrf123');
-  assert.match(multi.confirmations.at(-1), /ターミナル 2 を終了/); assert.match(multi.sockets.at(-1).url, /term=main(&|$)/); assert.deepEqual(tabs().map(t => t.children[0]?.textContent), ['1', undefined]);
+  assert.match(multi.confirmations.at(-1), /ターミナル 2 を終了/); assert.match(multi.sockets.at(-1).url, /term=main(&|$)/); assert.deepEqual(tabs().map(termName), ['ターミナル 1', undefined]);
   assert.deepEqual([...multi.stored.entries()], [['iwato-term:api', 'main']], 'only the shown terminal is stored');
   const opened = await environment({status: 'running', search: '?term=2&sandbox=api', terms: ['main', '2']}); await flush();
   assert.match(opened.sockets.at(-1)?.url || '', /term=2(&|$)/, 'a notification click opens and attaches its terminal'); assert.equal(opened.location.search, '', 'the request leaves the URL');
@@ -1429,9 +1432,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     return response({terminals: names, outdated, multi: true});
   });
   up.buttons()[0].click(); await flush(); up.buttons()[2].click(); await flush();
-  const notice = up.card().children[8], termTabs = up.card().children[4]; const tab = label => termTabs.children.find(t => t.children?.[0]?.textContent?.startsWith(label));
+  const notice = up.card().children[7], termTabs = termTabsOf(up); const tab = label => termTabs.children.find(t => termName(t) === 'ターミナル ' + label);
   assert.equal(notice.hidden, false, 'the shown session runs an older version'); assert.match(notice.children[0].textContent, /ターミナル 2 は古いバージョン/);
-  assert.equal(tab('2').children[0].children.at(-1).textContent, '更新'); assert.equal(tab('1').children[0].children.length, 0);
+  assert.equal(tab('2').children[0].children.at(-1).textContent, '更新'); assert.equal(tab('1').children[0].children.length, 1);
   const before = up.sockets.at(-1); before.open();
   notice.children[1].click(); await flush(); assert.match(up.confirmations.at(-1), /ターミナル 2 を再起動/); assert.equal(up.requests.filter(r => r.path.endsWith('/kill')).length, 0, 'declined: nothing ends');
   up.setConfirm(true); notice.children[1].click(); await flush();
@@ -1439,16 +1442,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(before.readyState, 3); assert.match(up.sockets.at(-1).url, /term=2&new=1&restart=1$/, 'the session starts again'); assert.equal(notice.hidden, true);
   const surface = up.card().children.find(c => c.className === 'terminal-surface');
   assert.equal(surface.dataset.restarting, 'true', 'the old screen hides'); assert.equal(surface.children[1].hidden, false); assert.equal(surface.children[1].children[1].textContent, '再起動しています…');
-  names = ['main', '2']; outdated = []; up.sockets.at(-1).open(); up.sockets.at(-1).receive('$ '); await flush(); assert.equal(notice.hidden, true); assert.equal(tab('2').children[0].children.length, 0);
+  names = ['main', '2']; outdated = []; up.sockets.at(-1).open(); up.sockets.at(-1).receive('$ '); await flush(); assert.equal(notice.hidden, true); assert.equal(tab('2').children[0].children.length, 1);
   assert.equal(surface.dataset.restarting, 'false', 'its first output shows'); assert.equal(surface.children[1].hidden, true);
   tab('1').children[0].click(); await flush(); assert.equal(notice.hidden, true, 'an up-to-date session shows no notice');
   }
   {
   const prep = await environment({status: 'running', terms: ['main']}); let imageState = {phase: 'checking', current: 'runtime', message: 'イメージを確認しています…'};
   prep.setSandboxHandler(() => response({fake: false, sandboxes: [{...prep.sandbox}], images: imageState})); await prep.tickPoll();
-  prep.setTermHandler(() => response({terminals: ['main'], outdated: ['main'], multi: true})); assert.equal(prep.card().children[8].hidden, true);
+  prep.setTermHandler(() => response({terminals: ['main'], outdated: ['main'], multi: true})); assert.equal(prep.card().children[7].hidden, true);
   imageState = {phase: 'ready'}; await prep.tickPoll(); await flush();
-  assert.equal(prep.card().children[8].hidden, false, 'sessions are listed again once the images are ready');
+  assert.equal(prep.card().children[7].hidden, false, 'sessions are listed again once the images are ready');
   }
   ok('a session running an older version is marked, and its notice restarts it after a confirmation');
   }
@@ -1670,9 +1673,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('attaching on a running sandbox offers a restart; あとで leaves the card marked 再起動待ち');
 
   // Terminals from before the change are marked; main's notice restarts the sandbox.
-  const tabs = pv.card().children[4].children;
-  assert.deepEqual(tabs.slice(0, 3).map((t) => t.children[0].children.map((c) => c.textContent)), [['再起動待ち'], ['再起動待ち'], []]);
-  const notice = pv.card().children[8]; assert.equal(notice.hidden, false); assert.equal(notice.dataset.kind, 'provider');
+  const tabs = termTabsOf(pv).children;
+  assert.deepEqual(tabs.slice(0, 3).map((t) => t.children[0].children.slice(1).map((c) => c.textContent)), [['再起動待ち'], ['再起動待ち'], []]);
+  const notice = pv.card().children[7]; assert.equal(notice.hidden, false); assert.equal(notice.dataset.kind, 'provider');
   assert.match(notice.children[0].textContent, /サンドボックスを再起動すると反映/); assert.equal(notice.children[1].textContent, 'サンドボックスを再起動');
   pv.setConfirm(true); notice.children[1].click(); await flush();
   assert.match(pv.confirmations.at(-1), /「api」を再起動しますか/);
@@ -1699,7 +1702,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const ff = await environment({fake: false, status: 'stopped'});
   ff.setStartHandler(() => { ff.sandbox.status = 'error'; ff.sandbox.detail = reason; return response({error: reason}, 500); });
   ff.buttons()[0].click(); await flush();
-  assert.match(ff.card().children[7].children[0].textContent, /^起動できませんでした: OpenShell がサンドボックスの設定を受け付けません/);
+  assert.match(ff.card().children[6].children[0].textContent, /^起動できませんでした: OpenShell がサンドボックスの設定を受け付けません/);
   assert.equal(ff.card().children[1].textContent, reason, 'the card shows the reason once the start failed');
   assert.equal(ff.card().children[1].dataset.state, 'error');
   assert.equal(ff.card().children[0].children[1].textContent, 'エラー');
@@ -1721,7 +1724,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   other.setConfirm(true); stop.click(); await flush();
   assert.match(other.confirmations.at(-1), /起動を中止しますか/);
   assert(other.requests.some((r) => r.path === '/api/sandboxes/api/stop' && r.method === 'POST'));
-  assert.match(other.card().children[7].children[0].textContent, /^起動を待つのをやめました/);
+  assert.match(other.card().children[6].children[0].textContent, /^起動を待つのをやめました/);
   ok('a start in progress elsewhere shows 起動中; 起動を中止 gives it up');
   }
 
@@ -1735,7 +1738,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   st.click(); await flush();
   assert.equal(stop.disabled, false); assert.equal(stop.textContent, '起動を中止'); assert.equal(own.buttons()[4].disabled, false, 'delete stays available');
   own.setConfirm(true); stop.click(); await flush();
-  assert.equal(own.card().children[7].children[0].textContent, '起動を待つのをやめました。');
+  assert.equal(own.card().children[6].children[0].textContent, '起動を待つのをやめました。');
   assert.equal(st.disabled, false); assert.equal(st.textContent, '起動');
   ok('giving up this page\'s own start shows no start error');
   }
@@ -2943,11 +2946,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const st = await environment({status: 'running', terms: ['main', '2']}); await flush();
   const nav = st.els['sandbox-nav'].children.find((n) => n.className.includes('nav-sandbox'));
   const navMarked = () => !walk(nav, (n) => n.className === 'stopped-mark')[0].hidden;
-  const tabMarked = (name) => walk(st.card(), (n) => n.className.split(' ').includes('term-select') && n.title.startsWith('ターミナル ' + name)).some((n) => n.children.some((c) => c.className === 'stopped-mark'));
+  const tabMarked = (name) => walk(termTabsOf(st), (n) => n.className.split(' ').includes('term-select') && n.title.startsWith('ターミナル ' + name)).some((n) => n.children.some((c) => c.className === 'stopped-mark'));
   assert(!navMarked());
   st.sandbox.stopped = {main: 100, 2: 100, 'Bad!': 5}; await st.tickPoll();
   assert(navMarked() && tabMarked('2') && !tabMarked('main'), 'the terminal shown is seen; the other is marked');
-  walk(st.card(), (n) => n.className.split(' ').includes('term-select') && n.title.startsWith('ターミナル 2'))[0].click(); await flush();
+  walk(termTabsOf(st), (n) => n.className.split(' ').includes('term-select') && n.title.startsWith('ターミナル 2'))[0].click(); await flush();
   assert(!navMarked() && !tabMarked('2'), 'viewing it clears the mark');
   walk(st.card(), (n) => n.className.split(' ').includes('card-tab') && n.textContent === 'ポリシー')[0].click(); await flush();
   st.sandbox.stopped = {main: 100, 2: 200}; await st.tickPoll();
@@ -3111,10 +3114,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(card.children[2].children[0].children[0].textContent, 'Terminal'); assert.equal(card.attributes['aria-label'], 'api terminal');
   en.setStartHandler(() => response({error: '起動処理が進行中です', code: 'busy_start'}, 409));
   start.click(); await flush();
-  assert.equal(card.children[7].children[0].textContent, 'Could not start: The sandbox is starting.', 'the code is translated');
+  assert.equal(card.children[6].children[0].textContent, 'Could not start: The sandbox is starting.', 'the code is translated');
   en.setStartHandler(() => response({error: 'サーバーの文', code: 'not_known'}, 500));
   start.click(); await flush();
-  assert.equal(card.children[7].children[0].textContent, 'Could not start: サーバーの文', 'an unknown code shows the server\'s text');
+  assert.equal(card.children[6].children[0].textContent, 'Could not start: サーバーの文', 'an unknown code shows the server\'s text');
   en.context.window.IwatoI18n.setPreference('ja'); await flush();
   assert.equal(card.children[0].children[1].textContent, '未作成'); assert.equal(start.textContent, '起動');
   ok('English: the sidebar, the card and coded errors; Japanese again without a reload');
@@ -3395,7 +3398,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     env.buttons()[2].click(); await flush(); env.sockets.at(-1).open();
     const resCount = () => env.requests.filter((r) => r.path.startsWith('/api/resources')).length;
     const resTick = async () => { env.intervals.find((i) => i.ms === 4000).fn(); await flush(); };
-    const surface = env.card().children[5], viewport = env.win.visualViewport;
+    const surface = env.card().children[4], viewport = env.win.visualViewport;
     await resTick();
     const afterInitial = resCount();
     // Open keyboard: polling pauses.
@@ -3431,7 +3434,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const uCount = () => unloaded.requests.filter((r) => r.path.startsWith('/api/resources')).length;
     assert.equal(uCount(), 1, 'initial /api/resources failed so resStore.loaded stays false');
     unloaded.buttons()[2].click(); await flush(); unloaded.sockets.at(-1).open();
-    unloaded.document.activeElement = unloaded.card().children[5].children[0];
+    unloaded.document.activeElement = unloaded.card().children[4].children[0];
     unloaded.win.visualViewport.height = 450; unloaded.win.visualViewport.listeners.resize(); await flush();
     unloaded.win.visualViewport.height = 800; unloaded.win.visualViewport.listeners.resize(); await flush();
     assert.equal(uCount(), 2, 'closing keyboard refreshes immediately while !resStore.loaded even within 4s');

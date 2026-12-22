@@ -8,7 +8,8 @@ Iwato itself keeps each terminal's screen and scrollback, so you can close the b
 
 - Restarting or updating Iwato does not end the main terminal or the extra ones. When you open them again, the screen comes back from the last output (up to 1 MiB)
 - Ending the main shell with `exit` ends only that terminal; the next time you open it, a new shell starts
-- Open more terminals with ＋ (**New terminal**) above the terminal. The tabs are numbered in the order the terminals started: closing one renumbers those after it, and a new one comes last
+- The sidebar lists every sandbox's terminals under its name; click one to show it. Open more with ＋ beside the sandbox's name, and end one with × on its row. A terminal shows the title its program set, or **Terminal N**. They are listed, and N counted, in the order they started; a new one comes last. On a phone the bar at the top names the terminal in view and counts what waits for you elsewhere (**Waiting: N**: terminals and agents' proposals); tap it to open the list
+- The dot before a terminal says what its program reports of itself (Claude Code, Codex and others do): pulsing green while it works, amber while it waits for you, red after an error, a green ring when it is done, grey otherwise. Point at the row to read what it said
 - In a sandbox whose image has no daemon, extra terminals end when Iwato exits
 - When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back (the Files tab and the network drive show the working directory); recreating the sandbox brings the new daemon
 
@@ -19,7 +20,7 @@ In a full-screen program that does not use the mouse (less, man), the wheel and 
 ## Keyboard shortcuts
 
 - Ctrl+1 … Ctrl+9: show the Nth sandbox of the sidebar
-- Alt+1 … Alt+9: show the Nth terminal of the tabs, when the sandbox has several (with one terminal, the key goes to it)
+- Alt+1 … Alt+9: show the Nth terminal of the shown sandbox, when the sandbox has several (with one terminal, the key goes to it)
 - Ctrl+Tab: back to the previously shown sandbox; press it again to return. Hold Ctrl and press Tab more times to go further back through the recently shown sandboxes (Ctrl+Shift+Tab: the other way, Esc: cancel); releasing Ctrl shows the highlighted one
 
 They use Ctrl on a Mac too, and the terminal of the sandbox they show gets the keyboard. In a regular browser tab the browser takes these keys for its own tabs; they are meant for Iwato installed as an app, in its own window.
@@ -57,7 +58,7 @@ Turn on push notifications with **Turn on notifications** in the sidebar on each
 - when an agent that reports its own state (Claude Code, Codex and others that send OSC 7501) has finished, waits for you (an approval, an answer, a sign-in) or failed, with its own line about it. While it reports that it works, nothing is sent, however long its screen stays still. In sandboxes created before this feature, and with Claude Code before 2.1.295, only their bells are sent (recreate the sandbox, update Claude Code)
 - when a program that does not report its state rings the bell (BEL) or sends a desktop notification (OSC 9, OSC 777, OSC 99): at once, with its text (at most once a minute per terminal). A screen that stops changing sends nothing: to hear when a long command ends, make it ring (`make; printf '\a'`)
 
-Like Slack, notifications are sent only when no device is using Iwato (a page that is shown, has the focus, and was used within the last 5 minutes; a page left on screen while you work in another window does not count). While you use it, pending approvals are counted on their sandbox in the sidebar and in the page title, and stopped terminals get a mark in the sidebar and on the terminal's tab.
+Like Slack, notifications are sent only when no device is using Iwato (a page that is shown, has the focus, and was used within the last 5 minutes; a page left on screen while you work in another window does not count). While you use it, pending approvals are counted on their sandbox in the sidebar and in the page title, and stopped terminals get a mark on their row in the sidebar.
 
 On Windows, while you use the PC Iwato runs on (its keyboard or mouse within the last 5 minutes), notifications go only to the browser on that PC (at `http://127.0.0.1` or the page's tailnet address), not to phones or other devices, unless that browser has notifications off. After an update, open Iwato once on the PC.
 

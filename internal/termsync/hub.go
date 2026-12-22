@@ -290,6 +290,13 @@ func (h *Hub) Screen() (cols, rows int, lines []string) {
 	return cols, rows, lines
 }
 
+// Title is the title the program last set (OSC 0, 2).
+func (h *Hub) Title() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.term.Title()
+}
+
 // setSize sizes the program's terminal and the screen for a client.
 func (h *Hub) setSize(sz Size) error {
 	if err := h.resize(sz); err != nil {
