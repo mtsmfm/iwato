@@ -51,7 +51,7 @@ class Element {
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
-async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, androidApp = false, languages = ['ja-JP'], signedIn = !token} = {}) {
+async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, languages = ['ja-JP'], signedIn = !token} = {}) {
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
@@ -115,7 +115,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   const context = vm.createContext({
     // push: a browser with Web Push, already subscribed.
     // androidApp: installed (standalone) on an Android phone; share() fails with shareFailure (an error name) when set.
-    navigator: {languages, userAgent: androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async () => ({pushManager: {getSubscription: async () => ({toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}})}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
+    navigator: {languages, userAgent: androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async () => ({pushManager: {getSubscription: async () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', options: {applicationServerKey: subscriptionKey}, unsubscribe: async () => { requests.push({path: 'browser-unsubscribe'}); return true; }, toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}})}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
     window: win, document, location, history, URL, URLSearchParams, AbortController, ArrayBuffer, Uint8Array, Map, Set, Error, TypeError, console, localStorage: storage, sessionStorage: {getItem() { throw Error('sessionStorage must not be used'); }, setItem() { throw Error('sessionStorage must not be used'); }}, atob, TextDecoder, Blob, crypto: require('node:crypto').webcrypto,
     matchMedia: query => ({matches: (touch || androidApp) && query.includes('coarse') || androidApp && /hover: none|display-mode: standalone/.test(query)}), getComputedStyle: () => ({paddingTop: '12px', paddingBottom: '7px'}), ResizeObserver: class {observe() {} disconnect() {}}, WebSocket: Socket,
     setTimeout: (fn, ms) => { const id = ++sequence; timeouts.set(id, {fn, ms}); return id; }, clearTimeout: id => timeouts.delete(id),
@@ -143,7 +143,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path.startsWith('/api/provider') || path.startsWith('/api/oauth/') || path.includes('/providers/')) return providerHandler ? providerHandler(path, opt) : response({profiles: [], providers: []});
       if (path.startsWith('/api/log')) return path.includes('after=') ? response({lines: ['gateway: <b>ready</b>'], next: 3}) : response({lines: ['WSLc のドライバを起動しています…', 'building iwato-sandbox'], next: 2});
       if (path === '/api/push') return response(push ? {available: true, publicKey: 'B'.repeat(87)} : {available: false});
-      if (path === '/api/push/subscribe') return response({ok: true});
+      if (/^\/api\/push\/(un)?subscribe$/.test(path)) return response({ok: true});
       if (path === '/api/presence') return response({ok: true});
       if (path === '/api/page-log') return response({ok: true});
       if (path.startsWith('/api/hostcheck')) { const host = decodeURIComponent(path.split('host=')[1]); return response(hostHandler ? hostHandler(host) : {host, domain: host, filter: 'clean', rdap: 'found', registered: 1200000000}); }
@@ -3281,6 +3281,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(all(panel, (n) => n.className === 'res-head').map((n) => n.textContent), ['CPU', 'メモリ', 'ホーム']);
   assert(env.requests.some((r) => r.path === '/api/resources?focus=api'), 'the shown sandbox is the focus');
   ok('resources: the header row, the sidebar totals, the Resources tab');
+  }
+  {
+  const paths = async (subscriptionKey) => {
+    const env = await environment({push: true, subscriptionKey}); await flush();
+    return [env.requests.map((r) => r.path).filter((p) => /unsubscribe|push\/subscribe/.test(p)), env.els['push-button'].hidden];
+  };
+  const key = Uint8Array.from(atob('B'.repeat(87) + '='), (c) => c.charCodeAt(0));
+  assert.deepEqual(await paths(key.buffer), [['/api/push/subscribe'], true]);
+  assert.deepEqual(await paths(new Uint8Array(65).buffer), [['/api/push/unsubscribe', 'browser-unsubscribe'], false], 'a key from before a reset: subscribe again');
+  ok('push: a subscription made with another key is dropped and the button comes back');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -2112,7 +2112,14 @@
     state.pushKey = info.publicKey;
     const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
     state.pushRegistration = registration;
-    const existing = await registration.pushManager.getSubscription();
+    let existing = await registration.pushManager.getSubscription();
+    // Made with another key (before a reset): every push to it is refused.
+    const key = existing?.options?.applicationServerKey;
+    if (key && String(new Uint8Array(key)) !== String(vapidKey(info.publicKey))) {
+      await api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: existing.endpoint }) });
+      await existing.unsubscribe();
+      existing = null;
+    }
     // Once subscribed there is nothing left to do here; the server is told
     // again in case it lost the subscription.
     $('push-button').hidden = !!existing;

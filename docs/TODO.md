@@ -67,6 +67,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - [ ] Verify on real hardware: `GetLastInputInfo` from the tray app (typing on the PC keeps the phone quiet; a phone rings again once the PC is left 5 minutes; a locked PC)
 - [ ] Limit: at the PC, a push to this PC's subscription that fails (404/410 after its browser data was cleared, or another error) is not sent to the other devices instead
+- [ ] Limit: a browser on this PC with notifications on at both `127.0.0.1` and the tailnet address shows each push twice
 - [ ] A subscription the push service refuses with 403 is kept and fails at every push. A 403 can also mean a wrong clock, which would remove every subscription: decide from the reasons the log shows
 
 - [ ] Limit: a terminal's mark goes after a reattach when its program's last OSC 7501 report fell out of the daemon's 1 MiB replay (over 1 MiB of output since, with no new report), though the agent still sits at done or blocked

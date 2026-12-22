@@ -17,5 +17,6 @@ This supersedes which browsers ADR 0041 counts as this PC's; the rest of it stay
 
 - At the PC, phones stay quiet at either address
 - The PC's subscription saved before this counts once its page is opened again
+- A browser on this PC with notifications on at both addresses shows each push twice: turn them off at one
 - Through `tailscale serve` (`-public-origin`) the PC's browser still does not count: the request comes from the proxy
 - Using another PC than the one Iwato runs on still counts as away, as in ADR 0041
