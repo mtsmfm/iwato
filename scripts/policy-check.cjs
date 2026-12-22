@@ -387,7 +387,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const manyRow = (host) => manyRows.filter({ has: page.locator('.review-many-host', { hasText: hostRE(host) }) });
     check(/^次の 2 件を承認しますか/.test(await page.locator('#confirm-text').innerText()) && await manyRows.count() === 2 && await page.locator('#confirm-ok').getAttribute('class') === 'button button-disconnect', 'the confirmation lists each proposal of the list, as a danger with a red one: ' + await page.locator('#confirm-text').innerText());
     const prRow = await manyRow(/api\.github\.com/).innerText();
-    check(/許可: POST/.test(prRow) && /トークン: github-personal を付ける/.test(prRow), 'a token that goes with it is said: ' + prRow);
+    check(/許可: POST/.test(prRow) && /トークン: github-personal を付ける/.test(prRow) && /api\.github\.com 自体は調べていません/.test(prRow), 'a token that goes with it is said, and that the host itself was not checked: ' + prRow);
     check(/webhook\.site は外部送信サービスです/.test(await manyRow(/webhook\.site/).locator('.review-many-warn[data-level=red]').innerText()), 'a red warning shows in the confirmation');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1) && await page.locator('#confirm-panel .login-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the confirmation fits its width');
     await page.screenshot({ path: path.join(dir, 'many-confirm.png') });
@@ -962,7 +962,10 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check((await expReview.locator('.review-rule').allInnerTexts()).join('|') === 'websocket の宛先を提案の範囲で検査して通す — ws.example/ws/** (read-only)', 'a websocket proposal is one row: ' + JSON.stringify(await expReview.locator('.review-rule').allInnerTexts()));
     const wsApprove = expReview.getByRole('button', { name: '承認', exact: true });
     await wsApprove.scrollIntoViewIfNeeded();
+    // It leaves the list when sent, before the rule is written.
+    const wsAnswer = page.waitForResponse((r) => /\/proposals\/approve$/.test(r.url()));
     await wsApprove.click();
+    await wsAnswer;
     await expItem(/ws\.example/).waitFor({ state: 'detached' });
     const wsYaml = await page.evaluate(async () => (await (await fetch('/api/sandboxes/experiment/policy/yaml')).json()).yaml);
     check(/host: ws\.example\n\s+port: 443\n\s+path: \/ws\/\*\*\n\s+protocol: websocket\n\s+access: read-only\n\s+enforcement: enforce/.test(wsYaml), 'approved, it stays a websocket endpoint with its path, enforced');

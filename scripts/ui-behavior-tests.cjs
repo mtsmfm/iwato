@@ -514,6 +514,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const warn = (c) => plain(A.hostWarnings({host: 'x.example', domain: 'x.example', exfil: '', filter: 'clean', rdap: 'found', ...c}, now * 1000)).map((w) => w.level + ' ' + w.text + ' / ' + w.detail);
   assert.deepEqual(warn({registered: now - 29 * day}), ['amber x.example は登録から 29 日のドメインです / RDAP の登録日: 2026-10-02。', 'ok 危険ドメインのチェック: 問題なし (x.example) / 1.1.1.2 の判定は問題なし。外部送信サービスの一覧に該当なし']);
   assert.deepEqual(warn({registered: now - 30 * day, filter: 'unknown'}), ['ok 危険ドメインのチェック: 問題なし (x.example) / 1.1.1.2 では確認できず。登録から 30 日 (2026-10-01)。外部送信サービスの一覧に該当なし']);
+  assert.match(warn({domain: 'example'})[0], /^ok 危険ドメインのチェック: 問題なし \(example\) \/ x\.example 自体は調べていません。/, 'the domain checked is said, not the host');
   assert.deepEqual(warn({rdap: 'unknown', filter: 'blocked'}).map((w) => w.split(' / ')[0]), ['red x.example は危険なドメインです'], 'red: no facts line');
   assert.deepEqual(plain(A.broadWrites([{kind: 'rule', host: '*.example.com', method: 'POST', path: '/a', checked: true, write: true}, {kind: 'rule', host: 'h', method: 'PUT', path: '/a', checked: true, write: true}, {kind: 'rule', host: 'h', method: '*', path: '**', checked: true, write: true}])), ['POST *.example.com/a', 'すべて h**'], 'a wildcard host or every path');
   ok('approve.js: the rows, the scope (as proposed when nothing was narrowed, the 16 limit), the host warnings, broad writes');

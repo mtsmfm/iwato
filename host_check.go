@@ -18,13 +18,16 @@ import (
 
 // The approval's host checks (ADR 0022): warnings, never blocks. They run
 // on the host with short timeouts and are cached; a lookup that fails says
-// "unknown" and nothing waits for it.
+// "unknown" and nothing waits for it. Only the registrable domain is ever
+// looked up: an agent chooses the names it proposes or is denied, and the
+// rest of a name would reach that domain's own DNS servers before any
+// approval, with whatever secret the agent put there.
 
 // HostCheck is what Iwato found about a host. Filter is the malware-
-// filtering resolver's answer ("blocked", "clean", "unknown", or
-// "skipped" for an address or a wildcard); Registered is the registrable
-// domain's registration time by RDAP (0: unknown, RDAP "found",
-// "unknown" or "skipped").
+// filtering resolver's answer for Domain, the registrable domain
+// ("blocked", "clean", "unknown", or "skipped" for an address or a name
+// without one); Registered is Domain's registration time by RDAP (0:
+// unknown, RDAP "found", "unknown" or "skipped").
 type HostCheck struct {
 	Host       string `json:"host"`
 	Domain     string `json:"domain,omitempty"`
@@ -79,7 +82,7 @@ func registeredDomain(name string) string {
 // hostLookups are the network lookups: the filtering resolver's verdict
 // and the registration time (zero: unknown).
 type hostLookups interface {
-	filter(ctx context.Context, host string) string
+	filter(ctx context.Context, domain string) string
 	registered(ctx context.Context, domain string) (time.Time, bool)
 }
 
@@ -120,10 +123,8 @@ func (c *hostChecker) Check(ctx context.Context, host string) HostCheck {
 		name = strings.TrimPrefix(name, ".")
 		out.Domain = registeredDomain(name)
 		var wg sync.WaitGroup
-		if !strings.Contains(host, "*") {
-			wg.Go(func() { out.Filter = c.look.filter(ctx, host) })
-		}
 		if out.Domain != "" {
+			wg.Go(func() { out.Filter = c.look.filter(ctx, out.Domain) })
 			wg.Go(func() {
 				out.RDAP = "unknown"
 				if t, ok := c.look.registered(ctx, out.Domain); ok {
@@ -185,8 +186,8 @@ func (n *netLookups) get(ctx context.Context, u, accept string) ([]byte, error) 
 	return io.ReadAll(io.LimitReader(res.Body, 1<<20))
 }
 
-func (n *netLookups) filter(ctx context.Context, host string) string {
-	b, err := n.get(ctx, n.dohURL+"?type=A&name="+url.QueryEscape(host), "application/dns-json")
+func (n *netLookups) filter(ctx context.Context, domain string) string {
+	b, err := n.get(ctx, n.dohURL+"?type=A&name="+url.QueryEscape(domain), "application/dns-json")
 	if err != nil {
 		return "unknown"
 	}

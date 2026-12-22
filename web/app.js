@@ -3248,7 +3248,7 @@
     // add (a refusal in error) and the warnings.
     async batchEntry(p) {
       const d = approveLogic.defaults(p);
-      const entry = { p, scope: d.scope, methods: d.methods, l4: d.l4, kept: d.kept, warns: this.reviewWarnings(p, d.rows).warns.filter((w) => w.level !== 'ok'), attach: [], offer: [], error: '' };
+      const entry = { p, scope: d.scope, methods: d.methods, l4: d.l4, kept: d.kept, warns: this.reviewWarnings(p, d.rows).warns.flatMap((w) => w.level !== 'ok' ? [w] : w.note ? [{ level: 'note', text: w.note }] : []), attach: [], offer: [], error: '' };
       try {
         const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/proposals/preview', { method: 'POST', body: JSON.stringify({ requestId: p.id, digest: p.digest, scope: d.scope }), timeoutMs: 30000 });
         entry.attach = credentialList(data?.attach);
