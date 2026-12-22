@@ -276,7 +276,7 @@ func TestMCPFlowCreatesTheProvider(t *testing.T) {
 	if !ok || p.MCP == nil || p.MCP.URL != o.url || !slices.Equal(p.MCP.ReadTools, []string{"get_job", "list_jobs"}) || p.Refresh == nil || p.Refresh.Status != "refreshed" || p.Refresh.NextRefreshAt == "" {
 		t.Fatalf("%+v", p)
 	}
-	if rules, err := providerInitialRules("iwato-mcp-mcp", "mcp"); err != nil || len(rules) != 1 {
+	if rules, err := providerInitialRules("iwato-mcp-mcp", "mcp"); err != nil || len(rules) != 2 {
 		t.Fatal(rules, err)
 	}
 	logs := o.logs.String()
@@ -493,7 +493,7 @@ func TestMCPToolsAllowed(t *testing.T) {
 	var tools []string
 	for _, r := range rules {
 		for _, e := range r.Endpoints {
-			if e.CredentialBinding != nil && e.CredentialBinding.Provider == "atlassian-oss" {
+			if e.CredentialBinding != nil && e.CredentialBinding.Provider == "atlassian-oss" && e.Mcp != nil {
 				tools = e.Rules[0].Allow.Params["name"].Any
 			}
 		}

@@ -52,7 +52,9 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] A reconnect that fails after its profile was made keeps the new profile and record: if the server changed its token endpoint or client type meanwhile, the old grant no longer refreshes (reconnect again)
 - [ ] The tool lists of attached sandboxes follow a reconnect only after a detach and attach
 - [ ] Two providers of the same server cannot be attached to one sandbox (OpenShell refuses one endpoint bound to two providers)
-- [ ] Proposals for an MCP server's host are refused when submitted (ADR 0039: one MCP contract per host and port, none in `policy.local`'s proposals). Follow OpenShell PR #4736 (keeps `mcp.versions`, refuses `allow_all_known_mcp_methods`): once it is in, write the provider's rule without `allow_all_known_mcp_methods` (the core methods listed), so that a proposal with the same versions matches
+- [ ] MCP proposals for an MCP server's host are refused when submitted (ADR 0039: one MCP contract per host and port, none in `policy.local`'s proposals; REST ones pass, ADR 0045). Follow OpenShell PR #4736 (keeps `mcp.versions`, refuses `allow_all_known_mcp_methods`): once it is in, write the provider's rule without `allow_all_known_mcp_methods` (the core methods listed), so that a proposal with the same versions matches
+
+- [ ] The rule `provider_NAME_blocked` (ADR 0045) works around OpenShell comparing inspection contracts per host and port, not per path. Report it upstream, and drop the rule once fixed
 
 ## Images (ADR 0004)
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
@@ -72,10 +73,17 @@ func TestMCPServerProfileAndRule(t *testing.T) {
 	if oauthCredentialKey(pm.Id) != "MCP_BOARD_TOKEN" || p.Guide != `claude mcp add --transport http board 'https://board.example.dev/mcp?x=1' --header 'Authorization: Bearer ${MCP_BOARD_TOKEN}'` {
 		t.Fatal(p.Guide)
 	}
-	e := initialEndpoints(t, pm.Id)
+	initial, err := providerInitialRules(pm.Id, "p")
+	if err != nil || len(initial) != 2 {
+		t.Fatal(initial, err)
+	}
+	e, b := initial["provider_p"].Endpoints, initial["provider_p_blocked"].Endpoints
 	if len(e) != 1 || e[0].Host != "board.example.dev" || e[0].Port != 443 || e[0].Path != "/mcp/**" || e[0].Protocol != "mcp" || !*e[0].Mcp.AllowAllKnownMcpMethods || !*e[0].Mcp.StrictToolNames ||
 		len(e[0].Rules) != 1 || e[0].Rules[0].Allow.Method != "tools/call" || !slices.Equal(e[0].Rules[0].Allow.Params["name"].Any, []string{"get_job", "list_jobs"}) {
 		t.Fatalf("%+v", e)
+	}
+	if len(b) != 1 || b[0].Host != "board.example.dev" || b[0].Path != mcpRESTPath || b[0].Protocol != "rest" || b[0].CredentialBinding == nil || len(b[0].DenyRules) != 1 || b[0].DenyRules[0].Method != "*" || b[0].DenyRules[0].Path != "**" {
+		t.Fatalf("%+v", b)
 	}
 	// No read tool: the core methods one by one, tools/call not among them.
 	m.ReadTools = nil
@@ -86,6 +94,9 @@ func TestMCPServerProfileAndRule(t *testing.T) {
 	rules, _ := r.expand(map[string]string{"provider": "board"})
 	for _, rule := range rules {
 		ep := rule.Endpoints[0]
+		if ep.Protocol != "mcp" {
+			continue
+		}
 		if *ep.Mcp.AllowAllKnownMcpMethods || len(ep.Rules) != len(mcpBaseMethods) || slices.ContainsFunc(ep.Rules, func(x types.L7Rule) bool { return x.Allow.Method == "tools/call" }) {
 			t.Fatalf("%+v", ep)
 		}
@@ -165,5 +176,43 @@ func TestMCPConfidentialClient(t *testing.T) {
 	f.authMethods = []string{"private_key_jwt"}
 	if _, err := o.Discover(ctx, f.url()); err == nil {
 		t.Fatal("private_key_jwt accepted")
+	}
+}
+
+// A sandbox the provider was attached to before the blocked REST endpoint
+// existed gets it when the tools are saved, once.
+func TestProviderEndpointsAddsMissing(t *testing.T) {
+	bound := &types.NetworkCredentialBinding{Provider: "board"}
+	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", CredentialBinding: bound}
+	rest := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: mcpRESTPath, Protocol: "rest", CredentialBinding: bound}
+	want := map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}, "board_blocked": {Endpoints: []v1.PolicyNetworkEndpoint{rest}}}
+	rules := map[string]v1.NetworkPolicyRule{"board": want["board"]}
+	for range 2 {
+		out, changed := withProviderEndpoints(rules, "board", want)
+		if e := out["board_blocked"].Endpoints; !changed || len(out) != 2 || len(e) != 1 || e[0].Path != mcpRESTPath {
+			t.Fatalf("%v %+v", changed, out)
+		}
+		rules = out
+	}
+	// The owner removed the MCP rule: saving does not put it back.
+	if _, changed := withProviderEndpoints(map[string]v1.NetworkPolicyRule{"board_blocked": want["board_blocked"]}, "board", want); changed {
+		t.Fatal("the removed rule came back")
+	}
+	if out, changed := withProviderEndpoints(rules, "other", want); changed || len(out) != 2 {
+		t.Fatalf("%v %+v", changed, out)
+	}
+}
+
+// A file path approved on the host of an MCP server whose URL has no path
+// (its endpoint is /**) takes neither the MCP rules nor the token.
+func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
+	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/**", Protocol: "mcp", Enforcement: v1.NetworkEnforcementModeEnforce,
+		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "tools/call"}}}, CredentialBinding: &types.NetworkCredentialBinding{Provider: "board"}}
+	files := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce,
+		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/files/**"}}}}
+	plan := inheritShadowed(approvedRule("files", v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{files}}),
+		map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}}, nil)
+	if e := plan.Endpoints; len(e) != 1 || e[0].Path != "/files/**" || len(e[0].Rules) != 1 || e[0].CredentialBinding != nil {
+		t.Fatalf("%+v", e)
 	}
 }

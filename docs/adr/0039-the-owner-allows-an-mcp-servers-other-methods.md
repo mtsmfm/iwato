@@ -1,6 +1,6 @@
 # 0039. The owner allows an MCP server's methods beyond the core by name
 
-- Status: Accepted
+- Status: Accepted; its "proposals for any MCP server Iwato connected stay impossible" superseded by [0045](0045-an-mcp-servers-other-paths-take-rest-rules.md) for REST paths
 - Date: 2026-12-19
 
 ## Context
