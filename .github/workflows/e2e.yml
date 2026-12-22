@@ -23,6 +23,8 @@ on:
       - "profiles/**"
       - "presets/**"
       - "scripts/fetch-vendor.py"
+      - "scripts/image-digests.sh"
+      - "scripts/image-sources.sh"
       - "web/vendor/manifest.json"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
@@ -165,26 +167,19 @@ jobs:
         env:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           ACTOR: ${{ github.actor }}
+          # main's run can write main's caches: no pull request's image there.
+          FROM: ${{ github.ref == 'refs/heads/main' && 'main' || 'any' }}
         run: |
-          digests=""
-          for name in iwato-gateway iwato-sandbox; do
-            ref=$REGISTRY/$name:src-$(scripts/image-sources.sh "${name#iwato-}")
-            for i in $(seq 40); do
-              d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest) || true
-              echo "$d" | grep -Eqx 'sha256:[0-9a-f]{64}' && break
-              # image.yml does not publish Dependabot's pull requests (their
-              # token cannot write packages): main's run tests the new image.
-              if [ "$ACTOR" = "dependabot[bot]" ]; then
-                echo "::notice::$ref is not published for Dependabot: TestDockerE2E runs once it is merged"
-                echo "skip=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              [ "$i" = 40 ] && { echo "::error::$ref is not published (image.yml publishes a pull request's images)"; exit 1; }
-              echo "waiting for $ref (image.yml)"
-              sleep 60
-            done
-            digests="$digests${digests:+,}$name=$d"
-          done
+          # image.yml does not publish Dependabot's pull requests (their
+          # token cannot write packages): main's run tests the new image.
+          tries=40
+          [ "$ACTOR" != "dependabot[bot]" ] || tries=1
+          if ! digests=$(scripts/image-digests.sh "$FROM" "$tries"); then
+            [ "$tries" = 1 ] || { echo "::error::the images are not published (image.yml publishes a pull request's images)"; exit 1; }
+            echo "::notice::the images are not published for Dependabot: TestDockerE2E runs once it is merged"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "ldflags=-X main.imageRegistry=$REGISTRY -X main.imageDigests=$digests" >> "$GITHUB_OUTPUT"
       - if: steps.images.outputs.skip != 'true'
         run: IWATO_E2E_DOCKER=1 go test -ldflags "${{ steps.images.outputs.ldflags }}" -run '^TestDockerE2E$' -v -timeout 28m .

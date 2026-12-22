@@ -1,27 +1,31 @@
 # Iwato's gateway and sandbox images for amd64 and arm64 (the sandbox image
 # carries Iwato's daemon cmd/iwato-entrypoint of the same commit). Each image
-# is tagged `src-<hash of its sources>` (scripts/image-sources.sh NAME) and
+# is tagged with the hash of its sources (scripts/image-sources.sh NAME) and
 # built only when that tag is not in ghcr.io yet (a run by hand builds both).
-# A push to main publishes it and points `edge` and `sha-<commit>` at it, or
-# at the existing src- image; the edge exes wait for and pin these (build.yml).
+# A push to main tags it `main-src-<hash>` and points `edge` and
+# `sha-<commit>` at it; the edge exes wait for and pin these (build.yml).
 # A pull request from a branch of this repository publishes its head's
-# images the same way under `pr-<N>`, for its exes (pr-build.yml); one from
-# a fork only builds them, so the Dockerfiles are checked before main.
-# Releases publish their own, tagged with the version (release.yml).
+# images as `src-<hash>` and `pr-<N>`, for its exes (pr-build.yml), or takes
+# main's; one from a fork only builds them, so the Dockerfiles are checked
+# before main. Releases publish their own (release.yml).
+#
+# Nothing a pull request made may reach main's images (docs/adr/0044): main
+# neither takes `src-` images nor reads pull requests' cache, and as a token
+# that writes packages can write any tag, no job with `packages: write` runs
+# a pull request's code. Its scripts run in `sources` and `daemon`; its
+# Dockerfiles, and the daemon they copy, are used only inside BuildKit.
+#
 # Each image and architecture builds natively on its own runner (no QEMU)
 # with a BuildKit cache per image and architecture, pushes by digest, and
 # the merge job puts the two architectures under the tags. The cache is
-# buildcache-<arch> in ghcr.io, written by every build that publishes (the
-# last one wins): main seldom builds, as merging only retags a pull
-# request's src- images, and the Actions cache keeps a pull request's
-# cache to that pull request. A build that does not publish writes there.
+# buildcache-main-<arch> (main) and buildcache-<arch> (pull requests) in
+# ghcr.io; a build that does not publish writes the Actions cache.
 name: image
 on:
+  # Every push: an image whose tag exists is not built again, and one whose
+  # build failed is built by the next push.
   push:
     branches: [main]
-    paths: ["sandboximage/**", "cmd/iwato-entrypoint/**", "internal/termd/**", "internal/rootsftp/**", "internal/openshell/gateway/**", "internal/openshell/wslc/driver.go", "go.mod", "go.sum", "scripts/build-entrypoint.sh", "scripts/image-sources.sh", ".github/workflows/image.yml"]
-  # Every push, so that pr-<N> always exists; an image whose src- tag
-  # exists is not built again.
   pull_request:
   workflow_dispatch:
 permissions:
@@ -36,19 +40,38 @@ env:
   # The sources are the pull request's head, as its exes have them.
   REF: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
-  plan:
+  sources:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: read
     outputs:
-      build: ${{ steps.plan.outputs.build }}
+      iwato-gateway: ${{ steps.hash.outputs.iwato-gateway }}
+      iwato-sandbox: ${{ steps.hash.outputs.iwato-sandbox }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.REF }}
           persist-credentials: false
+      - id: hash
+        run: |
+          for name in iwato-gateway iwato-sandbox; do
+            hash=$(scripts/image-sources.sh "${name#iwato-}")
+            echo "$name=$hash" >> "$GITHUB_OUTPUT"
+          done
+  # Which images to build, each image's source tag, and the digest of those
+  # not built.
+  plan:
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      iwato-gateway-tag: ${{ steps.plan.outputs.iwato-gateway-tag }}
+      iwato-sandbox-tag: ${{ steps.plan.outputs.iwato-sandbox-tag }}
+      iwato-gateway-digest: ${{ steps.plan.outputs.iwato-gateway-digest }}
+      iwato-sandbox-digest: ${{ steps.plan.outputs.iwato-sandbox-digest }}
+    steps:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: github.event_name != 'pull_request'
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -60,20 +83,55 @@ jobs:
         env:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+          MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          GATEWAY: ${{ needs.sources.outputs.iwato-gateway }}
+          SANDBOX: ${{ needs.sources.outputs.iwato-sandbox }}
         run: |
           build=""
           for name in iwato-gateway iwato-sandbox; do
-            ref=$REGISTRY/$name:src-$(scripts/image-sources.sh "${name#iwato-}")
-            if [ "$FORCE" != true ] && docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
-              echo "$ref exists, not building it"
-            else
-              build="$build${build:+,}\"$name\""
-            fi
+            hash=$GATEWAY
+            [ "$name" = iwato-gateway ] || hash=$SANDBOX
+            [[ $hash =~ ^[0-9a-f]{16}$ ]] || { echo "bad source hash for $name" >&2; exit 1; }
+            if [ "$MAIN" = true ]; then tags="main-src-$hash"; else tags="main-src-$hash src-$hash"; fi
+            digest=""
+            for tag in $tags; do
+              [ "$FORCE" != true ] || continue
+              d=$(docker buildx imagetools inspect "$REGISTRY/$name:$tag" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest) || true
+              if [[ $d =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "$name:$tag exists, not building it"
+                digest=$d
+                break
+              fi
+            done
+            [ -n "$digest" ] || build="$build${build:+,}\"$name\""
+            # The last one is what a build here publishes.
+            echo "$name-tag=${tags##* }" >> "$GITHUB_OUTPUT"
+            echo "$name-digest=$digest" >> "$GITHUB_OUTPUT"
           done
           echo "build=[$build]" >> "$GITHUB_OUTPUT"
-  images:
+  daemon:
     needs: plan
-    if: needs.plan.outputs.build != '[]'
+    if: contains(needs.plan.outputs.build, 'iwato-sandbox')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-entrypoint.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daemon
+          path: sandboximage/_entrypoint/
+          if-no-files-found: error
+          retention-days: 1
+  images:
+    needs: [plan, daemon]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build != '[]' && (needs.daemon.result == 'success' || needs.daemon.result == 'skipped') }}
     strategy:
       matrix:
         name: ${{ fromJSON(needs.plan.outputs.build) }}
@@ -90,21 +148,28 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+      CONTEXT: ${{ matrix.name == 'iwato-gateway' && 'internal/openshell/gateway' || 'sandboximage' }}
+      MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
+      # This job's token writes packages: it runs nothing from the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.REF }}
           persist-credentials: false
+      # A link could make the build read the runner's files (the registry
+      # login) or the download below write outside the context.
+      - name: Refuse links in the build context
+        run: |
+          [ "$(git cat-file -t "HEAD:$CONTEXT")" = tree ] || { echo "$CONTEXT is not a folder" >&2; exit 1; }
+          links=$(git ls-tree -r HEAD -- "$CONTEXT" | grep -v '^100' || true)
+          [ -z "$links" ] || { echo "not a regular file: $links" >&2; exit 1; }
       - id: openshell
         run: echo "version=$(sed -n 's/^\s*OpenShellVersion\s*= "\(.*\)"$/\1/p' internal/openshell/wslc/driver.go)" >> "$GITHUB_OUTPUT"
       - if: matrix.name == 'iwato-sandbox'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          go-version-file: go.mod
-      - if: matrix.name == 'iwato-sandbox'
-        run: scripts/build-entrypoint.sh
-        env:
-          ARCHES: ${{ matrix.arch }}
+          name: daemon
+          path: sandboximage/_entrypoint
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: env.PUBLISH == 'true'
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -115,15 +180,16 @@ jobs:
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ matrix.name == 'iwato-gateway' && 'internal/openshell/gateway' || 'sandboximage' }}
+          context: ${{ env.CONTEXT }}
           target: ${{ matrix.name == 'iwato-gateway' && 'gateway' || '' }}
           build-args: OPENSHELL_TAG=v${{ steps.openshell.outputs.version }}
           platforms: linux/${{ matrix.arch }}
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: |
-            type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
-            type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
-          cache-to: ${{ env.PUBLISH == 'true' && format('type=registry,ref={0}:buildcache-{1},mode=max', env.IMAGE, matrix.arch) || format('type=gha,mode=max,scope={0}-{1}', matrix.name, matrix.arch) }}
+            type=registry,ref=${{ env.IMAGE }}:buildcache-main-${{ matrix.arch }}
+            ${{ env.MAIN != 'true' && format('type=registry,ref={0}:buildcache-{1}', env.IMAGE, matrix.arch) || '' }}
+            ${{ env.MAIN != 'true' && format('type=gha,scope={0}-{1}', matrix.name, matrix.arch) || '' }}
+          cache-to: ${{ env.PUBLISH == 'true' && format('type=registry,ref={0}:buildcache-{1}{2},mode=max', env.IMAGE, env.MAIN == 'true' && 'main-' || '', matrix.arch) || format('type=gha,mode=max,scope={0}-{1}', matrix.name, matrix.arch) }}
       - if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -146,15 +212,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
       packages: write
     env:
       BUILT: ${{ contains(fromJSON(needs.plan.outputs.build), matrix.name) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.REF }}
-          persist-credentials: false
       - if: env.BUILT == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -169,21 +230,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
-          NAME: ${{ matrix.name }}
+          TAG: ${{ needs.plan.outputs[format('{0}-tag', matrix.name)] }}
+          FOUND: ${{ needs.plan.outputs[format('{0}-digest', matrix.name)] }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          src=$(scripts/image-sources.sh "${NAME#iwato-}")
           set --
           if [ "$BUILT" = true ]; then
             for d in "$RUNNER_TEMP"/digests/*; do set -- "$@" "$IMAGE@sha256:${d##*/}"; done
             [ $# -eq 2 ] || { echo "expected 2 digests, got: $*" >&2; exit 1; }
-            set -- -t "$IMAGE:src-$src" "$@"
+            set -- -t "$IMAGE:$TAG" "$@"
           else
-            set -- "$IMAGE:src-$src"
+            set -- "$IMAGE@$FOUND"
           fi
           if [ -n "$PR" ]; then
             docker buildx imagetools create -t "$IMAGE:pr-$PR" "$@"
+            docker buildx imagetools inspect "$IMAGE:pr-$PR"
           else
             docker buildx imagetools create -t "$IMAGE:edge" -t "$IMAGE:sha-${GITHUB_SHA::7}" "$@"
+            docker buildx imagetools inspect "$IMAGE:edge"
           fi
-          docker buildx imagetools inspect "$IMAGE:src-$src"

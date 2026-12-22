@@ -1,8 +1,8 @@
 # A pull request from a branch of this repository gets the pre-release
 # `pr-<N>`: the exes of its head commit, pinned like the edge exes to the
-# images of their own sources (src-<hash>, which image.yml publishes for
-# these pull requests too), and iwato-build.json with the pull request's
-# number and title. Every push replaces it; closing or merging the pull
+# images of their own sources (scripts/image-digests.sh; image.yml publishes
+# them for these pull requests too), and iwato-build.json with the pull
+# request's number and title. Every push replaces it; closing or merging the pull
 # request deletes it and its tag; a comment on the pull request links its
 # exes (scripts/pr-build-comment.sh). The settings install it (update.go,
 # docs/adr/0019). Forks and Dependabot get nothing: their token is read-only.
@@ -59,15 +59,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          digests=""
-          for name in iwato-gateway iwato-sandbox; do
-            ref=$REGISTRY/$name:src-$(scripts/image-sources.sh "${name#iwato-}")
-            until d=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest); echo "$d" | grep -Eqx 'sha256:[0-9a-f]{64}'; do
-              echo "waiting for $ref (image.yml)"
-              sleep 60
-            done
-            digests="$digests${digests:+,}$name=$d"
-          done
+          digests=$(scripts/image-digests.sh any 175)
           echo "pinning $digests"
           scripts/build-exe.sh --images "$REGISTRY" --image-tag "pr-$PR" --image-digests "$digests" --channel "pr-$PR" --repo "$GITHUB_REPOSITORY"
           scripts/build-meta.sh "pr-$PR" "$digests"
@@ -90,7 +82,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          # Not the head's: this job's token can replace any release.
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: scripts/pr-build-comment.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -130,7 +123,7 @@ jobs:
           upload "$tag" dist/iwato-build.json
           scripts/pr-build-comment.sh published "$HEAD_SHA"
   # The images' pr-<N> tags stay: in ghcr.io a tag goes only with its
-  # version, which src-<hash> (and maybe edge) share.
+  # version, which src-<hash> or main's tags share.
   cleanup:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04

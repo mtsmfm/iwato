@@ -1,6 +1,6 @@
 # 0024. Iwato only pulls its images
 
-- Status: Accepted
+- Status: Accepted; its image tags superseded by [0044](0044-mains-builds-take-nothing-from-pull-requests.md)
 - Date: 2026-11-10
 
 ## Context
