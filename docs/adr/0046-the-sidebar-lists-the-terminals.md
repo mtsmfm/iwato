@@ -1,4 +1,4 @@
-# 0045. The sidebar lists the terminals
+# 0046. The sidebar lists the terminals
 
 - Status: Accepted
 - Date: 2026-12-23
