@@ -143,6 +143,24 @@ func TestDaemon(t *testing.T) {
 		t.Fatalf("hello of a reattach: %+v", h)
 	}
 
+	// The running program's topic is replayed after more output than is kept.
+	const topic = "\x1b]6464;topic;eA==\x1b\\"
+	p := attach(t, bin, key, "4", "4", "--", "/bin/sh")
+	p.send(KindInput, []byte("sh -c 'printf \"\\033]6464;topic;eA==\\033\\\\\"; sleep 0.5; seq 300000; sleep 20'\n"))
+	p.waitFor(t, topic)
+	p.close()
+	for i := 0; p.hello.Offset == 0 && i < 50; i++ {
+		time.Sleep(100 * time.Millisecond)
+		p = attach(t, bin, key, "4", "4")
+		p.close()
+	}
+	p = attach(t, bin, key, "4", "4")
+	p.waitUntil(t, "the replay", func(seen string) bool { return len(seen) > len(topic) })
+	if !strings.HasPrefix(p.seen.String(), topic) || p.hello.Replay != RingSize+uint64(len(topic)) {
+		t.Fatalf("replay of %d starts with %.40q", p.hello.Replay, p.seen.String())
+	}
+	p.close()
+
 	// SIGTERM ends the daemon and its terminals.
 	d := attach(t, bin, key, "2", "2", "--", "/bin/sh")
 	d.send(KindInput, []byte("echo $$\n"))
