@@ -30,8 +30,8 @@ permissions:
   contents: read
 jobs:
   e2e:
-    # Each part takes about a minute, one check after another (they share the
-    # machine's DNS relay port).
+    # The checks run one after another (they share the machine's DNS relay
+    # port): each part takes about half.
     strategy:
       fail-fast: false
       matrix:
@@ -48,9 +48,8 @@ jobs:
       - name: Install ssh and socat
         run: |
           if ! command -v ssh >/dev/null || ! command -v socat >/dev/null; then
-            # The runner's package lists usually do; updating them takes 10 s.
-            install() { sudo apt-get -o Acquire::Retries=5 install -y openssh-client socat; }
-            install || { sudo apt-get -o Acquire::Retries=5 update; install; }
+            sudo apt-get -o Acquire::Retries=5 update
+            sudo apt-get -o Acquire::Retries=5 install -y openssh-client socat
           fi
       # The fake wslc reads the image's /etc/passwd from this machine and
       # the sandbox image's user is dev: the workload runs as dev, uid 1000
