@@ -39,9 +39,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.goto(url);
     const nav = (name) => page.locator('#sandbox-nav .nav-sandbox', { has: page.locator('.nav-name', { hasText: new RegExp('^' + name + '$') }) });
     const card = page.locator('.terminal-card.selected');
+    // On a phone the bar opens the list.
+    const openList = async () => { if (phone) await page.click('#nav-current'); };
     const start = async (name) => {
+      await openList();
       await nav(name).click();
-      await card.locator('.card-title', { hasText: name }).waitFor();
+      await card.locator('.card-title', { hasText: name }).waitFor({ state: 'attached' });
       await card.getByRole('button', { name: '起動' }).click();
       await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
     };
@@ -73,6 +76,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await panel.evaluate((p) => p.scrollWidth <= p.clientWidth + 1), 'the tab does not scroll sideways');
     await shot('tab.png');
 
+    await openList();
     await nav('experiment').click();
     await card.locator('.res-row .res-gpu').waitFor({ timeout: 15000 });
     await card.locator('.res-row').click();
@@ -156,6 +160,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await card.locator('.res-row').waitFor();
 
     // Stopped: only the home, in the header and the sidebar.
+    await openList();
     await nav('dev').click();
     await card.getByRole('button', { name: 'その他の操作' }).click();
     await card.getByRole('menuitem', { name: '停止', exact: true }).click();

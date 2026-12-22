@@ -892,10 +892,10 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.screenshot({ path: path.join(dir, 'stopped-policy.png'), fullPage: true });
     // experiment has a GitHub provider made before ADR 0022 (a profile of
     // its own): proposals there are plain approvals.
-    if (phone) await page.click('#menu-button').catch(() => {});
+    if (phone) await page.click('#nav-current');
     await page.locator('#sandbox-nav').getByText('experiment', { exact: true }).first().click();
     const exp = page.locator('.terminal-card.selected');
-    await exp.locator('.card-title, h2, h3', { hasText: 'experiment' }).first().waitFor().catch(() => {});
+    await exp.locator('.card-title, h2, h3', { hasText: 'experiment' }).first().waitFor({ state: 'attached' }).catch(() => {});
     const expStart = exp.getByRole('button', { name: '起動' });
     if (await expStart.isVisible() && await expStart.isEnabled()) { await expStart.click(); await page.waitForTimeout(1500); }
     await exp.locator('.card-tab', { hasText: 'ポリシー' }).click();

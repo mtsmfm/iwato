@@ -323,6 +323,25 @@
   function closeMenu() {
     $('sidebar').classList.remove('menu-open');
     $('menu-button').setAttribute('aria-expanded', 'false');
+    $('sidebar').classList.remove('list-open');
+    $('nav-current').setAttribute('aria-expanded', 'false');
+  }
+  // On phones the bar has the shown terminal, and how many others wait for
+  // the owner (a question, or an agent's proposal); a tap opens the list.
+  function renderNavCurrent() {
+    const card = cards.get(state.selected);
+    const title = card && !card.termTabs.hidden ? card.termTitleOf(card.termName) || t('term.name', { name: card.termLabel(card.termName) }) : '';
+    $('nav-current').dataset.state = title ? card.termStates.get(card.termName)?.state || '' : '';
+    $('nav-current-title').textContent = title || card?.sandbox.name || 'Iwato';
+    $('nav-current').disabled = !cards.size;
+    $('nav-current-sandbox').textContent = title ? card.sandbox.name : '';
+    let waiting = 0;
+    for (const other of cards.values()) {
+      for (const [name, item] of other.termStates) if (item.state === 'blocked' && (other !== card || name !== card.termName)) waiting += 1;
+      if (other !== card) waiting += other.policy?.waitingAgent?.length || 0;
+    }
+    $('nav-waiting').hidden = !waiting;
+    $('nav-waiting').textContent = t('nav.waiting', { count: waiting });
   }
 
   // Running sandboxes first; the rest below a separator; each group in the
@@ -495,6 +514,7 @@
   }
 
   function summary() {
+    renderNavCurrent();
     orderNav();
     renderPendingTotal();
     $('connection-count').textContent = String([...cards.values()].filter((card) => card.connection === 'connected').length);
@@ -5821,6 +5841,7 @@
     }
 
     renderTermTabs() {
+      renderNavCurrent();
       const unseen = this.stoppedUnseen();
       const names = this.termList();
       this.termTabs.hidden = !this.termMulti || this.sandbox.status !== 'running';
@@ -6957,8 +6978,21 @@
     if (url && typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
   });
   $('push-button').addEventListener('click', pushAction);
+  $('nav-current').addEventListener('click', () => {
+    const open = $('nav-current').getAttribute('aria-expanded') !== 'true';
+    closeMenu();
+    if (!open) return;
+    $('sidebar').classList.add('list-open');
+    $('nav-current').setAttribute('aria-expanded', 'true');
+    $('sandbox-nav').querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  });
+  // A tap beside the open list closes it (a dialog over it keeps it).
+  document.addEventListener('pointerdown', (event) => {
+    if ($('nav-current').getAttribute('aria-expanded') === 'true' && $('app-shell').contains(event.target) && !$('sidebar').contains(event.target) && !shown($('confirm-panel'))) closeMenu();
+  }, true);
   $('menu-button').addEventListener('click', () => {
     const open = $('menu-button').getAttribute('aria-expanded') !== 'true';
+    closeMenu();
     if (open) $('sidebar').classList.add('menu-open'); else closeMenu();
     $('menu-button').setAttribute('aria-expanded', String(open));
   });
@@ -6982,6 +7016,7 @@
       ...[...cards.values()].map((c) => [c.actionMenu, () => { c.closeActionMenu(); c.restoreFocus(); }])
     ];
     if ($('menu-button').getAttribute('aria-expanded') === 'true') first.push([$('sidebar-actions'), closeMenu]);
+    if ($('nav-current').getAttribute('aria-expanded') === 'true') first.push([$('sandbox-nav'), closeMenu]);
     const top = first.find(([node]) => shown(node));
     if (top) return top;
     if (at && [...cards.values()].some((c) => c.surface.contains(at) || c.editor.root.contains(at))) return null;

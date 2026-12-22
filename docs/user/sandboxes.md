@@ -20,7 +20,7 @@ A new sandbox starts and connects its terminal. The sandbox's card has **Start**
 
 The card's tabs are **Terminal**, **Policy**, **Files** and **Ports**, with the ⋯ menu at the end of the row. The menu opens the other views, **Links**, **Text**, **Network drive** and **Resources**, followed by the actions; the open view shows as a tab. While the agent's proposals wait, a line above the view shows them, with **Review** (the approval, or the policy tab when several wait) and **Later** (hidden until a new one arrives). See [terminals](terminals.md), [network policy](network-policy.md), [files and the network drive](files-and-editor.md) and [publishing](publishing.md).
 
-The sidebar lists the running sandboxes first and the others below a line. Drag one (on a phone, long-press its chip, then drag) or press Alt+↑/↓ on it to change its place within its group; the order is saved in Iwato's settings, so every device shows it.
+The sidebar lists the running sandboxes first and the others below a line. Drag one (on a phone, open the list, long-press it, then drag) or press Alt+↑/↓ on it to change its place within its group; the order is saved in Iwato's settings, so every device shows it.
 
 ## Resources
 

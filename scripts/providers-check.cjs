@@ -468,10 +468,11 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(await badge.isVisible(), 'あとで leaves the card marked 再起動待ち');
     await page.keyboard.press('Escape');
     check(await side.isHidden(), 'Escape closes the card\'s providers');
-    await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab .term-provider').first().waitFor();
+    await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab .term-provider').first().waitFor({ state: 'attached' });
     check(await card.locator('.term-notice[data-kind=provider]').isVisible(), 'the main terminal says it lacks the change');
     await shot('restart-pending.png');
     // A new terminal has the change.
+    if (phone) await page.click('#nav-current');
     await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-add').click();
     await page.waitForTimeout(800);
     check(await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab').nth(1).locator('.term-provider').count() === 0, 'a terminal opened after the change is not marked');
@@ -519,6 +520,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(shown.length > 0 && shown.every((v) => v.includes('再起動しています') && v.endsWith('label hidden: true')), 'the terminal says it restarts, without the connection state (' + shown.join(' / ') + ')');
     check(!(await badge.isVisible()) && await card.locator('.badge[data-state=running]').isVisible() && await card.locator('.terminal-placeholder').isHidden(), '今すぐ再起動 restarts, clears 再起動待ち and shows the terminal');
     await shot('restarted.png');
+    if (phone) await page.click('#nav-current');
     await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-add').click();
     await page.waitForTimeout(800);
     check(await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab .term-provider').count() === 0 && !(await card.locator('.term-notice[data-kind=provider]').isVisible()), 'after the restart no terminal lacks the change');

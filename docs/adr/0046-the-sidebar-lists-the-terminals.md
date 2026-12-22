@@ -11,7 +11,8 @@ Not chosen: one terminal per sandbox (an agent and a shell on the same files nee
 
 ## Decision
 
-- The sidebar lists each running sandbox's terminals under its name, on phones as chips after it, with the program's title and state. The row of tabs over the terminal goes
+- The sidebar lists each running sandbox's terminals under its name, with the program's title and state. The row of tabs over the terminal goes
+- On phones a bar names the terminal in view, with its state and how many others wait for the owner; a tap opens the same list over the terminal. A row of chips hid the waiting ones off the screen
 - The sandbox stays the unit of everything else: its entry opens it, keeps its place, its counts and Ctrl+1–9
 - The states come from memory in one request for all sandboxes, never from the engine
 
@@ -19,5 +20,6 @@ Not chosen: one terminal per sandbox (an agent and a shell on the same files nee
 
 - A terminal of another sandbox is one press away, and which one waits shows from anywhere
 - A terminal goes by its title, and by a number ("Terminal 2") only until its program sets one; a program that reports nothing has a grey dot
+- On phones, going to another terminal takes two taps
 - The sidebar is wider (248px), and its list scrolls sooner
 - A state can be up to 3 seconds late

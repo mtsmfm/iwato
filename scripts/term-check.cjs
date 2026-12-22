@@ -633,6 +633,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.waitForTimeout(300);
       const home = await page.locator('#sandbox-nav .nav-sandbox.active .nav-name').innerText();
       const screen = await card.locator('.iw-screen').elementHandle();
+      if (await page.locator('#nav-current').isVisible()) await page.click('#nav-current');
       await page.locator('#sandbox-nav').getByText('experiment', { exact: true }).first().click();
       // After the frame already scheduled when it was hidden.
       await screen.evaluate((el) => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -645,6 +646,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.waitForTimeout(1500);
       const hidden = { frames: traffic.frames - frames, mutations: await page.evaluate(() => { window.rowObserver.disconnect(); return window.rowMutations; }) };
       check(hidden.frames <= 6 && hidden.mutations === 0, 'output while another sandbox is shown: frames stop, nothing drawn (' + JSON.stringify(hidden) + ')');
+      if (await page.locator('#nav-current').isVisible()) await page.click('#nav-current');
       await page.locator('#sandbox-nav').getByText(home, { exact: true }).first().click();
       await page.waitForTimeout(300);
       const shown = await card.locator('.iw-term').evaluate((root) => {
@@ -677,6 +679,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // Ctrl-D ends a shell: an extra terminal gives way to main; main, the
     // last one, stops the sandbox (autostop.go), and the card shows it
     // stopped instead of the last screen.
+    if (await page.locator('#nav-current').isVisible()) await page.click('#nav-current');
     await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-add').click();
     await page.waitForTimeout(1000);
     const tabs = () => page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab').count();
