@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"encoding/base64"
 	"fmt"
 	"reflect"
 	"strings"
@@ -91,5 +92,33 @@ func TestStateKeepsAResizeToUndo(t *testing.T) {
 	b.Resize(40, 12)
 	if got, want := dump(b), dump(a); got != want {
 		t.Errorf("after sizing back:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A topic (iwato-topic) lasts as long as the program that told it.
+func TestTopic(t *testing.T) {
+	term := New(80, 24)
+	term.Statuses = true
+	tell := func(s string) {
+		term.Write([]byte("\x1b]6464;topic;" + base64.StdEncoding.EncodeToString([]byte(s)) + "\x1b\\"))
+	}
+	tell("検索を速くする")
+	term.Write([]byte("\x1b]7501;state=done\x1b\\"))
+	data, err := term.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if term, err = FromState(data); err != nil || term.Topic() != "検索を速くする" {
+		t.Fatal(term.Topic(), err)
+	}
+	term.Statuses = true
+	tell("a\x1b[2Jb")
+	if term.Topic() != "" {
+		t.Fatalf("control characters kept: %q", term.Topic())
+	}
+	tell("x")
+	term.ClearStatus()
+	if term.Topic() != "" {
+		t.Fatal("outlives its program")
 	}
 }

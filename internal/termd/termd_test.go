@@ -135,10 +135,31 @@ func TestDaemon(t *testing.T) {
 	g.waitFor(t, "Z-10")
 	g.send(KindInput, []byte("\x1a"))
 	g.waitUntil(t, "the job's stop", func(string) bool { return len(g.gone) == 2 })
+	// A topic alone counts as a report.
+	g.send(KindInput, []byte("sh -c 'printf \"\\033]6464;topic;eA==\\033\\\\\"; echo T-$((6+6)); sleep 0.3'\n"))
+	g.waitUntil(t, "the end of a job with a topic", func(string) bool { return len(g.gone) == 3 })
 	g.close()
 	if h := attach(t, bin, key, "3", "3").hello; !Has(h.Version, h.Capabilities, CapStatus) || h.Replay == 0 || h.Gone <= h.Offset || h.Gone > h.Offset+h.Replay {
 		t.Fatalf("hello of a reattach: %+v", h)
 	}
+
+	// The running program's topic is replayed after more output than is kept.
+	const topic = "\x1b]6464;topic;eA==\x1b\\"
+	p := attach(t, bin, key, "4", "4", "--", "/bin/sh")
+	p.send(KindInput, []byte("sh -c 'printf \"\\033]6464;topic;eA==\\033\\\\\"; sleep 0.5; seq 300000; sleep 20'\n"))
+	p.waitFor(t, topic)
+	p.close()
+	for i := 0; p.hello.Offset == 0 && i < 50; i++ {
+		time.Sleep(100 * time.Millisecond)
+		p = attach(t, bin, key, "4", "4")
+		p.close()
+	}
+	p = attach(t, bin, key, "4", "4")
+	p.waitUntil(t, "the replay", func(seen string) bool { return len(seen) > len(topic) })
+	if !strings.HasPrefix(p.seen.String(), topic) || p.hello.Replay != RingSize+uint64(len(topic)) {
+		t.Fatalf("replay of %d starts with %.40q", p.hello.Replay, p.seen.String())
+	}
+	p.close()
 
 	// SIGTERM ends the daemon and its terminals.
 	d := attach(t, bin, key, "2", "2", "--", "/bin/sh")

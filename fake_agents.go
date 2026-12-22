@@ -104,7 +104,7 @@ func (d *Fake) startAgents() {
 	}
 	d.mu.Unlock()
 	for _, a := range runs {
-		d.agentWrite(a, "\x1b]2;✳ "+a.title+"\x07"+fkBold+"> "+a.title+fkOff+"\r\n\r\n")
+		d.agentWrite(a, "\x1b]2;✳ Claude Code\x07\x1b]6464;topic;"+base64.StdEncoding.EncodeToString([]byte(a.title))+"\x1b\\"+fkBold+"> "+a.title+fkOff+"\r\n\r\n")
 		go func() {
 			for {
 				for _, s := range a.steps {

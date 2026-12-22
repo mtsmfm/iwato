@@ -149,6 +149,9 @@ func (s *Session) Screen() (cols, rows int, lines []string) { return s.hub.Scree
 // Title is the title the program last set.
 func (s *Session) Title() string { return s.hub.Title() }
 
+// Topic is what the program said it works on.
+func (s *Session) Topic() string { return s.hub.Topic() }
+
 // Dir is the terminal's working directory as far as known: the backend's
 // (Cwder), else the last one the shell reported (OSC 7); "" otherwise.
 func (s *Session) Dir(ctx context.Context) string {

@@ -1,0 +1,16 @@
+#!/bin/sh
+# iwato-topic TOPIC: names what the agent works on in Iwato's list of
+# terminals ("" clears it). An agent's commands have no terminal of their own,
+# or one the agent made: the outermost among the parents is the owner's.
+tty="" p=$$
+while [ "$p" -gt 1 ] 2>/dev/null; do
+  stat=$(cat "/proc/$p/stat" 2>/dev/null) || break
+  # After the command's name, which may hold spaces: state ppid pgrp session tty_nr
+  set -- "$1" ${stat##*) }
+  p=$3 n=$6
+  # Unix 98 terminals: majors 136 to 143
+  major=$((n >> 8 & 4095))
+  [ "$major" -ge 136 ] && [ "$major" -le 143 ] && tty=/dev/pts/$(((major - 136) * 256 + (n & 255 | n >> 12 & 1048320)))
+done
+[ -w "$tty" ] || { echo "iwato-topic: no terminal to tell" >&2; exit 1; }
+printf '\033]6464;topic;%s\033\\' "$(printf %s "$1" | tr -d '\000-\037' | base64 | tr -d '\n')" >"$tty"

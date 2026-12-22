@@ -521,6 +521,9 @@ func (t *Term) osc(data string) {
 			t.events = append(t.events, Event{Kind: EventClipboard, Text: string(b)})
 		}
 	case "6464":
+		if topic, ok := strings.CutPrefix(rest, "topic;"); ok && t.Statuses {
+			t.topic = truncateRunes(statusText(topic), maxTopic)
+		}
 		if url, ok := strings.CutPrefix(rest, "open;"); ok && len(url) <= maxLinkURL {
 			t.events = append(t.events, Event{Kind: EventOpen, Text: url})
 		}

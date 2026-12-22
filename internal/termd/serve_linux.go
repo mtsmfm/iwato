@@ -161,6 +161,9 @@ type daemon struct {
 	terms   map[string]*term
 }
 
+// maxTopic is the longest topic sequence kept (iwato-topic's; 60 characters show).
+const maxTopic = 4096
+
 // term is one terminal: a process on a PTY, its recent output and its
 // attached clients.
 type term struct {
@@ -178,6 +181,8 @@ type term struct {
 	shorter int // repaints holding the PTY a row shorter
 	clients map[*client]struct{}
 	gone    uint64 // the output's length at the last 'g'
+	topic   []byte // the sequence that last told a topic, and where it began
+	topicAt uint64
 	ended   bool
 	done    chan struct{}
 }
@@ -314,6 +319,11 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 		cols, rows = o.Cols, o.Rows
 	}
 	replay, offset := t.ring.Bytes()
+	if len(t.topic) > 0 && t.topicAt < offset {
+		// Told once, so the ring may have lost it: as if it came just before.
+		replay = append(append([]byte(nil), t.topic...), replay...)
+		offset -= uint64(len(t.topic))
+	}
 	replayed := uint64(len(replay))
 	if created {
 		replayed = 0 // its first output: queries in it are for this attachment
@@ -539,7 +549,7 @@ func (d *daemon) run(t *term) {
 		defer close(output)
 		buf := make([]byte, 32<<10)
 		// fg is the foreground group as of the last read; reporter the one
-		// that had it when a report (OSC 7501) was read, whose going away
+		// that had it when a report (OSC 7501, or a topic) was read, whose going away
 		// is told (not that of a job it started); pending since when that
 		// is told once what it wrote is read.
 		fg, reporter := t.foreground(), 0
@@ -557,15 +567,21 @@ func (d *daemon) run(t *term) {
 				if now > 0 {
 					fg = now
 				}
-				if !left && pending.IsZero() && bytes.Contains(buf[:n], []byte("\x1b]7501;")) {
+				topic := bytes.LastIndex(buf[:n], []byte("\x1b]6464;topic;"))
+				if !left && pending.IsZero() && (bytes.Contains(buf[:n], []byte("\x1b]7501;")) || topic >= 0) {
 					reporter = fg
 				}
 				t.mu.Lock()
+				if topic >= 0 {
+					if end := bytes.Index(buf[topic:n], []byte("\x1b\\")); end >= 0 && end < maxTopic {
+						t.topic, t.topicAt = append([]byte(nil), buf[topic:topic+end+2]...), t.ring.Total()+uint64(topic)
+					}
+				}
 				t.ring.Write(buf[:n])
 				t.send(Message(KindOutput, append([]byte(nil), buf[:n]...)))
 				if !pending.IsZero() && (t.unread() == 0 || time.Since(pending) > goneWait) {
 					pending = time.Time{}
-					t.gone = t.ring.Total()
+					t.gone, t.topic = t.ring.Total(), nil
 					t.send(Message(KindGone, nil))
 				}
 				t.mu.Unlock()

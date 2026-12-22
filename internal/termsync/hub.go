@@ -297,6 +297,13 @@ func (h *Hub) Title() string {
 	return h.term.Title()
 }
 
+// Topic is what the program said it works on (OSC 6464 ; topic).
+func (h *Hub) Topic() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.term.Topic()
+}
+
 // setSize sizes the program's terminal and the screen for a client.
 func (h *Hub) setSize(sz Size) error {
 	if err := h.resize(sz); err != nil {
