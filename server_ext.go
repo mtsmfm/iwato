@@ -74,6 +74,7 @@ type screensRuntime interface {
 type termScreen struct {
 	lines    []string
 	title    string
+	topic    string
 	attached time.Time
 	activity termsync.Activity
 }

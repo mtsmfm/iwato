@@ -55,3 +55,11 @@ The standard image has `/AGENTS.md`, which explains the environment to agents: h
 - Antigravity CLI: `~/.gemini/AGENTS.md`, a symbolic link to `/AGENTS.md`
 
 An existing file (whatever its content, even a broken symbolic link) is left alone. Iwato does nothing when the home is missing, not owned by the sandbox user or a symbolic link, when `~/.claude`, `~/.codex` or `~/.gemini` is a symbolic link or a file, or when the image has no `/AGENTS.md`. To opt out, create your own `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.gemini/AGENTS.md` (an empty one is enough; the home persists). To keep the instructions in your own file, add the line `@/AGENTS.md`. For other agents, point their global instructions file at `/AGENTS.md`.
+
+## Topics
+
+`/AGENTS.md` also asks agents to name the task they work on, in a few words, with the command `iwato-topic "Speed up search"`. The sidebar shows it as the terminal's name until the agent quits or names another task. Whether an agent does it, and how well it words it, is up to the agent; without a topic the terminal shows its title.
+
+- Claude Code asks for permission the first time it runs the command. To allow it beforehand, add `"Bash(iwato-topic:*)"` to `permissions.allow` in `~/.claude/settings.json`
+- A sandbox needs an image that has the command: recreate an older one
+- It does not work inside tmux

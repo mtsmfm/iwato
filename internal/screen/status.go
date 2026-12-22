@@ -16,7 +16,10 @@ import (
 // statusReply answers "?": the states and kinds this terminal reads.
 const statusReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
 
-const maxStatusMsg = 2048
+const (
+	maxStatusMsg = 2048
+	maxTopic     = 60 // characters
+)
 
 // Status is what the program last reported of itself: State is ""
 // (nothing, or cleared), "idle", "working", "blocked", "done" or "error";
@@ -99,9 +102,20 @@ func statusText(v string) string {
 func (t *Term) Status() Status { return t.status }
 
 // ClearStatus forgets the reported state: the program went away.
-func (t *Term) ClearStatus() { t.status = Status{} }
+func (t *Term) ClearStatus() { t.status, t.topic = Status{}, "" }
+
+// Topic is what the program says it works on (iwato-topic, which the
+// sandbox's AGENTS.md tells agents to run).
+func (t *Term) Topic() string { return t.topic }
 
 // Ended is the program's last report of done, blocked or error, and how
 // many it made so far: one that a clear or more reports followed at once
 // is still counted.
 func (t *Term) Ended() (Status, uint64) { return t.ended, t.ends }
+
+func truncateRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}

@@ -5800,10 +5800,13 @@
       this.renderTermTabs();
     }
 
-    // The title the terminal's program set, without its spinner or a shell's
+    // What the agent says it works on (iwato-topic), else the title the
+    // terminal's program set, without its spinner or a shell's
     // user and host.
     termTitleOf(name) {
-      const title = (this.termStates.get(name)?.title || '').replace(/^[^\p{L}\p{N}/~.]+/u, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').trim();
+      const { topic, title: set = '' } = this.termStates.get(name) || {};
+      if (topic) return topic;
+      const title = set.replace(/^[^\p{L}\p{N}/~.]+/u, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').trim();
       return title === '~' ? '' : title;
     }
 

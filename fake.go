@@ -295,7 +295,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
 			s.activity.Input = fw.input
 			_, _, s.lines = fw.hub.Screen()
-			s.title = fw.hub.Title()
+			s.title, s.topic = fw.hub.Title(), fw.hub.Topic()
 			out[name] = s
 		}
 	}

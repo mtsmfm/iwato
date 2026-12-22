@@ -152,6 +152,7 @@ type Term struct {
 	title   string
 	dir     string // OSC 7
 	status  Status // OSC 7501
+	topic   string // OSC 6464 ; topic
 	ended   Status // its last done, blocked or error
 	ends    uint64
 	bells   int
@@ -1017,7 +1018,7 @@ func (t *Term) fullReset() {
 	t.g, t.gl, t.autowrap, t.origin, t.insert = [2]bool{}, 0, true, false, false
 	t.modes = Modes{}
 	t.title = ""
-	t.status = Status{}
+	t.ClearStatus()
 	t.resetTabs()
 	t.clearImages()
 }

@@ -539,7 +539,7 @@ func (d *daemon) run(t *term) {
 		defer close(output)
 		buf := make([]byte, 32<<10)
 		// fg is the foreground group as of the last read; reporter the one
-		// that had it when a report (OSC 7501) was read, whose going away
+		// that had it when a report (OSC 7501, or a topic) was read, whose going away
 		// is told (not that of a job it started); pending since when that
 		// is told once what it wrote is read.
 		fg, reporter := t.foreground(), 0
@@ -557,7 +557,7 @@ func (d *daemon) run(t *term) {
 				if now > 0 {
 					fg = now
 				}
-				if !left && pending.IsZero() && bytes.Contains(buf[:n], []byte("\x1b]7501;")) {
+				if !left && pending.IsZero() && (bytes.Contains(buf[:n], []byte("\x1b]7501;")) || bytes.Contains(buf[:n], []byte("\x1b]6464;topic;"))) {
 					reporter = fg
 				}
 				t.mu.Lock()
