@@ -54,7 +54,7 @@ const termName = (row) => row.children[0]?.children[0]?.textContent;
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
-async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, languages = ['ja-JP'], signedIn = !token} = {}) {
+async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
@@ -111,15 +111,15 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   // fitRows (set by a test) stands in for the layout: the rows that fit the terminal host.
   const win = {PushManager: push ? class {} : undefined, Notification: push ? class {} : undefined, IwatoTerminal, listeners: {}, opened: [], scrolled: [], innerHeight: 800, scrollBy(x, y) { this.scrolled.push(y); },
     visualViewport: {height: 800, scale: 1, offsetTop: 0, listeners: {}, addEventListener(n, fn) { this.listeners[n] = fn; }}, open(url) { this.opened.push(url); }, addEventListener(n, fn) { this.listeners[n] = fn; }, confirm() { throw Error('browser dialogs must not be used'); }, alert() { throw Error('browser dialogs must not be used'); }, prompt() { throw Error('browser dialogs must not be used'); }};
-  const document = {getElementById: id => els[id], createElement: tag => new Element(tag), hidden: false, focused: true, hasFocus() { return this.focused; }, fullscreenEnabled: fullscreen, listeners: {}, addEventListener(n, fn) { this.listeners[n] = this.listeners[n] || fn; this.allListeners = this.allListeners || {}; (this.allListeners[n] = this.allListeners[n] || []).push(fn); }, removeEventListener(n, fn) { if (this.allListeners?.[n]) this.allListeners[n] = this.allListeners[n].filter((f) => f !== fn); }};
+  const document = {getElementById: id => els[id], createElement: tag => new Element(tag), hidden: false, focused: true, hasFocus() { return this.focused; }, fullscreenEnabled: fullscreen, ...(fonts ? {fonts} : {}), ...(styleSheets ? {styleSheets} : {}), listeners: {}, addEventListener(n, fn) { this.listeners[n] = this.listeners[n] || fn; this.allListeners = this.allListeners || {}; (this.allListeners[n] = this.allListeners[n] || []).push(fn); }, removeEventListener(n, fn) { if (this.allListeners?.[n]) this.allListeners[n] = this.allListeners[n].filter((f) => f !== fn); }};
   // Only the shown terminal may be stored; secrets never are.
   const stored = new Map(savedTerm ? [['iwato-term:api', savedTerm]] : []);
   const storage = {setItem(key, value) { if (!(/^iwato-term:[a-z0-9-]+$/.test(key) && /^[a-z0-9-]+$/.test(value) || key === 'iwato-lang' && /^(ja|en)$/.test(value) || key === 'iwato-policy-drafts' && /^(open|closed)$/.test(value) || key === 'iwato-ts-offer' && value === 'later')) throw Error('Browser storage must hold no secrets: ' + key); stored.set(key, String(value)); }, getItem: key => stored.has(key) ? stored.get(key) : null, removeItem: key => { stored.delete(key); }};
   const context = vm.createContext({
     // push: a browser with Web Push, already subscribed.
     // androidApp: installed (standalone) on an Android phone; share() fails with shareFailure (an error name) when set.
-    navigator: {languages, userAgent: androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async () => ({pushManager: {getSubscription: async () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', options: {applicationServerKey: subscriptionKey}, unsubscribe: async () => { requests.push({path: 'browser-unsubscribe'}); return true; }, toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}})}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
-    window: win, document, location, history, URL, URLSearchParams, AbortController, ArrayBuffer, Uint8Array, Map, Set, Error, TypeError, console, localStorage: storage, sessionStorage: {getItem() { throw Error('sessionStorage must not be used'); }, setItem() { throw Error('sessionStorage must not be used'); }}, atob, TextDecoder, Blob, crypto: require('node:crypto').webcrypto,
+    navigator: {languages, ...(connection ? {connection} : {}), userAgent: androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async () => ({pushManager: {getSubscription: async () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', options: {applicationServerKey: subscriptionKey}, unsubscribe: async () => { requests.push({path: 'browser-unsubscribe'}); return true; }, toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}})}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
+    window: win, document, location, history, URL, URLSearchParams, AbortController, ArrayBuffer, Uint8Array, Map, Set, Error, TypeError, console, localStorage: storage, sessionStorage: {getItem() { throw Error('sessionStorage must not be used'); }, setItem() { throw Error('sessionStorage must not be used'); }}, atob, TextDecoder, Blob, crypto: require('node:crypto').webcrypto, ...(MockFontFace ? {FontFace: MockFontFace} : {}),
     matchMedia: query => ({matches: (touch || androidApp) && query.includes('coarse') || androidApp && /hover: none|display-mode: standalone/.test(query)}), getComputedStyle: () => ({paddingTop: '12px', paddingBottom: '7px'}), ResizeObserver: class {observe() {} disconnect() {}}, WebSocket: Socket,
     setTimeout: (fn, ms) => { const id = ++sequence; timeouts.set(id, {fn, ms}); return id; }, clearTimeout: id => timeouts.delete(id),
     setInterval: (fn, ms) => { intervals.push({fn, ms}); return intervals.length; }, clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
@@ -930,7 +930,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const afp = 'https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html';
     const rows = ['│        │ https://iwato-afp-2.tail9610 │', '│ report │ ad.ts.net:8150/report/faces/ │', '│        │ index.html                   │'];
     assert.deepEqual(table(...rows), [afp], 'three rows in the last column');
-    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: afp, group: '0:12'}]])}], 'only the column\'s cells');
+    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: afp}]])}], 'only the column\'s cells');
     assert.deepEqual(table('⏺ コードブロックの表:', '', '  │ report │ https://iwato-afp-2.tail9610 │', '  │        │ ad.ts.net:8150/report/faces/ │', '  │        │ index.html                   │', '', '> '), [afp], 'rows in a code block, indented by the message');
     assert.deepEqual(table('│ 1 │ https://a.example/iw │ 中央 │', '│   │ ato/middle           │      │'), ['https://a.example/iwato/middle'], 'a middle column');
     assert.deepEqual(table('│ 表 │ 開く https:/ │', '│    │ /a.example/x │', '│    │ /scheme      │'), ['https://a.example/x/scheme'], 'broken inside the scheme');
@@ -977,8 +977,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(pathOf(hyperlinkTarget('file://host/home/dev/x.go')).path, '/home/dev/x.go');
     assert.equal(hyperlinkTarget('https://a.example/x.png'), 'https://a.example/x.png'); }
   ok('an OSC 8 hyperlink to a file:// URL opens as its path');
-  { // Scanning only the lines with a changed row finds what a full scan finds.
-    const {screenLines} = side.win.IwatoLinks;
+  { // Scanning only the lines with a changed row (and after scrolling up) finds what a full scan finds.
+    const {screenLines, shiftLines} = side.win.IwatoLinks;
     let seed = 7; const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
     const words = ['https://a.example/', 'https:/', 'http', 'h', '/x/y', 'aaaa', 'b?q=1', ' ', '  ', '│ ', ' │', '|', '日本', '、', 'see ', '─'];
     // A table row: the screen's borders, each column filled with words.
@@ -1000,7 +1000,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       const r = row2(t, !rand(3)); r.cells = r.cells.filter((c) => c.x < cols); return r;
     };
     const flat = (lines) => JSON.stringify(Array.from(lines, (l) => Array.from(l.pieces, ([y, list]) => [y, Array.from(list, (p) => ({...p}))])).flat());
-    let joined = 0, tables = 0;
+    let joined = 0, tables = 0, scrolled = 0;
     for (let screen = 0; screen < 80; screen++) {
       const cols = 8 + rand(30), n = 3 + rand(20);
       xs = [];
@@ -1010,17 +1010,32 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       let lines = screenLines(row, n, cols, null, new Set());
       for (let frame = 0; frame < 30; frame++) {
         const dirty = new Set();
+        if (!rand(3)) {
+          const shift = 1 + rand(n);
+          rows.splice(0, shift);
+          for (let i = 0; i < shift; i++) rows.push(randomRow(cols));
+          lines = shiftLines(lines, shift);
+          for (let y = n - shift; y < n; y++) dirty.add(y);
+          scrolled++;
+        }
         for (let k = rand(4); k > 0; k--) { const y = rand(n); rows[y] = randomRow(cols); dirty.add(y); }
         if (!rand(5)) dirty.add(rand(n));
         lines = screenLines(row, n, cols, lines, dirty);
         const full = screenLines(row, n, cols, null, new Set());
         assert.equal(flat(lines), flat(full), `screen ${screen} frame ${frame}`);
-        const groups = Array.from(full, (l) => Array.from(l.pieces, ([, list]) => Array.from(list, (p) => p.group + ' ' + p.url))).flat(2);
-        assert.deepEqual([...new Set(groups)], Array.from(wrappedLinks(rows, cols, 0, false), (l) => l.start.y + ':' + l.start.x + ' ' + l.url));
+        const gotPieces = Array.from(full, (l) => Array.from(l.pieces, ([y, list]) => Array.from(list, (p) => y + ' ' + p.url))).flat(2).sort();
+        const links = wrappedLinks(rows, cols, 0, false);
+        const wantPieces = Array.from(links, (l) => {
+          const out = [];
+          for (let y = l.start.y; y <= l.end.y; y++) out.push(y + ' ' + l.url);
+          return out;
+        }).flat().sort();
+        assert.deepEqual(gotPieces, wantPieces, `pieces screen ${screen} frame ${frame}`);
         joined += full.filter((l) => l.end - l.start > 1 && l.pieces.length > 1).length;
-        tables += full.filter((l) => l.pieces.some(([y, list]) => list.some((p) => p.to < cols - 3 && l.pieces.some(([y2, l2]) => y2 > y && l2.some((q) => q.group === p.group))))).length;
+        tables += links.filter((l) => l.end.y > l.start.y && l.end.x <= cols - 3).length;
       }
     }
+    assert(scrolled > 500, 'scrolled frames: ' + scrolled);
     assert(joined > 100, 'URLs over several rows: ' + joined);
     assert(tables > 20, 'URLs over rows of a table column: ' + tables); }
   ok('screenLines rescans only the lines with a changed row and keeps a full scan\'s result');
@@ -3295,6 +3310,136 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(await paths(key.buffer), [['/api/push/subscribe'], true]);
   assert.deepEqual(await paths(new Uint8Array(65).buffer), [['/api/push/unsubscribe', 'browser-unsubscribe'], false], 'a key from before a reset: subscribe again');
   ok('push: a subscription made with another key is dropped and the button comes back');
+  }
+  {
+  // Font loading: Regular loads eagerly, Bold CSS rule is detached so bold text
+  // synthesizes from Regular without FOIT/shift until Bold FontFace loads on demand;
+  // Data-Saver and 2G skip the webfont entirely.
+  const makeRule = (props) => ({type: 5, style: {getPropertyValue: (k) => props[k] || ''}});
+  const makeSheets = () => {
+    const cssRules = [
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '400', src: 'url("/vendor/fonts/reg.ttf") format("truetype")', 'ascent-override': '95%', 'descent-override': '30%'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold.ttf") format("truetype")', 'ascent-override': '95%', 'descent-override': '30%'})
+    ];
+    return [{cssRules, deleteRule(i) { cssRules.splice(i, 1); }}];
+  };
+  const runFont = async ({connection, faces = [{}], reject = false, boldDeferred = null, boldReject = false} = {}) => {
+    const loaded = [], added = [], boldFaces = [];
+    const styleSheets = makeSheets();
+    const fonts = {
+      load: (spec) => { loaded.push(spec); return reject ? Promise.reject(new Error('not served')) : Promise.resolve(faces); },
+      add: (face) => { added.push(face); },
+      addEventListener() {}
+    };
+    class MockFontFace {
+      constructor(family, src, desc) { this.family = family; this.src = src; this.desc = desc; boldFaces.push(this); }
+      load() {
+        if (boldDeferred) return boldDeferred.promise.then(() => this);
+        return boldReject ? Promise.reject(new Error('bold failed')) : Promise.resolve(this);
+      }
+    }
+    const env = await environment({status: 'running', fonts, connection, styleSheets, FontFace: MockFontFace});
+    env.buttons()[2].click(); await flush();
+    env.sockets.at(-1).open();
+    return {env, loaded, added, boldFaces, styleSheets, fontFamily: env.terminals.at(-1).options.fontFamily};
+  };
+  const boldWait = deferred();
+  const normal = await runFont({connection: {saveData: false, effectiveType: '4g'}, boldDeferred: boldWait});
+  assert.deepEqual(normal.loaded, ['12px "Iwato Term"'], 'only Regular loads eagerly');
+  assert.equal(normal.styleSheets[0].cssRules.length, 1, 'Bold @font-face detached from CSS');
+  assert(normal.fontFamily.includes('"Iwato Term"'));
+  assert.equal(normal.boldFaces.length, 0, 'Bold is not requested before bold text appears');
+  // Plain output does not load Bold.
+  normal.env.terminals.at(-1).styles = new Map([[1, {flags: 0}]]);
+  normal.env.sockets.at(-1).receive('plain\r\n'); await flush();
+  assert.equal(normal.boldFaces.length, 0, 'plain styles do not trigger Bold');
+  // Bold style triggers on-demand FontFace load, added only once resolved.
+  normal.env.terminals.at(-1).styles.set(2, {flags: 1});
+  normal.env.sockets.at(-1).receive('bold\r\n'); await flush();
+  assert.equal(normal.boldFaces.length, 1, 'bold style triggers one FontFace load');
+  assert.equal(normal.boldFaces[0].family, 'Iwato Term');
+  assert.equal(normal.boldFaces[0].src, 'url("/vendor/fonts/bold.ttf") format("truetype")');
+  assert.deepEqual(JSON.parse(JSON.stringify(normal.boldFaces[0].desc)), {weight: '700', style: 'normal', ascentOverride: '95%', descentOverride: '30%'});
+  assert.equal(normal.added.length, 0, 'not added to document.fonts while still downloading');
+  boldWait.resolve(); await flush();
+  assert.equal(normal.added.length, 1, 'added to document.fonts once loaded');
+  // Subsequent frames do not re-load Bold.
+  normal.env.sockets.at(-1).receive('more\r\n'); await flush();
+  assert.equal(normal.boldFaces.length, 1);
+  // Bold load failure stays on synthesized bold without adding.
+  const boldFail = await runFont({boldReject: true});
+  boldFail.env.terminals.at(-1).styles = new Map([[1, {flags: 1}]]);
+  boldFail.env.sockets.at(-1).receive('bold\r\n'); await flush();
+  assert.equal(boldFail.boldFaces.length, 1);
+  assert.equal(boldFail.added.length, 0, 'failed Bold is not added');
+  const noConn = await runFont();
+  assert.deepEqual(noConn.loaded, ['12px "Iwato Term"']);
+  assert(noConn.fontFamily.includes('"Iwato Term"'));
+  const empty = await runFont({faces: []});
+  assert(!empty.fontFamily.includes('"Iwato Term"'), 'no loaded faces keeps fallback');
+  const rejected = await runFont({reject: true});
+  assert(!rejected.fontFamily.includes('"Iwato Term"'), 'load failure keeps fallback');
+  for (const conn of [{saveData: true, effectiveType: '4g'}, {saveData: false, effectiveType: '2g'}, {saveData: false, effectiveType: 'slow-2g'}]) {
+    const skipped = await runFont({connection: conn});
+    assert.deepEqual(skipped.loaded, [], 'skips webfont on ' + JSON.stringify(conn));
+    assert.equal(skipped.boldFaces.length, 0);
+    assert(!skipped.fontFamily.includes('"Iwato Term"'), 'stays on fallback on ' + JSON.stringify(conn));
+  }
+  ok('font loading: Regular loads eagerly, Bold detaches and loads on demand via FontFace, Data-Saver / 2G stay on fallback');
+  }
+  {
+  // /api/resources polling pauses while the mobile on-screen keyboard is open, and catches up when closed if stale or unloaded.
+  const env = await environment({status: 'running'});
+  const D = vm.runInContext('Date', env.context);
+  const realNow = D.now;
+  let clock = realNow.call(D);
+  D.now = () => clock;
+  try {
+    env.buttons()[2].click(); await flush(); env.sockets.at(-1).open();
+    const resCount = () => env.requests.filter((r) => r.path.startsWith('/api/resources')).length;
+    const resTick = async () => { env.intervals.find((i) => i.ms === 4000).fn(); await flush(); };
+    const surface = env.card().children[4], viewport = env.win.visualViewport;
+    await resTick();
+    const afterInitial = resCount();
+    // Open keyboard: polling pauses.
+    env.document.activeElement = surface.children[0];
+    viewport.height = 450; viewport.offsetTop = 0; viewport.listeners.resize(); await flush();
+    assert(env.els['app-shell'].className.includes('keyboard-open'));
+    clock += 1000;
+    await resTick();
+    assert.equal(resCount(), afterInitial, 'no /api/resources poll while keyboard is open');
+    // Close keyboard while still fresh (< 4s): no immediate catch-up fetch.
+    viewport.height = 800; viewport.listeners.resize(); await flush();
+    assert(!env.els['app-shell'].className.includes('keyboard-open'));
+    assert.equal(resCount(), afterInitial, 'fresh close does not trigger an extra fetch');
+    await resTick();
+    assert.equal(resCount(), afterInitial + 1, 'polling resumes after keyboard closes');
+    // Open keyboard again, let data go stale (>= 4s), skip poll, then close: catches up immediately.
+    viewport.height = 450; viewport.listeners.resize(); await flush();
+    clock += 5000;
+    await resTick();
+    assert.equal(resCount(), afterInitial + 1, 'still paused while keyboard stays open');
+    viewport.height = 800; viewport.listeners.resize(); await flush();
+    assert.equal(resCount(), afterInitial + 2, 'closing after >= 4s refreshes immediately');
+  } finally {
+    D.now = realNow;
+  }
+  // If initial load failed (!resStore.loaded), closing the keyboard fetches immediately even within 4s.
+  {
+    const unloaded = await environment({noSandboxes: true});
+    let failFirst = true;
+    unloaded.setResourcesHandler(() => failFirst ? (failFirst = false, response({error: 'temporary'}, 500)) : response({sandboxes: {}, host: {cpus: 16, memory: 32 * 2 ** 30}, settings: {}}));
+    unloaded.setSandboxHandler(() => response({fake: true, sandboxes: [{name: 'api', status: 'running', detail: ''}]}));
+    await unloaded.tickPoll();
+    const uCount = () => unloaded.requests.filter((r) => r.path.startsWith('/api/resources')).length;
+    assert.equal(uCount(), 1, 'initial /api/resources failed so resStore.loaded stays false');
+    unloaded.buttons()[2].click(); await flush(); unloaded.sockets.at(-1).open();
+    unloaded.document.activeElement = unloaded.card().children[4].children[0];
+    unloaded.win.visualViewport.height = 450; unloaded.win.visualViewport.listeners.resize(); await flush();
+    unloaded.win.visualViewport.height = 800; unloaded.win.visualViewport.listeners.resize(); await flush();
+    assert.equal(uCount(), 2, 'closing keyboard refreshes immediately while !resStore.loaded even within 4s');
+  }
+  ok('resources polling pauses while the on-screen keyboard is open and refreshes on close when stale or unloaded');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

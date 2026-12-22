@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -9,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"mime"
 	"net"
@@ -22,7 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 
 	"iwato/internal/dav"
 	"iwato/internal/openshell/client"
@@ -41,8 +42,12 @@ func reject(w http.ResponseWriter, r *http.Request, code int, message, reason st
 //go:embed web/* web/vendor/*
 var webFiles embed.FS
 
-// The manifest extension is not in every OS MIME table, and nosniff is set.
-func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
+// These extensions are not in every OS MIME table, and nosniff is set.
+func init() {
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+	_ = mime.AddExtensionType(".ttf", "font/ttf")
+	_ = mime.AddExtensionType(".otf", "font/otf")
+}
 
 type authSession struct {
 	csrf string
@@ -123,8 +128,57 @@ func newServer(c Config, rt Runtime, fake bool, host string) *Server {
 func equal(a, b string) bool {
 	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
+
+const jsonGzipThreshold = 256
+
+var jsonGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
+
+// gzipJSONWriter marks an /api/ response whose client accepts gzip so
+// jsonResponse can compress it without buffering non-JSON routes (media,
+// downloads, zip streams).
+type gzipJSONWriter struct {
+	http.ResponseWriter
+}
+
+func (g gzipJSONWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+func (gzipJSONWriter) acceptsGzipJSON() bool         { return true }
+
 func jsonResponse(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if g, ok := w.(interface{ acceptsGzipJSON() bool }); ok && g.acceptsGzipJSON() &&
+		code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified {
+		var raw bytes.Buffer
+		if err := json.NewEncoder(&raw).Encode(v); err != nil {
+			w.WriteHeader(code)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		if raw.Len() >= jsonGzipThreshold {
+			var gz bytes.Buffer
+			zw := jsonGzipPool.Get().(*gzip.Writer)
+			zw.Reset(&gz)
+			_, werr := zw.Write(raw.Bytes())
+			cerr := zw.Close()
+			zw.Reset(io.Discard)
+			jsonGzipPool.Put(zw)
+			if werr == nil && cerr == nil && gz.Len() < raw.Len() {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(gz.Len()))
+				w.WriteHeader(code)
+				_, _ = w.Write(gz.Bytes())
+				return
+			}
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(raw.Len()))
+		w.WriteHeader(code)
+		_, _ = w.Write(raw.Bytes())
+		return
+	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -237,17 +291,11 @@ func (s *Server) Handler() http.Handler {
 			fmt.Fprint(w, "window.IwatoDebug = true;\n")
 		}
 	})
-	files, _ := fs.Sub(webFiles, "web")
-	static := http.FileServer(http.FS(files))
-	mux.Handle("/", pageFiles(files))
+	pages, fonts := webStaticHandlers()
+	mux.Handle("/", pages)
 	// Font file names carry their version, so a browser keeps them instead of
 	// downloading megabytes on every page load. Missing files stay uncached.
-	mux.Handle("/vendor/fonts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := fs.Stat(files, strings.TrimPrefix(r.URL.Path, "/")); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
-		static.ServeHTTP(w, r)
-	}))
+	mux.Handle("/vendor/fonts/", fonts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -283,6 +331,9 @@ func (s *Server) Handler() http.Handler {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.allowedOrigin(r.Header.Get("Origin")) {
 			reject(w, r, 403, "same-origin request required", "Origin header missing on "+r.Method)
 			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodHead && acceptsGzip(r) {
+			w = gzipJSONWriter{w}
 		}
 		if needsEngine(r) {
 			if err := s.checks.engineErr(); err != nil {
@@ -630,6 +681,37 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"ok": true, "failed": failed})
 }
 
+// hijackConn captures the hijacked net.Conn so closing a WebSocket can bound
+// the close handshake with a hard deadline (coder/websocket's
+// waitCloseHandshake drains unread frame payloads without a context timeout).
+type hijackConn struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (h *hijackConn) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+func (h *hijackConn) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(h.ResponseWriter).Hijack()
+	if err == nil {
+		h.conn = c
+	}
+	return c, rw, err
+}
+
+func canHijack(w http.ResponseWriter) bool {
+	for {
+		if _, ok := w.(http.Hijacker); ok {
+			return true
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
+	}
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		fail(w, 405, "method not allowed")
@@ -669,13 +751,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.connections[name]++
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.connections[name]--; s.mu.Unlock() }()
-	u := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return s.allowedOrigin(r.Header.Get("Origin")) }, ReadBufferSize: 4096, WriteBufferSize: 4096, HandshakeTimeout: 10 * time.Second, EnableCompression: true}
-	conn, e := u.Upgrade(w, r, nil)
+	hj := &hijackConn{ResponseWriter: w}
+	acceptW := w
+	if canHijack(w) {
+		acceptW = hj
+	}
+	conn, e := websocket.Accept(acceptW, r, &websocket.AcceptOptions{
+		// Origin was verified above with s.allowedOrigin (which rejects empty Origin).
+		InsecureSkipVerify: true,
+		CompressionMode:    websocket.CompressionContextTakeover,
+	})
 	if e != nil {
 		return
 	}
-	defer conn.Close()
-	s.serveTerm(conn, name, func() bool { return s.sessionAlive(h) }, a.ended, func(ctx context.Context, cols, rows int) (Terminal, error) {
+	defer conn.CloseNow()
+	s.serveTerm(conn, hj.conn, name, func() bool { return s.sessionAlive(h) }, a.ended, func(ctx context.Context, cols, rows int) (Terminal, error) {
 		// A terminal is wanted: a pending automatic stop (autostop.go) is
 		// off, and one already decided ends before the attach.
 		s.autoStop.cancel(name)
@@ -716,21 +806,28 @@ func (s *Server) restartTerminal(ctx context.Context, sb Sandbox, ref TermRef, c
 // the session: each WebSocket binary message is a termsync message (its
 // kind byte, then the payload). The browser's hello comes first and sizes
 // the attach. A text message ends the connection.
-func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool, signedOut <-chan struct{}, attach func(context.Context, int, int) (Terminal, error)) {
-	closeWith := func(code int, text string) {
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(time.Second))
+func (s *Server) serveTerm(conn *websocket.Conn, rawConn net.Conn, name string, alive func() bool, signedOut <-chan struct{}, attach func(context.Context, int, int) (Terminal, error)) {
+	defer conn.CloseNow()
+	var stopping atomic.Bool
+	closeWith := func(code websocket.StatusCode, text string) {
+		stopping.Store(true)
+		if rawConn != nil {
+			_ = rawConn.SetDeadline(time.Now().Add(time.Second))
+		}
+		_ = conn.Close(code, text)
 	}
 	conn.SetReadLimit(termsync.MaxMessage + 1)
-	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
-	kind, hello, e := conn.ReadMessage()
-	if e != nil || kind != websocket.BinaryMessage || len(hello) == 0 || hello[0] != termsync.KindHello {
-		closeWith(websocket.ClosePolicyViolation, "hello expected")
+	helloCtx, helloCancel := context.WithTimeout(s.ctx, 20*time.Second)
+	kind, hello, e := conn.Read(helloCtx)
+	helloCancel()
+	if e != nil || kind != websocket.MessageBinary || len(hello) == 0 || hello[0] != termsync.KindHello {
+		closeWith(websocket.StatusPolicyViolation, "hello expected")
 		return
 	}
 	sz, e := termsync.ParseHello(hello[1:])
 	cols, rows := sz.Cols, sz.Rows
 	if e != nil {
-		closeWith(websocket.ClosePolicyViolation, "unsupported hello")
+		closeWith(websocket.StatusPolicyViolation, "unsupported hello")
 		return
 	}
 	if cols == 0 {
@@ -754,7 +851,7 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 	ended := func(t Terminal) {
 		if p, ok := t.(interface{ Err() error }); ok {
 			if e := p.Err(); errors.Is(e, client.ErrRelayLost) {
-				closeWith(websocket.CloseTryAgainLater, "connection to the sandbox lost")
+				closeWith(websocket.StatusTryAgainLater, "connection to the sandbox lost")
 				return
 			} else if e != nil && !errors.Is(e, io.EOF) {
 				log.Printf("terminal %s: %v", name, english(e))
@@ -762,10 +859,11 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 				return
 			}
 		}
-		closeWith(websocket.CloseNormalClosure, "terminal exited")
+		closeWith(websocket.StatusNormalClosure, "terminal exited")
 	}
+	pingBaseCtx, pingBaseCancel := context.WithCancel(s.ctx)
 	done := make(chan struct{})
-	defer func() { close(done); _ = term.Close() }()
+	defer func() { pingBaseCancel(); close(done); _ = term.Close() }()
 	var writeMu sync.Mutex
 	toTerm := func(kind byte, p []byte) error {
 		writeMu.Lock()
@@ -792,19 +890,17 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 			}
 		}
 	}()
-	_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(70 * time.Second)) })
 	readErr := make(chan error, 1)
 	// Pongs go out from the loop below (one writer), ahead of the session.
 	pongs := make(chan []byte, 1)
 	go func() {
 		for {
-			kind, p, e := conn.ReadMessage()
+			kind, p, e := conn.Read(s.ctx)
 			if e != nil {
 				readErr <- e
 				return
 			}
-			if kind != websocket.BinaryMessage || len(p) == 0 {
+			if kind != websocket.MessageBinary || len(p) == 0 {
 				readErr <- errBadMessage
 				return
 			}
@@ -824,8 +920,31 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 				readErr <- errBadMessage
 				return
 			}
+			if stopping.Load() {
+				return
+			}
 			if e = toTerm(p[0], p[1:]); e != nil {
 				readErr <- e
+				return
+			}
+		}
+	}()
+	// Conn.Ping blocks until Pong arrives, so run it off the write loop:
+	// a 25s cadence with a 45s pong timeout gives a 70s liveness window.
+	pingNow := make(chan struct{}, 1)
+	pingErr := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-pingNow:
+				pctx, pcancel := context.WithTimeout(pingBaseCtx, 45*time.Second)
+				e := conn.Ping(pctx)
+				pcancel()
+				if e != nil {
+					pingErr <- e
+					return
+				}
+			case <-done:
 				return
 			}
 		}
@@ -835,6 +954,12 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 	var exited <-chan struct{}
 	if p, ok := term.(interface{ Exited() <-chan struct{} }); ok {
 		exited = p.Exited()
+	}
+	writeMsg := func(p []byte, d time.Duration) error {
+		wctx, wcancel := context.WithTimeout(s.ctx, d)
+		err := conn.Write(wctx, websocket.MessageBinary, p)
+		wcancel()
+		return err
 	}
 	// flush sends the output already read, and with wait the output that
 	// comes until then.
@@ -854,8 +979,7 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 					return
 				}
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, p) != nil {
+			if writeMsg(p, 5*time.Second) != nil {
 				return
 			}
 		}
@@ -865,13 +989,11 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 	for {
 		select {
 		case p := <-output:
-			_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, p) != nil {
+			if writeMsg(p, 15*time.Second) != nil {
 				return
 			}
 		case p := <-pongs:
-			_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, p) != nil {
+			if writeMsg(p, 15*time.Second) != nil {
 				return
 			}
 		case <-tick.C:
@@ -879,16 +1001,20 @@ func (s *Server) serveTerm(conn *websocket.Conn, name string, alive func() bool,
 				closeWith(4401, "session expired")
 				return
 			}
-			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)) != nil {
-				return
+			select {
+			case pingNow <- struct{}{}:
+			default:
 			}
+		case <-pingErr:
+			// No pong within the liveness window; drop the socket so the page retries.
+			return
 		case e := <-readErr:
-			// Only a page that breaks the protocol is refused; a read that
-			// failed (no pong while a phone slept) is one the page retries.
+			// Only a page that breaks the protocol is refused; transport or
+			// terminal errors let the page reconnect.
 			if errors.Is(e, errBadMessage) {
-				closeWith(websocket.ClosePolicyViolation, "connection/input closed")
+				closeWith(websocket.StatusPolicyViolation, "connection/input closed")
 			} else {
-				closeWith(websocket.CloseInternalServerErr, "connection/input closed")
+				closeWith(websocket.StatusInternalError, "connection/input closed")
 			}
 			return
 		case e := <-terminalErr:

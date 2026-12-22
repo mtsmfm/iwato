@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +57,184 @@ func TestPageFilesRevalidate(t *testing.T) {
 		if w := get(!gz, etag); w.Code != 200 {
 			t.Fatal("one encoding's ETag matched the other's", gz, w.Code)
 		}
+	}
+}
+
+func TestFontFilesGzipAndRevalidate(t *testing.T) {
+	s := newServer(testConfig(), &reviewRuntime{}, false, "127.0.0.1:29999")
+	h := s.Handler()
+	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular.ttf"
+
+	// Missing fonts stay 404 and uncached, even when gzip is requested.
+	rm := httptest.NewRequest("GET", s.origin+"/vendor/fonts/missing.ttf", nil)
+	rm.Host = s.host
+	rm.Header.Set("Accept-Encoding", "gzip")
+	wm := httptest.NewRecorder()
+	h.ServeHTTP(wm, rm)
+	if wm.Code != 404 || strings.Contains(wm.Header().Get("Cache-Control"), "max-age") || wm.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("missing font: code=%d cc=%q ce=%q", wm.Code, wm.Header().Get("Cache-Control"), wm.Header().Get("Content-Encoding"))
+	}
+
+	want, err := webFiles.ReadFile("web" + font)
+	if err != nil {
+		t.Skip("fonts not restored (scripts/fetch-vendor.py)")
+	}
+	get := func(ae, etag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", s.origin+font, nil)
+		r.Host = s.host
+		if ae != "" {
+			r.Header.Set("Accept-Encoding", ae)
+		}
+		if etag != "" {
+			r.Header.Set("If-None-Match", etag)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	raw := get("", "")
+	if raw.Code != 200 || !bytes.Equal(raw.Body.Bytes(), want) {
+		t.Fatalf("raw font: code=%d len=%d want=%d", raw.Code, raw.Body.Len(), len(want))
+	}
+	if raw.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		raw.Header().Get("Vary") != "Accept-Encoding" ||
+		raw.Header().Get("Content-Encoding") != "" ||
+		raw.Header().Get("Content-Type") != "font/ttf" {
+		t.Fatalf("raw headers: cc=%q vary=%q ce=%q ct=%q",
+			raw.Header().Get("Cache-Control"), raw.Header().Get("Vary"),
+			raw.Header().Get("Content-Encoding"), raw.Header().Get("Content-Type"))
+	}
+	rawEtag := raw.Header().Get("ETag")
+	if rawEtag == "" {
+		t.Fatal("missing raw ETag")
+	}
+
+	gz := get("gzip, deflate, br", "")
+	if gz.Code != 200 || gz.Header().Get("Content-Encoding") != "gzip" ||
+		gz.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		gz.Header().Get("Vary") != "Accept-Encoding" ||
+		gz.Header().Get("Content-Type") != "font/ttf" {
+		t.Fatalf("gz headers: code=%d cc=%q vary=%q ce=%q ct=%q",
+			gz.Code, gz.Header().Get("Cache-Control"), gz.Header().Get("Vary"),
+			gz.Header().Get("Content-Encoding"), gz.Header().Get("Content-Type"))
+	}
+	gzEtag := gz.Header().Get("ETag")
+	if gzEtag == "" || gzEtag == rawEtag {
+		t.Fatalf("expected distinct gz ETag: raw=%q gz=%q", rawEtag, gzEtag)
+	}
+	if gz.Body.Len() >= len(want)*70/100 {
+		t.Fatalf("expected >=30%% font compression: gz=%d raw=%d", gz.Body.Len(), len(want))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(zr)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("gunzip mismatch: err=%v len=%d want=%d", err, len(got), len(want))
+	}
+
+	// Revalidation matches per encoding and does not cross-match.
+	if w := get("", rawEtag); w.Code != 304 || w.Body.Len() != 0 {
+		t.Fatalf("raw 304 failed: code=%d len=%d", w.Code, w.Body.Len())
+	}
+	if w := get("gzip", gzEtag); w.Code != 304 || w.Body.Len() != 0 {
+		t.Fatalf("gz 304 failed: code=%d len=%d", w.Code, w.Body.Len())
+	}
+	if w := get("gzip", rawEtag); w.Code != 200 {
+		t.Fatalf("raw ETag matched gzip response: code=%d", w.Code)
+	}
+	if w := get("", gzEtag); w.Code != 200 {
+		t.Fatalf("gz ETag matched raw response: code=%d", w.Code)
+	}
+
+	// q=0 disables gzip.
+	if w := get("gzip;q=0", ""); w.Code != 200 || w.Header().Get("Content-Encoding") != "" || !bytes.Equal(w.Body.Bytes(), want) {
+		t.Fatalf("q=0 was gzipped: code=%d ce=%q len=%d", w.Code, w.Header().Get("Content-Encoding"), w.Body.Len())
+	}
+}
+
+func TestAPIJSONGzip(t *testing.T) {
+	cfg := testConfig()
+	for i := 0; i < 6; i++ {
+		cfg.Sandboxes = append(cfg.Sandboxes, Sandbox{Name: "sb-" + strconv.Itoa(i), CPUs: 4, MemoryGiB: 8})
+	}
+	s := newServer(cfg, &reviewRuntime{}, false, "127.0.0.1:29999")
+	cookie, _ := reviewLogin(t, s)
+	h := s.Handler()
+
+	do := func(path, ae string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", s.origin+path, nil)
+		r.Host = s.host
+		r.AddCookie(cookie)
+		if ae != "" {
+			r.Header.Set("Accept-Encoding", ae)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Large JSON (>= 256 B): compressed when client accepts gzip.
+	raw := do("/api/sandboxes", "")
+	if raw.Code != 200 || raw.Header().Get("Content-Encoding") != "" || raw.Body.Len() < jsonGzipThreshold {
+		t.Fatalf("raw api: code=%d ce=%q len=%d", raw.Code, raw.Header().Get("Content-Encoding"), raw.Body.Len())
+	}
+	gz := do("/api/sandboxes", "gzip, deflate")
+	if gz.Code != 200 || gz.Header().Get("Content-Encoding") != "gzip" ||
+		!strings.Contains(gz.Header().Get("Vary"), "Accept-Encoding") ||
+		gz.Header().Get("Content-Length") != strconv.Itoa(gz.Body.Len()) ||
+		gz.Body.Len() >= raw.Body.Len() {
+		t.Fatalf("gz api: code=%d ce=%q vary=%q cl=%q gz=%d raw=%d",
+			gz.Code, gz.Header().Get("Content-Encoding"), gz.Header().Get("Vary"),
+			gz.Header().Get("Content-Length"), gz.Body.Len(), raw.Body.Len())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	if err != nil || !bytes.Equal(decoded, raw.Body.Bytes()) {
+		t.Fatalf("decoded api mismatch: err=%v got=%q want=%q", err, decoded, raw.Body.Bytes())
+	}
+
+	// q=0 disables gzip.
+	no := do("/api/sandboxes", "gzip;q=0")
+	if no.Code != 200 || no.Header().Get("Content-Encoding") != "" || !bytes.Equal(no.Body.Bytes(), raw.Body.Bytes()) {
+		t.Fatalf("q=0 api: code=%d ce=%q", no.Code, no.Header().Get("Content-Encoding"))
+	}
+
+	// Small JSON (< 256 B) skips gzip even when Accept-Encoding: gzip is set.
+	small := do("/api/session", "gzip")
+	if small.Code != 200 || small.Header().Get("Content-Encoding") != "" || small.Body.Len() >= jsonGzipThreshold {
+		t.Fatalf("small api: code=%d ce=%q len=%d", small.Code, small.Header().Get("Content-Encoding"), small.Body.Len())
+	}
+	var sess map[string]string
+	if err := json.Unmarshal(small.Body.Bytes(), &sess); err != nil || sess["csrf"] == "" {
+		t.Fatalf("small api body: err=%v body=%q", err, small.Body.String())
+	}
+
+	// Incompressible >= 256 B JSON falls back to raw instead of expanding.
+	const alphabet = "!#$%'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+	var rnd strings.Builder
+	var x uint64 = 0x123456789abcdef1
+	for i := 0; i < 248; i++ {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		rnd.WriteByte(alphabet[x%uint64(len(alphabet))])
+	}
+	wi := httptest.NewRecorder()
+	jsonResponse(gzipJSONWriter{wi}, 200, map[string]string{"data": rnd.String()})
+	if wi.Code != 200 || wi.Header().Get("Content-Encoding") != "" || wi.Body.Len() < jsonGzipThreshold {
+		t.Fatalf("incompressible json was gzipped: code=%d ce=%q len=%d", wi.Code, wi.Header().Get("Content-Encoding"), wi.Body.Len())
+	}
+
+	// 204 No Content skips gzip encoding.
+	w204 := httptest.NewRecorder()
+	jsonResponse(gzipJSONWriter{w204}, http.StatusNoContent, nil)
+	if w204.Code != http.StatusNoContent || w204.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("204 had Content-Encoding=%q", w204.Header().Get("Content-Encoding"))
 	}
 }

@@ -196,6 +196,7 @@
       this.toAsk = []; // and those waiting to be asked for
       this.grid = [];
       this.dirty = new Set();
+      this.moved = 0; // rowEls rotated to the bottom, moved in render()
       this.urlLines = new Set(); // history segments drawn since the last render
       this.alt = false;
       this.hist = { first: 0, next: 0, from: 0, requested: -1, segs: new Map() };
@@ -491,6 +492,8 @@
         this.screen.insertBefore(el, this.cursorEl);
         return el;
       });
+      this.moved = 0;
+      this.dirty.clear();
       for (let y = 0; y < this.rows; y++) this.dirty.add(y);
       this.screen.style.width = this.cols * this.cellW + 'px';
     }
@@ -551,11 +554,41 @@
       if (!this.alt) {
         this.grid.splice(0, known);
         for (let i = 0; i < known; i++) this.grid.push({ cells: blankCells(this.cols), cont: false });
-        for (let y = 0; y < this.rows; y++) this.dirty.add(y);
+        this.shiftScreen(known);
       }
       if (h.from === h.next && !this.histEl.firstElementChild) h.from = h.next + n;
       h.next += n;
       this.trimHistory();
+    }
+
+    // Shifts row references and link caches up by known rows; DOM moves happen
+    // once in render() so scrolling while hidden does not touch .iw-screen.
+    shiftScreen(known) {
+      if (known <= 0) return;
+      this.rowEls.push(...this.rowEls.splice(0, known));
+      this.moved = Math.min(this.rows, this.moved + known);
+      const nextDirty = new Set();
+      for (const y of this.dirty) if (y >= known) nextDirty.add(y - known);
+      for (let y = this.rows - known; y < this.rows; y++) nextDirty.add(y);
+      // Preedit hides cells on this.under's rows; redraw the shifted rows so
+      // .iw-hide does not move up with them.
+      if (this.under?.size) {
+        for (const y of this.under.keys()) {
+          if (y >= known) nextDirty.add(y - known);
+          nextDirty.add(y);
+        }
+      }
+      this.dirty = nextDirty;
+      if (this.screenLinks) {
+        const shifted = new Map();
+        for (const [y, v] of this.screenLinks) if (y >= known) shifted.set(y - known, v);
+        this.screenLinks = shifted;
+      }
+      if (this.linkLines && this.linkLines.n === this.rows && this.linkLines.cols === this.cols && window.IwatoLinks) {
+        this.linkLines = { n: this.rows, cols: this.cols, lines: window.IwatoLinks.shiftLines(this.linkLines.lines, known) };
+      } else {
+        this.linkLines = null;
+      }
     }
 
     seg(id, cont, cells, img) {
@@ -780,6 +813,12 @@
     }
 
     render() {
+      if (this.moved) {
+        const moved = this.rowEls.slice(-this.moved);
+        this.moved = 0;
+        this.cursorEl.before(...moved);
+        if (moved.includes(this.hotRow)) { this.hotRow = this.hotGroup = null; this.lightLink(); }
+      }
       const drawn = this.dirty.size > 0;
       for (const y of this.dirty) {
         const el = this.rowEls?.[y];
@@ -932,7 +971,7 @@
           let at = 0;
           this.grid[y].cells.forEach((c, x) => { offset[x] = at; if (c.w !== 0) at += (c.t || ' ').length; });
           offset[this.grid[y].cells.length] = at;
-          for (const p of [...list].reverse()) wrapText(el, offset[p.from], offset[p.to + 1] ?? at, p.url, p.group);
+          for (const p of [...list].reverse()) wrapText(el, offset[p.from], offset[p.to + 1] ?? at, p.url);
         }
       }
       this.screenLinks = old;
@@ -1656,7 +1695,7 @@
   const urlTitle = () => touchOnly ? '' : t('term.linkTitle', { key: /Mac/.test(navigator.platform || '') ? '⌘' : 'Ctrl' });
 
   // Wraps text offsets [from, to) of el in link spans (one per text node).
-  function wrapText(el, from, to, url, group) {
+  function wrapText(el, from, to, url) {
     const nodes = [];
     let at = 0;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -1670,7 +1709,6 @@
       const link = document.createElement('span');
       link.className = 'iw-url';
       link.dataset.url = url;
-      if (group) link.dataset.group = String(group);
       if (urlTitle()) link.title = urlTitle();
       piece.replaceWith(link);
       link.append(piece);
