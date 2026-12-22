@@ -2227,6 +2227,7 @@
     state.openRequest = null;
     const card = cards.get(want.sandbox);
     if (!card) return;
+    closeMenu();
     selectCard(card);
     if (want.tab) card.selectTab(want.tab);
     else card.openTerm(want.term || card.termName);
@@ -7016,7 +7017,8 @@
       ...[...cards.values()].map((c) => [c.actionMenu, () => { c.closeActionMenu(); c.restoreFocus(); }])
     ];
     if ($('menu-button').getAttribute('aria-expanded') === 'true') first.push([$('sidebar-actions'), closeMenu]);
-    if ($('nav-current').getAttribute('aria-expanded') === 'true') first.push([$('sandbox-nav'), closeMenu]);
+    // A wider window shows the list beside the terminal instead.
+    if ($('nav-current').getAttribute('aria-expanded') === 'true' && shown($('nav-current'))) first.push([$('sandbox-nav'), closeMenu]);
     const top = first.find(([node]) => shown(node));
     if (top) return top;
     if (at && [...cards.values()].some((c) => c.surface.contains(at) || c.editor.root.contains(at))) return null;
