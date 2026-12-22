@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -834,4 +835,358 @@ func TestActivity(t *testing.T) {
 	if c.m.clipboard != nil || c.m.opens != nil || c.err != nil {
 		t.Fatalf("a notification reached the client: %v %v %v", c.m.clipboard, c.m.opens, c.err)
 	}
+}
+
+func TestPacerRTTAndOutliers(t *testing.T) {
+	// Unknown RTT keeps LAN defaults.
+	var p pacer
+	if p.busyInterval() != busy || p.unackedLimit() != maxUnacked {
+		t.Fatalf("initial pacing: busy=%v limit=%d", p.busyInterval(), p.unackedLimit())
+	}
+
+	// Negative samples and samples above rttMax (e.g. backgrounded tab) are ignored.
+	p.observe(-5 * time.Millisecond)
+	p.observe(rttMax + time.Millisecond)
+	p.observe(10 * time.Second)
+	if p.hasRTT() {
+		t.Fatalf("out-of-range samples initialized RTT: %v", p.srtt)
+	}
+
+	// One stale first sample below rttMax must not poison startup.
+	p.observe(1500 * time.Millisecond)
+	if p.hasRTT() {
+		t.Fatal("single sample should not initialize RTT")
+	}
+	p.observe(10 * time.Millisecond)
+	if !p.hasRTT() || p.srtt != 10*time.Millisecond {
+		t.Fatalf("srtt after [1500ms, 10ms] = %v, want 10ms", p.srtt)
+	}
+
+	// Up to two sub-cap spikes and any >rttMax pause leave srtt untouched via min-of-3.
+	p.observe(1800 * time.Millisecond)
+	p.observe(1500 * time.Millisecond)
+	p.observe(30 * time.Second)
+	if p.srtt != 10*time.Millisecond || p.busyInterval() != busy || p.unackedLimit() != maxUnacked {
+		t.Fatalf("LAN pacing perturbed: srtt=%v busy=%v limit=%d", p.srtt, p.busyInterval(), p.unackedLimit())
+	}
+
+	// Browser rAF jitter (~0–16ms) on a 20ms LAN link stays below rttLow.
+	var lan pacer
+	for _, s := range []time.Duration{34, 21, 30, 22, 35, 20} {
+		lan.observe(s * time.Millisecond)
+	}
+	if lan.srtt > rttLow || lan.busyInterval() != busy || lan.unackedLimit() != maxUnacked {
+		t.Fatalf("LAN link with rAF jitter lost defaults: srtt=%v busy=%v limit=%d", lan.srtt, lan.busyInterval(), lan.unackedLimit())
+	}
+
+	// Sustained shift to 100ms mobile RTT converges, and return to 10ms recovers.
+	for range 20 {
+		p.observe(100 * time.Millisecond)
+	}
+	if p.srtt < 95*time.Millisecond || p.unackedLimit() > 3 || p.busyInterval() < 35*time.Millisecond {
+		t.Fatalf("did not adapt to 100ms: srtt=%v busy=%v limit=%d", p.srtt, p.busyInterval(), p.unackedLimit())
+	}
+	for range 20 {
+		p.observe(10 * time.Millisecond)
+	}
+	if p.srtt > rttLow || p.busyInterval() != busy || p.unackedLimit() != maxUnacked {
+		t.Fatalf("did not recover to LAN defaults: srtt=%v busy=%v limit=%d", p.srtt, p.busyInterval(), p.unackedLimit())
+	}
+
+	// 0ms localhost samples are valid and keep LAN defaults.
+	var local pacer
+	for range 4 {
+		local.observe(0)
+	}
+	if !local.hasRTT() || local.srtt != 0 || local.busyInterval() != busy || local.unackedLimit() != maxUnacked {
+		t.Fatalf("0ms localhost pacing: has=%v srtt=%v busy=%v limit=%d", local.hasRTT(), local.srtt, local.busyInterval(), local.unackedLimit())
+	}
+}
+
+func TestPacerCurvesAndWait(t *testing.T) {
+	pacerAt := func(rtt time.Duration) pacer {
+		var p pacer
+		for range 3 {
+			p.observe(rtt)
+		}
+		p.srtt = rtt
+		return p
+	}
+
+	for _, tc := range []struct {
+		rtt       time.Duration
+		wantBusy  time.Duration
+		wantLimit int
+	}{
+		{0, 16 * time.Millisecond, 6},
+		{25 * time.Millisecond, 16 * time.Millisecond, 6},
+		{30 * time.Millisecond, 17600 * time.Microsecond, 5},
+		{35 * time.Millisecond, 19200 * time.Microsecond, 4},
+		{40 * time.Millisecond, 20800 * time.Microsecond, 3},
+		{75 * time.Millisecond, 32 * time.Millisecond, 3},
+		{100 * time.Millisecond, 40 * time.Millisecond, 2},
+		{125 * time.Millisecond, 48 * time.Millisecond, 2},
+		{500 * time.Millisecond, 48 * time.Millisecond, 2},
+	} {
+		p := pacerAt(tc.rtt)
+		if got := p.busyInterval(); got != tc.wantBusy {
+			t.Errorf("rtt %v: busyInterval = %v, want %v", tc.rtt, got, tc.wantBusy)
+		}
+		if got := p.unackedLimit(); got != tc.wantLimit {
+			t.Errorf("rtt %v: unackedLimit = %d, want %d", tc.rtt, got, tc.wantLimit)
+		}
+	}
+
+	// Curves are monotonic, unackedLimit steps by at most 1 and stays >= minUnacked.
+	prevBusy, prevGap := time.Duration(0), time.Duration(0)
+	prevLimit := maxUnacked
+	for ms := 0; ms <= 300; ms += 5 {
+		p := pacerAt(time.Duration(ms) * time.Millisecond)
+		b, lim := p.busyInterval(), p.unackedLimit()
+		g := p.frameGap(b)
+		if b < prevBusy || b > maxBusy {
+			t.Fatalf("busyInterval non-monotonic at %dms: %v (prev %v)", ms, b, prevBusy)
+		}
+		if g < prevGap || g > maxBusy {
+			t.Fatalf("frameGap non-monotonic at %dms: %v (prev %v)", ms, g, prevGap)
+		}
+		if lim > prevLimit || prevLimit-lim > 1 || lim < minUnacked {
+			t.Fatalf("unackedLimit invalid step at %dms: %d (prev %d)", ms, lim, prevLimit)
+		}
+		prevBusy, prevGap, prevLimit = b, g, lim
+	}
+
+	// Post-input echo skips both quiet (LAN) and adaptive frame gap (mobile).
+	t0 := time.Unix(1000, 0)
+	lan := pacerAt(10 * time.Millisecond)
+	mobile := pacerAt(125 * time.Millisecond)
+	if w := lan.wait(t0, t0, t0, t0.Add(-2*time.Millisecond), false); w != quiet {
+		t.Fatalf("LAN normal wait = %v, want %v", w, quiet)
+	}
+	if w := lan.wait(t0, t0, t0, t0.Add(-2*time.Millisecond), true); w != 0 {
+		t.Fatalf("LAN echo wait = %v, want 0", w)
+	}
+	if w := mobile.wait(t0, t0, t0, t0.Add(-5*time.Millisecond), false); w != 43*time.Millisecond {
+		t.Fatalf("mobile gap wait = %v, want 43ms", w)
+	}
+	if w := mobile.wait(t0, t0, t0, t0.Add(-5*time.Millisecond), true); w != 0 {
+		t.Fatalf("mobile echo wait = %v, want 0", w)
+	}
+	// Idle mobile link waits only quiet, not maxBusy.
+	if w := mobile.wait(t0, t0, t0, t0.Add(-time.Second), false); w != quiet {
+		t.Fatalf("idle mobile wait = %v, want %v", w, quiet)
+	}
+}
+
+type manualClient struct {
+	m       *model
+	mu      sync.Mutex
+	send    func(byte, []byte)
+	frameCh chan int
+	pageCh  chan int
+}
+
+func startManualClient(t *testing.T, h *Hub, cols, rows int) *manualClient {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close() })
+	go h.Serve(b)
+	mc := &manualClient{
+		m:       &model{},
+		frameCh: make(chan int, 64),
+		pageCh:  make(chan int, 16),
+	}
+	var wmu sync.Mutex
+	mc.send = func(kind byte, p []byte) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		WriteMessage(a, kind, p)
+	}
+	go func() {
+		for {
+			kind, p, err := ReadMessage(a)
+			if err != nil {
+				return
+			}
+			if kind == KindImgData {
+				continue
+			}
+			mc.mu.Lock()
+			_ = mc.m.apply(p, kind == KindPage)
+			frames, pages := mc.m.frames, mc.m.pages
+			mc.mu.Unlock()
+			switch kind {
+			case KindFrame:
+				mc.frameCh <- frames
+			case KindPage:
+				mc.pageCh <- pages
+			}
+		}
+	}()
+	mc.send(KindHello, Hello(cols, rows))
+	return mc
+}
+
+func (mc *manualClient) waitFrame(t *testing.T) int {
+	t.Helper()
+	select {
+	case n := <-mc.frameCh:
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for frame")
+		return 0
+	}
+}
+
+// syncSend uses two KindHistory round-trips as a barrier proving send() has
+// executed drain() after read() stored any preceding KindAck.
+func (mc *manualClient) syncSend(t *testing.T) {
+	t.Helper()
+	for range 2 {
+		mc.send(KindHistory, uvarints(0, 0))
+		select {
+		case <-mc.pageCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for page barrier")
+		}
+	}
+}
+
+// warmHighRTT drives 4 acked frames at 120ms simulated RTT so the client's
+// pacer converges to minUnacked (2).
+func warmHighRTT(t *testing.T, h *Hub, mc *manualClient, offset *atomic.Int64) {
+	t.Helper()
+	n := mc.waitFrame(t)
+	offset.Add(int64(120 * time.Millisecond))
+	mc.send(KindAck, uvarints(uint64(n)))
+	mc.syncSend(t)
+	for i := range 3 {
+		h.Feed([]byte(fmt.Sprintf("\r\x1b[Kwarm %d", i)))
+		n = mc.waitFrame(t)
+		offset.Add(int64(120 * time.Millisecond))
+		mc.send(KindAck, uvarints(uint64(n)))
+		mc.syncSend(t)
+	}
+}
+
+func TestAdaptiveBackpressure(t *testing.T) {
+	h, _, _ := newHub(40, 10)
+	defer h.Close()
+	var offset atomic.Int64
+	h.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+
+	mc := startManualClient(t, h, 40, 10)
+	warmHighRTT(t, h, mc, &offset)
+
+	// Without acks, exactly minUnacked (2) frames go out; further output waits.
+	var n int
+	for i := range minUnacked {
+		h.Feed([]byte(fmt.Sprintf("\r\x1b[Kfill %d", i)))
+		offset.Add(int64(60 * time.Millisecond))
+		n = mc.waitFrame(t)
+	}
+	for i := range 10 {
+		h.Feed([]byte(fmt.Sprintf("\r\x1b[Kextra %d", i)))
+		offset.Add(int64(60 * time.Millisecond))
+	}
+	mc.syncSend(t)
+	select {
+	case extra := <-mc.frameCh:
+		t.Fatalf("frame %d sent past minUnacked (%d)", extra, minUnacked)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Simulate a 10s hidden-tab pause, then ack: catches up to latest state in one frame.
+	offset.Add(int64(10 * time.Second))
+	mc.send(KindAck, uvarints(uint64(n)))
+	mc.waitFrame(t)
+	mc.mu.Lock()
+	h.mu.Lock()
+	compare(t, mc.m, h.term)
+	h.mu.Unlock()
+	mc.mu.Unlock()
+}
+
+func TestPostInputEchoAndSyncUpdate(t *testing.T) {
+	inputCh := make(chan string, 8)
+	h := NewHub(40, 5, func(b []byte) error {
+		inputCh <- string(b)
+		return nil
+	}, func(Size) error { return nil })
+	defer h.Close()
+	var offset atomic.Int64
+	h.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+
+	mc := startManualClient(t, h, 40, 5)
+	warmHighRTT(t, h, mc, &offset)
+
+	// Fill the high-RTT unacked window (2 frames) so normal output is blocked.
+	var n int
+	for i := range minUnacked {
+		h.Feed([]byte(fmt.Sprintf("\r\x1b[Kbg %d", i)))
+		offset.Add(int64(60 * time.Millisecond))
+		n = mc.waitFrame(t)
+	}
+	h.Feed([]byte("\r\x1b[Kblocked"))
+	offset.Add(int64(60 * time.Millisecond))
+	mc.syncSend(t)
+	select {
+	case extra := <-mc.frameCh:
+		t.Fatalf("non-echo frame %d bypassed minUnacked", extra)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Client input grants one spare unacked slot so keystroke echo is not
+	// blocked by in-flight background frames.
+	mc.send(KindInput, []byte("a"))
+	select {
+	case got := <-inputCh:
+		if got != "a" {
+			t.Fatalf("input = %q, want %q", got, "a")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for input")
+	}
+	h.Feed([]byte("a"))
+	n = mc.waitFrame(t)
+
+	// Echo allowance is one-shot: ack one frame so 2 remain unacked (still
+	// within inputEchoWindow); further output without new input stays blocked.
+	mc.send(KindAck, uvarints(uint64(n-2)))
+	mc.syncSend(t)
+	h.Feed([]byte("\r\x1b[Kafter"))
+	mc.syncSend(t)
+	select {
+	case extra := <-mc.frameCh:
+		t.Fatalf("frame %d sent after echo allowance was used", extra)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Ack and verify mode 2026 synchronized update is still respected right after input.
+	mc.send(KindAck, uvarints(uint64(n)))
+	n = mc.waitFrame(t)
+	mc.send(KindAck, uvarints(uint64(n)))
+	mc.syncSend(t)
+
+	mc.send(KindInput, []byte("b"))
+	select {
+	case <-inputCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for input")
+	}
+	h.Feed([]byte("\x1b[?2026hpartial"))
+	select {
+	case extra := <-mc.frameCh:
+		t.Fatalf("frame %d sent while synchronized update was open", extra)
+	case <-time.After(40 * time.Millisecond):
+	}
+	h.Feed([]byte("done\x1b[?2026l"))
+	n = mc.waitFrame(t)
+	mc.send(KindAck, uvarints(uint64(n)))
+
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	compare(t, mc.m, h.term)
 }

@@ -9,25 +9,38 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"iwato/internal/screen"
 )
 
-// Timing of frames: a frame goes out once output has paused for quiet, or
-// at most every busy while it continues. While the program holds a
-// synchronized update (mode 2026) the frame waits for its end, up to
-// syncLimit. A client gets no new frame while maxUnacked frames, or
-// maxUnackedBytes of them, await its ack: enough for a frame per screen
-// refresh over a round trip of about 100 ms, and few enough that a slow
-// link gets the latest screen soon.
+// Timing of frames: a frame goes out once output has paused for quiet (or
+// immediately once after client input within inputEchoWindow, skipping both
+// quiet and adaptive frame spacing, with one spare unacked slot up to
+// maxUnacked), or at most every busy while it continues. While the program
+// holds a synchronized update (mode 2026) the frame waits for its end, up
+// to syncLimit. A client gets no new frame while its unacked frame limit
+// (maxUnacked on low-RTT links, scaled down to minUnacked as smoothed RTT
+// rises) or maxUnackedBytes await its ack; on higher-RTT links the busy
+// interval also scales up to maxBusy so rapid output skips intermediate
+// frames.
 const (
 	quiet           = 4 * time.Millisecond
 	busy            = 16 * time.Millisecond
+	maxBusy         = 48 * time.Millisecond
 	syncLimit       = time.Second
 	maxUnacked      = 6
+	minUnacked      = 2
 	maxUnackedBytes = 64 << 10
+	// RTT thresholds for adaptive frame pacing and backpressure. Samples
+	// above rttMax are ignored (e.g. a hidden tab pausing acks).
+	rttLow          = 25 * time.Millisecond
+	rttStep         = 35 * time.Millisecond
+	rttMid          = 40 * time.Millisecond
+	rttHighUnacked  = 100 * time.Millisecond
+	rttHigh         = 125 * time.Millisecond
+	rttMax          = 2 * time.Second
+	inputEchoWindow = 100 * time.Millisecond
 	// maxInputBytes bounds a client's input waiting for the program (one
 	// message more may wait while the program reads none).
 	maxInputBytes = 1 << 20
@@ -95,6 +108,14 @@ type Hub struct {
 	resize  func(Size) error
 	replies chan []byte
 	done    chan struct{}
+	now     func() time.Time // nil uses time.Now; overridden by tests
+}
+
+func (h *Hub) clock() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
 }
 
 // NewHub returns a hub for a program on a terminal of cols×rows. input
@@ -161,7 +182,7 @@ func (h *Hub) Feed(b []byte) {
 	}
 	h.term.NoReplies = false
 	if m := h.term.Modes(); m.Sync && !was {
-		h.syncSince = time.Now()
+		h.syncSince = h.clock()
 	}
 	events := h.term.TakeEvents()
 	if b := h.term.Bells(); b != h.bells {
@@ -344,7 +365,7 @@ func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 			return err
 		}
 	}
-	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, maxImageSends), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
+	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), ackWake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, maxImageSends), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
 	c.inCond = sync.NewCond(&c.inMu)
 	h.mu.Lock()
 	if h.closed {
@@ -380,6 +401,7 @@ type client struct {
 	h       *Hub
 	rw      io.ReadWriteCloser
 	wake    chan struct{}
+	ackWake chan struct{}
 	reqs    chan [2]uint64
 	imgReqs chan uint32
 	done    chan struct{}
@@ -387,8 +409,14 @@ type client struct {
 	sent    chan struct{} // closed when send returns
 	once    sync.Once
 	endOnce sync.Once
-	acked   atomic.Uint64
 	seq     uint64
+
+	// Written by read, read by send.
+	flowMu   sync.Mutex
+	acked    uint64
+	ackedAt  time.Time
+	inputSeq uint64
+	inputAt  time.Time
 
 	// Input and resizes wait here for writeInput, so that a program slow
 	// to read them does not hold up the acks.
@@ -458,6 +486,13 @@ func (c *client) queue(events []screen.Event) {
 func (c *client) wakeUp() {
 	select {
 	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *client) wakeAck() {
+	select {
+	case c.ackWake <- struct{}{}:
 	default:
 	}
 }
@@ -550,6 +585,10 @@ func (c *client) read() error {
 		switch kind {
 		case KindInput:
 			c.h.touched()
+			c.flowMu.Lock()
+			c.inputSeq++
+			c.inputAt = c.h.clock()
+			c.flowMu.Unlock()
 			if err = c.enqueue(inputItem{input: p}); err != nil {
 				return err
 			}
@@ -567,8 +606,13 @@ func (c *client) read() error {
 			if !ok {
 				return errors.New("invalid ack")
 			}
-			c.acked.Store(v[0])
-			c.wakeUp()
+			c.flowMu.Lock()
+			if v[0] > c.acked {
+				c.acked = v[0]
+				c.ackedAt = c.h.clock()
+			}
+			c.flowMu.Unlock()
+			c.wakeAck()
 		case KindHistory:
 			v, ok := readUvarints(p, 2)
 			if !ok {
@@ -595,25 +639,143 @@ func (c *client) read() error {
 	}
 }
 
+type unackedFrame struct {
+	bytes int
+	sent  time.Time
+}
+
+// pacer tracks a client's smoothed RTT and derives its frame interval and
+// in-flight frame limit. Feeding the EWMA from the minimum of the last 3
+// valid samples filters out both browser requestAnimationFrame draw waits
+// (typically 0–16 ms) and up to two brief tab/GC pauses below rttMax.
+type pacer struct {
+	win     [3]time.Duration
+	winIdx  int
+	samples int
+	srtt    time.Duration
+}
+
+func (p *pacer) observe(sample time.Duration) {
+	if sample < 0 || sample > rttMax {
+		return
+	}
+	p.win[p.winIdx] = sample
+	p.winIdx = (p.winIdx + 1) % len(p.win)
+	if p.samples < len(p.win) {
+		p.samples++
+	}
+	switch p.samples {
+	case 1:
+		// Wait for a second sample so one stale first ack cannot poison RTT.
+	case 2:
+		p.srtt = min(p.win[0], p.win[1])
+	default:
+		m := min(p.win[0], p.win[1], p.win[2])
+		p.srtt = (p.srtt*3 + m) / 4
+	}
+}
+
+func (p *pacer) hasRTT() bool { return p.samples >= 2 }
+
+func (p *pacer) busyInterval() time.Duration {
+	if !p.hasRTT() || p.srtt <= rttLow {
+		return busy
+	}
+	if p.srtt >= rttHigh {
+		return maxBusy
+	}
+	return busy + (maxBusy-busy)*(p.srtt-rttLow)/(rttHigh-rttLow)
+}
+
+func (p *pacer) unackedLimit() int {
+	if !p.hasRTT() || p.srtt <= rttLow {
+		return maxUnacked
+	}
+	switch {
+	case p.srtt < rttStep:
+		return 5
+	case p.srtt < rttMid:
+		return 4
+	case p.srtt < rttHighUnacked:
+		return 3
+	default:
+		return minUnacked
+	}
+}
+
+func (p *pacer) frameGap(b time.Duration) time.Duration {
+	if !p.hasRTT() || p.srtt <= rttLow {
+		return 0
+	}
+	if p.srtt >= rttMid {
+		return b
+	}
+	return b * (p.srtt - rttLow) / (rttMid - rttLow)
+}
+
+func (p *pacer) wait(now, first, last, lastSent time.Time, echo bool) time.Duration {
+	if echo {
+		return 0
+	}
+	b := p.busyInterval()
+	var w time.Duration
+	if now.Sub(last) < quiet && now.Sub(first) < b {
+		w = min(last.Add(quiet).Sub(now), first.Add(b).Sub(now))
+	}
+	// On higher-RTT links, also pace consecutive frames so rapid bursts
+	// with >quiet gaps (spinners, LLM streaming) coalesce instead of
+	// sending a frame per burst.
+	if g := p.frameGap(b); g > 0 && !lastSent.IsZero() {
+		if gap := lastSent.Add(g).Sub(now); gap > w {
+			w = gap
+		}
+	}
+	return w
+}
+
 // send writes frames when something changed, pages when asked.
 func (c *client) send() {
 	defer close(c.sent)
 	defer c.finish()
 	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	var timeout <-chan time.Time
 	dirty := false
-	var first, last time.Time
-	// The sizes of the frames not acked yet, oldest first.
-	var unacked []int
+	var first, last, lastSent time.Time
+	var seenInputSeq uint64
+	var p pacer
+	// The frames not acked yet, oldest first.
+	var unacked []unackedFrame
 	var unackedSeq uint64 // the seq of unacked[0]
 	unackedBytes := 0
 	// Images being sent, a piece per turn of the loop.
 	var images []*imageSend
-	for {
-		for acked := c.acked.Load(); len(unacked) > 0 && unackedSeq <= acked; unackedSeq++ {
-			unackedBytes -= unacked[0]
+	drain := func() {
+		c.flowMu.Lock()
+		acked, ackedAt := c.acked, c.ackedAt
+		c.flowMu.Unlock()
+		var lastAckSent time.Time
+		var lastAckSeq uint64
+		for len(unacked) > 0 && unackedSeq <= acked {
+			lastAckSent = unacked[0].sent
+			lastAckSeq = unackedSeq
+			unackedBytes -= unacked[0].bytes
 			unacked = unacked[1:]
+			unackedSeq++
 		}
+		if len(unacked) == 0 {
+			unacked = nil
+		}
+		if lastAckSeq != 0 && lastAckSeq == acked {
+			p.observe(ackedAt.Sub(lastAckSent))
+		}
+	}
+	for {
+		drain()
 		var more <-chan struct{}
 		if len(images) > 0 && len(unacked) < maxUnacked/2 {
 			more = closed
@@ -647,34 +809,37 @@ func (c *client) send() {
 			}
 			continue
 		case <-c.wake:
-			now := time.Now()
+			now := c.h.clock()
 			if !dirty {
 				dirty, first = true, now
 			}
 			last = now
+		case <-c.ackWake:
 		case <-timeout:
 			timeout = nil
 		}
 		if !dirty {
 			continue
 		}
-		now := time.Now()
-		wait := time.Duration(0)
-		if now.Sub(last) < quiet && now.Sub(first) < busy {
-			wait = min(last.Add(quiet).Sub(now), first.Add(busy).Sub(now))
+		drain()
+		c.flowMu.Lock()
+		inSeq, inAt := c.inputSeq, c.inputAt
+		c.flowMu.Unlock()
+		now := c.h.clock()
+		echo := inSeq != seenInputSeq && !inAt.IsZero() && now.Sub(inAt) < inputEchoWindow
+		limit := p.unackedLimit()
+		if echo {
+			limit = min(limit+1, maxUnacked)
 		}
+		if len(unacked) >= limit || unackedBytes >= maxUnackedBytes {
+			continue // an ack wakes us
+		}
+		wait := p.wait(now, first, last, lastSent, echo)
 		c.h.mu.Lock()
 		syncing, since := c.h.term.Modes().Sync, c.h.syncSince
 		c.h.mu.Unlock()
 		if syncing && now.Sub(since) < syncLimit {
 			wait = max(wait, since.Add(syncLimit).Sub(now))
-		}
-		for acked := c.acked.Load(); len(unacked) > 0 && unackedSeq <= acked; unackedSeq++ {
-			unackedBytes -= unacked[0]
-			unacked = unacked[1:]
-		}
-		if len(unacked) >= maxUnacked || unackedBytes >= maxUnackedBytes {
-			continue // an ack wakes us
 		}
 		if wait > 0 {
 			if timer != nil {
@@ -684,15 +849,24 @@ func (c *client) send() {
 			timeout = timer.C
 			continue
 		}
+		if timer != nil {
+			timer.Stop()
+			timer, timeout = nil, nil
+		}
 		dirty = false
 		if f := c.frame(); f != nil {
+			sent := c.h.clock()
 			if WriteMessage(c.rw, KindFrame, f) != nil {
 				return
 			}
+			if !echo {
+				lastSent = sent
+			}
+			seenInputSeq = inSeq
 			if len(unacked) == 0 {
 				unackedSeq = c.seq
 			}
-			unacked = append(unacked, len(f))
+			unacked = append(unacked, unackedFrame{bytes: len(f), sent: sent})
 			unackedBytes += len(f)
 		}
 	}

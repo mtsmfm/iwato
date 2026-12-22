@@ -297,7 +297,7 @@
 
   // screenLines splits screen rows 0..n-1 (row(y) as for lineLinks) into
   // logical lines with the pieces of their URLs per row, 0-based cells:
-  // [{start, end, pieces: [[y, [{from, to, url, group}]]]}]. Lines of old
+  // [{start, end, pieces: [[y, [{from, to, url}]]]}]. Lines of old
   // (a previous result for as many rows and cols) are kept when none of
   // their rows nor the row after them is in dirty.
   function screenLines(row, n, cols, old, dirty) {
@@ -314,12 +314,9 @@
       const {end, links} = lineLinks(row, i, cols, 0, false);
       const pieces = new Map();
       for (const link of links) {
-        // Stable across redraws, so a hovered URL stays lit while the rest
-        // of the screen changes.
-        const group = link.start.y + ':' + link.start.x;
         for (const [y, from, to] of link.spans) {
           if (!pieces.has(y)) pieces.set(y, []);
-          pieces.get(y).push({from, to, url: link.url, group});
+          pieces.get(y).push({from, to, url: link.url});
         }
       }
       for (const list of pieces.values()) list.sort((a, b) => a.from - b.from);
@@ -327,6 +324,17 @@
       i = end;
     }
     return lines;
+  }
+
+  // Shifts screenLines's result up by known rows; lines whose start scrolled
+  // off are dropped so their remaining rows are scanned again.
+  function shiftLines(lines, known) {
+    const out = [];
+    for (const line of lines) {
+      if (line.start < known) continue;
+      out.push({start: line.start - known, end: line.end - known, pieces: line.pieces.map(([y, list]) => [y - known, list])});
+    }
+    return out;
   }
 
   function safeURL(value) {
@@ -337,5 +345,5 @@
     } catch (_) { return ''; }
   }
 
-  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, safeURL});
+  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, shiftLines, safeURL});
 })();
