@@ -5770,7 +5770,10 @@
       const before = this.termStates;
       this.termStates = new Map(list.map((item) => [item.term, item]));
       const changed = list.some((item) => !this.termNames.includes(item.term)) || this.termNames.some((name) => before.has(name) && !this.termStates.has(name));
-      if (changed && !this.closingTerms.size) this.loadTerms();
+      if (changed && !this.closingTerms.size && !this.readingTerms) {
+        this.readingTerms = true;
+        this.loadTerms().finally(() => { this.readingTerms = false; });
+      }
       this.renderTermTabs();
     }
 
