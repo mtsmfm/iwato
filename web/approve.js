@@ -174,13 +174,14 @@
     if (days >= 0 && days < 30) out.push({ level: 'amber', text: t('review.warn.new', { domain: check.domain || host, days }), detail: t('review.warn.new.detail', { date }) });
     if (!out.some((w) => w.level === 'red')) {
       // Only the domain is looked up (host_check.go).
+      const note = check.domain && check.domain !== host ? t('review.fact.hostUnchecked', { host }) : '';
       const facts = [
-        check.domain && check.domain !== host ? t('review.fact.hostUnchecked', { host }) : '',
+        note,
         check.filter === 'clean' ? t('review.fact.filterClean') : check.filter === 'unknown' ? t('review.fact.filterUnknown') : '',
         days >= 365 ? t('review.fact.years', { years: Math.floor(days / 365), date }) : days >= 30 ? t('review.fact.days', { days, date }) : check.rdap === 'unknown' ? t('review.fact.ageUnknown') : '',
         t('review.fact.noExfil')
       ].filter(Boolean);
-      out.push({ level: 'ok', text: t('review.ok', { domain: check.domain || host }), detail: facts.join(t('review.factSep')) });
+      out.push({ level: 'ok', text: t('review.ok', { domain: check.domain || host }), detail: facts.join(t('review.factSep')), note });
     }
     return out;
   }

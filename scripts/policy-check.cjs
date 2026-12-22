@@ -387,7 +387,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const manyRow = (host) => manyRows.filter({ has: page.locator('.review-many-host', { hasText: hostRE(host) }) });
     check(/^次の 2 件を承認しますか/.test(await page.locator('#confirm-text').innerText()) && await manyRows.count() === 2 && await page.locator('#confirm-ok').getAttribute('class') === 'button button-disconnect', 'the confirmation lists each proposal of the list, as a danger with a red one: ' + await page.locator('#confirm-text').innerText());
     const prRow = await manyRow(/api\.github\.com/).innerText();
-    check(/許可: POST/.test(prRow) && /トークン: github-personal を付ける/.test(prRow), 'a token that goes with it is said: ' + prRow);
+    check(/許可: POST/.test(prRow) && /トークン: github-personal を付ける/.test(prRow) && /api\.github\.com 自体は調べていません/.test(prRow), 'a token that goes with it is said, and that the host itself was not checked: ' + prRow);
     check(/webhook\.site は外部送信サービスです/.test(await manyRow(/webhook\.site/).locator('.review-many-warn[data-level=red]').innerText()), 'a red warning shows in the confirmation');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1) && await page.locator('#confirm-panel .login-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the confirmation fits its width');
     await page.screenshot({ path: path.join(dir, 'many-confirm.png') });
