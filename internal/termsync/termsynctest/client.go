@@ -313,6 +313,8 @@ func (c *Client) apply(p []byte, page bool) (uint64, error) {
 					c.grid[y] = c.blankRow()
 				}
 			}
+		case termsync.OpSession:
+			r.u()
 		case termsync.OpHistFirst:
 			first := r.u()
 			for id := range c.hist {

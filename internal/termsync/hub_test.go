@@ -33,6 +33,8 @@ type model struct {
 	modes               uint64 // the mode flags
 	title               string
 	frames, pages       int
+	resets, sessions    int
+	seq, token          uint64
 	moveRowsOps         int
 	rowOps, imgRowOps   int
 	places              map[uint64]bool
@@ -132,7 +134,7 @@ func (m *model) blankGrid() {
 func (m *model) apply(p []byte, page bool) error {
 	r := &reader{b: p}
 	if !page {
-		r.u()
+		m.seq = r.u()
 		m.frames++
 	} else {
 		m.pages++
@@ -140,6 +142,8 @@ func (m *model) apply(p []byte, page bool) error {
 	for len(r.b) > 0 && r.err == nil {
 		switch op := r.byte1(); op {
 		case OpReset:
+			m.token = 0
+			m.resets++
 			m.cols, m.rows, m.alt = int(r.u()), int(r.u()), r.u() == 1
 			m.histFirst, m.histNext = r.u(), r.u()
 			m.hist = map[uint64]*mrow{}
@@ -147,6 +151,9 @@ func (m *model) apply(p []byte, page bool) error {
 			m.links, m.styleLinks = map[uint64]string{}, map[uint16]string{}
 			m.places, m.histImg = map[uint64]bool{}, map[uint64][]screen.Frag{}
 			m.blankGrid()
+		case OpSession:
+			m.token = r.u()
+			m.sessions++
 		case OpStyle:
 			id := uint16(r.u())
 			for i := 0; i < 5; i++ {
@@ -391,13 +398,13 @@ func startClient(t *testing.T, h *Hub, cols, rows int, ack bool) *testClient {
 				c.frameBytes += len(p)
 				c.lastFrame = len(p)
 			}
-			n, ack := c.m.frames, c.ack
+			seq, ack := c.m.seq, c.ack
 			c.mu.Unlock()
 			if kind == KindFrame && ack {
 				go func() {
 					wmu.Lock()
 					defer wmu.Unlock()
-					WriteMessage(a, KindAck, binary.AppendUvarint(nil, uint64(n)))
+					WriteMessage(a, KindAck, binary.AppendUvarint(nil, seq))
 				}()
 			}
 		}
@@ -815,6 +822,16 @@ func TestLaggingClientEvents(t *testing.T) {
 	c.ack = true
 	c.mu.Unlock()
 	c.send(KindAck, uvarints(uint64(frames)))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		got := c.m.frames
+		c.mu.Unlock()
+		if got > frames {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	c.settle(t)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1526,5 +1543,564 @@ func TestMoveRows(t *testing.T) {
 		}
 		t.Logf("code scroll (%d steps on %dx%d): %d bytes with OpMoveRows vs ~%d full-frame baseline (%.1f%% reduction)",
 			steps, cols, rows, totalWithMove, baseline, 100*(1-float64(totalWithMove)/float64(baseline)))
+	})
+}
+
+func TestParseHelloResume(t *testing.T) {
+	// 3-uvarint, 5-uvarint, and 7-uvarint (normal and 0×0) are accepted.
+	sz, req, err := parseHello(Hello(80, 24))
+	if err != nil || sz != (Size{Cols: 80, Rows: 24}) || req != (resumeReq{}) {
+		t.Fatalf("3-uvarint: sz=%+v req=%+v err=%v", sz, req, err)
+	}
+	sz, req, err = parseHello(uvarints(Version, 80, 24, 640, 384))
+	if err != nil || sz != (Size{Cols: 80, Rows: 24, Width: 640, Height: 384}) || req != (resumeReq{}) {
+		t.Fatalf("5-uvarint: sz=%+v req=%+v err=%v", sz, req, err)
+	}
+	const tok uint64 = 0xfedcba9876543211
+	sz, req, err = parseHello(uvarints(Version, 80, 24, 640, 384, tok, 42))
+	if err != nil || sz != (Size{Cols: 80, Rows: 24, Width: 640, Height: 384}) || req != (resumeReq{token: tok, seq: 42}) {
+		t.Fatalf("7-uvarint: sz=%+v req=%+v err=%v", sz, req, err)
+	}
+	sz, req, err = parseHello(HelloResume(0, 0, tok, 7))
+	if err != nil || sz != (Size{}) || req != (resumeReq{token: tok, seq: 7}) {
+		t.Fatalf("0x0 resume: sz=%+v req=%+v err=%v", sz, req, err)
+	}
+	// Malformed lengths, wrong version, and invalid sizes are rejected.
+	for _, bad := range [][]byte{
+		nil,
+		uvarints(Version, 80),
+		uvarints(Version, 80, 24, 640),
+		uvarints(Version, 80, 24, 640, 384, tok),
+		uvarints(Version, 80, 24, 640, 384, tok, 1, 2),
+		uvarints(Version+1, 80, 24, 0, 0, tok, 1),
+		uvarints(Version, 0, 30, 0, 0, tok, 1),
+		append(HelloResume(80, 24, tok, 1), 0x80),
+	} {
+		if _, err := ParseHello(bad); err == nil {
+			t.Fatalf("ParseHello(%x) succeeded, want error", bad)
+		}
+	}
+}
+
+type resumeConn struct {
+	conn    net.Conn
+	served  chan error
+	m       *model
+	mu      sync.Mutex
+	frameCh chan int // payload byte length of each received frame
+	pageCh  chan int
+	wmu     sync.Mutex
+	err     error
+}
+
+func dialResume(t *testing.T, h *Hub, hello []byte, m *model) *resumeConn {
+	t.Helper()
+	if m == nil {
+		m = &model{
+			hist:       map[uint64]*mrow{},
+			styles:     map[uint16]bool{},
+			links:      map[uint64]string{},
+			styleLinks: map[uint16]string{},
+			places:     map[uint64]bool{},
+			histImg:    map[uint64][]screen.Frag{},
+		}
+	}
+	a, b := net.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- h.Serve(b) }()
+	rc := &resumeConn{
+		conn:    a,
+		served:  served,
+		m:       m,
+		frameCh: make(chan int, 64),
+		pageCh:  make(chan int, 16),
+	}
+	go func() {
+		for {
+			kind, p, err := ReadMessage(a)
+			if err != nil {
+				return
+			}
+			if kind == KindImgData {
+				continue
+			}
+			rc.mu.Lock()
+			if e := rc.m.apply(p, kind == KindPage); e != nil && rc.err == nil {
+				rc.err = e
+			}
+			rc.mu.Unlock()
+			switch kind {
+			case KindFrame:
+				rc.frameCh <- len(p)
+			case KindPage:
+				rc.pageCh <- len(p)
+			}
+		}
+	}()
+	rc.send(KindHello, hello)
+	return rc
+}
+
+func (rc *resumeConn) send(kind byte, p []byte) {
+	rc.wmu.Lock()
+	defer rc.wmu.Unlock()
+	_ = WriteMessage(rc.conn, kind, p)
+}
+
+func (rc *resumeConn) waitFrame(t *testing.T) int {
+	t.Helper()
+	select {
+	case n := <-rc.frameCh:
+		rc.mu.Lock()
+		err := rc.err
+		rc.mu.Unlock()
+		if err != nil {
+			t.Fatalf("model.apply: %v", err)
+		}
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for frame")
+		return 0
+	}
+}
+
+func (rc *resumeConn) ackAndSync(t *testing.T) (token, seq uint64) {
+	t.Helper()
+	rc.mu.Lock()
+	token, seq = rc.m.token, rc.m.seq
+	rc.mu.Unlock()
+	rc.send(KindAck, uvarints(seq))
+	// Two empty history pages confirm send() drained the ack.
+	for range 2 {
+		rc.send(KindHistory, uvarints(0, 0))
+		select {
+		case <-rc.pageCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for page barrier")
+		}
+	}
+	return token, seq
+}
+
+func (rc *resumeConn) disconnect(t *testing.T) {
+	t.Helper()
+	_ = rc.conn.Close()
+	select {
+	case <-rc.served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Serve to exit")
+	}
+}
+
+func (rc *resumeConn) check(t *testing.T, h *Hub) {
+	t.Helper()
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.err != nil {
+		t.Fatal(rc.err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	compare(t, rc.m, h.term)
+}
+
+func fillStyledScreen(h *Hub, rows int) {
+	var b strings.Builder
+	for i := range rows {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		fmt.Fprintf(&b, "\x1b[3%d;1mfunc\x1b[0m \x1b[38;2;120;%d;200mprocessLine%02d\x1b[0m(x int) error { return fmt.Errorf(\"row %%d\", %d) }",
+			(i%6)+1, 40+(i*5)%200, i, i)
+	}
+	h.Feed([]byte(b.String()))
+}
+
+func TestTransientDisconnectDiffResume(t *testing.T) {
+	t.Run("idle reconnect and deterministic byte benchmark", func(t *testing.T) {
+		const cols, rows = 80, 36
+		h, _, _ := newHub(cols, rows)
+		defer h.Close()
+		fillStyledScreen(h, rows)
+
+		// Initial attach (full OpReset baseline).
+		rc := dialResume(t, h, Hello(cols, rows), nil)
+		resetBytes := rc.waitFrame(t)
+		tok1, seq1 := rc.ackAndSync(t)
+		if tok1 == 0 || rc.m.resets != 1 || rc.m.sessions != 1 {
+			t.Fatalf("initial attach: tok=%d resets=%d sessions=%d", tok1, rc.m.resets, rc.m.sessions)
+		}
+		rc.check(t, h)
+		rc.disconnect(t)
+
+		// Idle reconnect: zero OpReset, rotated token, tiny frame.
+		rc2 := dialResume(t, h, HelloResume(cols, rows, tok1, seq1), rc.m)
+		idleResumeBytes := rc2.waitFrame(t)
+		tok2, seq2 := rc2.ackAndSync(t)
+		rc2.check(t, h)
+		if rc2.m.resets != 1 {
+			t.Fatalf("idle reconnect emitted OpReset (resets=%d)", rc2.m.resets)
+		}
+		if tok2 == 0 || tok2 == tok1 || seq2 != seq1+1 {
+			t.Fatalf("idle reconnect token/seq: tok=%d (prev %d) seq=%d (prev %d)", tok2, tok1, seq2, seq1)
+		}
+		if idleResumeBytes*20 >= resetBytes {
+			t.Fatalf("idle resume bytes = %d vs OpReset %d (want >95%% reduction)", idleResumeBytes, resetBytes)
+		}
+		rc2.disconnect(t)
+
+		// Consecutive reconnect using rotated token with 2-line change while disconnected.
+		h.Feed([]byte("\x1b[5;1H\x1b[K\x1b[32mupdated line 5 while offline\x1b[0m\x1b[12;1H\x1b[K\x1b[33mupdated line 12\x1b[0m"))
+		rc3 := dialResume(t, h, HelloResume(cols, rows, tok2, seq2), rc2.m)
+		twoLineBytes := rc3.waitFrame(t)
+		tok3, seq3 := rc3.ackAndSync(t)
+		rc3.check(t, h)
+		if rc3.m.resets != 1 || tok3 == tok2 || seq3 != seq2+1 {
+			t.Fatalf("2-line resume: resets=%d tok=%d seq=%d", rc3.m.resets, tok3, seq3)
+		}
+		if twoLineBytes*10 >= resetBytes {
+			t.Fatalf("2-line resume bytes = %d vs OpReset %d (want >90%% reduction)", twoLineBytes, resetBytes)
+		}
+		rc3.disconnect(t)
+
+		// 5 lines scrolled while disconnected.
+		var scrollOut strings.Builder
+		scrollOut.WriteString("\x1b[36;1H")
+		for i := range 5 {
+			fmt.Fprintf(&scrollOut, "\r\n\x1b[36mnew scrolled output line %d after sleep\x1b[0m", i)
+		}
+		h.Feed([]byte(scrollOut.String()))
+		rc4 := dialResume(t, h, HelloResume(cols, rows, tok3, seq3), rc3.m)
+		scrollResumeBytes := rc4.waitFrame(t)
+		_, _ = rc4.ackAndSync(t)
+		rc4.check(t, h)
+		if rc4.m.resets != 1 {
+			t.Fatalf("5-line scroll resume emitted OpReset (resets=%d)", rc4.m.resets)
+		}
+		if scrollResumeBytes*5 >= resetBytes {
+			t.Fatalf("5-line scroll resume bytes = %d vs OpReset %d (want >80%% reduction)", scrollResumeBytes, resetBytes)
+		}
+		rc4.disconnect(t)
+
+		t.Logf("80x36 styled reconnect wire bytes: OpReset=%d | idle resume=%d (%.1f%% smaller) | 2-line diff=%d (%.1f%% smaller) | 5-line scroll=%d (%.1f%% smaller)",
+			resetBytes,
+			idleResumeBytes, 100*(1-float64(idleResumeBytes)/float64(resetBytes)),
+			twoLineBytes, 100*(1-float64(twoLineBytes)/float64(resetBytes)),
+			scrollResumeBytes, 100*(1-float64(scrollResumeBytes)/float64(resetBytes)))
+	})
+
+	t.Run("half-open socket takeover (2.5s ping timeout)", func(t *testing.T) {
+		h, _, _ := newHub(40, 10)
+		defer h.Close()
+		fillStyledScreen(h, 10)
+
+		// Idle half-open socket still in h.clients: reconnect takes over directly without OpReset.
+		old := dialResume(t, h, Hello(40, 10), nil)
+		old.waitFrame(t)
+		tokIdle, seqIdle := old.ackAndSync(t)
+		resumed := dialResume(t, h, HelloResume(40, 10, tokIdle, seqIdle), old.m)
+		resumed.waitFrame(t)
+		tokNext, seqNext := resumed.ackAndSync(t)
+		resumed.check(t, h)
+		if resumed.m.resets != 1 {
+			t.Fatalf("half-open idle takeover emitted OpReset (resets=%d)", resumed.m.resets)
+		}
+		select {
+		case <-old.served:
+		case <-time.After(5 * time.Second):
+			t.Fatal("half-open old client was not closed on takeover")
+		}
+
+		// Half-open socket that already sent an unacked frame while dead: falls back to OpReset.
+		h.Feed([]byte("\r\noutput sent while half-open"))
+		resumed.waitFrame(t) // received on dead socket but not acked
+		fallback := dialResume(t, h, HelloResume(40, 10, tokNext, seqNext), nil)
+		fallback.waitFrame(t)
+		fallback.ackAndSync(t)
+		fallback.check(t, h)
+		if fallback.m.resets != 1 {
+			t.Fatalf("half-open with unacked output did not fall back to OpReset (resets=%d)", fallback.m.resets)
+		}
+		resumed.disconnect(t)
+		fallback.disconnect(t)
+	})
+
+	t.Run("page sent before initial OpReset does not lose style definitions", func(t *testing.T) {
+		h, _, _ := newHub(30, 3)
+		defer h.Close()
+		// Same styled text in both history and current screen, while mode 2026
+		// holds the first frame so a KindHistory page arrives before OpReset.
+		h.Feed([]byte("\x1b[38;2;10;20;30mstyled hist\x1b[0m\r\na\r\nb\r\n\x1b[38;2;10;20;30mstyled screen\x1b[0m\x1b[?2026h"))
+
+		rc := dialResume(t, h, Hello(30, 3), nil)
+		rc.send(KindHistory, uvarints(1<<62, 100))
+		select {
+		case <-rc.pageCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for pre-reset page")
+		}
+		// Release synchronized update so the initial OpReset frame goes out.
+		h.Feed([]byte("\x1b[?2026l"))
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+		rc.check(t, h)
+		rc.disconnect(t)
+
+		// Resuming after that attach also keeps all styles intact.
+		h.Feed([]byte("\r\n\x1b[38;2;10;20;30mafter resume\x1b[0m"))
+		rc2 := dialResume(t, h, HelloResume(30, 3, tok, seq), rc.m)
+		rc2.waitFrame(t)
+		rc2.ackAndSync(t)
+		rc2.check(t, h)
+		if rc2.m.resets != 1 {
+			t.Fatalf("resume after pre-reset page emitted OpReset (resets=%d)", rc2.m.resets)
+		}
+		rc2.disconnect(t)
+	})
+
+	t.Run("unacked in-flight frame falls back to OpReset", func(t *testing.T) {
+		h, _, _ := newHub(40, 10)
+		defer h.Close()
+		h.Feed([]byte("hello world"))
+
+		rc := dialResume(t, h, Hello(40, 10), nil)
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+
+		// Send another frame, receive it on client, but disconnect WITHOUT acking it.
+		h.Feed([]byte("\r\nunacked line"))
+		rc.waitFrame(t)
+		rc.disconnect(t)
+
+		// Neither old seq nor new seq can resume: server must fall back to OpReset.
+		rc2 := dialResume(t, h, HelloResume(40, 10, tok, seq), rc.m)
+		rc2.waitFrame(t)
+		rc2.ackAndSync(t)
+		rc2.check(t, h)
+		if rc2.m.resets != 2 {
+			t.Fatalf("unacked frame did not fall back to OpReset (resets=%d, want 2)", rc2.m.resets)
+		}
+		rc2.disconnect(t)
+	})
+
+	t.Run("unconfirmed page definitions fall back to OpReset until a newer frame is acked", func(t *testing.T) {
+		h, _, _ := newHub(30, 3)
+		defer h.Close()
+		// Put a uniquely styled line into history before client connects.
+		h.Feed([]byte("\x1b[38;2;1;2;3mstyled history\x1b[0m\r\na\r\nb\r\nc\r\nd"))
+
+		rc := dialResume(t, h, Hello(30, 3), nil)
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+
+		// Fetch history page: defines the new RGB style in c.styles without a frame ack.
+		rc.send(KindHistory, uvarints(1<<62, 100))
+		select {
+		case <-rc.pageCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for history page")
+		}
+		rc.disconnect(t)
+
+		// Disconnect right after page with new defs must fall back to OpReset.
+		rc2 := dialResume(t, h, HelloResume(30, 3, tok, seq), rc.m)
+		rc2.waitFrame(t)
+		tok2, seq2 := rc2.ackAndSync(t)
+		if rc2.m.resets != 2 {
+			t.Fatalf("unconfirmed page defs did not fall back to OpReset (resets=%d, want 2)", rc2.m.resets)
+		}
+		// Now fetch page, THEN receive and ack a strictly newer frame: resume works again.
+		rc2.send(KindHistory, uvarints(1<<62, 100))
+		select {
+		case <-rc2.pageCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for history page")
+		}
+		h.Feed([]byte("\r\nconfirm"))
+		rc2.waitFrame(t)
+		tok2, seq2 = rc2.ackAndSync(t)
+		rc2.disconnect(t)
+
+		rc3 := dialResume(t, h, HelloResume(30, 3, tok2, seq2), rc2.m)
+		rc3.waitFrame(t)
+		rc3.ackAndSync(t)
+		rc3.check(t, h)
+		if rc3.m.resets != 2 {
+			t.Fatalf("confirmed page defs fell back to OpReset (resets=%d, want 2)", rc3.m.resets)
+		}
+		rc3.disconnect(t)
+	})
+
+	t.Run("wrong token, wrong seq, single-use, TTL expiry, and cache eviction", func(t *testing.T) {
+		h, _, _ := newHub(30, 6)
+		defer h.Close()
+		var offset atomic.Int64
+		h.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		h.Feed([]byte("baseline"))
+
+		// Wrong token -> OpReset.
+		rc := dialResume(t, h, HelloResume(30, 6, 0xdeadbeef, 1), nil)
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+		if rc.m.resets != 1 {
+			t.Fatalf("wrong token resets=%d, want 1", rc.m.resets)
+		}
+		rc.disconnect(t)
+
+		// Wrong seq consumes the single-use token AND falls back to OpReset.
+		badSeq := dialResume(t, h, HelloResume(30, 6, tok, seq+99), nil)
+		badSeq.waitFrame(t)
+		if badSeq.m.resets != 1 {
+			t.Fatalf("wrong seq resets=%d, want 1", badSeq.m.resets)
+		}
+		badSeq.disconnect(t)
+		replay := dialResume(t, h, HelloResume(30, 6, tok, seq), rc.m)
+		replay.waitFrame(t)
+		if replay.m.resets != 2 {
+			t.Fatalf("reused token after mismatch did not fall back to OpReset (resets=%d)", replay.m.resets)
+		}
+		tok, seq = replay.ackAndSync(t)
+		replay.disconnect(t)
+
+		// Single-use: first client resumes, second client with same token gets OpReset.
+		first := dialResume(t, h, HelloResume(30, 6, tok, seq), replay.m)
+		first.waitFrame(t)
+		if first.m.resets != 2 {
+			t.Fatalf("first resume resets=%d, want 2", first.m.resets)
+		}
+		second := dialResume(t, h, HelloResume(30, 6, tok, seq), nil)
+		second.waitFrame(t)
+		if second.m.resets != 1 {
+			t.Fatalf("second client reusing token did not get OpReset (resets=%d)", second.m.resets)
+		}
+		tok, seq = first.ackAndSync(t)
+		first.disconnect(t)
+		second.disconnect(t)
+
+		// Expired TTL (> resumeTTL) falls back to OpReset.
+		offset.Add(int64(resumeTTL + time.Second))
+		expired := dialResume(t, h, HelloResume(30, 6, tok, seq), first.m)
+		expired.waitFrame(t)
+		if expired.m.resets != 3 {
+			t.Fatalf("expired token did not fall back to OpReset (resets=%d, want 3)", expired.m.resets)
+		}
+		expired.disconnect(t)
+
+		// Cache eviction: > maxResume (4) clients disconnect; oldest evicted, newest 4 resume.
+		type saved struct {
+			tok, seq uint64
+			m        *model
+		}
+		var list []saved
+		for range maxResume + 1 {
+			offset.Add(int64(time.Second))
+			c := dialResume(t, h, Hello(30, 6), nil)
+			c.waitFrame(t)
+			ct, cs := c.ackAndSync(t)
+			c.disconnect(t)
+			list = append(list, saved{ct, cs, c.m})
+		}
+		evicted := dialResume(t, h, HelloResume(30, 6, list[0].tok, list[0].seq), list[0].m)
+		evicted.waitFrame(t)
+		if evicted.m.resets != 2 {
+			t.Fatalf("oldest evicted entry did not fall back to OpReset (resets=%d, want 2)", evicted.m.resets)
+		}
+		evicted.disconnect(t)
+		for i := 1; i < len(list); i++ {
+			c := dialResume(t, h, HelloResume(30, 6, list[i].tok, list[i].seq), list[i].m)
+			c.waitFrame(t)
+			c.check(t, h)
+			if c.m.resets != 1 {
+				t.Fatalf("cached entry %d fell back to OpReset (resets=%d, want 1)", i, c.m.resets)
+			}
+			c.disconnect(t)
+		}
+	})
+
+	t.Run("resize, histCut, alt screen, history eviction, and 0x0 hello while disconnected", func(t *testing.T) {
+		h, _, _ := newHub(20, 6)
+		defer h.Close()
+		h.Feed([]byte("1\r\n2\r\n3\r\n4\r\n5\r\n6"))
+
+		rc := dialResume(t, h, Hello(20, 6), nil)
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+		rc.check(t, h)
+		rc.disconnect(t)
+
+		// Shrink then grow back (triggers OpHistCut on cached baseline) + more output while disconnected.
+		if err := h.setSize(Size{Cols: 20, Rows: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.setSize(Size{Cols: 20, Rows: 6}); err != nil {
+			t.Fatal(err)
+		}
+		h.Feed([]byte("\r\n7\r\n8\r\n9"))
+		rc2 := dialResume(t, h, HelloResume(20, 6, tok, seq), rc.m)
+		rc2.waitFrame(t)
+		tok, seq = rc2.ackAndSync(t)
+		rc2.check(t, h)
+		if rc2.m.resets != 1 {
+			t.Fatalf("resize+histCut resume emitted OpReset (resets=%d)", rc2.m.resets)
+		}
+		rc2.disconnect(t)
+
+		// Switch to alt screen while disconnected, reconnect with 0x0 hello (keeps size).
+		h.Feed([]byte("\x1b[?1049h\x1b[Halt screen line 1\r\nalt screen line 2"))
+		rc3 := dialResume(t, h, HelloResume(0, 0, tok, seq), rc2.m)
+		rc3.waitFrame(t)
+		tok, seq = rc3.ackAndSync(t)
+		rc3.check(t, h)
+		if rc3.m.resets != 1 || !rc3.m.alt {
+			t.Fatalf("alt screen resume: resets=%d alt=%v", rc3.m.resets, rc3.m.alt)
+		}
+		rc3.disconnect(t)
+
+		// Exit alt screen, scroll primary, and resize to a different size on reconnect.
+		h.Feed([]byte("\x1b[?1049l\r\nback to primary 1\r\nback to primary 2"))
+		rc4 := dialResume(t, h, HelloResume(25, 8, tok, seq), rc3.m)
+		rc4.waitFrame(t)
+		tok, seq = rc4.ackAndSync(t)
+		rc4.check(t, h)
+		if rc4.m.resets != 1 || rc4.m.alt || rc4.m.cols != 25 || rc4.m.rows != 8 {
+			t.Fatalf("exit alt + resize resume: resets=%d alt=%v size=%dx%d", rc4.m.resets, rc4.m.alt, rc4.m.cols, rc4.m.rows)
+		}
+		rc4.disconnect(t)
+
+		// Evict history lines while disconnected (exceeds screen.maxHistLines = 50000).
+		var bulk strings.Builder
+		for i := range 50100 {
+			fmt.Fprintf(&bulk, "hist-%d\r\n", i)
+		}
+		h.Feed([]byte(bulk.String()))
+		rc5 := dialResume(t, h, HelloResume(25, 8, tok, seq), rc4.m)
+		rc5.waitFrame(t)
+		rc5.ackAndSync(t)
+		rc5.check(t, h)
+		if rc5.m.resets != 1 || rc5.m.histFirst == 0 {
+			t.Fatalf("history eviction resume: resets=%d histFirst=%d", rc5.m.resets, rc5.m.histFirst)
+		}
+		rc5.disconnect(t)
+	})
+
+	t.Run("Hub.Close clears resume cache", func(t *testing.T) {
+		h, _, _ := newHub(20, 4)
+		rc := dialResume(t, h, Hello(20, 4), nil)
+		rc.waitFrame(t)
+		tok, seq := rc.ackAndSync(t)
+		rc.disconnect(t)
+
+		h.Close()
+		h.mu.Lock()
+		n := len(h.resumes)
+		h.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("Hub.Close left %d cached resumes", n)
+		}
+		a, b := net.Pipe()
+		defer a.Close()
+		if err := h.ServeHello(b, HelloResume(20, 4, tok, seq)); err != ErrClosed {
+			t.Fatalf("ServeHello after Close = %v, want ErrClosed", err)
+		}
 	})
 }

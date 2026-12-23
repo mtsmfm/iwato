@@ -96,6 +96,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
     constructor(host, options) { this.host = host; this.options = options; this.cols = 80; this.rows = 24; this.output = ''; this.received = []; this.cellH = 16; terminals.push(this); }
     fit() { this.rows = win.fitRows?.(this.host) || 24; return {cols: this.cols, rows: this.rows}; }
     hello() { const {cols, rows} = this.fit(); return JSON.stringify({type: 'hello', cols, rows}); }
+    clearResume() { this.resumeCleared = (this.resumeCleared || 0) + 1; }
     resizeMessage(cols, rows) { return JSON.stringify({type: 'resize', cols, rows}); }
     pixels(cols, rows) { return [cols * 8, rows * 16]; }
     // The server's frames; here the text the screen shows.
@@ -1473,6 +1474,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(live.sockets[0].readyState, 3, 'no answer: the socket is dropped'); assert.equal(live.sockets.length, 2, 'and the terminal attaches again at once');
     assert.equal(live.card().children[4].children[2].dataset.state, 'connecting', 'shown as reconnecting');
     live.sockets[1].open(); await flush();
+    assert.equal(live.terminals[0].resumeCleared, 1, 'probe-timeout reconnect preserves the resume token (only initial connect cleared)');
     const logs = live.requests.filter((r) => r.path === '/api/page-log').map((r) => JSON.parse(r.body).events.map((e) => e.e));
     assert.equal(logs.length, 1, 'the socket opening after a timeout sends the page log'); assert.deepEqual(logs[0].slice(-4), ['probe-timeout', 'ws-close', 'ws-connect', 'ws-open']);
     live.sockets[1].close(1006); assert(live.timeouts.size && [...live.timeouts.values()].some((t) => t.ms < 1400), 'the backoff starts over');
@@ -1509,6 +1511,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   multi.buttons()[2].click(); await flush(); assert.match(multi.sockets.at(-1).url, /[?&]term=main(&|$)/); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/);
   multi.sockets.at(-1).open();
   tab('2').children[0].click(); await flush(); assert.equal(multi.sockets.at(-2).readyState, 3, 'the other session is detached'); assert.match(multi.sockets.at(-1).url, /term=2(&|$)/); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/);
+  assert(multi.terminals[0].resumeCleared >= 1, 'switching terminal tabs clears the resume token');
   tabs().at(-1).click(); await flush(); const created = multi.sockets.at(-1); assert.match(created.url, /term=3&new=1$/); assert.deepEqual(tabs().map(termName), ['ターミナル 1', 'ターミナル 2', 'ターミナル 3', undefined]);
   names = ['main', '2', '3']; created.open(); created.receive('$ '); await flush(); assert.deepEqual(tabs().map(termName), ['ターミナル 1', 'ターミナル 2', 'ターミナル 3', undefined]);
   created.close(1006); await flush(); await multi.tickReconnect(); assert.doesNotMatch(multi.sockets.at(-1).url, /new=/, 'a dropped connection does not start an ended session again');
@@ -1871,6 +1874,141 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
   }
   ok('Iwato Term symbol sizing toggles .iw-hw and assigns .iw-sym-* classes safely');
+
+  { // Diff resume protocol in web/term.js: OpSession (full 64-bit token),
+    // ackedSeq tracking, 7-uvarint hello trailer (normal and 0x0), pending
+    // history/image reset on reconnect, OpReset fallback, and clearResume().
+    const uvar = (...vals) => {
+      const out = [];
+      for (let v of vals) {
+        if (typeof v === 'bigint') {
+          while (v >= 0x80n) { out.push(Number(v & 0x7fn) | 0x80); v >>= 7n; }
+          out.push(Number(v));
+          continue;
+        }
+        while (v >= 0x80) { out.push((v % 128) | 0x80); v = Math.floor(v / 128); }
+        out.push(v);
+      }
+      return out;
+    };
+    const readU64s = (bytes) => {
+      const vals = [];
+      let i = 0;
+      while (i < bytes.length) {
+        let v = 0n, shift = 0n;
+        for (;;) {
+          const c = bytes[i++];
+          v |= BigInt(c & 0x7f) << shift;
+          if (c < 0x80) break;
+          shift += 7n;
+        }
+        vals.push(v);
+      }
+      return vals;
+    };
+    const sent = [];
+    const rules = [];
+    const revoked = [];
+    sandbox.URL = {revokeObjectURL(u) { revoked.push(u); }};
+    sandbox.window.devicePixelRatio = 2;
+    sandbox.document = {
+      hidden: false,
+      createElement: () => ({className: '', style: {}, dataset: {}, remove() {}, replaceChildren() {}}),
+    };
+    const term = Object.assign(Object.create(Term.prototype), {
+      options: {send: (b) => sent.push(b), theme: {}},
+      cellW: 8, cellH: 16, cols: 0, rows: 0, alt: false,
+      visible: false, live: true,
+      styles: new Map(), links: new Map(), places: new Map(), histImg: new Map(), images: new Map(),
+      asked: 0, toAsk: [], grid: [], rowEls: [], dirty: new Set(),
+      hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map()},
+      root: {classList: {toggle() {}}},
+      screen: {style: {}, insertBefore() {}},
+      histEl: {replaceChildren() {}},
+      styleSheet: {sheet: {cssRules: rules, deleteRule(i) { rules.splice(i, 1); }}},
+      ackDue: 0, sessionToken: 0n, lastSeq: 0, ackedSeq: 0,
+      schedule() {},
+    });
+
+    // Fresh hello carries 5 uvarints (no resume trailer).
+    const h0 = term.hello({cols: 80, rows: 24});
+    assert.equal(h0[0], 0x76);
+    assert.deepEqual(readU64s(h0.subarray(1)), [1n, 80n, 24n, 1280n, 768n]);
+
+    // Frame 1: OpReset + OpSession with a full 64-bit token (> 2^53).
+    const tok1 = 0xfedcba9876543211n;
+    const frame1 = new Uint8Array([0x46, ...uvar(1), 1, ...uvar(80, 24, 0, 0, 0), 23, ...uvar(tok1)]);
+    term.visible = true; // drawn()=true so ack waits for render()
+    term.receive(frame1);
+    assert.equal(term.sessionToken, tok1);
+    assert.equal(term.lastSeq, 1);
+    assert.equal(term.ackedSeq, 0);
+    assert.equal(term.ackDue, 1);
+
+    // Before ack() runs, hello() sends NO resume trailer and clears ackDue so a
+    // late render() cannot send a stale KindAck on the new socket.
+    const hUnacked = term.hello({cols: 80, rows: 24});
+    assert.deepEqual(readU64s(hUnacked.subarray(1)), [1n, 80n, 24n, 1280n, 768n]);
+    assert.equal(term.ackDue, 0);
+    term.ack();
+    assert.equal(sent.length, 0, 'cleared ackDue sends no stale ack');
+
+    // Receive frame 2 while hidden+live -> acks immediately, enabling resume.
+    term.visible = false;
+    term.receive(new Uint8Array([0x46, ...uvar(2), 23, ...uvar(tok1)]));
+    assert.equal(term.lastSeq, 2);
+    assert.equal(term.ackedSeq, 2);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], 0x61); // KindAck
+
+    // Simulate in-flight history request and partial image before reconnect.
+    term.hist.requested = 50;
+    term.images.set(7, {url: null, buf: new Uint8Array(10), got: 4});
+    term.images.set(8, {url: 'blob:loaded', buf: null, got: 0});
+    term.asked = 1;
+
+    // Reconnect hello carries 7 uvarints with full 64-bit token and ackedSeq,
+    // resets hist.requested, and queues only still-loading image 7 (not before hello).
+    sent.length = 0;
+    const hResume = term.hello({cols: 80, rows: 24});
+    assert.deepEqual(readU64s(hResume.subarray(1)), [1n, 80n, 24n, 1280n, 768n, tok1, 2n]);
+    assert.equal(term.hist.requested, -1);
+    assert.equal(term.asked, 0);
+    assert.deepEqual([...term.toAsk], [7]);
+    assert.equal(term.images.get(7).buf, null);
+    assert.equal(sent.length, 0, 'images are not requested before hello is sent');
+
+    // 0x0 hello with resume still encodes 7 uvarints (px=0,0).
+    const hZero = term.hello(null);
+    assert.deepEqual(readU64s(hZero.subarray(1)), [1n, 0n, 0n, 0n, 0n, tok1, 2n]);
+
+    // Resumed diff frame (OpSession(tok2), no OpReset) rotates token, keeps rowEls,
+    // and re-requests pending image 7.
+    const origRows = term.rowEls;
+    const tok2 = 0x123456789abcdef1n;
+    term.receive(new Uint8Array([0x46, ...uvar(3), 23, ...uvar(tok2)]));
+    assert.equal(term.rowEls, origRows, 'resumed diff frame does not rebuild rowEls');
+    assert.equal(term.sessionToken, tok2);
+    assert.equal(term.ackedSeq, 3);
+    assert(sent.some((m) => m[0] === 0x69 && readU64s(m.subarray(1))[0] === 7n), 'pending image re-requested on resumed frame');
+
+    // OpReset fallback without OpSession clears token; with OpSession adopts new token.
+    term.receive(new Uint8Array([0x46, ...uvar(1), 1, ...uvar(80, 24, 0, 0, 0)]));
+    assert.equal(term.sessionToken, 0n);
+    assert.deepEqual(revoked, ['blob:loaded']);
+    const tok3 = 0x9999999999999999n;
+    term.receive(new Uint8Array([0x46, ...uvar(1), 1, ...uvar(80, 24, 0, 0, 0), 23, ...uvar(tok3)]));
+    assert.equal(term.sessionToken, tok3);
+    assert.equal(term.ackedSeq, 1);
+
+    // clearResume() forces a fresh 5-uvarint hello.
+    term.clearResume();
+    const hFresh = term.hello({cols: 80, rows: 24});
+    assert.deepEqual(readU64s(hFresh.subarray(1)), [1n, 80n, 24n, 1280n, 768n]);
+    delete sandbox.document;
+    delete sandbox.URL;
+  }
+  ok('term.js tracks 64-bit OpSession token and ackedSeq, resumes via 7-uvarint hello, and resets in-flight requests safely');
   }
 
   {

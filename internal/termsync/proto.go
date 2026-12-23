@@ -11,8 +11,10 @@
 //
 // Client to server:
 //
-//	'v' hello: uvarint version, cols, rows [, width, height] (must be first;
-//	    0×0 keeps the size; width and height are the screen's pixels)
+//	'v' hello: uvarint version, cols, rows [, width, height [, token,
+//	    ackedSeq]] (must be first; 0×0 keeps the size; width and height are
+//	    the screen's pixels; token and ackedSeq ask to resume a disconnected
+//	    client at ackedSeq with a diff frame instead of OpReset)
 //	'd' input: bytes for the program (keys, mouse and paste already encoded)
 //	'r' resize: uvarint cols, rows [, width, height]
 //	'a' ack: uvarint frame number, once the client has applied it
@@ -47,6 +49,8 @@
 //	            to the screen); their ids are given to the next lines
 //	OpMoveRows  src dst count: move count screen rows from src to dst
 //	            (overlapping ranges handled safely); vacated rows become blank
+//	OpSession   token: non-zero 64-bit single-use token to resume this client
+//	            on a transient reconnect
 //	OpRow       y cont row: the whole row
 //	OpPatch     y x row: cells from column x
 //	OpCursor    x y flags(1 hidden, 2 blink) shape
@@ -117,6 +121,7 @@ const (
 	OpUnplace
 	OpHistCut
 	OpMoveRows
+	OpSession
 )
 
 // WriteMessage writes one message.
@@ -153,27 +158,55 @@ func Hello(cols, rows int) []byte {
 	return uvarints(Version, uint64(cols), uint64(rows))
 }
 
+// HelloResume is the payload of a hello message asking to resume a
+// disconnected client baseline at ackedSeq.
+func HelloResume(cols, rows int, token, ackedSeq uint64) []byte {
+	return uvarints(Version, uint64(cols), uint64(rows), 0, 0, token, ackedSeq)
+}
+
 // Size is a terminal's size: its cells, and its pixels as the client draws
 // it (0 when unknown).
 type Size struct {
 	Cols, Rows, Width, Height int
 }
 
+type resumeReq struct {
+	token uint64
+	seq   uint64
+}
+
 // ParseHello reads a hello payload. 0×0 is a client without a size (its
 // terminal is not laid out): it attaches at the terminal's size.
 func ParseHello(p []byte) (Size, error) {
+	sz, _, err := parseHello(p)
+	return sz, err
+}
+
+func parseHello(p []byte) (Size, resumeReq, error) {
 	v, ok := readUvarints(p, 3)
 	if !ok {
 		v, ok = readUvarints(p, 5)
 	}
+	if !ok {
+		v, ok = readUvarints(p, 7)
+	}
 	if !ok || v[0] != Version {
-		return Size{}, errors.New("unsupported hello")
+		return Size{}, resumeReq{}, errors.New("unsupported hello")
 	}
-	sz, ok := parseSize(v[1:])
-	if !ok && (v[1] != 0 || v[2] != 0) {
-		return Size{}, errors.New("unsupported hello")
+	sizeFields := v[1:]
+	var req resumeReq
+	if len(v) == 7 {
+		sizeFields = v[1:5]
+		req = resumeReq{token: v[5], seq: v[6]}
 	}
-	return sz, nil
+	sz, ok := parseSize(sizeFields)
+	if !ok {
+		if v[1] != 0 || v[2] != 0 {
+			return Size{}, resumeReq{}, errors.New("unsupported hello")
+		}
+		sz = Size{}
+	}
+	return sz, req, nil
 }
 
 // ParseResize reads a resize payload.

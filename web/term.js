@@ -7,7 +7,7 @@
   // The UI's strings (web/i18n.js); the key itself where it is not loaded.
   const t = (key, params) => window.IwatoI18n ? window.IwatoI18n.t(key, params) : key;
 
-  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20, HISTCUT: 21, MOVEROWS: 22 };
+  const OP = { RESET: 1, STYLE: 2, LINK: 3, RESIZE: 4, ALT: 5, SCROLL: 6, HISTFIRST: 7, ROW: 8, PATCH: 9, CURSOR: 10, MODES: 11, TITLE: 12, BELL: 13, CLIPBOARD: 14, OPEN: 15, LINES: 16, PLACE: 17, IMGROW: 18, HISTIMG: 19, UNPLACE: 20, HISTCUT: 21, MOVEROWS: 22, SESSION: 23 };
   const KIND = { hello: 0x76, input: 0x64, resize: 0x72, ack: 0x61, history: 0x67, image: 0x69, frame: 0x46, page: 0x50, ping: 0x70, pong: 0x51, imageData: 0x49 };
   const MAX_IMAGE = 64 << 20; // bytes of one image the page takes
   const MAX_ASKED = 256; // images asked for and not come yet (the server takes 1024)
@@ -20,6 +20,11 @@
   function uvarints(...values) {
     const out = [];
     for (let v of values) {
+      if (typeof v === 'bigint') {
+        while (v >= 0x80n) { out.push(Number(v & 0x7fn) | 0x80); v >>= 7n; }
+        out.push(Number(v));
+        continue;
+      }
       while (v >= 0x80) { out.push((v % 128) | 0x80); v = Math.floor(v / 128); }
       out.push(v);
     }
@@ -46,6 +51,18 @@
         v += (c & 0x7f) * m;
         if (c < 0x80) return v;
         m *= 128;
+      }
+    }
+    u64() {
+      let v = 0n;
+      let shift = 0n;
+      for (;;) {
+        if (this.i >= this.b.length) throw new Error('short message');
+        const c = this.b[this.i++];
+        if (shift > 63n || (shift === 63n && c > 1)) throw new Error('uvarint overflow');
+        v |= BigInt(c & 0x7f) << shift;
+        if (c < 0x80) return v;
+        shift += 7n;
       }
     }
     byte() {
@@ -227,6 +244,9 @@
       this.hist = { first: 0, next: 0, from: 0, requested: -1, segs: new Map() };
       this.frame = null;
       this.ackDue = 0;
+      this.sessionToken = 0n;
+      this.lastSeq = 0;
+      this.ackedSeq = 0;
       this.composing = false;
       this.focused = false;
       this.visible = true;
@@ -367,11 +387,35 @@
 
     // ------------------------------------------------------------ messages
 
+    // Drops the saved resume token so the next hello attaches fresh (used when
+    // switching to a different terminal session or restarting one).
+    clearResume() {
+      this.sessionToken = 0n;
+      this.lastSeq = 0;
+      this.ackedSeq = 0;
+    }
+
     // The hello carries the size to attach at; without one (a terminal
     // that is not laid out, whose fit would be 2×2) it says 0×0 and the
-    // session keeps its size.
+    // session keeps its size. When this terminal holds a fully-acked session
+    // token, it appends (token, ackedSeq) so the server can resume with a diff.
     hello(size) {
       const { cols, rows } = size || { cols: 0, rows: 0 };
+      const resume = this.sessionToken && this.ackedSeq > 0 && this.ackedSeq === this.lastSeq;
+      // Pending acks and in-flight requests belonged to the previous socket.
+      this.ackDue = 0;
+      if (this.hist) this.hist.requested = -1;
+      this.asked = 0;
+      this.toAsk = [];
+      if (this.images) {
+        for (const [key, im] of this.images) {
+          if (im.url === null) { im.buf = null; im.got = 0; this.toAsk.push(key); }
+        }
+      }
+      if (resume) {
+        const px = cols ? this.pixels(cols, rows) : [0, 0];
+        return message(KIND.hello, uvarints(1, cols, rows, ...px, this.sessionToken, this.ackedSeq));
+      }
       return message(KIND.hello, uvarints(1, cols, rows, ...(cols ? this.pixels(cols, rows) : [])));
     }
 
@@ -390,8 +434,15 @@
       const r = new Reader(bytes.subarray(1));
       if (kind === KIND.frame) {
         const seq = r.u();
-        this.apply(r);
+        try {
+          this.apply(r);
+        } catch (e) {
+          this.clearResume();
+          throw e;
+        }
+        this.lastSeq = seq;
         this.ackDue = seq;
+        if (this.toAsk.length) this.askImages();
       } else if (kind === KIND.page) {
         this.apply(r);
       } else if (kind === KIND.imageData) {
@@ -418,8 +469,10 @@
 
     ack() {
       if (!this.ackDue) return;
-      this.options.send(message(KIND.ack, uvarints(this.ackDue)));
+      const seq = this.ackDue;
       this.ackDue = 0;
+      this.ackedSeq = seq;
+      this.options.send(message(KIND.ack, uvarints(seq)));
     }
 
     apply(r) {
@@ -427,6 +480,7 @@
         const op = r.byte();
         switch (op) {
           case OP.RESET: {
+            this.sessionToken = 0n;
             this.cols = r.u(); this.rows = r.u();
             this.setAlt(r.u() === 1);
             this.styles.clear(); this.links.clear();
@@ -441,6 +495,7 @@
             this.blankGrid();
             break;
           }
+          case OP.SESSION: this.sessionToken = r.u64(); break;
           case OP.STYLE: {
             const id = r.u();
             const st = { fg: r.u(), bg: r.u(), ul: r.u(), flags: r.u(), underline: r.u(), link: r.u() };
