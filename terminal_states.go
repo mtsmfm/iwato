@@ -2,12 +2,8 @@ package main
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 )
 
 // TerminalState is a running terminal Iwato holds, for the sidebar: its
@@ -47,58 +43,6 @@ func (s *Server) handleTerminalStates(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(terms, func(a, b TerminalState) int {
 		return cmp.Or(cmp.Compare(a.Sandbox, b.Sandbox), cmp.Compare(a.Term, b.Term))
 	})
-	raw, err := json.Marshal(map[string]any{"terminals": terms})
-	if err != nil {
-		fail(w, 500, "marshal failed")
-		return
-	}
-	sum := sha256.Sum256(raw)
-	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Vary", "Accept-Encoding")
-	w.Header().Set("ETag", etag)
-	if etagMatches(r.Header.Values("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	writeJSONBytes(w, 200, raw)
-}
-
-// etagMatches reports whether any If-None-Match header value matches etag
-// under RFC 9110 weak comparison.
-func etagMatches(values []string, etag string) bool {
-	want := strings.TrimPrefix(etag, "W/")
-	if want == "" {
-		return false
-	}
-	for _, hdr := range values {
-		s := strings.TrimSpace(hdr)
-		if s == "*" {
-			return true
-		}
-		for s != "" {
-			s = strings.TrimLeft(s, " \t,")
-			if s == "" {
-				break
-			}
-			s = strings.TrimPrefix(s, "W/")
-			if !strings.HasPrefix(s, `"`) {
-				break
-			}
-			end := strings.IndexByte(s[1:], '"')
-			if end < 0 {
-				break
-			}
-			tag := s[:end+2]
-			rest := strings.TrimLeft(s[end+2:], " \t")
-			if rest != "" && rest[0] != ',' {
-				break
-			}
-			if tag == want {
-				return true
-			}
-			s = rest
-		}
-	}
-	return false
+	writeJSONETag(w, r, map[string]any{"terminals": terms})
 }
