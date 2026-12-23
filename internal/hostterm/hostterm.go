@@ -156,6 +156,9 @@ func (s *Session) Title() string { return s.hub.Title() }
 // Topic is what the program said it works on.
 func (s *Session) Topic() string { return s.hub.Topic() }
 
+// Background is the titles of what the program left running after its answer.
+func (s *Session) Background() []string { return s.hub.Background() }
+
 // Program is the name of the program in the foreground, "" when unknown.
 func (s *Session) Program() string {
 	if p, ok := s.backend.(Programmer); ok {

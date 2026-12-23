@@ -350,7 +350,7 @@ func (t *termWatch) observe(now time.Time, a termsync.Activity) (termEvent, stri
 // anything but work (idle, or a clear as it quit); a block while it still
 // holds after statusSettle.
 func (t *termWatch) reported(now time.Time, a termsync.Activity) (termEvent, string) {
-	if a.Status.State == "working" {
+	if a.Status.State == "working" || a.Status.State == "background" {
 		t.ends, t.stopped = a.Ends, time.Time{}
 		return termNone, ""
 	}

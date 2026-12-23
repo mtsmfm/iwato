@@ -21,6 +21,8 @@ type TerminalState struct {
 	State   string `json:"state,omitempty"`
 	Kind    string `json:"kind,omitempty"`
 	Msg     string `json:"msg,omitempty"`
+	// Background: what it left running (State "background").
+	Background []string `json:"background,omitempty"`
 }
 
 // handleTerminalStates serves GET /api/terminals from memory: the page asks
@@ -38,7 +40,7 @@ func (s *Server) handleTerminalStates(w http.ResponseWriter, r *http.Request) {
 		for _, sb := range s.sandboxList() {
 			for name, scr := range rt.TerminalScreens(sb) {
 				st := scr.activity.Status
-				terms = append(terms, TerminalState{sb.Name, name, scr.title, scr.topic, scr.program, st.State, st.Kind, st.Msg})
+				terms = append(terms, TerminalState{sb.Name, name, scr.title, scr.topic, scr.program, st.State, st.Kind, st.Msg, scr.background})
 			}
 		}
 	}

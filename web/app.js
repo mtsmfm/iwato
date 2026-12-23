@@ -130,7 +130,7 @@
   // Terminal sessions per sandbox: "main" (shown as 1) and numbered ones.
   const maxTerms = 8;
   // What a program reports of itself (OSC 7501); a block says what it waits for.
-  const termStates = ['idle', 'working', 'blocked', 'done', 'error'], termKinds = ['permission', 'question', 'auth'];
+  const termStates = ['idle', 'working', 'background', 'blocked', 'done', 'error'], termKinds = ['permission', 'question', 'auth'];
   const termNamePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
   // The shown terminal is remembered per sandbox (not a secret: sign-in
   // stays in the HttpOnly cookie, never in storage scripts can read).
@@ -6069,8 +6069,8 @@
       this.termTitle.hidden = !title;
       this.termTitle.textContent = title;
       const rows = names.map((name) => {
-        const { state: at = '', kind = '', msg = '' } = this.termStates.get(name) || {};
-        return { name, agent: this.termAgent(name), title: this.termTitleOf(name), at, kind, msg, shown: name === shown, outdated: !this.restarting && this.termOutdated.includes(name), provider: !this.restarting && this.providerOutdated.includes(name), unseen: unseen.includes(name), closing: this.closingTerms.has(name) };
+        const { state: at = '', kind = '', msg = '', background = [] } = this.termStates.get(name) || {};
+        return { name, agent: this.termAgent(name), title: this.termTitleOf(name), at, kind, msg, background, shown: name === shown, outdated: !this.restarting && this.termOutdated.includes(name), provider: !this.restarting && this.providerOutdated.includes(name), unseen: unseen.includes(name), closing: this.closingTerms.has(name) };
       });
       const key = JSON.stringify([rows, state.authorized, window.IwatoI18n.language()]);
       if (key !== this.termTabsKey) {
@@ -6099,7 +6099,13 @@
         const label = String(index + 1);
         const select = button('term-select', '', () => this.showTerm(name));
         if (row.agent) select.append(window.IwatoAgents.mark(row.agent));
-        select.append(element('span', 'term-title', row.title || t('term.name', { name: label })));
+        const title = element('span', 'term-title', row.title || t('term.name', { name: label }));
+        const left = row.at === 'background' ? window.IwatoI18n.list(row.background) || row.msg : '';
+        if (left) {
+          const texts = element('span', 'term-texts');
+          texts.append(title, element('span', 'term-background', t('term.background', { what: left })));
+          select.append(texts);
+        } else select.append(title);
         select.title = (row.title ? row.title + '\n' : '') + (row.agent ? window.IwatoAgents.nameOf(row.agent) + '\n' : '') + t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
         if (row.outdated) {
           select.append(element('span', 'term-outdated', t('term.outdated')));
@@ -6115,7 +6121,7 @@
         }
         if (termStates.includes(row.at)) {
           const what = t('term.state.' + (row.at === 'blocked' && termKinds.includes(row.kind) ? row.kind : row.at));
-          select.title += '\n' + what + (row.msg ? ': ' + row.msg : '');
+          select.title += '\n' + what + (left || row.msg ? ': ' + (left || row.msg) : '');
         }
         const close = button('term-close', '×', () => this.killTerm(name));
         close.title = t(closing ? 'term.closing' : 'term.close', { name: this.termCalled(name) });

@@ -72,12 +72,13 @@ type screensRuntime interface {
 // Iwato attached it (a new attachment's screen is the replayed output and a
 // repaint, no news), and its clients' input and its alerts.
 type termScreen struct {
-	lines    []string
-	title    string
-	topic    string
-	program  string
-	attached time.Time
-	activity termsync.Activity
+	lines      []string
+	title      string
+	topic      string
+	program    string
+	background []string
+	attached   time.Time
+	activity   termsync.Activity
 }
 
 func (s *Server) handleSandbox(w http.ResponseWriter, r *http.Request) {

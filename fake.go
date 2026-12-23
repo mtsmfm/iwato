@@ -296,7 +296,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 			s := termScreen{attached: fw.started, activity: fw.hub.Activity()}
 			s.activity.Input = fw.input
 			_, _, s.lines = fw.hub.Screen()
-			s.title, s.topic = fw.hub.Title(), fw.hub.Topic()
+			s.title, s.topic, s.background = fw.hub.Title(), fw.hub.Topic(), fw.hub.Background()
 			if a := agents[w.Name+"/"+name]; a != nil {
 				s.program = a.program
 			}
