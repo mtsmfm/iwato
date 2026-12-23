@@ -8,6 +8,7 @@ Open **Settings** from the sidebar. They have:
 - **Iwato updates**: this build and, when there is one, the new build (published exes only: edge follows the edge pre-release, a release the latest release). On edge, **Try a pull request build** lists the open pull requests' builds to install one, and **Back to edge** returns. See [updating](getting-started.md#updating-iwato)
 - **言語 / Language**: automatic (the browser's language: Japanese, otherwise English), 日本語 or English. Remembered per browser. Some messages are still Japanese only
 - **Resources**: show or hide the sandboxes' CPU, memory, GPU and home size on the cards and the sidebar (amber from 80 %, red from 95 %). See [sandboxes](sandboxes.md#resources)
+- **Agents' logos**: the marks of the agents in the list of terminals. **Fetch the logos** takes each agent's icon from its official site (claude.ai, chatgpt.com, antigravity.google, grok.com), keeps it on this PC and shows it instead; **Back to the marks** removes them. The logos are their owners' trademarks, and Iwato does not distribute them
 - **Start with Windows** (Windows only): starts Iwato when you sign in to Windows, without opening the page (it goes to the notification area; a taken port is waited for). The tray menu has the same switch. It is the current user's Run entry, listed in Task Manager's Startup apps, where turning it off shows here as off
 - **Time zone**: the sandboxes' time zone (`TZ`): this PC's (the default), UTC or a zone from the list. Terminals opened after a change use it
 - **Startup checks**: WSLc or the Docker engine, its settings and the configuration, each OK, a warning or a problem, with how to fix it. Check again runs them again
@@ -25,6 +26,7 @@ Iwato keeps everything of its own in the folder of `iwato.json`: `%LOCALAPPDATA%
 | `iwato.json` | the configuration and the sandboxes' settings |
 | `iwato.log`, `iwato.log.1` | the log |
 | `image-build.log` | image pulls and builds |
+| `agent-logos.json` | the agents' logos, when you fetched them |
 | `presets/*.yaml` | your presets ([network policy](network-policy.md#your-own-presets)) |
 | `profiles/*.yaml` | your provider profiles ([providers](providers.md#custom-providers)) |
 | `ingress-secret.bin`, `ingress/` | the Tailscale secret (encrypted with DPAPI on Windows or a Keychain key on macOS; a 0600 file on Linux) and node states |

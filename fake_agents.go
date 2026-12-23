@@ -23,6 +23,7 @@ type fakeStep struct {
 
 type fakeAgentRun struct {
 	sandbox, term, title string
+	program, set         string // set: the title the program sets, in place of a topic
 	steps                []fakeStep
 	keys                 chan string
 }
@@ -82,13 +83,14 @@ func (d *Fake) startAgents() {
 		append(work("選ばれた案を仕上げています", "● Update(src/pricing.tsx)", "  -  <PlanList plans={plans} />", "  +  <PlanChooser plans={plans} />", "● Bash(npm run build)", "  built in 3.1s", ""), done("料金ページを作り直しました"))...)
 	readme := append([]fakeStep{done("英語版の README を書きました。リンク 17 本も確かめました")}, work("直しています", "● Update(README.en.md)", "  + Install the app, then open the setup guide.", "")...)
 	runs := []*fakeAgentRun{
-		{sandbox: "api-server", term: mainTerm, title: "/users の N+1 を直す", steps: users},
-		{sandbox: "api-server", term: "2", title: "検索を速くする", steps: search},
-		{sandbox: "web-app", term: "3", title: "型エラーを減らす", steps: types},
-		{sandbox: "infra", term: mainTerm, title: "CI を短くする", steps: ci},
-		{sandbox: "web-app", term: mainTerm, title: "ログイン画面のテストを直す", steps: login},
-		{sandbox: "web-app", term: "2", title: "料金ページを作り直す", steps: pricing},
-		{sandbox: "docs", term: mainTerm, title: "README を英語にする", steps: readme},
+		{sandbox: "api-server", term: mainTerm, title: "/users の N+1 を直す", program: "claude", steps: users},
+		{sandbox: "api-server", term: "2", title: "検索を速くする", program: "codex", steps: search},
+		{sandbox: "web-app", term: "3", title: "型エラーを減らす", program: "grok", steps: types},
+		{sandbox: "infra", term: mainTerm, title: "CI を短くする", program: "claude", steps: ci},
+		{sandbox: "web-app", term: mainTerm, title: "ログイン画面のテストを直す", program: "claude", steps: login},
+		{sandbox: "web-app", term: "2", title: "料金ページを作り直す", program: "agy", set: "Antigravity CLI · 料金ページを作り直す", steps: pricing},
+		{sandbox: "docs", term: mainTerm, title: "README を英語にする", program: "claude", set: "✳ Claude Code", steps: readme},
+		{sandbox: "docs", term: "2", title: "make serve", program: "bash", set: "dev@docs: ~/work/site", steps: []fakeStep{{pause: time.Second, out: "~/work/site$ ", ask: true}}},
 	}
 	d.mu.Lock()
 	d.agents = map[string]*fakeAgentRun{}
@@ -104,7 +106,11 @@ func (d *Fake) startAgents() {
 	}
 	d.mu.Unlock()
 	for _, a := range runs {
-		d.agentWrite(a, "\x1b]2;✳ Claude Code\x07\x1b]6464;topic;"+base64.StdEncoding.EncodeToString([]byte(a.title))+"\x1b\\"+fkBold+"> "+a.title+fkOff+"\r\n\r\n")
+		head := "\x1b]2;✳ Claude Code\x07\x1b]6464;topic;" + base64.StdEncoding.EncodeToString([]byte(a.title)) + "\x1b\\"
+		if a.set != "" {
+			head = "\x1b]2;" + a.set + "\x07"
+		}
+		d.agentWrite(a, head+fkBold+"> "+a.title+fkOff+"\r\n\r\n")
 		go func() {
 			for {
 				for _, s := range a.steps {

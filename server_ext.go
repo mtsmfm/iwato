@@ -75,6 +75,7 @@ type termScreen struct {
 	lines    []string
 	title    string
 	topic    string
+	program  string
 	attached time.Time
 	activity termsync.Activity
 }

@@ -286,6 +286,7 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 	for name := range d.terms[w.Name] {
 		names = append(names, name)
 	}
+	agents := d.agents
 	d.mu.Unlock()
 	d.watchMu.Lock()
 	defer d.watchMu.Unlock()
@@ -296,6 +297,9 @@ func (d *Fake) TerminalScreens(w Sandbox) map[string]termScreen {
 			s.activity.Input = fw.input
 			_, _, s.lines = fw.hub.Screen()
 			s.title, s.topic = fw.hub.Title(), fw.hub.Topic()
+			if a := agents[w.Name+"/"+name]; a != nil {
+				s.program = a.program
+			}
 			out[name] = s
 		}
 	}

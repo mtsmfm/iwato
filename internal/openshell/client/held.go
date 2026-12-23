@@ -35,6 +35,15 @@ type Held struct {
 	cwdMu   sync.Mutex  // one cwd question at a time
 	cwd     chan string // its answer
 	gone    func()
+	program atomic.Pointer[string]
+}
+
+// Program: see hostterm.Programmer.
+func (h *Held) Program() string {
+	if p := h.program.Load(); p != nil {
+		return *p
+	}
+	return h.Hello.Program
 }
 
 // Statuses: see hostterm.Statuser. Call it before the first Read.
@@ -159,6 +168,9 @@ func (h *Held) Read(b []byte) (int, error) {
 			if h.gone != nil {
 				h.gone()
 			}
+		case termd.KindProgram:
+			name := string(payload)
+			h.program.Store(&name)
 		case termd.KindCwd:
 			select {
 			case h.cwd <- string(payload):

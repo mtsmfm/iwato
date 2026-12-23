@@ -15,6 +15,7 @@ const resetSource = fs.readFileSync(root + 'reset.js', 'utf8');
 const guideSource = fs.readFileSync(root + 'guide.js', 'utf8');
 const sessionsSource = fs.readFileSync(root + 'sessions.js', 'utf8');
 const updateSource = fs.readFileSync(root + 'update.js', 'utf8');
+const agentsSource = fs.readFileSync(root + 'agents.js', 'utf8');
 const refusalsSource = fs.readFileSync(root + 'refusals.js', 'utf8');
 const resourcesSource = fs.readFileSync(root + 'resources.js', 'utf8');
 class Element {
@@ -55,7 +56,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImm
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
 async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, androidFirefox = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
-  const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
+  const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-agent', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
     'provider-button', 'provider-panel', 'provider-close', 'provider-status', 'provider-list', 'provider-form', 'provider-profile', 'provider-note', 'provider-hint', 'provider-name', 'provider-url', 'provider-values', 'provider-submit', 'provider-form-status', 'create-providers', 'create-presets', 'create-gpu', 'create-gpu-label', 'create-recreate-note', 'create-cpus', 'create-cpus-label', 'create-cpus-value', 'create-memory', 'create-memory-label', 'create-memory-value', 'provider-oauth', 'provider-yaml', 'provider-profile-yaml', 'provider-custom-add',
@@ -113,7 +114,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   const win = {PushManager: push ? class {} : undefined, Notification: push ? class {} : undefined, IwatoTerminal, listeners: {}, opened: [], scrolled: [], innerHeight: 800, scrollBy(x, y) { this.scrolled.push(y); },
     visualViewport: {height: 800, scale: 1, offsetTop: 0, listeners: {}, addEventListener(n, fn) { this.listeners[n] = fn; }}, open(url) { this.opened.push(url); }, addEventListener(n, fn) { this.listeners[n] = fn; }, confirm() { throw Error('browser dialogs must not be used'); }, alert() { throw Error('browser dialogs must not be used'); }, prompt() { throw Error('browser dialogs must not be used'); }};
   const body = new Element('body');
-  const document = {...(androidFirefox ? {body} : {}), getElementById: id => els[id], createElement: tag => {
+  const document = {...(androidFirefox ? {body} : {}), getElementById: id => els[id], createElementNS: (_, tag) => document.createElement(tag), createElement: tag => {
     const el = new Element(tag);
     if (tag === 'a') {
       const baseClick = el.click.bind(el);
@@ -182,7 +183,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       throw Error('unexpected API ' + path);
     }
   });
-  vm.runInContext(bootstrap, context); assert.equal(location.hash, ''); vm.runInContext(linksSource, context); vm.runInContext(approveSource, context); vm.runInContext(refusalsSource, context); vm.runInContext(filesSource, context); vm.runInContext(editorSource, context); vm.runInContext(guideSource, context); vm.runInContext(ingressSource, context); vm.runInContext(resetSource, context); vm.runInContext(sessionsSource, context); vm.runInContext(updateSource, context); vm.runInContext(resourcesSource, context); vm.runInContext(i18nSource, context); vm.runInContext(source, context); await flush();
+  vm.runInContext(bootstrap, context); assert.equal(location.hash, ''); vm.runInContext(linksSource, context); vm.runInContext(approveSource, context); vm.runInContext(refusalsSource, context); vm.runInContext(agentsSource, context); vm.runInContext(filesSource, context); vm.runInContext(editorSource, context); vm.runInContext(guideSource, context); vm.runInContext(ingressSource, context); vm.runInContext(resetSource, context); vm.runInContext(sessionsSource, context); vm.runInContext(updateSource, context); vm.runInContext(resourcesSource, context); vm.runInContext(i18nSource, context); vm.runInContext(source, context); await flush();
   const card = () => els['terminal-grid'].children.find(node => node.className.split(' ').includes('terminal-card'));
   return {
     shared, clickedLinks, swRegistrations, els, requests, sockets, stored, swListeners, terminals, timeouts, intervals, confirmations, sandbox, context, win, location, document, card, copied,
@@ -3278,6 +3279,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('i18n: every key the pages name exists');
   }
   {
+  const agentsBox = {window: {}}; vm.runInNewContext(agentsSource, agentsBox);
+  const { agentOf, titleOf } = agentsBox.window.IwatoAgents;
+  assert.equal(agentOf('claude', 'x'), 'claude');
+  assert.equal(agentOf('bash', '✳ Claude Code'), '', 'a title left by an agent that ended');
+  assert.equal(agentOf(undefined, 'Antigravity CLI · Fix'), 'agy', 'an older daemon');
+  assert.equal(agentOf(undefined, 'Codex-like tool'), '');
+  assert.equal(titleOf('agy', 'Antigravity CLI · Fix · it'), 'Fix · it');
+  assert.equal(titleOf('claude', 'Claude Code'), 'Claude Code');
+  ok('agents.js: the agent by its program, its name out of its title');
+
   // web/refusals.js: OpenShell's refusals worded from the server's codes and pairs, as the server words them in Japanese.
   const load = (languages) => { const box = {window: {}, navigator: {languages}}; vm.runInNewContext(i18nSource, box); vm.runInNewContext(refusalsSource, box); return box.window.IwatoRefusals; };
   const J = load(['ja']), E = load(['en']);

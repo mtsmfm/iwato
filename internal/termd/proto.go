@@ -42,6 +42,8 @@
 //	    before
 //	'w' cwd: the working directory of the terminal's foreground process
 //	    (else its first process), empty when unknown
+//	'p' program: the name of the program in the terminal's foreground,
+//	    each time it changed (CapProgram), empty when unknown
 package termd
 
 import (
@@ -76,10 +78,12 @@ const (
 	CapPixels = "pixels"
 	// CapStatus: 'g' messages, and the hello's Replay and Gone.
 	CapStatus = "status"
+	// CapProgram: 'p' messages, and the hello's Program.
+	CapProgram = "program"
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels, CapStatus}
+var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels, CapStatus, CapProgram}
 
 // Has tells whether a daemon of version with caps (as its list or hello
 // said them) serves capability c. Version 1 said none: it has terminals.
@@ -100,20 +104,21 @@ const MaxMessage = 1 << 20
 
 // Message kinds.
 const (
-	KindOpen   byte = 'O'
-	KindList   byte = 'L'
-	KindKill   byte = 'K'
-	KindInput  byte = 'i'
-	KindResize byte = 'r'
-	KindEnd    byte = 'x'
-	KindHello  byte = 'h'
-	KindOutput byte = 'o'
-	KindExit   byte = 'q'
-	KindError  byte = 'e'
-	KindListed byte = 'l'
-	KindKilled byte = 'k'
-	KindCwd    byte = 'w'
-	KindGone   byte = 'g'
+	KindOpen    byte = 'O'
+	KindList    byte = 'L'
+	KindKill    byte = 'K'
+	KindInput   byte = 'i'
+	KindResize  byte = 'r'
+	KindEnd     byte = 'x'
+	KindHello   byte = 'h'
+	KindOutput  byte = 'o'
+	KindExit    byte = 'q'
+	KindError   byte = 'e'
+	KindListed  byte = 'l'
+	KindKilled  byte = 'k'
+	KindCwd     byte = 'w'
+	KindGone    byte = 'g'
+	KindProgram byte = 'p'
 )
 
 // Path is where the sandbox image carries iwato-entrypoint (root's, 0555;
@@ -150,7 +155,8 @@ type Open struct {
 // Hello starts an attachment. Started and DaemonStarted are Unix
 // milliseconds; Offset is the position in the terminal's output where the
 // replayed output starts (bytes before it are gone), Replay its length and
-// Gone the position in the output of the last 'g' (0: none).
+// Gone the position in the output of the last 'g' (0: none); Program is the
+// one in the foreground.
 type Hello struct {
 	Version       int      `json:"version"`
 	Capabilities  []string `json:"capabilities,omitempty"`
@@ -162,6 +168,7 @@ type Hello struct {
 	Offset        uint64   `json:"offset"`
 	Replay        uint64   `json:"replay,omitempty"`
 	Gone          uint64   `json:"gone,omitempty"`
+	Program       string   `json:"program,omitempty"`
 }
 
 // Exit is a terminal's end: its process's exit status (128+signal when a

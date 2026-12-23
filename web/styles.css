@@ -67,6 +67,11 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 @media(min-width:721px){.term-tab:not(:hover,:focus-within,[aria-current=true],.closing) .term-close{display:none}
 .sidebar-actions{flex-flow:row wrap}.sidebar-actions .button{flex:1 1 auto;width:auto;padding-left:8px;padding-right:8px;text-align:center;font-size:12px}.sidebar-actions>:is(#create-button,#push-button,#refresh-button){flex-basis:100%}}
 .nav-sandbox:has(+.term-tabs:not([hidden])) .stopped-mark{display:none}
+/* The agent's mark, or its logo as fetched, before its terminal's title */
+.agent-mark{flex:none;display:grid;place-items:center;width:15px;height:15px}.agent-mark svg{width:11px;height:11px;fill:currentColor}.agent-mark img{width:15px;height:15px;color-scheme:dark}
+.agent-logos-list{display:flex;flex-wrap:wrap;gap:6px 16px}.agent-logos-list>span{display:flex;align-items:center;gap:6px}
+.agent-mark[data-agent=claude]{color:#d97757}.agent-mark[data-agent=codex]{color:#9aa8ff}.agent-mark[data-agent=agy]{color:#5b9cff}.agent-mark[data-agent=grok]{color:#e9edf4}
+.agent-slot{flex:none;display:flex}.agent-slot[hidden]{display:none}
 /* On phones the bar shows only the terminal in view; it opens the list */
 .nav-current{display:none}
 @media(max-width:720px){.nav-current{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 10px;border:1px solid var(--border);border-radius:8px;background:#181c22;color:inherit;text-align:left;font-size:14px}.nav-current::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:#4a545f}.nav-current[data-state=working]::before{background:var(--green)}.nav-current[data-state=blocked]::before{background:var(--amber)}.nav-current[data-state=error]::before{background:var(--red)}.nav-current[data-state=done]::before{background:none;box-shadow:inset 0 0 0 2px var(--green)}

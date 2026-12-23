@@ -7,12 +7,13 @@ import (
 )
 
 // TerminalState is a running terminal Iwato holds, for the sidebar: its
-// title, its topic and what its program reports of itself (OSC 7501).
+// title, its topic, its program and what its program reports of itself (OSC 7501).
 type TerminalState struct {
 	Sandbox string `json:"sandbox"`
 	Term    string `json:"term"`
 	Title   string `json:"title,omitempty"`
-	Topic   string `json:"topic,omitempty"` // what an agent says it works on (iwato-topic)
+	Topic   string `json:"topic,omitempty"`   // what an agent says it works on (iwato-topic)
+	Program string `json:"program,omitempty"` // the name of the one in the foreground
 	State   string `json:"state,omitempty"`
 	Kind    string `json:"kind,omitempty"`
 	Msg     string `json:"msg,omitempty"`
@@ -33,7 +34,7 @@ func (s *Server) handleTerminalStates(w http.ResponseWriter, r *http.Request) {
 		for _, sb := range s.sandboxList() {
 			for name, scr := range rt.TerminalScreens(sb) {
 				st := scr.activity.Status
-				terms = append(terms, TerminalState{sb.Name, name, scr.title, scr.topic, st.State, st.Kind, st.Msg})
+				terms = append(terms, TerminalState{sb.Name, name, scr.title, scr.topic, scr.program, st.State, st.Kind, st.Msg})
 			}
 		}
 	}

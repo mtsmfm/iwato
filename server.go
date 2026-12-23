@@ -115,10 +115,12 @@ type Server struct {
 	autostart autostarter
 	// usage is the subscriptions' last readings (usage.go).
 	usage usageMonitor
+	// agentLogos are the logos the owner fetched (agent_logos.go).
+	agentLogos *agentLogos
 }
 
 func newServer(c Config, rt Runtime, fake bool, host string) *Server {
-	s := &Server{config: c, rt: rt, fake: fake && fakeHooks != nil, host: host, origin: "http://" + host, bootstrap: randomHex(32), bootstrapUntil: time.Now().Add(10 * time.Minute), cookieName: "iwato_" + randomHex(8), sessions: map[string]authSession{}, ops: map[string]*sandboxOp{}, connections: map[string]int{}, ctx: context.Background(), davKeys: &davKeys{}}
+	s := &Server{config: c, rt: rt, fake: fake && fakeHooks != nil, host: host, origin: "http://" + host, bootstrap: randomHex(32), bootstrapUntil: time.Now().Add(10 * time.Minute), cookieName: "iwato_" + randomHex(8), sessions: map[string]authSession{}, ops: map[string]*sandboxOp{}, connections: map[string]int{}, ctx: context.Background(), davKeys: &davKeys{}, agentLogos: newAgentLogos("")}
 	s.files = s.newFilesPool()
 	s.ingress = newIngressManager(s, "")
 	s.resources = newResourceMonitor(s, "")
@@ -284,6 +286,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/resources/", s.handleResources)
 	mux.HandleFunc("/ws/", s.handleWS)
 	mux.HandleFunc("/api/terminals", s.handleTerminalStates)
+	mux.HandleFunc("/api/agent-logos", s.handleAgentLogos)
 	// Turns on the page's debug option (?font) in debug builds only.
 	mux.HandleFunc("/debug.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

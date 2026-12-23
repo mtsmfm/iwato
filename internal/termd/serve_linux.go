@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,6 +184,7 @@ type term struct {
 	gone    uint64 // the output's length at the last 'g'
 	topic   []byte // the sequence that last told a topic, and where it began
 	topicAt uint64
+	program string // the foreground's, as last told
 	ended   bool
 	done    chan struct{}
 }
@@ -328,7 +330,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 	if created {
 		replayed = 0 // its first output: queries in it are for this attachment
 	}
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone, Program: t.program})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -414,6 +416,37 @@ func (t *term) foreground() int {
 		_ = raw.Control(func(fd uintptr) { pgrp, _ = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
 	}
 	return pgrp
+}
+
+// programCheck is how often the same foreground group is looked at again: a
+// shell's child is not the program yet before its exec.
+const programCheck = time.Second
+
+// interpreters run the program their first argument names.
+var interpreters = regexp.MustCompile(`^(node|bun|deno|python[0-9.]*)$`)
+
+var programName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+
+// programOf is the name a process was started by, "" when unknown.
+func programOf(pid int) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return ""
+	}
+	args := strings.Split(string(b), "\x00")
+	name := strings.TrimPrefix(filepath.Base(args[0]), "-") // a login shell's
+	if interpreters.MatchString(name) {
+		for _, a := range args[1:] {
+			if a != "" && !strings.HasPrefix(a, "-") {
+				name = strings.TrimSuffix(filepath.Base(a), filepath.Ext(a))
+				break
+			}
+		}
+	}
+	if !programName.MatchString(name) {
+		return ""
+	}
+	return name
 }
 
 // goneWait bounds how long a 'g' waits for the PTY to be read empty
@@ -554,6 +587,7 @@ func (d *daemon) run(t *term) {
 		// is told once what it wrote is read.
 		fg, reporter := t.foreground(), 0
 		var pending time.Time
+		program, looked, lookedAt := "", 0, time.Time{}
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
@@ -567,11 +601,18 @@ func (d *daemon) run(t *term) {
 				if now > 0 {
 					fg = now
 				}
+				if fg != looked || time.Since(lookedAt) > programCheck {
+					program, looked, lookedAt = programOf(fg), fg, time.Now()
+				}
 				topic := bytes.LastIndex(buf[:n], []byte("\x1b]6464;topic;"))
 				if !left && pending.IsZero() && (bytes.Contains(buf[:n], []byte("\x1b]7501;")) || topic >= 0) {
 					reporter = fg
 				}
 				t.mu.Lock()
+				if program != t.program {
+					t.program = program
+					t.send(Message(KindProgram, []byte(program)))
+				}
 				if topic >= 0 {
 					if end := bytes.Index(buf[topic:n], []byte("\x1b\\")); end >= 0 && end < maxTopic {
 						t.topic, t.topicAt = append([]byte(nil), buf[topic:topic+end+2]...), t.ring.Total()+uint64(topic)
