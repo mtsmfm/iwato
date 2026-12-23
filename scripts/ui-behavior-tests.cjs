@@ -1781,7 +1781,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       // .iw-hw toggles strictly with "Iwato Term" in fontFamily, even when metrics do not change.
       const term = Object.assign(Object.create(Term.prototype), {
         root: makeNode(), screen: makeNode(), histEl: makeNode(), styles: new Map(), cols: 10,
-        hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map()}, urlLines: new Set(),
+        hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map(), gaps: 0}, urlLines: new Set(),
         options: {fontFamily: '"Iwato Emoji", "Cascadia Code", monospace', fontSize: 12, theme: {foreground: '#fff', background: '#000'}},
         placeCursor() {}, drawSelection() {},
       });
@@ -1921,7 +1921,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       visible: false, live: true,
       styles: new Map(), links: new Map(), places: new Map(), histImg: new Map(), images: new Map(),
       asked: 0, toAsk: [], grid: [], rowEls: [], dirty: new Set(),
-      hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map()},
+      hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map(), gaps: 0},
       root: {classList: {toggle() {}}},
       screen: {style: {}, insertBefore() {}},
       histEl: {replaceChildren() {}},
@@ -2009,6 +2009,374 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     delete sandbox.URL;
   }
   ok('term.js tracks 64-bit OpSession token and ackedSeq, resumes via 7-uvarint hello, and resets in-flight requests safely');
+
+  { // Per-frame render fast paths (empty no-op/clear, plain ASCII text node reuse,
+    // URL span replacement/re-decoration, DocumentFragment batching) and maybeFetch/updateMore.
+    const counts = {createElement: 0, createTextNode: 0, createFragment: 0, replaceChildren: 0, textWrites: 0, nodeValueWrites: 0, rectReads: 0, queryAll: 0, moreHidden: 0, moreText: 0};
+    const resetCounts = () => { for (const k of Object.keys(counts)) counts[k] = 0; };
+    class TextNode {
+      constructor(v) { this.nodeType = 3; this._v = String(v); this.parentNode = null; counts.createTextNode++; }
+      get nodeValue() { return this._v; }
+      set nodeValue(v) { this._v = String(v); counts.nodeValueWrites++; }
+      get data() { return this._v; }
+      set data(v) { this._v = String(v); counts.nodeValueWrites++; }
+      get textContent() { return this._v; }
+      get length() { return this._v.length; }
+      get isConnected() { return !!(this.parentNode && this.parentNode.isConnected); }
+      remove() { if (!this.parentNode) return; const a = this.parentNode.childNodes; const i = a.indexOf(this); if (i >= 0) a.splice(i, 1); this.parentNode = null; }
+      splitText(off) {
+        const rest = new TextNode(this._v.slice(off));
+        this._v = this._v.slice(0, off);
+        if (this.parentNode) { const a = this.parentNode.childNodes; a.splice(a.indexOf(this) + 1, 0, rest); rest.parentNode = this.parentNode; }
+        return rest;
+      }
+      replaceWith(...items) {
+        const p = this.parentNode; if (!p) return;
+        const a = p.childNodes; const i = a.indexOf(this); const ns = toNodes(items);
+        for (const n of ns) { n.remove(); n.parentNode = p; }
+        a.splice(i, 1, ...ns); this.parentNode = null;
+      }
+    }
+    const toNodes = (items) => {
+      const out = [];
+      for (const it of items) {
+        if (it == null) continue;
+        if (typeof it === 'string') out.push(new TextNode(it));
+        else if (it.nodeType === 11) { const moved = it.childNodes.splice(0); for (const c of moved) { c.parentNode = null; out.push(c); } }
+        else out.push(it);
+      }
+      return out;
+    };
+    const matchSel = (el, sel) => {
+      sel = sel.trim(); if (sel.startsWith(':scope > ')) sel = sel.slice(9).trim();
+      if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+      if (sel === '[data-link]') return el.dataset.link !== undefined;
+      return false;
+    };
+    class DomNode {
+      constructor(tag, nodeType = 1) {
+        this.tagName = tag; this.nodeType = nodeType; this.childNodes = []; this.parentNode = null;
+        this.dataset = {}; this._hidden = false; this._classes = new Set(); this._root = false;
+        this.style = {setProperty(k, v) { this[k] = v; }}; this.scrollTop = 0; this.scrollHeight = 384; this.clientHeight = 384; this.clientWidth = 640;
+        this.sheet = {cssRules: [], insertRule(r, i) { this.cssRules.splice(i, 0, r); }, deleteRule(i) { this.cssRules.splice(i, 1); }};
+        this.classList = {
+          add: (...cs) => { for (const c of cs) if (c) this._classes.add(c); },
+          remove: (...cs) => { for (const c of cs) this._classes.delete(c); },
+          toggle: (c, on) => { const add = on === undefined ? !this._classes.has(c) : !!on; if (add) this._classes.add(c); else this._classes.delete(c); return add; },
+          contains: (c) => this._classes.has(c),
+        };
+      }
+      get hidden() { return this._hidden; }
+      set hidden(v) { if (this._isMore) counts.moreHidden++; this._hidden = !!v; }
+      get className() { return [...this._classes].join(' '); }
+      set className(v) { this._classes.clear(); for (const c of String(v).split(/\s+/)) if (c) this._classes.add(c); }
+      get isConnected() { return this._root || !!(this.parentNode && this.parentNode.isConnected); }
+      get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+      get firstChild() { return this.childNodes[0] || null; }
+      get lastChild() { return this.childNodes.at(-1) || null; }
+      get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+      get firstElementChild() { return this.childNodes.find((c) => c.nodeType === 1) || null; }
+      get lastElementChild() { for (let i = this.childNodes.length - 1; i >= 0; i--) if (this.childNodes[i].nodeType === 1) return this.childNodes[i]; return null; }
+      get childElementCount() { return this.children.length; }
+      get nextSibling() { if (!this.parentNode) return null; const a = this.parentNode.childNodes; return a[a.indexOf(this) + 1] || null; }
+      get nextElementSibling() { if (!this.parentNode) return null; const a = this.parentNode.childNodes; for (let i = a.indexOf(this) + 1; i < a.length; i++) if (a[i].nodeType === 1) return a[i]; return null; }
+      get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
+      set textContent(v) {
+        if (this._isMore) counts.moreText++;
+        counts.textWrites++;
+        for (const c of this.childNodes) c.parentNode = null;
+        this.childNodes.length = 0;
+        const s = String(v);
+        if (s.length) { const tn = new TextNode(s); tn.parentNode = this; this.childNodes.push(tn); }
+      }
+      append(...items) { const ns = toNodes(items); for (const n of ns) { n.remove(); n.parentNode = this; this.childNodes.push(n); } }
+      appendChild(n) { this.append(n); return n; }
+      prepend(...items) { const ns = toNodes(items); for (const n of ns) { n.remove(); n.parentNode = this; } this.childNodes.unshift(...ns); }
+      insertBefore(n, ref) { n.remove(); n.parentNode = this; const i = ref ? this.childNodes.indexOf(ref) : -1; if (i < 0) this.childNodes.push(n); else this.childNodes.splice(i, 0, n); return n; }
+      replaceChildren(...items) {
+        counts.replaceChildren++;
+        for (const c of this.childNodes) c.parentNode = null;
+        this.childNodes.length = 0;
+        const ns = toNodes(items);
+        for (const n of ns) { n.remove(); n.parentNode = this; this.childNodes.push(n); }
+      }
+      after(...items) { const p = this.parentNode; if (!p) return; const ns = toNodes(items); for (const n of ns) { n.remove(); n.parentNode = p; } p.childNodes.splice(p.childNodes.indexOf(this) + 1, 0, ...ns); }
+      remove() { if (!this.parentNode) return; const a = this.parentNode.childNodes; const i = a.indexOf(this); if (i >= 0) a.splice(i, 1); this.parentNode = null; }
+      replaceWith(...items) { const p = this.parentNode; if (!p) return; const a = p.childNodes; const i = a.indexOf(this); const ns = toNodes(items); for (const n of ns) { n.remove(); n.parentNode = p; } a.splice(i, 1, ...ns); this.parentNode = null; }
+      normalize() {
+        for (let i = 0; i < this.childNodes.length; i++) {
+          const c = this.childNodes[i];
+          if (c.nodeType === 3) {
+            if (c._v === '') { c.remove(); i--; continue; }
+            while (i + 1 < this.childNodes.length && this.childNodes[i + 1].nodeType === 3) { c._v += this.childNodes[i + 1]._v; this.childNodes[i + 1].remove(); }
+          } else if (c.nodeType === 1) c.normalize();
+        }
+      }
+      querySelectorAll(sel) {
+        counts.queryAll++;
+        const parts = sel.split(',').map((s) => s.trim());
+        const direct = parts.length === 1 && parts[0].startsWith(':scope > ');
+        const out = [];
+        const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType !== 1) continue; if (parts.some((p) => matchSel(c, p))) out.push(c); if (!direct) walk(c); } };
+        walk(this);
+        return out;
+      }
+      closest(sel) { for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (matchSel(n, sel)) return n; return null; }
+      setAttribute(k, v) { this[k] = v; }
+      addEventListener() {}
+      removeEventListener() {}
+      getBoundingClientRect() { counts.rectReads++; return {left: 0, top: 0, width: 800, height: 384, bottom: 384, right: 800}; }
+    }
+    let loadingLabel = '読み込み中…';
+    let allowFragment = true;
+    const doc = {
+      hidden: false,
+      createElement(tag) { counts.createElement++; return new DomNode(tag, 1); },
+      get createDocumentFragment() { return allowFragment ? () => { counts.createFragment++; return new DomNode('#frag', 11); } : undefined; },
+      createTreeWalker(el) {
+        const list = [];
+        const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 3) list.push(c); else if (c.nodeType === 1) walk(c); } };
+        walk(el);
+        let idx = -1;
+        return {get currentNode() { return idx < 0 ? el : list[idx] || null; }, nextNode() { idx++; return idx < list.length ? list[idx] : null; }};
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const sent = [];
+    const ctx = vm.createContext({
+      window: {devicePixelRatio: 1, addEventListener() {}, removeEventListener() {}, getSelection: () => null, IwatoI18n: {t: (k) => k === 'term.loadingHistory' ? loadingLabel : k}},
+      document: doc, navigator: {platform: 'Linux'}, NodeFilter: {SHOW_TEXT: 4},
+      TextDecoder, TextEncoder, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setTimeout, clearTimeout, URL, Blob,
+    });
+    vm.runInContext(linksSource, ctx);
+    vm.runInContext(fs.readFileSync(root + 'term.js', 'utf8'), ctx);
+    const host = new DomNode('div'); host._root = true;
+    const term = new ctx.window.IwatoTerminal(host, {
+      theme: {foreground: '#fff', background: '#000'}, fontFamily: '"Iwato Term", monospace', fontSize: 13,
+      send: (b) => sent.push(b), input() {},
+    });
+    term.more._isMore = true;
+    term.cols = 40; term.rows = 4; term.blankGrid();
+    const cell = (t, s = 0, w = 1) => ({t, w, s});
+    const makeRow = (text) => {
+      const cells = [...text].map((ch) => cell(ch));
+      while (cells.length < term.cols) cells.push(cell(' '));
+      return {cells, cont: false};
+    };
+
+    // 1. Empty row fast path: no-op when already empty, clears without replaceChildren/createElement.
+    resetCounts();
+    term.dirty = new Set([0, 1]);
+    term.render();
+    assert.equal(counts.createElement, 0); assert.equal(counts.replaceChildren, 0);
+    assert.equal(counts.textWrites, 0); assert.equal(counts.rectReads, 0); assert.equal(counts.queryAll, 0);
+    assert.equal(counts.moreHidden, 0); assert.equal(counts.moreText, 0);
+
+    // 2. Plain ASCII row: creates 1 text node once, then reuses it via nodeValue (zero allocations).
+    term.grid[0] = makeRow('hello world');
+    term.dirty = new Set([0]);
+    resetCounts();
+    term.render();
+    const tn = term.rowEls[0].firstChild;
+    assert.equal(tn.nodeType, 3); assert.equal(tn.nodeValue, 'hello world');
+    assert.equal(counts.createElement, 0); assert.equal(counts.replaceChildren, 0); assert.equal(counts.createTextNode, 1);
+
+    term.grid[0] = makeRow('spinner | 1');
+    term.dirty = new Set([0]);
+    resetCounts();
+    term.render();
+    assert.equal(term.rowEls[0].firstChild, tn, 'existing text node is reused');
+    assert.equal(tn.nodeValue, 'spinner | 1');
+    assert.equal(counts.createElement, 0); assert.equal(counts.createTextNode, 0);
+    assert.equal(counts.replaceChildren, 0); assert.equal(counts.textWrites, 0); assert.equal(counts.nodeValueWrites, 1);
+
+    // Same plain ASCII text again: zero mutations.
+    term.dirty = new Set([0]);
+    resetCounts();
+    term.render();
+    assert.equal(counts.nodeValueWrites, 0); assert.equal(counts.textWrites, 0); assert.equal(counts.replaceChildren, 0);
+
+    // Clearing a non-empty row back to empty: clears via textContent='', zero replaceChildren/createElement.
+    term.grid[0] = makeRow('');
+    term.dirty = new Set([0]);
+    resetCounts();
+    term.render();
+    assert.equal(term.rowEls[0].firstChild, null); assert.equal(counts.textWrites, 1); assert.equal(counts.replaceChildren, 0);
+
+    // 3. Plain ASCII replacing styled spans and URL spans, and re-decorating URLs.
+    term.styles.set(1, {fg: 0, bg: 0, ul: 0, flags: 1, underline: 0, link: 7});
+    term.links.set(7, 'https://osc8.example/');
+    term.grid[1] = {cells: [cell('A', 1), cell('B', 1), ...Array.from({length: 38}, () => cell(' '))], cont: false};
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].firstElementChild.className, 'iw-s1');
+    term.grid[1] = makeRow('plain now');
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].firstElementChild, null); assert.equal(term.rowEls[1].textContent, 'plain now');
+
+    term.grid[1] = makeRow('see https://a.example/x ok');
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].querySelectorAll('.iw-url').length, 1);
+    // Re-rendering the same dirty URL row resets the span and re-decorates cleanly.
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].querySelectorAll('.iw-url').length, 1);
+    assert.equal(term.rowEls[1].textContent, 'see https://a.example/x ok');
+    // URL-only row (single Element child, nodeType 1): dirty plain ASCII re-decorates too.
+    term.grid[1] = makeRow('https://only.example/');
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].firstChild.nodeType, 1);
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].querySelectorAll('.iw-url').length, 1);
+    // Replacing URL row with plain text removes .iw-url cleanly.
+    term.grid[1] = makeRow('clean text');
+    term.dirty = new Set([1]); term.render();
+    assert.equal(term.rowEls[1].firstElementChild, null); assert.equal(term.rowEls[1].textContent, 'clean text');
+
+    // URL rows shifted/recycled via shiftScreen and moveRows leave no stale .iw-url spans.
+    term.grid[0] = makeRow('https://top.example/');
+    term.grid[1] = makeRow('https://mid.example/');
+    term.grid[2] = makeRow('plain');
+    term.dirty = new Set([0, 1, 2]); term.render();
+    assert.equal(term.rowEls[0].querySelectorAll('.iw-url').length, 1);
+    assert.equal(term.rowEls[1].querySelectorAll('.iw-url').length, 1);
+    term.grid.splice(0, 1); term.grid.push(makeRow('recycled'));
+    term.shiftScreen(1); term.render();
+    assert.equal(term.rowEls[0].querySelectorAll('.iw-url').length, 1, 'shifted URL row keeps .iw-url');
+    assert.equal(term.rowEls[3].querySelectorAll('.iw-url').length, 0, 'recycled row clears old .iw-url');
+    assert.equal(term.rowEls[3].textContent, 'recycled');
+    term.moveRows(1, 0, 2); term.render();
+    assert.equal(term.rowEls[0].querySelectorAll('.iw-url').length, 0, 'moved plain row has no .iw-url');
+    assert.equal(term.rowEls[2].querySelectorAll('.iw-url').length, 0, 'vacated recycled row clears old .iw-url');
+
+    // 4. Complex styled/non-ASCII/hidden/image row batches into a DocumentFragment with identical DOM.
+    term.places.set(1, {image: 9, imageW: 10, imageH: 10, x: 0, offX: 0, offY: 0, w: 1000, h: 1000, srcX: 0, srcY: 0, srcW: 10, srcH: 10, z: 0});
+    const complexRow = {
+      cells: [cell('L', 1), cell('H', 0), cell('█', 0), cell('①', 0), cell(' ', 0), cell('あ', 0, 2), cell('', 0, 0), ...Array.from({length: 33}, () => cell(' '))],
+      cont: false,
+      img: [{p: 1, y: 0}],
+    };
+    term.grid[2] = complexRow;
+    term.under = new Map([[2, [1, 2]]]);
+    term.dirty = new Set([2]);
+    resetCounts();
+    term.render();
+    assert.equal(counts.createFragment, 1, 'complex row builds inside one DocumentFragment');
+    assert.equal(counts.replaceChildren, 1, 'complex row commits once via replaceChildren(frag)');
+    const describeRow = (el) => el.childNodes.map((n) => n.nodeType === 3 ? '#text:' + n.nodeValue : `${n.className}[link=${n.dataset.link || ''},blk=${n.style.cssText ? '1' : '0'}](${n.textContent})`);
+    const fragDom = describeRow(term.rowEls[2]);
+    assert.deepEqual(fragDom, [
+      'iw-imgs[link=,blk=0]()',
+      'iw-s1[link=7,blk=0](L)',
+      'iw-hide[link=,blk=0](H)',
+      'iw-c1 iw-blk[link=,blk=1](█)',
+      'iw-c1 iw-sym-w[link=,blk=0](①)',
+      '#text: ',
+      'iw-c2[link=,blk=0](あ)',
+    ]);
+    // Fallback without createDocumentFragment produces exact same DOM.
+    allowFragment = false;
+    term.under = new Map([[2, [1, 2]]]);
+    term.dirty = new Set([2]);
+    term.render();
+    assert.deepEqual(describeRow(term.rowEls[2]), fragDom);
+    allowFragment = true;
+    term.under = new Map();
+
+    // 5. maybeFetch() and updateMore(): zero layout/DOM reads when h.from <= h.first && h.gaps === 0,
+    // no redundant .iw-more writes, dynamic i18n update, and exact hist.gaps lifecycle.
+    const uvar = (...vals) => { const out = []; for (let v of vals) { while (v >= 0x80) { out.push((v % 128) | 0x80); v = Math.floor(v / 128); } out.push(v); } return out; };
+    const pageOf = (first, count) => {
+      const out = [16, ...uvar(first, count)];
+      for (let i = 0; i < count; i++) out.push(0, 0); // cont=0, empty cells
+      return new Uint8Array([0x50, ...out]);
+    };
+    term.hist.first = 0; term.hist.next = 0; term.clearHistory();
+    assert.equal(term.hist.gaps, 0);
+    resetCounts(); sent.length = 0;
+    term.maybeFetch(); term.maybeFetch();
+    assert.equal(counts.rectReads, 0); assert.equal(counts.queryAll, 0);
+    assert.equal(counts.moreHidden, 0); assert.equal(counts.moreText, 0); assert.equal(sent.length, 0);
+
+    // updateMore() writes once on transition and updates on i18n change while visible.
+    term.hist.from = 10; term.hist.first = 0;
+    resetCounts();
+    term.updateMore();
+    assert.equal(term.more.hidden, false); assert.equal(term.more.textContent, '読み込み中…');
+    assert.equal(counts.moreHidden, 1); assert.equal(counts.moreText, 1);
+    term.updateMore();
+    assert.equal(counts.moreHidden, 1); assert.equal(counts.moreText, 1, 'unchanged visible state skips DOM writes');
+    loadingLabel = 'Loading…';
+    term.updateMore();
+    assert.equal(term.more.textContent, 'Loading…'); assert.equal(counts.moreText, 2, 'language change updates visible label');
+    term.updateMore();
+    assert.equal(counts.moreText, 2);
+    term.hist.from = 0; term.updateMore();
+    assert.equal(term.more.hidden, true); assert.equal(counts.moreHidden, 2);
+
+    // Gap tracking through appendGap (merge + distinct), lines (split/suffix/prefix/full), cutHistory, dropBefore, trimHistory, clearHistory.
+    term.hist.first = 10; term.hist.next = 30; term.clearHistory();
+    term.appendGap(10, 20);
+    assert.equal(term.hist.gaps, 1);
+    term.appendGap(20, 30); // merges with [10, 20)
+    assert.equal(term.hist.gaps, 1);
+    assert.equal(term.hist.from, 10, 'merging a gap keeps hist.from at the start of the gap');
+    resetCounts(); sent.length = 0;
+    term.maybeFetch();
+    assert.equal(counts.rectReads > 0, true, 'maybeFetch checks layout when gaps > 0');
+    assert.equal(sent.length, 1, 'maybeFetch requests history for visible gap');
+    // Middle fill [15, 20) splits [10, 30) into two gaps [10, 15) and [20, 30).
+    term.receive(pageOf(15, 5));
+    assert.equal(term.hist.gaps, 2);
+    // Suffix fill [20, 30) removes the second gap.
+    term.receive(pageOf(20, 10));
+    assert.equal(term.hist.gaps, 1);
+    // Prefix fill [10, 12) keeps [12, 15).
+    term.receive(pageOf(10, 2));
+    assert.equal(term.hist.gaps, 1);
+    // Full fill [12, 15) removes the last gap -> back to 0 gaps and zero layout reads.
+    term.receive(pageOf(12, 3));
+    assert.equal(term.hist.gaps, 0);
+    resetCounts(); sent.length = 0;
+    term.maybeFetch();
+    assert.equal(counts.rectReads, 0, 'zero layout reads once all gaps are filled');
+    assert.equal(counts.queryAll, 0); assert.equal(sent.length, 0);
+
+    // cutHistory shrinking then removing a gap.
+    term.appendGap(30, 40);
+    assert.equal(term.hist.gaps, 1);
+    term.cutHistory(35);
+    assert.equal(term.hist.gaps, 1);
+    term.cutHistory(30);
+    assert.equal(term.hist.gaps, 0);
+
+    // dropBefore shrinking then removing a gap.
+    term.appendGap(30, 40);
+    assert.equal(term.hist.gaps, 1);
+    term.dropBefore(35);
+    assert.equal(term.hist.gaps, 1, 'dropBefore inside a gap shrinks it without dropping');
+    assert.equal(term.hist.from, 35);
+    term.dropBefore(40);
+    assert.equal(term.hist.gaps, 0);
+
+    // OpScroll with n > rows creates a gap through scroll() and tracks hist.gaps.
+    term.hist.first = 0; term.hist.next = 0; term.clearHistory();
+    term.receive(new Uint8Array([0x46, ...uvar(1), 6, ...uvar(10, 0)])); // OP.SCROLL n=10, m=0 on 4-row screen
+    assert.equal(term.hist.gaps, 1, 'scroll with n > rows increments hist.gaps');
+
+    // trimHistory removing a top gap once segs exceed MAX_LINES.
+    term.hist.first = 0; term.hist.next = 0; term.clearHistory();
+    term.appendGap(0, 5);
+    assert.equal(term.hist.gaps, 1);
+    for (let id = 5; id < 5006; id++) term.appendLine(id, false, [cell('x')]);
+    term.trimHistory();
+    assert.equal(term.hist.gaps, 0, 'trimHistory decrements hist.gaps when dropping a top .iw-gap');
+    // clearHistory resets gaps.
+    term.appendGap(6000, 6010);
+    assert.equal(term.hist.gaps, 1);
+    term.clearHistory();
+    assert.equal(term.hist.gaps, 0);
+  }
+  ok('term.js renderRow fast paths, DocumentFragment batching, updateMore and maybeFetch gap tracking avoid redundant DOM/layout work');
   }
 
   {

@@ -241,7 +241,7 @@
       this.hotDropped = false;
       this.urlLines = new Set(); // history segments drawn since the last render
       this.alt = false;
-      this.hist = { first: 0, next: 0, from: 0, requested: -1, segs: new Map() };
+      this.hist = { first: 0, next: 0, from: 0, requested: -1, segs: new Map(), gaps: 0 };
       this.frame = null;
       this.ackDue = 0;
       this.sessionToken = 0n;
@@ -257,6 +257,7 @@
       this.root.tabIndex = -1;
       this.more = document.createElement('div');
       this.more.className = 'iw-more';
+      this.more.hidden = true;
       this.histEl = document.createElement('div');
       this.histEl.className = 'iw-hist';
       this.screen = document.createElement('div');
@@ -595,6 +596,7 @@
     clearHistory() {
       this.histEl.replaceChildren();
       this.hist.segs.clear();
+      this.hist.gaps = 0;
       this.hist.from = this.hist.next;
       this.hist.requested = -1;
     }
@@ -610,9 +612,15 @@
         h.segs.delete(id);
         if (line && !line.childElementCount) line.remove();
       }
-      for (const gap of Array.from(this.histEl.querySelectorAll('.iw-gap'))) {
-        if (Number(gap.dataset.from) >= next) gap.remove();
-        else if (Number(gap.dataset.to) > next) this.setGap(gap, Number(gap.dataset.from), next);
+      if (h.gaps) {
+        for (const gap of Array.from(this.histEl.querySelectorAll('.iw-gap'))) {
+          if (Number(gap.dataset.from) >= next) {
+            gap.remove();
+            h.gaps--;
+          } else if (Number(gap.dataset.to) > next) {
+            this.setGap(gap, Number(gap.dataset.from), next);
+          }
+        }
       }
       h.next = next;
       h.from = Math.min(h.from, next);
@@ -773,9 +781,13 @@
 
     appendGap(from, to) {
       const last = this.histEl.lastElementChild;
-      if (last && last.classList.contains('iw-gap') && Number(last.dataset.to) === from) this.setGap(last, Number(last.dataset.from), to);
-      else this.histEl.append(this.gapElement(from, to));
-      if (this.histEl.childElementCount === 1) this.hist.from = from;
+      if (last && last.classList.contains('iw-gap') && Number(last.dataset.to) === from) {
+        this.setGap(last, Number(last.dataset.from), to);
+      } else {
+        this.histEl.append(this.gapElement(from, to));
+        this.hist.gaps++;
+        if (this.histEl.childElementCount === 1) this.hist.from = from;
+      }
     }
 
     fillLine(id, cont, cells) {
@@ -802,19 +814,28 @@
       const anchor = this.stick ? null : this.anchor();
       const above = items.filter((it) => it.id < h.from && !h.segs.has(it.id));
       if (above.length) this.histEl.prepend(this.block(above));
-      for (const gap of [...this.histEl.querySelectorAll(':scope > .iw-gap')]) {
-        const from = Number(gap.dataset.from);
-        const to = Number(gap.dataset.to);
-        const inside = items.filter((it) => it.id >= from && it.id < to && !h.segs.has(it.id));
-        if (!inside.length) continue;
-        const a = inside[0].id;
-        const b = inside[inside.length - 1].id + 1;
-        const after = b < to ? this.gapElement(b, to) : null;
-        const block = this.block(inside);
-        const last = block.lastChild;
-        gap.after(block);
-        if (after) last.after(after);
-        if (a > from) this.setGap(gap, from, a); else gap.remove();
+      if (h.gaps) {
+        for (const gap of [...this.histEl.querySelectorAll(':scope > .iw-gap')]) {
+          const from = Number(gap.dataset.from);
+          const to = Number(gap.dataset.to);
+          const inside = items.filter((it) => it.id >= from && it.id < to && !h.segs.has(it.id));
+          if (!inside.length) continue;
+          const a = inside[0].id;
+          const b = inside[inside.length - 1].id + 1;
+          const after = b < to ? this.gapElement(b, to) : null;
+          const block = this.block(inside);
+          const last = block.lastChild;
+          gap.after(block);
+          if (after) {
+            last.after(after);
+            h.gaps++;
+          }
+          if (a > from) this.setGap(gap, from, a);
+          else {
+            gap.remove();
+            h.gaps--;
+          }
+        }
       }
       for (const it of items) {
         if (!h.segs.has(it.id) || above.includes(it)) continue;
@@ -881,11 +902,17 @@
         h.segs.delete(id);
         if (line && !line.childElementCount) line.remove();
       }
-      for (const gap of [...this.histEl.querySelectorAll(':scope > .iw-gap')]) {
-        const from = Number(gap.dataset.from);
-        const to = Number(gap.dataset.to);
-        if (to <= first) gap.remove();
-        else if (from < first) this.setGap(gap, first, to);
+      if (h.gaps) {
+        for (const gap of [...this.histEl.querySelectorAll(':scope > .iw-gap')]) {
+          const from = Number(gap.dataset.from);
+          const to = Number(gap.dataset.to);
+          if (to <= first) {
+            gap.remove();
+            h.gaps--;
+          } else if (from < first) {
+            this.setGap(gap, first, to);
+          }
+        }
       }
       this.recomputeFrom();
       this.updateMore();
@@ -901,6 +928,7 @@
         const top = this.histEl.firstElementChild;
         if (!top) break;
         if (top.classList.contains('iw-line')) for (const el of top.children) h.segs.delete(Number(el.dataset.id));
+        else if (top.classList.contains('iw-gap')) h.gaps--;
         top.remove();
       }
       this.recomputeFrom();
@@ -918,8 +946,12 @@
 
     updateMore() {
       const h = this.hist;
-      this.more.hidden = this.alt || h.from <= h.first;
-      this.more.textContent = t('term.loadingHistory');
+      const hide = this.alt || h.from <= h.first;
+      if (this.more.hidden !== hide) this.more.hidden = hide;
+      if (!hide) {
+        const text = t('term.loadingHistory');
+        if (this.more.textContent !== text) this.more.textContent = text;
+      }
     }
 
     // Fetches the lines in view (or about to be): a gap, or those above the
@@ -927,22 +959,24 @@
     maybeFetch() {
       const h = this.hist;
       this.updateMore();
-      if (this.alt || h.requested !== -1) return;
+      if (this.alt || h.requested !== -1 || (h.from <= h.first && h.gaps === 0)) return;
       const view = this.root.getBoundingClientRect();
       // Hidden (display:none), every gap would look in view: fit fetches
       // once shown.
       if (!view.height) return;
       const margin = view.height;
-      for (const gap of this.histEl.querySelectorAll(':scope > .iw-gap')) {
-        const rect = gap.getBoundingClientRect();
-        if (rect.bottom >= view.top - margin && rect.top <= view.bottom + margin) {
-          const from = Number(gap.dataset.from);
-          const to = Number(gap.dataset.to);
-          // About two screens, from the end nearest the view.
-          const count = Math.min(PAGE, Math.ceil(2 * view.height / this.cellH) + 1);
-          if (rect.bottom <= view.bottom + margin) this.request(to, count);
-          else this.request(Math.min(to, from + count), count);
-          return;
+      if (h.gaps) {
+        for (const gap of this.histEl.querySelectorAll(':scope > .iw-gap')) {
+          const rect = gap.getBoundingClientRect();
+          if (rect.bottom >= view.top - margin && rect.top <= view.bottom + margin) {
+            const from = Number(gap.dataset.from);
+            const to = Number(gap.dataset.to);
+            // About two screens, from the end nearest the view.
+            const count = Math.min(PAGE, Math.ceil(2 * view.height / this.cellH) + 1);
+            if (rect.bottom <= view.bottom + margin) this.request(to, count);
+            else this.request(Math.min(to, from + count), count);
+            return;
+          }
         }
       }
       if (h.from > h.first && this.root.scrollTop <= margin) this.request(h.from, PAGE);
@@ -997,18 +1031,18 @@
         const el = this.rowEls?.[y];
         const row = this.grid[y];
         if (!el || !row) continue;
-        el.replaceChildren();
-        this.renderCells(row.cells, el, true, this.under?.get(y));
-        this.renderImages(row.img, el);
+        this.renderRow(el, row, this.under?.get(y));
       }
       if (drawn) { this.decorateScreenLinks(this.dirty); if (this.hotGroup) this.lightLink(); if (this.hint) this.drawHint(); }
-      const histLines = new Set();
-      for (const seg of this.urlLines) {
-        const line = seg.closest?.('.iw-line') || seg;
-        if (line.isConnected) histLines.add(line);
+      if (this.urlLines.size) {
+        const histLines = new Set();
+        for (const seg of this.urlLines) {
+          const line = seg.closest?.('.iw-line') || seg;
+          if (line.isConnected) histLines.add(line);
+        }
+        for (const line of histLines) decorateURLs([line]);
+        this.urlLines.clear();
       }
-      for (const line of histLines) decorateURLs([line]);
-      this.urlLines.clear();
       this.dirty.clear();
       this.placeCursor();
       if (this.stick) this.keepBottom();
@@ -1016,6 +1050,48 @@
       this.ack();
       this.maybeFetch();
       if (this.cursorMoved) { this.cursorMoved = false; this.options.onCursor?.(); }
+    }
+
+    renderRow(el, row, hide) {
+      const cells = row.cells;
+      let end = cells.length;
+      while (end > 0 && cells[end - 1].s === 0 && cells[end - 1].t === ' ') end--;
+      const hasImg = !!row.img?.length;
+      if (end === 0 && !hasImg) {
+        if (el.firstChild) el.textContent = '';
+        return;
+      }
+      if (!hasImg) {
+        let plain = true;
+        let text = '';
+        for (let i = 0; i < end; i++) {
+          const c = cells[i];
+          if (c.w !== 1 || c.s !== 0 || (hide && i >= hide[0] && i < hide[1])) { plain = false; break; }
+          const t = c.t || ' ';
+          if (t.length !== 1) { plain = false; break; }
+          const code = t.charCodeAt(0);
+          if (code < 0x20 || code >= 0x7f) { plain = false; break; }
+          text += t;
+        }
+        if (plain) {
+          if (el.childNodes?.length === 1 && el.firstChild?.nodeType === 3) {
+            if (el.firstChild.nodeValue !== text) el.firstChild.nodeValue = text;
+          } else {
+            el.textContent = text;
+          }
+          return;
+        }
+      }
+      if (typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function') {
+        const frag = document.createDocumentFragment();
+        this.renderCells(cells, frag, true, hide, end);
+        this.renderImages(row.img, frag);
+        el.replaceChildren(frag);
+      } else {
+        el.replaceChildren();
+        this.renderCells(cells, el, true, hide, end);
+        this.renderImages(row.img, el);
+      }
     }
 
     // Lights up every piece of the hovered link: the pieces showing its URL
@@ -1133,11 +1209,14 @@
           // Rows left as they were keep their elements: replacing the one
           // under a press would lose the click.
           const el = this.rowEls[y];
+          const had = old.has(y);
           if (!dirty.has(y) && sig === old.get(y)?.sig) continue;
           if (list) old.set(y, { list, sig }); else old.delete(y);
           if (!el) continue;
-          for (const u of [...el.querySelectorAll('.iw-url')]) u.replaceWith(...u.childNodes);
-          el.normalize();
+          if (had && el.firstElementChild) {
+            for (const u of [...el.querySelectorAll('.iw-url')]) u.replaceWith(...u.childNodes);
+            el.normalize();
+          }
           if (!list) continue;
           // Text offsets of the cells, as renderCells draws them.
           const offset = [];
@@ -1153,9 +1232,11 @@
     // Draws cells into parent: runs of a style in a span, ASCII as text,
     // other characters in boxes of their cell width (fonts differ in width).
     // The cells [hide[0], hide[1]) keep their text but are not shown.
-    renderCells(cells, parent, grid, hide) {
-      let end = cells.length;
-      if (grid) while (end > 0 && cells[end - 1].s === 0 && cells[end - 1].t === ' ') end--;
+    renderCells(cells, parent, grid, hide, end) {
+      if (end === undefined) {
+        end = cells.length;
+        if (grid) while (end > 0 && cells[end - 1].s === 0 && cells[end - 1].t === ' ') end--;
+      }
       let span = parent;
       let style = 0;
       let hidden = false;
@@ -1172,8 +1253,8 @@
           if (style === 0 && !hidden) span = parent;
           else {
             span = document.createElement('span');
-            span.className = [style && 'iw-s' + style, hidden && 'iw-hide'].filter(Boolean).join(' ');
-            const link = this.styles.get(style)?.link;
+            span.className = style && hidden ? 'iw-s' + style + ' iw-hide' : style ? 'iw-s' + style : 'iw-hide';
+            const link = style ? this.styles.get(style)?.link : 0;
             if (link) span.dataset.link = String(link);
             parent.append(span);
           }
@@ -1297,6 +1378,7 @@
     // text, and showed as lines at its edges (Claude Code's cursor cell).
     drawPreedit() {
       const box = this.preedit;
+      if (box.hidden && !this.under?.size) return;
       const lines = box.hidden ? [] : preeditLayout(this.preeditText || '', this.cursor.x, this.cursor.y, this.cols, this.rows);
       const under = new Map(lines.map((l) => [l.row, [l.col, l.col + l.chars.reduce((n, c) => n + c.w, 0)]]));
       if (JSON.stringify([...under]) !== JSON.stringify([...this.under || []])) {
