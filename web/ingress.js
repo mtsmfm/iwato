@@ -82,13 +82,11 @@
     try { return /^(127\.0\.0\.1|localhost|\[::1\])$/.test(new URL(location.href).hostname); } catch { return false; }
   }
 
-  function make({ element, button, panelHeader, api, askConfirm }) {
+  function make({ element, button, panelHeader, api, askConfirm, linkAnchor }) {
     // A page of Tailscale's admin console, opened in a new tab.
     const adminLink = (page) => {
       const a = element('a', 'port-link ingress-admin-link', 'console.tailscale.com/admin/' + page);
-      a.href = 'https://console.tailscale.com/admin/' + page;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
+      linkAnchor(a, 'https://console.tailscale.com/admin/' + page);
       return a;
     };
     async function copy(value, label) {
@@ -338,9 +336,7 @@
         row.append(info);
         if (url) {
           const link = element('a', 'port-link', url);
-          link.href = url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
+          linkAnchor(link, url);
           info.append(link);
           row.append(...copyButton(url, t('ingress.admin.title')));
         } else {
@@ -508,17 +504,13 @@
         else if (p.tcpOnly) info.append(element('span', 'panel-meta', t('ports.tcpOnly')));
         else if (p.url) {
           const a = element('a', 'port-link', p.url);
-          a.href = p.url;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
+          linkAnchor(a, p.url);
           info.append(a);
         } else info.append(element('span', 'panel-meta', this.data.provider === 'local' ? t('ports.noURL') : t('ports.noURLYet')));
         if (p.localUrl && !p.disabled && onThisPC()) {
           const local = element('span', 'panel-meta port-local');
           const a = element('a', 'port-link', p.localUrl);
-          a.href = p.localUrl;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
+          linkAnchor(a, p.localUrl);
           local.append(element('span', '', t('ports.fromThisPC') + ' '), a);
           info.append(local);
         }
@@ -536,7 +528,7 @@
     // when this PC reaches the tailnet's page, whether to use only that
     // address here too (ADR 0028).
     async function tailscaleGuide({ onDone, onAuth, onChange } = {}) {
-      const guide = window.IwatoGuide.make({ element, button });
+      const guide = window.IwatoGuide.make({ element, button, linkAnchor });
       const d = settingsView(await api('/api/ingress'));
       const tag = d.tag || d.defaults.tag;
       const prefix = d.hostnamePrefix || d.defaults.hostnamePrefix || 'iwato-';

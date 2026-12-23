@@ -363,5 +363,16 @@
     } catch (_) { return ''; }
   }
 
-  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, shiftLines, moveLines, safeURL});
+  // Android intent:// URI for an http(s) URL so a standalone Firefox PWA hands
+  // it off to Android's default browser instead of its in-app Custom Tab.
+  function androidIntentURL(value) {
+    const url = safeURL(value);
+    if (!url) return '';
+    const sep = url.indexOf('://');
+    return 'intent://' + url.slice(sep + 3) + '#Intent;scheme=' + url.slice(0, sep) +
+      ';action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=' +
+      encodeURIComponent(url) + ';end';
+  }
+
+  window.IwatoLinks = Object.freeze({findURLs, findPaths, findLinks, pathOf, hyperlinkTarget, wrappedLinks, screenLines, shiftLines, moveLines, safeURL, androidIntentURL});
 })();

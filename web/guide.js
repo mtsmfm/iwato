@@ -6,12 +6,10 @@
 (() => {
   const t = (key, params) => window.IwatoI18n.t(key, params);
 
-  function make({ element, button }) {
+  function make({ element, button, linkAnchor }) {
     function link(url, label) {
       const a = element('a', 'port-link guide-link', label || url.replace(/^https:\/\//, ''));
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
+      linkAnchor(a, url);
       return a;
     }
 

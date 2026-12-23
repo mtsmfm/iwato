@@ -54,7 +54,7 @@ const termName = (row) => row.children[0]?.children[0]?.textContent;
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
-async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
+async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, androidFirefox = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
@@ -65,6 +65,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   els['terminal-grid'].append(els['empty-state']); els.notice.hidden = true; els['fake-banner'].hidden = true;
   for (const id of ['push-button', 'pair-button', 'login-panel', 'pair-panel', 'create-button', 'create-panel', 'images-banner', 'images-retry', 'images-recheck', 'tailscale-offer', 'confirm-panel', 'volume-button', 'volume-panel', 'provider-button', 'provider-panel', 'create-providers', 'provider-oauth', 'provider-yaml', 'settings-button', 'settings-panel', 'create-presets', 'update-button', 'shortcut-toast']) els[id].hidden = true;
   const shared = []; let shareFailure = null;
+  const clickedLinks = []; const swRegistrations = [];
   const requests = [], sockets = [], terminals = [], timeouts = new Map(), intervals = [], confirmations = [];
   let sequence = 0, confirmResult = false, confirmHandler = null, failStart = false, termHandler = terms ? () => response({terminals: terms, multi: true}) : null, sandboxHandler = null, pasteHandler = null, proposalHandler = null, startHandler = null, stopHandler = null, volumeHandler = null, providerHandler = null, filesHandler = null, ingressHandler = null, imagesHandler = null, resetHandler = null, updateHandler = null, resourcesHandler = null, hostHandler = null; const created = []; const copied = []; const swListeners = {};
   // The page asks in its own confirmation panel; answer it as the owner would.
@@ -111,16 +112,28 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   // fitRows (set by a test) stands in for the layout: the rows that fit the terminal host.
   const win = {PushManager: push ? class {} : undefined, Notification: push ? class {} : undefined, IwatoTerminal, listeners: {}, opened: [], scrolled: [], innerHeight: 800, scrollBy(x, y) { this.scrolled.push(y); },
     visualViewport: {height: 800, scale: 1, offsetTop: 0, listeners: {}, addEventListener(n, fn) { this.listeners[n] = fn; }}, open(url) { this.opened.push(url); }, addEventListener(n, fn) { this.listeners[n] = fn; }, confirm() { throw Error('browser dialogs must not be used'); }, alert() { throw Error('browser dialogs must not be used'); }, prompt() { throw Error('browser dialogs must not be used'); }};
-  const document = {getElementById: id => els[id], createElement: tag => new Element(tag), hidden: false, focused: true, hasFocus() { return this.focused; }, fullscreenEnabled: fullscreen, ...(fonts ? {fonts} : {}), ...(styleSheets ? {styleSheets} : {}), listeners: {}, addEventListener(n, fn) { this.listeners[n] = this.listeners[n] || fn; this.allListeners = this.allListeners || {}; (this.allListeners[n] = this.allListeners[n] || []).push(fn); }, removeEventListener(n, fn) { if (this.allListeners?.[n]) this.allListeners[n] = this.allListeners[n].filter((f) => f !== fn); }};
+  const body = new Element('body');
+  const document = {...(androidFirefox ? {body} : {}), getElementById: id => els[id], createElement: tag => {
+    const el = new Element(tag);
+    if (tag === 'a') {
+      const baseClick = el.click.bind(el);
+      el.click = () => {
+        const ev = baseClick();
+        if (!ev.prevented && el.href) clickedLinks.push({href: el.href, target: el.target, rel: el.rel, referrerPolicy: el.referrerPolicy, inBody: body.contains(el)});
+        return ev;
+      };
+    }
+    return el;
+  }, hidden: false, focused: true, hasFocus() { return this.focused; }, fullscreenEnabled: fullscreen, ...(fonts ? {fonts} : {}), ...(styleSheets ? {styleSheets} : {}), listeners: {}, addEventListener(n, fn) { this.listeners[n] = this.listeners[n] || fn; this.allListeners = this.allListeners || {}; (this.allListeners[n] = this.allListeners[n] || []).push(fn); }, removeEventListener(n, fn) { if (this.allListeners?.[n]) this.allListeners[n] = this.allListeners[n].filter((f) => f !== fn); }};
   // Only the shown terminal may be stored; secrets never are.
   const stored = new Map(savedTerm ? [['iwato-term:api', savedTerm]] : []);
   const storage = {setItem(key, value) { if (!(/^iwato-term:[a-z0-9-]+$/.test(key) && /^[a-z0-9-]+$/.test(value) || key === 'iwato-lang' && /^(ja|en)$/.test(value) || key === 'iwato-policy-drafts' && /^(open|closed)$/.test(value) || key === 'iwato-ts-offer' && value === 'later')) throw Error('Browser storage must hold no secrets: ' + key); stored.set(key, String(value)); }, getItem: key => stored.has(key) ? stored.get(key) : null, removeItem: key => { stored.delete(key); }};
   const context = vm.createContext({
     // push: a browser with Web Push, already subscribed.
-    // androidApp: installed (standalone) on an Android phone; share() fails with shareFailure (an error name) when set.
-    navigator: {languages, ...(connection ? {connection} : {}), userAgent: androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async () => ({pushManager: {getSubscription: async () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', options: {applicationServerKey: subscriptionKey}, unsubscribe: async () => { requests.push({path: 'browser-unsubscribe'}); return true; }, toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}})}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
+    // androidApp / androidFirefox: installed (standalone) on an Android phone; share() fails with shareFailure (an error name) when set.
+    navigator: {languages, ...(connection ? {connection} : {}), userAgent: androidFirefox ? 'Mozilla/5.0 (Android 15; Mobile; rv:136.0) Gecko/136.0 Firefox/136.0' : androidApp ? 'Mozilla/5.0 (Linux; Android 15) Chrome/141' : 'Mozilla/5.0 (X11; Linux x86_64)', share: async (data) => { shared.push(data); if (shareFailure) throw Object.assign(new Error(shareFailure), {name: shareFailure}); }, serviceWorker: {addEventListener(n, fn) { swListeners[n] = fn; }, register: async (script, opts) => { swRegistrations.push({script, opts}); return {pushManager: {getSubscription: async () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', options: {applicationServerKey: subscriptionKey}, unsubscribe: async () => { requests.push({path: 'browser-unsubscribe'}); return true; }, toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {p256dh: 'p', auth: 'a'}})})}}; }}, clipboard: {writeText: async (text) => { copied.push(text); }, readText: async () => { throw new Error('denied'); }}},
     window: win, document, location, history, URL, URLSearchParams, AbortController, ArrayBuffer, Uint8Array, Map, Set, Error, TypeError, console, localStorage: storage, sessionStorage: {getItem() { throw Error('sessionStorage must not be used'); }, setItem() { throw Error('sessionStorage must not be used'); }}, atob, TextDecoder, Blob, crypto: require('node:crypto').webcrypto, ...(MockFontFace ? {FontFace: MockFontFace} : {}),
-    matchMedia: query => ({matches: (touch || androidApp) && query.includes('coarse') || androidApp && /hover: none|display-mode: standalone/.test(query)}), getComputedStyle: () => ({paddingTop: '12px', paddingBottom: '7px'}), ResizeObserver: class {observe() {} disconnect() {}}, WebSocket: Socket,
+    matchMedia: query => ({matches: (touch || androidApp || androidFirefox) && query.includes('coarse') || (androidApp || androidFirefox) && /hover: none|display-mode: standalone/.test(query)}), getComputedStyle: () => ({paddingTop: '12px', paddingBottom: '7px'}), ResizeObserver: class {observe() {} disconnect() {}}, WebSocket: Socket,
     setTimeout: (fn, ms) => { const id = ++sequence; timeouts.set(id, {fn, ms}); return id; }, clearTimeout: id => timeouts.delete(id),
     setInterval: (fn, ms) => { intervals.push({fn, ms}); return intervals.length; }, clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     requestAnimationFrame: fn => { queueMicrotask(fn); return 1; }, cancelAnimationFrame() {},
@@ -172,7 +185,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   vm.runInContext(bootstrap, context); assert.equal(location.hash, ''); vm.runInContext(linksSource, context); vm.runInContext(approveSource, context); vm.runInContext(refusalsSource, context); vm.runInContext(filesSource, context); vm.runInContext(editorSource, context); vm.runInContext(guideSource, context); vm.runInContext(ingressSource, context); vm.runInContext(resetSource, context); vm.runInContext(sessionsSource, context); vm.runInContext(updateSource, context); vm.runInContext(resourcesSource, context); vm.runInContext(i18nSource, context); vm.runInContext(source, context); await flush();
   const card = () => els['terminal-grid'].children.find(node => node.className.split(' ').includes('terminal-card'));
   return {
-    shared, els, requests, sockets, stored, swListeners, terminals, timeouts, intervals, confirmations, sandbox, context, win, location, document, card, copied,
+    shared, clickedLinks, swRegistrations, els, requests, sockets, stored, swListeners, terminals, timeouts, intervals, confirmations, sandbox, context, win, location, document, card, copied,
     // The card's actions in a fixed order, wherever they sit (the rare ones are in the ⋯ menu).
     buttons: () => { const found = {}; const walk = (n) => { if (n.dataset?.action) found[n.dataset.action] = n; n.children.forEach(walk); }; walk(card()); return ['start', 'stop', 'connect', 'disconnect', 'delete', 'update', 'reconnect', 'recreate'].map((k) => found[k]); },
     setShareFailure: value => { shareFailure = value; }, setFailStart: value => { failStart = value; }, setTermHandler: handler => { termHandler = handler; }, setConfirm: value => { confirmResult = value; }, setConfirmHandler: handler => { confirmHandler = handler; },
@@ -1085,6 +1098,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('a link a program in dev opens (Codex on a click, BROWSER) opens in a new tab right after the owner\'s own input');
   {
   const app = await environment({fake: false, status: 'running', androidApp: true}); app.sockets.at(-1).open(); const appTerm = app.terminals.at(-1);
+  assert.equal(app.swRegistrations.length, 0, 'Chrome does not eagerly register sw.js without push');
   appTerm.options.onLink('https://a.example/tap', {}); await flush();
   assert.deepEqual(JSON.parse(JSON.stringify(app.shared)), [{url: 'https://a.example/tap'}], 'the installed app on Android offers the share sheet (its links would open in an in-app browser)'); assert.equal(app.win.opened.length, 0);
   app.setShareFailure('AbortError'); appTerm.options.onLink('https://a.example/cancel', {}); await flush();
@@ -1093,7 +1107,61 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(app.win.opened, ['https://a.example/fail'], 'a sheet that cannot open falls back to opening the link');
   appTerm.options.onLink('javascript:alert(1)', {}); await flush(); assert.equal(app.shared.length, 3, 'unsafe links are not shared either');
   assert.equal(lk.shared.length, 0, 'a PC never shows the share sheet');
+  // Chrome PWA keeps direct 1-tap navigation for Ports links (no surprise share sheet).
+  app.setIngressHandler((p) => p.endsWith('/ports') ? response({provider: 'tailscale', overall: {state: 'on'}, node: {state: 'connected', dnsName: 'iwato-api.tail0000.ts.net'}, hostname: 'iwato-api', running: true, ports: [{port: 5173, addresses: ['0.0.0.0'], url: 'https://iwato-api.tail0000.ts.net:5173/'}]}) : response({}));
+  nodes(app.card()).find((n) => n.className === 'card-tab' && n.textContent === 'ポート').click(); await flush();
+  const chromePortLink = nodes(app.side('ports-panel')).find((n) => n.className === 'port-link');
+  assert.equal(chromePortLink.click().prevented, false, 'Chrome PWA does not hijack Ports links into the share sheet');
   ok('the installed app on Android opens links through the share sheet, where the owner picks a browser');
+  }
+  {
+  const fx = await environment({fake: false, status: 'running', androidFirefox: true}); fx.sockets.at(-1).open(); const fxTerm = fx.terminals.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(fx.swRegistrations)), [{script: '/sw.js', opts: {scope: '/'}}], 'service worker registers on load for Firefox PWA installability');
+  assert.match(fs.readFileSync(root + 'sw.js', 'utf8'), /Android[\s\S]*Firefox[\s\S]*addEventListener\(['"]fetch['"]/, 'sw.js registers a fetch listener only on Android Firefox');
+  const { androidIntentURL } = fx.context.window.IwatoLinks;
+  assert.equal(androidIntentURL('https://example.com/a?x=1#frag'), 'intent://example.com/a?x=1#frag#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=' + encodeURIComponent('https://example.com/a?x=1#frag') + ';end');
+  assert.equal(androidIntentURL('http://example.com:8080/'), 'intent://example.com:8080/#Intent;scheme=http;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=' + encodeURIComponent('http://example.com:8080/') + ';end');
+  const injected = androidIntentURL('https://evil.example/#Intent;package=com.evil;end');
+  assert.equal(injected.lastIndexOf('#Intent;'), injected.indexOf('#Intent;scheme=https;'), 'injected #Intent; stays before the real #Intent;');
+  assert.equal(androidIntentURL('javascript:alert(1)'), '');
+  assert.equal(androidIntentURL('intent://example.com/#Intent;end'), '');
+  assert.equal(androidIntentURL('https://user:pass@example.com/'), '');
+  fxTerm.options.onLink('https://a.example/tap?q=1#sec', {}); await flush();
+  assert.equal(fx.shared.length, 0, 'Firefox PWA does not use the share sheet');
+  assert.equal(fx.win.opened.length, 0, 'Firefox PWA does not use window.open');
+  assert.deepEqual(fx.clickedLinks, [{href: androidIntentURL('https://a.example/tap?q=1#sec'), target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer', inBody: true}]);
+  assert.equal(fx.document.body.children.length, 0, 'temporary intent anchor is removed after click');
+  fxTerm.options.onLink('javascript:alert(1)', {}); await flush();
+  assert.equal(fx.clickedLinks.length, 1, 'unsafe links are ignored');
+  fxTerm.receive('visit https://b.example/from-panel\n');
+  nodes(fx.card()).find((t) => t.dataset?.view && t.textContent.startsWith('リンク')).click(); await flush();
+  const panel = fx.side('links-panel');
+  assert.equal(panel.children[1].textContent, '新しい順 · タップで新しいタブに開きます');
+  const panelLink = panel.children[2].children[0].children[0];
+  assert.equal(panelLink.href, 'https://b.example/from-panel', 'anchor keeps clean https href');
+  const ev = panelLink.click(); assert.equal(ev.prevented, true);
+  assert.equal(fx.clickedLinks.at(-1).href, androidIntentURL('https://b.example/from-panel'));
+  // Ports tab links also use linkAnchor on Android Firefox PWA.
+  fx.setIngressHandler((p) => p.endsWith('/ports') ? response({provider: 'tailscale', overall: {state: 'on'}, node: {state: 'connected', dnsName: 'iwato-api.tail0000.ts.net'}, hostname: 'iwato-api', running: true, ports: [{port: 5173, addresses: ['0.0.0.0'], url: 'https://iwato-api.tail0000.ts.net:5173/'}]}) : response({}));
+  nodes(fx.card()).find((n) => n.className === 'card-tab' && n.textContent === 'ポート').click(); await flush();
+  const portLink = nodes(fx.side('ports-panel')).find((n) => n.className === 'port-link');
+  assert.ok(portLink, 'ports tab renders the published URL');
+  assert.equal(portLink.click().prevented, true);
+  assert.equal(fx.clickedLinks.at(-1).href, androidIntentURL('https://iwato-api.tail0000.ts.net:5173/'));
+  // Overlong (>4096) OAuth authorize URLs fall back to default anchor navigation rather than a dead click.
+  const longAuth = 'https://mcp.example/authorize?scope=' + 'a'.repeat(5000);
+  const mcpFlow = {id: 'f'.repeat(32), status: 'waiting', authorizeURL: longAuth, redirectURI: 'http://127.0.0.1/cb'};
+  fx.setProviderHandler((p) => p === '/api/oauth/mcp/start' || p.startsWith('/api/oauth/mcp/flows/') ? response(mcpFlow) : p.startsWith('/api/oauth/mcp?') ? response({scopes: []}) : response({profiles: [{id: 'iwato-mcp', label: 'MCP', note: '', oauth: true, oauthFlow: 'mcp', credentials: []}], providers: []}));
+  fx.els['provider-button'].click(); await flush();
+  fx.els['provider-profile'].value = 'iwato-mcp'; fx.els['provider-profile'].listeners.change();
+  fx.els['provider-name'].value = 'mcp-long';
+  fx.els['provider-url'].value = 'https://mcp.example/mcp';
+  fx.els['provider-form'].listeners.submit({preventDefault() {}}); await flush();
+  fx.els['provider-oauth'].children[1].listeners.submit({preventDefault() {}}); await flush();
+  const authLink = nodes(fx.els['provider-oauth']).find((n) => n.tagName === 'a' && n.href === longAuth);
+  assert.ok(authLink, 'long authorize link is rendered');
+  assert.equal(authLink.click().prevented, false, 'overlong URL falls through to normal anchor navigation');
+  ok('the installed app on Android Firefox opens links via an Android intent:// anchor in _blank');
   }
   { const before = lk.terminals.length; lk.sockets.at(-1).close(1006); await lk.tickReconnect(); lk.sockets.at(-1).open();
     assert.equal(lk.terminals.length, before, 'the terminal is kept'); assert.equal(lk.sockets.at(-1).sent[0].type, 'hello', 'and attached again with a hello'); }
