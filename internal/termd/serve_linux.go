@@ -418,8 +418,8 @@ func (t *term) foreground() int {
 	return pgrp
 }
 
-// programCheck is how often the same foreground group is looked at again: a
-// shell's child is not the program yet before its exec.
+// programCheck is how long a new foreground group is looked at on every read
+// (a shell's child is not the program yet before its exec), then how often.
 const programCheck = time.Second
 
 // interpreters run the program their first argument names.
@@ -587,7 +587,7 @@ func (d *daemon) run(t *term) {
 		// is told once what it wrote is read.
 		fg, reporter := t.foreground(), 0
 		var pending time.Time
-		program, looked, lookedAt := "", 0, time.Time{}
+		program, looked, since, lookedAt := "", 0, time.Time{}, time.Time{}
 		for {
 			n, err := t.ptm.Read(buf)
 			if n > 0 {
@@ -601,8 +601,11 @@ func (d *daemon) run(t *term) {
 				if now > 0 {
 					fg = now
 				}
-				if fg != looked || time.Since(lookedAt) > programCheck {
-					program, looked, lookedAt = programOf(fg), fg, time.Now()
+				if fg != looked {
+					looked, since = fg, time.Now()
+				}
+				if time.Since(since) < programCheck || time.Since(lookedAt) > programCheck {
+					program, lookedAt = programOf(fg), time.Now()
 				}
 				topic := bytes.LastIndex(buf[:n], []byte("\x1b]6464;topic;"))
 				if !left && pending.IsZero() && (bytes.Contains(buf[:n], []byte("\x1b]7501;")) || topic >= 0) {

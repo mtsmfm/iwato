@@ -23,6 +23,6 @@ Not chosen: agents announcing themselves (it depends on each agent following an 
 
 - It works for every agent without its cooperation, and stops when the agent ends
 - An agent behind a wrapper that stays in the foreground, or inside tmux, is not known
-- The program is looked at when the terminal writes, at most once a second for the same process group
+- The program is looked at when the terminal writes, at most once a second once its process group has had the foreground for a second
 - Fetching gives no permission from the owners of the logos; it keeps them out of what Iwato distributes
 - A site that moves its icon or refuses the request leaves the mark, or the icon fetched before. Codex shows ChatGPT's icon

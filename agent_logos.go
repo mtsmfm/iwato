@@ -166,7 +166,13 @@ func (a *agentLogos) update(ctx context.Context) (map[string]string, error) {
 func (a *agentLogos) clear() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.keep(map[string]string{})
+	if a.path != "" {
+		if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	a.logos = map[string]string{}
+	return nil
 }
 
 // keep saves and takes next; a.mu is held.

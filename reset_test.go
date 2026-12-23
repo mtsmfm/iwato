@@ -235,6 +235,10 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 	if s.push, err = OpenPushStore(filepath.Join(dir, "webpush.json"), "mailto:x"); err != nil {
 		t.Fatal(err)
 	}
+	s.agentLogos = newAgentLogos(filepath.Join(dir, "agent-logos.json"))
+	if err := s.agentLogos.keep(map[string]string{"claude": "data:,"}); err != nil {
+		t.Fatal(err)
+	}
 	pushKey := s.push.PublicKey()
 	s.ingress.dir = dir
 	if err := s.ingress.setSecret("tskey" + "-client-k0123456789abcdefghij"); err != nil {
@@ -281,7 +285,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 			t.Errorf("%ss left: %s, want %s", kind, got, want)
 		}
 	}
-	for _, f := range []string{"openshell/gateway-tls", "openshell/driver-tls", "openshell/sandboxes", "ingress", "images.json", staleImagesFile} {
+	for _, f := range []string{"agent-logos.json", "openshell/gateway-tls", "openshell/driver-tls", "openshell/sandboxes", "ingress", "images.json", staleImagesFile} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s stays", f)
 		}
