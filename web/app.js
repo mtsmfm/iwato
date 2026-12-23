@@ -620,9 +620,9 @@
     });
   }
 
-  // options: fetch's, plus timeoutMs and onUploadProgress (xhrFetch).
+  // options: fetch's, plus timeoutMs, onUploadProgress (xhrFetch) and etag (conditional GET).
   async function api(path, options = {}) {
-    const { timeoutMs = 20000, onUploadProgress, ...requestOptions } = options;
+    const { timeoutMs = 20000, onUploadProgress, etag, ...requestOptions } = options;
     const started = Date.now();
     const logged = path !== '/api/page-log';
     const controller = new AbortController();
@@ -630,6 +630,7 @@
     options.signal?.addEventListener('abort', () => controller.abort());
     try {
       const headers = { Accept: 'application/json', ...options.headers };
+      if (etag) headers['If-None-Match'] = etag;
       if (['POST', 'PUT', 'DELETE'].includes(options.method)) {
         if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
         if (path !== '/api/session') headers['X-CSRF-Token'] = state.csrf;
@@ -640,6 +641,11 @@
           ...requestOptions, headers, credentials: 'same-origin', cache: 'no-store',
           redirect: 'error', signal: controller.signal
         }));
+      if (etag !== undefined && response.status === 304) {
+        const took = Date.now() - started;
+        if (logged && took > 2000) logEvent('fetch-slow', `${options.method || 'GET'} ${path.split('?')[0]} ${took}ms`);
+        return { notModified: true, etag: response.headers?.get?.('ETag') || etag };
+      }
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         // Details the page can act on (credential conflicts: the rules named).
@@ -665,6 +671,7 @@
       }
       const took = Date.now() - started;
       if (logged && took > 2000) logEvent('fetch-slow', `${options.method || 'GET'} ${path.split('?')[0]} ${took}ms`);
+      if (etag !== undefined) return { notModified: false, data, etag: response.headers?.get?.('ETag') || '' };
       return data;
     } catch (error) {
       if (logged && !error.status) logEvent('fetch-fail', `${options.method || 'GET'} ${path.split('?')[0]} ${error.name} after ${Date.now() - started}ms`);
@@ -711,6 +718,8 @@
   function invalidateSession() {
     state.authorized = false;
     state.csrf = '';
+    resetTermCache();
+    terminalsRead = false;
     for (const card of cards.values()) {
       card.disconnect(t('card.authRequired'));
       card.policy.clear(t('app.authRequired'));
@@ -2357,10 +2366,12 @@
           if (!names.has(name)) { card.dispose(); cards.delete(name); }
         }
         recent = recent.filter((name) => cards.has(name));
+        let added = false;
         for (const item of sandboxes) {
-          if (!cards.has(item.name)) cards.set(item.name, new SandboxCard(item));
+          if (!cards.has(item.name)) { cards.set(item.name, new SandboxCard(item)); added = true; }
           else { cards.get(item.name).update(item); cards.get(item.name).autoConnect(); }
         }
+        if (added) resetTermCache();
         // A notification's sandbox is selected first, not connected after another.
         if (!cards.has(state.selected)) selectCard(cards.get(state.openRequest?.sandbox) || navOrder()[0] || null);
         applyOpen();
@@ -4886,15 +4897,38 @@
   let keyboardOpen = false;
   const resPoll = { busy: false, at: 0 };
   // The terminals' titles and states, for the sidebar.
-  let readingTerminals = false, terminalsRead = false;
-  async function refreshTerminals() {
-    if (readingTerminals || document.hidden || !state.authorized || !cards.size) return;
-    readingTerminals = true;
+  const termPoll = { busy: false, at: 0, etag: '', gen: 0 };
+  function resetTermCache(clearTime = true) {
+    if (clearTime) termPoll.at = 0;
+    termPoll.etag = '';
+    termPoll.gen++;
+  }
+  let terminalsRead = false;
+  async function refreshTerminals(force = false) {
+    if (termPoll.busy || document.hidden || !state.authorized || state.disposed || !cards.size) return;
+    // Sidebar and .nav-current are hidden while typing on a phone keyboard.
+    if (!force && keyboardOpen) return;
+    termPoll.busy = true;
+    const gen = termPoll.gen;
+    const reqEtag = force ? '' : termPoll.etag;
     try {
-      const { terminals } = await api('/api/terminals');
+      const res = await api('/api/terminals', { etag: reqEtag });
+      if (!state.authorized) return;
+      if (res.notModified) {
+        if (gen === termPoll.gen) {
+          termPoll.at = Date.now();
+          if (res.etag) termPoll.etag = res.etag;
+        }
+        return;
+      }
+      const { terminals } = res.data || {};
       if (!Array.isArray(terminals)) return;
+      if (gen === termPoll.gen) {
+        termPoll.at = Date.now();
+        termPoll.etag = res.etag || '';
+      }
       for (const card of cards.values()) card.setTermStates(terminals.filter((item) => item.sandbox === card.sandbox.name && termNamePattern.test(item.term)));
-    } catch (_) { /* the next one */ } finally { readingTerminals = false; }
+    } catch (_) { /* the next one */ } finally { termPoll.busy = false; }
   }
 
   async function refreshResources(force = false) {
@@ -5935,6 +5969,8 @@
       const before = this.termStates;
       this.termStates = new Map(list.map((item) => [item.term, item]));
       const changed = list.some((item) => !this.termNames.includes(item.term)) || this.termNames.some((name) => before.has(name) && !this.termStates.has(name));
+      // A 304 on the next poll would skip retrying loadTerms if it fails or is deferred.
+      if (changed) resetTermCache(false);
       if (changed && !this.closingTerms.size && !this.readingTerms) {
         this.readingTerms = true;
         this.loadTerms().finally(() => { this.readingTerms = false; });
@@ -6430,6 +6466,7 @@
         }
       } else if (!this.termsLoaded) {
         this.termsLoaded = true;
+        resetTermCache(false);
         this.loadTerms();
       }
       this.renderTermTabs();
@@ -7374,7 +7411,11 @@
     for (const other of cards.values()) other.holdRows(other === card);
     const shell = $('app-shell');
     if (card) shell.classList.add('keyboard-open'); else shell.classList.remove('keyboard-open');
-    if (wasOpen && !keyboardOpen && (!resStore.loaded || Date.now() - resPoll.at >= 4000)) refreshResources();
+    if (wasOpen && !keyboardOpen) {
+      const now = Date.now();
+      if (!resStore.loaded || now - resPoll.at >= 4000) refreshResources();
+      if (!termPoll.at || now - termPoll.at >= 3000) refreshTerminals();
+    }
     const top = card ? Math.round(viewport.offsetTop || 0) + 'px' : '';
     const height = card ? Math.floor(viewport.height) + 'px' : '';
     if (shell.style.top === top && shell.style.height === height) return;

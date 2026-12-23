@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,16 +160,29 @@ func jsonResponse(w http.ResponseWriter, code int, v any) {
 			w.WriteHeader(code)
 			return
 		}
-		w.Header().Add("Vary", "Accept-Encoding")
-		if raw.Len() >= jsonGzipThreshold {
+		writeJSONBytes(w, code, raw.Bytes())
+		return
+	}
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONBytes(w http.ResponseWriter, code int, raw []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if g, ok := w.(interface{ acceptsGzipJSON() bool }); ok && g.acceptsGzipJSON() &&
+		code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified {
+		if !slices.Contains(w.Header().Values("Vary"), "Accept-Encoding") {
+			w.Header().Add("Vary", "Accept-Encoding")
+		}
+		if len(raw) >= jsonGzipThreshold {
 			var gz bytes.Buffer
 			zw := jsonGzipPool.Get().(*gzip.Writer)
 			zw.Reset(&gz)
-			_, werr := zw.Write(raw.Bytes())
+			_, werr := zw.Write(raw)
 			cerr := zw.Close()
 			zw.Reset(io.Discard)
 			jsonGzipPool.Put(zw)
-			if werr == nil && cerr == nil && gz.Len() < raw.Len() {
+			if werr == nil && cerr == nil && gz.Len() < len(raw) {
 				w.Header().Set("Content-Encoding", "gzip")
 				w.Header().Set("Content-Length", strconv.Itoa(gz.Len()))
 				w.WriteHeader(code)
@@ -176,13 +190,13 @@ func jsonResponse(w http.ResponseWriter, code int, v any) {
 				return
 			}
 		}
-		w.Header().Set("Content-Length", strconv.Itoa(raw.Len()))
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		w.WriteHeader(code)
-		_, _ = w.Write(raw.Bytes())
+		_, _ = w.Write(raw)
 		return
 	}
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(raw)
 }
 func fail(w http.ResponseWriter, code int, message string) {
 	jsonResponse(w, code, map[string]string{"error": message})
