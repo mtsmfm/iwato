@@ -152,7 +152,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
         return response({csrf: 'csrf123'});
       }
       if (path === '/api/sandboxes' && opt?.method === 'POST') { created.push(JSON.parse(opt.body)); return response({ok: true}); }
-      if (path === '/api/sandboxes') return sandboxHandler ? sandboxHandler() : response({fake, sandboxes: noSandboxes ? created.map(w => ({name: w.name, status: w.status || 'not-created', detail: ''})) : [{...sandbox}], server: {version: '0.3.0', commit: '98cb328-dirty', built: '2026-10-04T03:04:00Z'}});
+      if (path === '/api/sandboxes') return sandboxHandler ? sandboxHandler(path, opt) : response({fake, sandboxes: noSandboxes ? created.map(w => ({name: w.name, status: w.status || 'not-created', detail: ''})) : [{...sandbox}], server: {version: '0.3.0', commit: '98cb328-dirty', built: '2026-10-04T03:04:00Z'}});
       if (path.endsWith('/paste-image')) return pasteHandler ? pasteHandler(path, opt) : response({path: '/home/dev/.cache/iwato/paste/20261010T000000Z-0123abcd.png'});
       if (path === '/api/presets') return response({presets: [{id: 'packages', label: 'パッケージのダウンロード', note: 'npm など', source: 'builtin', default: true, hosts: ['registry.npmjs.org'], allows: [{target: 'registry.npmjs.org:443', rules: [{methods: ['GET', 'HEAD'], paths: ['**']}]}], params: []}, {id: 'user:mirror', label: 'ミラーに書き込む', note: 'push', source: 'user', file: 'mirror.yaml', hosts: ['git.example.com'], params: [{name: 'repo', label: 'リポジトリ', placeholder: 'OWNER/REPO'}]}, {id: 'agents', label: 'エージェントの CLI', note: '', source: 'builtin', requires: ['packages'], hosts: ['x.ai'], params: []}], errors: [{file: 'bad.yaml', error: 'field x not found'}, {file: 'odd.yaml', error: 'server text', code: 'preset_param_unknown', params: {rule: 'r', name: 'x'}}], folder: 'C:\\iwato\\presets'});
       if (/\/api\/sandboxes\/[^/]+\/presets$/.test(path)) return response({presets: [{id: 'packages', label: 'パッケージのダウンロード'}]});
@@ -4503,6 +4503,131 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   await flush();
   assert.equal(termReqs().at(-1).headers['If-None-Match'], undefined, 're-auth after session invalidation omits stale If-None-Match');
   ok('terminals polling uses If-None-Match / 304 to skip DOM work, retries failed loadTerms, and resets cache on new cards or re-auth');
+  }
+  {
+  // /api/sandboxes sends If-None-Match, skips redundant card updates on 304, refreshes open Policy tab, clears ETag on error/mutation/re-auth, and guards in-flight races.
+  const env = await environment({noSandboxes: true});
+  let etag = 'W/"sb1"';
+  let sandboxes = [{name: 'api', status: 'running', detail: '', pending: []}];
+  let failOnce = false;
+  let deferredResp = null;
+  let proposalCalls = 0;
+  env.setProposalHandler(() => { proposalCalls++; return response({available: true, pending: [], recent: []}); });
+  env.setSandboxHandler((_path, opt) => {
+    if (deferredResp) { const d = deferredResp; deferredResp = null; return d.promise; }
+    if (failOnce) { failOnce = false; return response({error: 'temporary'}, 500); }
+    if (opt?.headers?.['If-None-Match'] === etag) {
+      return {ok: false, status: 304, headers: {get: (k) => k.toLowerCase() === 'etag' ? etag : null}, json: async () => { throw new Error('304 must not read json'); }};
+    }
+    return response({fake: true, sandboxes, server: {version: '0.3.0', commit: '98cb328', built: '2026-10-04T03:04:00Z'}}, 200, {ETag: etag});
+  });
+  const sbReqs = () => env.requests.filter((r) => r.path === '/api/sandboxes' && (!r.method || r.method === 'GET'));
+
+  // First poll after custom handler setup (initial authenticate used default handler with no ETag).
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], undefined, 'first poll without cached ETag omits If-None-Match');
+  const badge = env.card().children[0].children[1];
+  assert.equal(badge.dataset.state, 'running', 'initial 200 populates card status');
+  const badgeWritesBefore = badge.textWrites;
+  const buildWritesBefore = env.els['server-build'].textWrites;
+
+  // Unchanged poll sends If-None-Match and 304 skips card.update and renderBuild DOM writes.
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb1"');
+  assert.equal(badge.textWrites, badgeWritesBefore, '304 skips redundant card badge update');
+  assert.equal(env.els['server-build'].textWrites, buildWritesBefore, '304 skips redundant renderBuild');
+  assert.equal(env.els.notice.hidden, true, '304 raises no notice');
+
+  // While the Policy tab is open on the selected card, 304 still refreshes /proposals on the 10s cadence.
+  const [termTab, policyTab] = env.card().children[2].children[0].children;
+  policyTab.click();
+  await flush();
+  const propBefore = proposalCalls;
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb1"');
+  assert.equal(proposalCalls, propBefore + 1, '304 still refreshes open policy tab');
+  termTab.click();
+  await flush();
+
+  // Hidden-tab 200 with a new pending agent proposal: returning visible on 304 still updates badges/title.
+  env.document.hidden = true;
+  etag = 'W/"sb-pending"';
+  sandboxes = [{name: 'api', status: 'running', detail: '', pending: [{id: 'e'.repeat(32), state: 'pending-approval', source: 'agent', summary: 'curl -> example.com:443', endpoints: []}]}];
+  env.els['refresh-button'].click();
+  await flush();
+  assert.equal(env.document.title, 'Iwato', 'hidden 200 deferred pollProposals');
+  env.document.hidden = false;
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb-pending"');
+  assert.equal(env.document.title, '(1) Iwato', 'visible 304 applies pending agent proposal badge/title');
+
+  // Active autoStopAt countdown still updates on 304.
+  etag = 'W/"sb-autostop"';
+  sandboxes = [{name: 'api', status: 'running', detail: '', autoStopAt: Math.floor(Date.now() / 1000) + 60, pending: []}];
+  await env.tickPoll();
+  const detail = env.card().children[1];
+  const detailWritesBefore = detail.textWrites;
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb-autostop"');
+  assert(detail.textWrites > detailWritesBefore, '304 refreshes autoStopAt countdown text');
+
+  // If a running terminal disconnects after a 200 already reported stopped, the subsequent 304 disposes the stale screen and shows the placeholder.
+  env.buttons()[2].click();
+  await flush();
+  const termSock = env.sockets.at(-1);
+  const termInst = env.terminals.at(-1);
+  termSock.open();
+  await flush();
+  etag = 'W/"sb2"';
+  sandboxes = [{name: 'api', status: 'stopped', detail: '', pending: null}];
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb-autostop"');
+  assert.equal(badge.dataset.state, 'stopped', '200 with new ETag updates card status');
+  assert.equal(termInst.disposed, undefined, 'terminal stays while socket is still desired');
+  termSock.close(1000);
+  await flush();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb2"', 'onclose 1000 poll uses new ETag');
+  assert.equal(termInst.disposed, true, '304 disposes stale terminal once desired is false on stopped sandbox');
+  assert.equal(env.card().children[4].children[1].hidden, false, '304 shows stopped placeholder after disposing terminal');
+
+  // Failed poll clears cached ETag so recovery omits If-None-Match, gets 200, and clears error notice.
+  failOnce = true;
+  await env.tickPoll();
+  assert.equal(env.els.notice.hidden, false, 'failed poll shows notice');
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], undefined, 'recovery poll after error omits stale If-None-Match');
+  assert.equal(env.els.notice.hidden, true, 'recovery 200 clears notice');
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb2"', 'ETag caching resumes after recovery');
+
+  // Concurrent race: an in-flight 304 completing when refresh button forces a refresh must not restore stale ETag.
+  const wait = deferred();
+  deferredResp = wait;
+  const pollPromise = env.tickPoll();
+  await flush();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb2"');
+  env.els['refresh-button'].click();
+  wait.resolve({ok: false, status: 304, headers: {get: (k) => k.toLowerCase() === 'etag' ? 'W/"sb2"' : null}, json: async () => { throw new Error('304 must not read json'); }});
+  await pollPromise;
+  await flush();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], undefined, 'forced refresh omits If-None-Match after waiting for in-flight 304');
+
+  // Session invalidation clears cached ETag so re-authentication omits If-None-Match.
+  await env.tickPoll();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], 'W/"sb2"');
+  env.setSandboxHandler(() => response({error: 'expired'}, 401));
+  await env.tickPoll();
+  env.setSandboxHandler((_path, opt) => {
+    if (opt?.headers?.['If-None-Match'] === etag) {
+      return {ok: false, status: 304, headers: {get: (k) => k.toLowerCase() === 'etag' ? etag : null}, json: async () => { throw new Error('304 must not read json'); }};
+    }
+    return response({fake: true, sandboxes, server: {version: '0.3.0', commit: '98cb328', built: '2026-10-04T03:04:00Z'}}, 200, {ETag: etag});
+  });
+  env.els['login-input'].value = 'http://127.0.0.1:8765/#token=' + 'd'.repeat(64);
+  env.els['login-form'].listeners.submit({preventDefault() {}});
+  await flush();
+  assert.equal(sbReqs().at(-1).headers['If-None-Match'], undefined, 're-auth after invalidateSession omits stale If-None-Match');
+  ok('sandboxes polling uses If-None-Match / 304 to skip card updates and resets cache on error, force, or re-auth');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,6 +200,64 @@ func writeJSONBytes(w http.ResponseWriter, code int, raw []byte) {
 	}
 	w.WriteHeader(code)
 	_, _ = w.Write(raw)
+}
+
+// writeJSONETag encodes v as JSON, tags it with a weak SHA-256 ETag, and
+// answers 304 Not Modified when If-None-Match matches.
+func writeJSONETag(w http.ResponseWriter, r *http.Request, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		fail(w, 500, "marshal failed")
+		return
+	}
+	sum := sha256.Sum256(raw)
+	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Vary", "Accept-Encoding")
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Values("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writeJSONBytes(w, 200, raw)
+}
+
+// etagMatches reports whether any If-None-Match header value matches etag
+// under RFC 9110 weak comparison.
+func etagMatches(values []string, etag string) bool {
+	want := strings.TrimPrefix(etag, "W/")
+	if want == "" {
+		return false
+	}
+	for _, hdr := range values {
+		s := strings.TrimSpace(hdr)
+		if s == "*" {
+			return true
+		}
+		for s != "" {
+			s = strings.TrimLeft(s, " \t,")
+			if s == "" {
+				break
+			}
+			s = strings.TrimPrefix(s, "W/")
+			if !strings.HasPrefix(s, `"`) {
+				break
+			}
+			end := strings.IndexByte(s[1:], '"')
+			if end < 0 {
+				break
+			}
+			tag := s[:end+2]
+			rest := strings.TrimLeft(s[end+2:], " \t")
+			if rest != "" && rest[0] != ',' {
+				break
+			}
+			if tag == want {
+				return true
+			}
+			s = rest
+		}
+	}
+	return false
 }
 func fail(w http.ResponseWriter, code int, message string) {
 	jsonResponse(w, code, map[string]string{"error": message})
@@ -499,7 +559,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	} else {
 		body["gpu"], body["cpus"], body["memoryGiB"] = s.gpuAvailable(ctx), s.engineCPUs(), s.engineMemoryGiB()
 	}
-	jsonResponse(w, 200, body)
+	writeJSONETag(w, r, body)
 }
 
 // pendingInList reads a running sandbox's pending proposals, the agent's

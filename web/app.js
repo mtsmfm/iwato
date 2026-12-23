@@ -451,6 +451,7 @@
       .finally(() => {
         orderSending = null;
         orderEdits++;
+        resetSandboxCache();
         if (orderQueued) { orderQueued = false; saveOrder(); }
       });
   }
@@ -472,6 +473,7 @@
     const queue = group.map((card) => card.sandbox.name);
     state.order = ordered().map((card) => names.has(card.sandbox.name) ? queue.shift() : card.sandbox.name);
     orderEdits++;
+    resetSandboxCache();
     orderNav();
     saveOrder();
   }
@@ -749,6 +751,7 @@
   function invalidateSession() {
     state.authorized = false;
     state.csrf = '';
+    resetSandboxCache();
     resetTermCache();
     terminalsRead = false;
     for (const card of cards.values()) {
@@ -798,7 +801,7 @@
       serverStatus('server.connected', 'ready');
       ownerTools();
       reportPresence(true);
-      await refreshSandboxes();
+      await refreshSandboxes({ force: true });
       refreshUsage();
     } catch (error) {
       state.authorized = false;
@@ -2045,14 +2048,14 @@
   // preparation starts and the banner follows it.
   async function recheckEngine() {
     $('images-recheck').disabled = true;
-    try { await api('/api/checks'); await refreshSandboxes(); } catch (error) {
+    try { await api('/api/checks'); await refreshSandboxes({ force: true }); } catch (error) {
       showNotice(t('notice.retryFailed'), error.message);
     } finally { $('images-recheck').disabled = false; }
   }
 
   async function retryImages() {
     $('images-retry').disabled = true;
-    try { await api('/api/images/retry', { method: 'POST', body: '{}' }); await refreshSandboxes(); } catch (error) {
+    try { await api('/api/images/retry', { method: 'POST', body: '{}' }); await refreshSandboxes({ force: true }); } catch (error) {
       showNotice(t('notice.retryFailed'), error.message);
     } finally { $('images-retry').disabled = false; }
   }
@@ -2193,7 +2196,7 @@
       $('create-presets').hidden = true;
       $('create-volumes').textContent = '';
       $('create-panel').hidden = true;
-      await refreshSandboxes();
+      await refreshSandboxes({ force: true });
       // A new sandbox starts, and its terminal connects, right away.
       if (cards.has(name)) { selectCard(cards.get(name)); cards.get(name).start(); }
     } catch (error) {
@@ -2361,7 +2364,7 @@
   }
 
   // Updating Iwato (web/update.js): the sidebar's button when there is a new build.
-  const updateUI = window.IwatoUpdate.make({ element, button, api, onAuth: () => invalidateSession(), onCheck: () => refreshSandboxes().catch(() => {}) });
+  const updateUI = window.IwatoUpdate.make({ element, button, api, onAuth: () => invalidateSession(), onCheck: () => refreshSandboxes({ force: true }).catch(() => {}) });
   const updateDialog = new updateUI.UpdateDialog();
   $('update-button').addEventListener('click', () => updateDialog.open());
   function renderUpdate(info) {
@@ -2370,15 +2373,43 @@
     if (next) bindAttribute($('update-button'), 'title', 'update.badgeTitle', { build: window.IwatoUpdate.label(next) });
   }
 
-  async function refreshSandboxes() {
+  const sandboxPoll = { etag: '', gen: 0 };
+  function resetSandboxCache() {
+    sandboxPoll.etag = '';
+    sandboxPoll.gen++;
+  }
+
+  async function refreshSandboxes({ force = false } = {}) {
     if (!state.authorized || state.disposed) return;
-    if (state.refreshing) return state.refreshing;
+    if (force) resetSandboxCache();
+    if (state.refreshing) {
+      if (!force) return state.refreshing;
+      await state.refreshing;
+      if (!state.authorized || state.disposed) return;
+      if (state.refreshing) return state.refreshing;
+    }
     state.refreshing = (async () => {
       try {
         const edits = orderEdits;
-        const data = await api('/api/sandboxes');
+        const gen = sandboxPoll.gen;
+        const reqEtag = force ? '' : sandboxPoll.etag;
+        const res = await api('/api/sandboxes', { etag: reqEtag });
+        if (!state.authorized || state.disposed) return;
+        if (res.notModified) {
+          if (!orderSending && gen === sandboxPoll.gen && res.etag) sandboxPoll.etag = res.etag;
+          applyOpen();
+          for (const card of cards.values()) {
+            const { status, autoStopAt } = card.sandbox;
+            if (status === 'running' ? autoStopAt : card.terminal && !card.desired) card.update(card.sandbox);
+            card.autoConnect();
+          }
+          if (!document.hidden) for (const card of cards.values()) card.pollProposals(card.sandbox.pending);
+          clearNotice();
+          return;
+        }
+        const data = res.data;
         const sandboxes = validateSandboxes(data);
-        if (state.disposed) return;
+        if (!orderSending && gen === sandboxPoll.gen) sandboxPoll.etag = res.etag || '';
         state.fake = data.fake;
         $('fake-banner').hidden = !state.fake;
         state.lastImages = data.images; state.lastEngine = data.engine;
@@ -2423,6 +2454,7 @@
         $('refresh-button').hidden = true;
         serverStatus(state.fake ? 'server.fake' : 'server.connected', 'ready');
       } catch (error) {
+        resetSandboxCache();
         if (error.status === 401 || error.status === 403) invalidateSession();
         else {
           serverStatus('server.checkResponse', 'error');
@@ -4647,6 +4679,7 @@
       this.status.textContent = t('image.pulling');
       try {
         const info = await pullImage((s) => { this.status.textContent = t('image.pullingFor', { seconds: s }); });
+        resetSandboxCache();
         this.busy = false;
         this.data = info;
         this.render();
@@ -4687,7 +4720,7 @@
         this.status.textContent = '';
         this.render();
         // The engine may have come back (or gone): the banner follows.
-        refreshSandboxes().catch(() => {});
+        refreshSandboxes({ force: true }).catch(() => {});
       } catch (error) {
         this.status.textContent = t('settings.checks.failed', { message: error.message });
         if (error.status === 401 || error.status === 403) invalidateSession();
@@ -5128,7 +5161,7 @@
       try {
         await api('/api/sandboxes/' + encodeURIComponent(name) + '/delete', { method: 'POST', body: JSON.stringify({ confirm: name, purge: !!this.purge.checked }), timeoutMs: 310000 });
         this.close();
-        await refreshSandboxes();
+        await refreshSandboxes({ force: true });
       } catch (error) {
         this.status.textContent = t('delete.failed', { message: error.message });
         if (error.status === 401 || error.status === 403) invalidateSession();
@@ -5282,7 +5315,7 @@
         card.recreating = false;
         this.submit.disabled = false;
       }
-      await refreshSandboxes().catch(() => {});
+      await refreshSandboxes({ force: true }).catch(() => {});
       if (!card.disposed) { card.update(card.sandbox); card.autoConnect(); }
     }
 
@@ -5473,7 +5506,7 @@
           this.restartText.textContent = t('card.providers.restartText');
           this.restartBox.hidden = false;
         }
-        await refreshSandboxes();
+        await refreshSandboxes({ force: true });
         await this.refresh(done);
       } catch (error) {
         try {
@@ -6627,8 +6660,7 @@
         if (result.ok !== true) throw new Error(t('card.stop.unknownResult'));
         if (this.disposed) return false;
         if (result.canceled === true) this.showError(typeof result.detail === 'string' ? window.IwatoI18n.serverError(result.code, null, result.detail.slice(0, 1000)) : t('card.startCanceled'));
-        if (state.refreshing) await state.refreshing;
-        await refreshSandboxes();
+        await refreshSandboxes({ force: true });
         return true;
       } catch (error) {
         this.opError = error.message;
@@ -6656,13 +6688,13 @@
         if (failed.length) this.showError(t('card.startedExcept', { failures: carryMessage(failed) }));
         if (state.refreshing) await state.refreshing;
         this.autoArmed = true;
-        await refreshSandboxes();
+        await refreshSandboxes({ force: true });
       } catch (error) {
         this.opError = error.message;
         // A start the owner gave up (停止 or 削除) is not an error to show.
         if (!this.disposed && !this.canceling && !this.deleting && !this.recreating) this.showError(t('card.start.failed', { message: error.message }));
         if (error.status === 401 || error.status === 403) invalidateSession();
-        if (!this.disposed && !this.canceling) await refreshSandboxes().catch(() => {});
+        if (!this.disposed && !this.canceling) await refreshSandboxes({ force: true }).catch(() => {});
       } finally {
         this.starting = false;
         if (!this.disposed) { this.update(this.sandbox); this.autoConnect(); }
@@ -7164,7 +7196,7 @@
     }
   }
 
-  $('refresh-button').addEventListener('click', () => state.authorized ? refreshSandboxes() : authenticate());
+  $('refresh-button').addEventListener('click', () => state.authorized ? refreshSandboxes({ force: true }) : authenticate());
   $('login-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const token = parseToken($('login-input').value);
