@@ -2,6 +2,7 @@ package termsync
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -62,6 +63,10 @@ const (
 	// A client's placements are forgotten, those the hub evicted, once it
 	// has been sent this many.
 	maxClientPlaces = 8192
+	// Bounded cache of disconnected fully-acked client baselines for transient
+	// reconnect diff resume.
+	maxResume = 4
+	resumeTTL = 5 * time.Minute
 )
 
 // Alert is a bell or a desktop notification from the program.
@@ -95,6 +100,7 @@ type Hub struct {
 	mu        sync.Mutex
 	term      *screen.Term
 	clients   map[*client]struct{}
+	resumes   map[uint64]*resumeState
 	syncSince time.Time // when the current synchronized update began
 	closed    bool
 	activity  Activity
@@ -122,7 +128,7 @@ func (h *Hub) clock() time.Time {
 // writes to the program (client input and answers to its queries); resize
 // sizes the program's terminal. resize is called without the hub's lock.
 func NewHub(cols, rows int, input func([]byte) error, resize func(Size) error) *Hub {
-	h := &Hub{term: screen.New(cols, rows), clients: map[*client]struct{}{}, input: input, resize: resize,
+	h := &Hub{term: screen.New(cols, rows), clients: map[*client]struct{}{}, resumes: map[uint64]*resumeState{}, input: input, resize: resize,
 		replies: make(chan []byte, 64), done: make(chan struct{})}
 	h.term.Reply = func(b []byte) {
 		select {
@@ -321,6 +327,11 @@ func (h *Hub) setSize(sz Size) error {
 		}
 		c.wakeUp()
 	}
+	for _, r := range h.resumes {
+		if next < before && next < r.histNext {
+			r.histNext, r.histCut = next, true
+		}
+	}
 	return nil
 }
 
@@ -335,6 +346,7 @@ func (h *Hub) Close() {
 	h.closed = true
 	clients := h.clients
 	h.clients = map[*client]struct{}{}
+	h.resumes = nil
 	h.mu.Unlock()
 	close(h.done)
 	for c := range clients {
@@ -363,7 +375,7 @@ func (h *Hub) Serve(rw io.ReadWriteCloser) error {
 // ServeHello is Serve after the hello has been read.
 func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 	defer rw.Close()
-	sz, err := ParseHello(hello)
+	sz, req, err := parseHello(hello)
 	if err != nil {
 		return err
 	}
@@ -372,24 +384,28 @@ func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 			return err
 		}
 	}
-	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), ackWake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, maxImageSends), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{})}
+	c := &client{h: h, rw: rw, wake: make(chan struct{}, 1), ackWake: make(chan struct{}, 1), reqs: make(chan [2]uint64, 16), imgReqs: make(chan uint32, maxImageSends), done: make(chan struct{}), ending: make(chan struct{}), sent: make(chan struct{}), written: make(chan struct{}), token: newSessionToken()}
 	c.inCond = sync.NewCond(&c.inMu)
+	var replaced *client
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return ErrClosed
 	}
+	if r, old := h.takeResumeLocked(req.token, req.seq); r != nil {
+		c.restore(r)
+		replaced = old
+	}
 	h.clients[c] = struct{}{}
 	h.mu.Unlock()
+	if replaced != nil {
+		replaced.finish()
+	}
 	h.touched()
 	c.wakeUp()
 	go c.send()
 	go c.writeInput()
 	err = c.read()
-	h.mu.Lock()
-	delete(h.clients, c)
-	h.mu.Unlock()
-	h.touched()
 	c.inMu.Lock()
 	c.inEnd = true
 	c.inCond.Broadcast()
@@ -397,10 +413,168 @@ func (h *Hub) ServeHello(rw io.ReadWriteCloser, hello []byte) error {
 	c.finish()
 	<-c.written
 	<-c.sent
+	h.mu.Lock()
+	delete(h.clients, c)
+	h.saveResumeLocked(c)
+	h.mu.Unlock()
+	h.touched()
 	if e := c.inputErr(); e != nil {
 		return e
 	}
 	return err
+}
+
+// resumeState is a fully-acked client's baseline saved on disconnect (or taken
+// over from a half-open socket) so a transient reconnect resumes with a diff.
+type resumeState struct {
+	token               uint64
+	savedAt             time.Time
+	seq                 uint64
+	version             uint64
+	cols, rows          int
+	alt                 bool
+	grid                []screen.Row
+	cx, cy              int
+	cursorFlags, shape  int
+	modes               []uint64
+	title               string
+	bells               int
+	histFirst, histNext uint64
+	histCut             bool
+	styles              []bool
+	links               map[uint32]bool
+	places              map[uint32]bool
+}
+
+func newSessionToken() uint64 {
+	var b [8]byte
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			return 0
+		}
+		if v := binary.LittleEndian.Uint64(b[:]); v != 0 {
+			return v
+		}
+	}
+}
+
+func (h *Hub) pruneResumesLocked(now time.Time) {
+	for tok, r := range h.resumes {
+		if now.Sub(r.savedAt) > resumeTTL {
+			delete(h.resumes, tok)
+		}
+	}
+}
+
+func (h *Hub) saveResumeLocked(c *client) {
+	if h.closed || c.stolen || !c.ready || !c.tokenSent || c.token == 0 || c.seq == 0 {
+		return
+	}
+	c.flowMu.Lock()
+	acked := c.acked
+	c.flowMu.Unlock()
+	if acked != c.seq || acked < c.defSafeSeq {
+		return
+	}
+	now := h.clock()
+	h.pruneResumesLocked(now)
+	for len(h.resumes) >= maxResume {
+		var oldestTok uint64
+		var oldestAt time.Time
+		for tok, r := range h.resumes {
+			if oldestTok == 0 || r.savedAt.Before(oldestAt) {
+				oldestTok, oldestAt = tok, r.savedAt
+			}
+		}
+		delete(h.resumes, oldestTok)
+	}
+	r := c.takeBaseline(now)
+	h.resumes[r.token] = r
+}
+
+// takeResumeLocked consumes a single-use resume token from h.resumes or from a
+// still-attached half-open client (e.g. a 2.5 s ping timeout before TCP closes).
+func (h *Hub) takeResumeLocked(token, seq uint64) (*resumeState, *client) {
+	if token == 0 || seq == 0 {
+		return nil, nil
+	}
+	now := h.clock()
+	h.pruneResumesLocked(now)
+	if r, ok := h.resumes[token]; ok {
+		delete(h.resumes, token)
+		if r.seq == seq {
+			return r, nil
+		}
+		return nil, nil
+	}
+	for old := range h.clients {
+		if old.token != token {
+			continue
+		}
+		old.token = 0
+		if !old.ready || !old.tokenSent || old.seq == 0 || old.seq != seq {
+			return nil, nil
+		}
+		old.flowMu.Lock()
+		acked := old.acked
+		old.flowMu.Unlock()
+		if acked != old.seq || acked < old.defSafeSeq {
+			return nil, nil
+		}
+		old.stolen = true
+		delete(h.clients, old)
+		return old.takeBaseline(now), old
+	}
+	return nil, nil
+}
+
+func (c *client) takeBaseline(now time.Time) *resumeState {
+	r := &resumeState{
+		token:       c.token,
+		savedAt:     now,
+		seq:         c.seq,
+		version:     c.version,
+		cols:        c.cols,
+		rows:        c.rows,
+		alt:         c.alt,
+		grid:        c.grid,
+		cx:          c.cx,
+		cy:          c.cy,
+		cursorFlags: c.cursorFlags,
+		shape:       c.shape,
+		modes:       c.modes,
+		title:       c.title,
+		bells:       c.bells,
+		histFirst:   c.histFirst,
+		histNext:    c.histNext,
+		histCut:     c.histCut,
+		styles:      c.styles,
+		links:       c.links,
+		places:      c.places,
+	}
+	c.grid = nil
+	c.modes = nil
+	c.styles = nil
+	c.links = nil
+	c.places = nil
+	return r
+}
+
+func (c *client) restore(r *resumeState) {
+	c.ready = true
+	c.seq = r.seq
+	c.acked = r.seq
+	c.version = r.version
+	c.cols, c.rows, c.alt = r.cols, r.rows, r.alt
+	c.grid = r.grid
+	c.cx, c.cy, c.cursorFlags, c.shape = r.cx, r.cy, r.cursorFlags, r.shape
+	c.modes = r.modes
+	c.title = r.title
+	c.bells = r.bells
+	c.histFirst, c.histNext, c.histCut = r.histFirst, r.histNext, r.histCut
+	c.styles = r.styles
+	c.links = r.links
+	c.places = r.places
 }
 
 // client is one attached browser and what it was last sent.
@@ -441,6 +615,10 @@ type client struct {
 	eventBytes int
 	// What the client has (only touched by send, under h.mu).
 	ready               bool
+	token               uint64
+	tokenSent           bool
+	stolen              bool   // baseline taken over by a reconnecting client
+	defSafeSeq          uint64 // page() emitted defs; acked must reach this before caching
 	version             uint64
 	cols, rows          int
 	alt                 bool
@@ -797,7 +975,8 @@ func (c *client) send() {
 			}
 			return
 		case r := <-c.reqs:
-			if WriteMessage(c.rw, KindPage, c.page(r[0], r[1])) != nil {
+			page := c.page(r[0], r[1])
+			if page == nil || WriteMessage(c.rw, KindPage, page) != nil {
 				return
 			}
 			continue
@@ -912,8 +1091,12 @@ func (c *client) frame() []byte {
 	h := c.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if c.stolen {
+		return nil
+	}
 	t := h.term
-	if c.ready && c.version == t.Version() && len(c.events) == 0 {
+	needSession := !c.tokenSent && c.token != 0
+	if c.ready && !needSession && c.version == t.Version() && len(c.events) == 0 {
 		return nil
 	}
 	c.version = t.Version()
@@ -927,8 +1110,14 @@ func (c *client) frame() []byte {
 		head = append(head, uvarints(uint64(cols), uint64(rows), boolv(t.Alt()), first, next)...)
 		c.cols, c.rows, c.alt, c.histFirst, c.histNext = cols, rows, t.Alt(), first, next
 		c.grid = nil
+		c.styles, c.links, c.places = nil, nil, nil
 		c.cx, c.cy, c.cursorFlags, c.shape = -1, -1, -1, -1
 		c.histCut = false
+	}
+	if needSession {
+		c.tokenSent = true
+		head = append(head, OpSession)
+		head = binary.AppendUvarint(head, c.token)
 	}
 	if c.histCut {
 		body = append(body, OpHistCut)
@@ -1542,6 +1731,9 @@ func (c *client) page(before, count uint64) []byte {
 	h := c.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if c.stolen {
+		return nil
+	}
 	first, next := h.term.History()
 	end := min(before, next)
 	start := max(first, end-min(end, min(count, maxPage)))
@@ -1560,6 +1752,11 @@ func (c *client) page(before, count uint64) []byte {
 		}
 		body = append(body, byte(boolv(line.Cont)))
 		body = appendBytes(body, line.Data)
+	}
+	// Pages are unacked; styles/links/places defined here are only confirmed
+	// once a strictly newer frame is acked (FIFO delivery).
+	if len(defs) > 0 {
+		c.defSafeSeq = c.seq + 1
 	}
 	return append(append(defs, imgs...), body...)
 }

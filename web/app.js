@@ -6098,6 +6098,7 @@
     switchTerm(name, isNew = false) {
       this.termNew = isNew;
       if (name !== this.termName) {
+        this.terminal?.clearResume?.();
         this.termName = name;
         if (name) saveTerm(this.sandbox.name, name);
         this.renderTermTabs();
@@ -6118,6 +6119,7 @@
     // The terminal to show once the card is selected.
     leaveFor(name) {
       this.disconnect();
+      this.terminal?.clearResume?.();
       this.termNew = false;
       this.termName = name;
       saveTerm(this.sandbox.name, name);
@@ -6924,6 +6926,7 @@
         this.showError(error.message);
         return;
       }
+      if (!isRetry) this.terminal.clearResume?.();
       const epoch = this.generation;
       const url = new URL('/ws/' + encodeURIComponent(this.sandbox.name), location.href);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
