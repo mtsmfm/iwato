@@ -15,14 +15,15 @@
     brightBlack: '#748597', brightRed: '#ffabb3', brightGreen: '#b8f1c8', brightYellow: '#f9d7a3',
     brightBlue: '#b1d0f2', brightMagenta: '#e1bfee', brightCyan: '#abe3e8', brightWhite: '#f1f5fa'
   };
-  // Iwato Term (@font-face in styles.css) is Moralerspace Neon HW
-  // (web/vendor/fonts: the Japanese and Nerd Font glyphs eza and starship
+  // Iwato Term (@font-face in styles.css) is Iwato Mono (derived from
+  // Moralerspace Neon HW 2.0.0, renamed per SIL OFL-1.1 Condition 3;
+  // web/vendor/fonts: the Japanese and Nerd Font glyphs eza and starship
   // print) made 1.25em high, the terminal's row. The terminal measures its
   // cells with the font it opens with, so a terminal opened before the font
   // loads starts on the fallback and switches afterwards.
   const terminalFont = {
     fallback: '"Iwato Emoji", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    // Moralerspace lacks Claude Code's spinner symbols (⏺ ✻ ✶ ✳ ✢); naming a
+    // Iwato Mono lacks Claude Code's spinner symbols (⏺ ✻ ✶ ✳ ✢); naming a
     // font that has them spares Chrome a search through every system font.
     family: '"Iwato Emoji", "Iwato Term", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", "Segoe UI Symbol", monospace',
     ready: false, loading: Promise.resolve()

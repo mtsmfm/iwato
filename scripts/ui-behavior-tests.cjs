@@ -3908,21 +3908,26 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(skipped.boldFaces.length, 0);
     assert(!skipped.fontFamily.includes('"Iwato Term"'), 'stays on fallback on ' + JSON.stringify(conn));
   }
-  // Verify web/styles.css WOFF2 subset declarations: cjk2 before jis1 and U+23FA (⏺) excluded.
+  // Verify web/styles.css WOFF2 subset declarations: cjk2 before jis1, U+23FA (⏺) excluded,
+  // and no Reserved Font Name ("Moralerspace") in CSS font-family or font URLs (SIL OFL-1.1).
   const stylesCss = fs.readFileSync(root + 'styles.css', 'utf8');
+  const stylesNoComments = stylesCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert(!/moralerspace/i.test(stylesNoComments), 'styles.css must not use Reserved Font Name in CSS rules');
+  const editorJs = fs.readFileSync(root + 'editor.js', 'utf8');
+  assert(!/moralerspace/i.test(editorJs), 'editor.js must not use Reserved Font Name');
   const fontRules = [...stylesCss.matchAll(/@font-face\{([^}]+)\}/g)].map((m) => m[1]);
-  const subsetRules = fontRules.filter((r) => r.includes('moralerspace-neon-hw-2.0.0-'));
+  const subsetRules = fontRules.filter((r) => r.includes('iwato-mono-2.0.0-'));
   assert.equal(subsetRules.length, 20, '2 families x 2 weights x 5 WOFF2 subsets in styles.css');
-  for (const fam of ['Moralerspace Neon HW', 'Iwato Term']) {
+  for (const fam of ['Iwato Mono', 'Iwato Term']) {
     for (const [w, name] of [['400', 'regular'], ['700', 'bold']]) {
       const group = subsetRules.filter((r) => r.includes(`font-family:"${fam}"`) && r.includes(`font-weight:${w}`));
       assert.deepEqual(
-        group.map((r) => r.match(/moralerspace-neon-hw-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1]),
+        group.map((r) => r.match(/iwato-mono-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1]),
         ['extra', 'cjk2', 'jis1', 'kana', 'base'],
         `${fam} ${name} subset order`
       );
       for (const r of group) {
-        const subset = r.match(/moralerspace-neon-hw-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1];
+        const subset = r.match(/iwato-mono-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1];
         const wantDisplay = subset === 'base' ? 'font-display:block' : 'font-display:swap';
         assert(r.includes(wantDisplay), `${fam} ${name}-${subset} must use ${wantDisplay}`);
         const ur = r.match(/unicode-range:([^;]+)/)[1];

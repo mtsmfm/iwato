@@ -185,7 +185,7 @@
     return css;
   })();
 
-  // Moralerspace Neon HW (Iwato Term) draws these 1-cell symbols at narrow
+  // Iwato Term (Iwato Mono, derived from Moralerspace Neon HW) draws these 1-cell symbols at narrow
   // half-width (adv=525) or full-width (adv=1050); CSS scales them under .iw-hw.
   function smallHWSymbol(c) {
     return (c >= 0x2460 && c <= 0x2468) || (c >= 0x2190 && c <= 0x2193) ||

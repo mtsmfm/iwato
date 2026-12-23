@@ -2,9 +2,9 @@
 
 ## Terminal font
 
-- Moralerspace **2.0.0** (`MoralerspaceNeonHW-Regular.ttf` and `-Bold.ttf` from `MoralerspaceHW_v2.0.0.zip`, subsetted into WOFF2 as `fonts/moralerspace-neon-hw-2.0.0-{regular,bold}-{base,kana,jis1,cjk2,extra}.woff2`) — https://github.com/yuru7/moralerspace/releases/tag/v2.0.0
+- **Iwato Mono**, derived from Moralerspace **2.0.0** (`MoralerspaceNeonHW-Regular.ttf` and `-Bold.ttf` from `MoralerspaceHW_v2.0.0.zip`, renamed per SIL OFL-1.1 Condition 3 and subsetted into WOFF2 as `fonts/iwato-mono-2.0.0-{regular,bold}-{base,kana,jis1,cjk2,extra}.woff2`) — https://github.com/yuru7/moralerspace/releases/tag/v2.0.0
 
-A pinned stable release. The font is the terminal's (`web/term.js`): half-width 1 : full-width 2 Japanese with Nerd Font icons (eza, starship). Each weight is split into 5 `unicode-range` WOFF2 subsets (`base`, `kana`, `jis1`, `cjk2`, `extra`) covering 100% of the source TTF's cmap so browsers download only the ranges rendered on screen. The production page makes no CDN, font service, analytics, or other third-party resource requests. The font and its original license notice are served from the same embedded filesystem as the application.
+A pinned stable release. The font is the terminal's (`Iwato Term` in `web/styles.css`, `web/term.js`) and editor's (`Iwato Mono`): half-width 1 : full-width 2 Japanese with Nerd Font icons (eza, starship). Because subsetting and WOFF2 conversion produce a Modified Version under SIL OFL-1.1, `scripts/fonts/subset.mjs` rewrites the OpenType `name` table naming records to `Iwato Mono` / `IwatoMono` (removing the Reserved Font Name `"Moralerspace"` per Condition 3) while preserving the copyright and OFL-1.1 license records (`nameID` 0, 13, 14). Each weight is split into 5 `unicode-range` WOFF2 subsets (`base`, `kana`, `jis1`, `cjk2`, `extra`) covering 100% of the source TTF's cmap so browsers download only the ranges rendered on screen. The production page makes no CDN, font service, analytics, or other third-party resource requests. The font and its original license notice are served from the same embedded filesystem as the application.
 
 `manifest.json` records the font archive SHA-256, source TTF SHA-256 hashes, and SHA-256 hashes of the vendored WOFF2 files. `LICENSE-moralerspace.txt` must stay with redistributions.
 

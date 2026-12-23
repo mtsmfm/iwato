@@ -64,7 +64,7 @@ func TestPageFilesRevalidate(t *testing.T) {
 func TestFontFilesGzipAndRevalidate(t *testing.T) {
 	s := newServer(testConfig(), &reviewRuntime{}, false, "127.0.0.1:29999")
 	h := s.Handler()
-	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular-base.woff2"
+	const font = "/vendor/fonts/iwato-mono-2.0.0-regular-base.woff2"
 
 	// Missing fonts stay 404 and uncached, even when gzip is requested.
 	rm := httptest.NewRequest("GET", s.origin+"/vendor/fonts/missing.woff2", nil)

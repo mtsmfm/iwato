@@ -20,7 +20,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
 (async () => {
   // The cell measurements need the real font; it is not in git (a new
   // worktree has none), and without it the page falls back silently.
-  if (!fs.existsSync(path.join(repo, 'web/vendor/fonts/moralerspace-neon-hw-2.0.0-regular-base.woff2'))) {
+  if (!fs.existsSync(path.join(repo, 'web/vendor/fonts/iwato-mono-2.0.0-regular-base.woff2'))) {
     console.log('FAIL web/vendor/fonts is missing: run python3 scripts/fetch-vendor.py (or copy web/vendor/fonts from another checkout)');
     process.exit(1);
   }

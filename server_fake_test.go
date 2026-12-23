@@ -89,7 +89,7 @@ func TestFontsAreCachedOnlyWhenServed(t *testing.T) {
 	if w.Code != 404 || strings.Contains(w.Header().Get("Cache-Control"), "max-age") {
 		t.Fatal("missing font cached", w.Code, w.Header().Get("Cache-Control"))
 	}
-	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular-base.woff2"
+	const font = "/vendor/fonts/iwato-mono-2.0.0-regular-base.woff2"
 	if _, err := fs.Stat(webFiles, "web"+font); err != nil {
 		t.Skip("fonts not restored (scripts/fetch-vendor.py)")
 	}
