@@ -304,6 +304,13 @@ func (h *Hub) Topic() string {
 	return h.term.Topic()
 }
 
+// Background is the titles of what the program left running.
+func (h *Hub) Background() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.term.Background()
+}
+
 // setSize sizes the program's terminal and the screen for a client.
 func (h *Hub) setSize(sz Size) error {
 	if err := h.resize(sz); err != nil {

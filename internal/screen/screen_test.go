@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -323,6 +324,21 @@ func TestProgramStatus(t *testing.T) {
 	tm.Write([]byte("\x1b]7501;state=done\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x1b]7501;state=clear\x07"))
 	if ended, n := tm.Ended(); n != before+2 || ended.State != "done" || tm.Status() != (Status{}) {
 		t.Errorf("two ends in one write: %+v %d (from %d), status %+v", ended, n, before, tm.Status())
+	}
+	// An answer with work left running, as Claude Code reports it.
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	tm.Write([]byte("\x1b]7501;state=working\x07\x1b]7501;state=working:id=a:title=" + b64("tests") + "\x07\x1b]7501;state=working:id=b:title=" + b64("server") + "\x07"))
+	if tm.Status().State != "working" || tm.Background() != nil {
+		t.Errorf("in its turn: %+v %q", tm.Status(), tm.Background())
+	}
+	_, before = tm.Ended()
+	tm.Write([]byte("\x1b]7501;state=clear:id=a\x07\x1b]7501;state=working:msg=" + b64("1 shell still running") + "\x07"))
+	if _, n := tm.Ended(); n != before || tm.Status().State != "background" || !slices.Equal(tm.Background(), []string{"server"}) {
+		t.Errorf("answered: %+v %q, ends %d (from %d)", tm.Status(), tm.Background(), n, before)
+	}
+	tm.Write([]byte("\x1b]7501;state=working\x07"))
+	if tm.Status() != (Status{State: "working"}) {
+		t.Errorf("at work again: %+v", tm.Status())
 	}
 	tm.Write([]byte("\x1bc"))
 	if tm.Status() != (Status{}) {

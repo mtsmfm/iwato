@@ -149,15 +149,16 @@ type Term struct {
 	histBytes                  int
 	MaxHistLines, MaxHistBytes int
 
-	title   string
-	dir     string // OSC 7
-	status  Status // OSC 7501
-	topic   string // OSC 6464 ; topic
-	ended   Status // its last done, blocked or error
-	ends    uint64
-	bells   int
-	events  []Event
-	version uint64
+	title    string
+	dir      string  // OSC 7
+	status   Status  // OSC 7501
+	topic    string  // OSC 6464 ; topic
+	children []child // what it reports under an id, by OSC 7501
+	ended    Status  // its last done, blocked or error
+	ends     uint64
+	bells    int
+	events   []Event
+	version  uint64
 	// undo is the screens before the last resize, until output comes.
 	undo *resizeUndo
 

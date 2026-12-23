@@ -83,6 +83,7 @@ type termState struct {
 	Title, Dir                 string
 	Status, Ended              Status
 	Topic                      string
+	Children                   []child
 	Ends                       uint64
 	Bells                      int
 	Version                    uint64
@@ -120,7 +121,7 @@ func (t *Term) State() ([]byte, error) {
 		Pen: t.pen, PenID: t.penID, PenOK: t.penOK, G: t.g, GL: t.gl, Autowrap: t.autowrap, Origin: t.origin, Insert: t.insert,
 		Modes: t.modes, Tabs: t.tabs, Styles: t.styles, Links: map[uint32]string{}, LinkUsed: map[uint32]uint64{},
 		LastLink: t.lastLink, LastImage: t.lastImage, LastPlace: t.lastPlace, LinkBytes: t.linkBytes, LinkUse: t.linkUse, HistFirst: t.histFirst,
-		MaxHistLines: t.MaxHistLines, MaxHistBytes: t.MaxHistBytes, Title: t.title, Dir: t.dir, Status: t.status, Topic: t.topic, Ended: t.ended, Ends: t.ends, Bells: t.bells, Version: t.version,
+		MaxHistLines: t.MaxHistLines, MaxHistBytes: t.MaxHistBytes, Title: t.title, Dir: t.dir, Status: t.status, Topic: t.topic, Children: t.children, Ended: t.ended, Ends: t.ends, Bells: t.bells, Version: t.version,
 		FG: t.FG, BG: t.BG, CursorColor: t.CursorColor, Palette: t.Palette,
 		Parser: parserState{t.p.state, t.p.params, t.p.sub, t.p.cur, t.p.has, t.p.colon, t.p.priv, t.p.inter, t.p.osc, t.p.apc, t.p.apcBig, t.p.utf8, t.p.un, t.p.need}}
 	for id, l := range t.links {
@@ -154,7 +155,7 @@ func FromState(data []byte) (*Term, error) {
 		pen: s.Pen, penID: s.PenID, penOK: s.PenOK, g: s.G, gl: s.GL, autowrap: s.Autowrap, origin: s.Origin, insert: s.Insert,
 		modes: s.Modes, tabs: s.Tabs, styles: s.Styles, styleIDs: map[Style]uint16{}, links: map[uint32]link{}, linkIDs: map[string]uint32{},
 		lastLink: s.LastLink, lastImage: s.LastImage, lastPlace: s.LastPlace, linkBytes: s.LinkBytes, linkUse: s.LinkUse, hist: s.Hist, histFirst: s.HistFirst, histBytes: s.HistBytes,
-		MaxHistLines: s.MaxHistLines, MaxHistBytes: s.MaxHistBytes, title: s.Title, dir: s.Dir, status: s.Status, topic: s.Topic, ended: s.Ended, ends: s.Ends, bells: s.Bells, version: s.Version,
+		MaxHistLines: s.MaxHistLines, MaxHistBytes: s.MaxHistBytes, title: s.Title, dir: s.Dir, status: s.Status, topic: s.Topic, children: s.Children, ended: s.Ended, ends: s.Ends, bells: s.Bells, version: s.Version,
 		FG: s.FG, BG: s.BG, CursorColor: s.CursorColor, Palette: s.Palette,
 		p:      parser{s.Parser.State, s.Parser.Params, s.Parser.Sub, s.Parser.Cur, s.Parser.Has, s.Parser.Colon, s.Parser.Priv, s.Parser.Inter, s.Parser.OSC, s.Parser.APC, s.Parser.APCBig, s.Parser.UTF8, s.Parser.Un, s.Parser.Need},
 		images: map[uint32]*storedImage{}, imageKeys: map[uint32]uint32{}, places: map[uint32]*storedPlacement{}}

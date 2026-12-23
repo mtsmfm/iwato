@@ -77,6 +77,10 @@ func (d *Fake) startAgents() {
 	search := work("索引の効果を測っています", "● Bash(python bench/search.py)", "  query=invoice   p50 412ms  p95 1.92s", "  query=tanaka    p50 388ms  p95 1.71s", "● Write(migrations/0042_search_index.sql)", "  + CREATE INDEX CONCURRENTLY idx_docs_fts", "  +   ON docs USING gin (to_tsvector('simple', body));", "● Bash(python bench/search.py)", "  query=invoice   p50 31ms   p95 88ms", "")
 	types := work("型エラーを直しています", "● Bash(npx tsc --noEmit)", "  src/cart/total.ts(41,9): error TS2345", "  src/cart/total.ts(58,17): error TS18048", "● Update(src/cart/total.ts)", "  -  const rate = rates[region];", "  +  const rate = rates[region] ?? rates.default;", "")
 	ci := work("e2e を分けています", "● Bash(scripts/ci-times.sh)", "  lint        0m41s", "  unit        3m12s", "  e2e         9m58s", "● Update(.github/workflows/ci.yml)", "  +    strategy:", "  +      matrix:", "  +        shard: [1, 2, 3]", "")
+	child := func(state, title string) string {
+		return "\x1b]7501;state=" + state + ":id=sh1:title=" + base64.StdEncoding.EncodeToString([]byte(title)) + "\x1b\\"
+	}
+	ci = append([]fakeStep{{pause: time.Second, out: child("working", "CI の結果を待つ") + "● PR を出しました。CI が終わったらお知らせします\r\n\r\n> ", state: "working", msg: "1 shell still running", ask: true}, {out: child("clear", "")}}, ci...)
 	login := append([]fakeStep{ask("permission", "npm test -- login を実行してよいですか?", "Bash command\r\n\r\n  npm test -- login\r\n\r\nDo you want to proceed?", "Yes", "Yes, and don't ask again for npm test", "No")},
 		append(work("テストを実行しています", "● Bash(npm test -- login)", "  PASS  login.test.ts (18)", "  PASS  session.test.ts (24)", ""), done("ログイン画面のテストを直しました"))...)
 	pricing := append([]fakeStep{ask("question", "料金ページ、どちらで進めますか?", "料金ページ、どちらで進めますか?", "3 枚のカード", "比較表", "Type something else")},
