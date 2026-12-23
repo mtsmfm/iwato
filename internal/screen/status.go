@@ -21,7 +21,8 @@ const statusReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=pe
 const (
 	maxStatusMsg  = 2048
 	maxTopic      = 60 // characters
-	maxBackground = 8
+	maxChildren   = 64
+	maxBackground = 8 // titles shown
 )
 
 // Status is what the program last reported of itself: State is ""
@@ -81,6 +82,9 @@ func (t *Term) programStatus(body string) {
 		if r.State == "working" && leftRunning.MatchString(r.Msg) {
 			r.State = "background"
 		}
+		if r.State == "done" || r.State == "idle" {
+			t.children = nil // nothing is left running, whatever was not cleared
+		}
 	case "blocked":
 		if r.Kind != "permission" && r.Kind != "question" && r.Kind != "auth" {
 			r.Kind = ""
@@ -100,14 +104,14 @@ func (t *Term) programStatus(body string) {
 func (t *Term) childStatus(c child, state string) {
 	i := slices.IndexFunc(t.children, func(x child) bool { return x.ID == c.ID })
 	switch {
-	case state != "working":
+	case state == "clear" || state == "done" || state == "error":
 		if i >= 0 {
 			t.children = slices.Delete(t.children, i, i+1)
 		}
 	case c.Title == "":
 	case i >= 0:
 		t.children[i] = c
-	case len(t.children) < maxBackground:
+	case len(t.children) < maxChildren:
 		t.children = append(t.children, c)
 	}
 }
@@ -119,7 +123,7 @@ func (t *Term) Background() []string {
 		return nil
 	}
 	var titles []string
-	for _, c := range t.children {
+	for _, c := range t.children[:min(len(t.children), maxBackground)] {
 		titles = append(titles, c.Title)
 	}
 	return titles

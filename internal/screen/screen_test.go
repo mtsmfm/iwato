@@ -332,6 +332,7 @@ func TestProgramStatus(t *testing.T) {
 		t.Errorf("in its turn: %+v %q", tm.Status(), tm.Background())
 	}
 	_, before = tm.Ended()
+	tm.Write([]byte("\x1b]7501;state=blocked:id=b\x07\x1b]7501;state=working:id=b\x07")) // keeps its title
 	tm.Write([]byte("\x1b]7501;state=clear:id=a\x07\x1b]7501;state=working:msg=" + b64("1 shell still running") + "\x07"))
 	if _, n := tm.Ended(); n != before || tm.Status().State != "background" || !slices.Equal(tm.Background(), []string{"server"}) {
 		t.Errorf("answered: %+v %q, ends %d (from %d)", tm.Status(), tm.Background(), n, before)
@@ -339,6 +340,10 @@ func TestProgramStatus(t *testing.T) {
 	tm.Write([]byte("\x1b]7501;state=working\x07"))
 	if tm.Status() != (Status{State: "working"}) {
 		t.Errorf("at work again: %+v", tm.Status())
+	}
+	tm.Write([]byte("\x1b]7501;state=done\x07\x1b]7501;state=working:msg=" + b64("1 shell still running") + "\x07"))
+	if b := tm.Background(); b != nil {
+		t.Errorf("done, yet still listed: %q", b)
 	}
 	tm.Write([]byte("\x1bc"))
 	if tm.Status() != (Status{}) {

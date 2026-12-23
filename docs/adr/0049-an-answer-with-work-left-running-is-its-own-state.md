@@ -16,11 +16,12 @@ Not chosen: Claude Code's `Stop` hook, whose `background_tasks` says the same, a
 This amends ADR 0034, which kept no child records.
 
 - `working` with a message of the form "N … still running" is the state `background`. The sidebar shows it apart from working and done, with the titles of what runs
-- Of the child records only the titles are kept, at most 8, and shown only in that state. They never decide the state
+- Of the child records only the titles are kept, until the child ends or the program reports done or idle, and shown (at most 8) only in that state. They never decide the state
 - `background` pushes nothing and leaves no stopped mark, as `working`; the phone's count of waiting terminals leaves it out, as it does done
 
 ## Consequences
 
 - It needs no new image: a daemon with `status` is enough
 - It hangs on Claude Code's wording. When that changes, the terminal shows as working, as before
+- The titles can be fewer than what runs, when a child's report is no longer in the output replayed after Iwato restarts
 - A server left running is not pushed about: the owner sees it in the list only
