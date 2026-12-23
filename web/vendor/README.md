@@ -2,13 +2,13 @@
 
 ## Terminal font
 
-- Moralerspace **2.0.0** (`MoralerspaceNeonHW-Regular.ttf` and `-Bold.ttf` from `MoralerspaceHW_v2.0.0.zip`, saved as `fonts/moralerspace-neon-hw-2.0.0-*.ttf`) — https://github.com/yuru7/moralerspace/releases/tag/v2.0.0
+- Moralerspace **2.0.0** (`MoralerspaceNeonHW-Regular.ttf` and `-Bold.ttf` from `MoralerspaceHW_v2.0.0.zip`, subsetted into WOFF2 as `fonts/moralerspace-neon-hw-2.0.0-{regular,bold}-{base,kana,jis1,cjk2,extra}.woff2`) — https://github.com/yuru7/moralerspace/releases/tag/v2.0.0
 
-A pinned stable release. The font is the terminal's (`web/term.js`): half-width 1 : full-width 2 Japanese with Nerd Font icons (eza, starship). The production page makes no CDN, font service, analytics, or other third-party resource requests. The font and its original license notice are served from the same embedded filesystem as the application.
+A pinned stable release. The font is the terminal's (`web/term.js`): half-width 1 : full-width 2 Japanese with Nerd Font icons (eza, starship). Each weight is split into 5 `unicode-range` WOFF2 subsets (`base`, `kana`, `jis1`, `cjk2`, `extra`) covering 100% of the source TTF's cmap so browsers download only the ranges rendered on screen. The production page makes no CDN, font service, analytics, or other third-party resource requests. The font and its original license notice are served from the same embedded filesystem as the application.
 
-`manifest.json` records the font archive SHA-256 and SHA-256 hashes of the vendored files. `LICENSE-moralerspace.txt` must stay with redistributions.
+`manifest.json` records the font archive SHA-256, source TTF SHA-256 hashes, and SHA-256 hashes of the vendored WOFF2 files. `LICENSE-moralerspace.txt` must stay with redistributions.
 
-To reproduce, download the pinned font release zip and extract the two Neon HW files. `scripts/fetch-vendor.py` does that and checks every hash.
+To reproduce, run `python3 scripts/fetch-vendor.py`: it downloads the pinned font release zip, verifies the archive and source TTF hashes, runs `scripts/fonts/subset.mjs` with the pinned `scripts/fonts/package-lock.json` (`npm ci --ignore-scripts`), and checks every WOFF2 hash.
 
 ## CodeMirror 6 (the editor tab)
 

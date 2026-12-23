@@ -1,0 +1,9 @@
+{
+  "name": "iwato-fonts",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "subset-font": "2.10.0"
+  },
+  "description": "WOFF2 conversion and unicode-range subsetting for the terminal font: scripts/fetch-vendor.py"
+}

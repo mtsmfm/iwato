@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // The page's files are revalidated, not downloaded again: each encoding has
@@ -63,16 +64,43 @@ func TestPageFilesRevalidate(t *testing.T) {
 func TestFontFilesGzipAndRevalidate(t *testing.T) {
 	s := newServer(testConfig(), &reviewRuntime{}, false, "127.0.0.1:29999")
 	h := s.Handler()
-	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular.ttf"
+	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular-base.woff2"
 
 	// Missing fonts stay 404 and uncached, even when gzip is requested.
-	rm := httptest.NewRequest("GET", s.origin+"/vendor/fonts/missing.ttf", nil)
+	rm := httptest.NewRequest("GET", s.origin+"/vendor/fonts/missing.woff2", nil)
 	rm.Host = s.host
 	rm.Header.Set("Accept-Encoding", "gzip")
 	wm := httptest.NewRecorder()
 	h.ServeHTTP(wm, rm)
 	if wm.Code != 404 || strings.Contains(wm.Header().Get("Cache-Control"), "max-age") || wm.Header().Get("Content-Encoding") != "" {
 		t.Fatalf("missing font: code=%d cc=%q ce=%q", wm.Code, wm.Header().Get("Cache-Control"), wm.Header().Get("Content-Encoding"))
+	}
+
+	// Uncompressed .ttf fonts still get cached gzip and respect q=0.
+	ttfData := bytes.Repeat([]byte("TTF-TEST-PAYLOAD-0123456789"), 200)
+	ttfHandler := fontFiles(fstest.MapFS{"vendor/fonts/test.ttf": {Data: ttfData}})
+	ttfGet := func(ae, etag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "http://example/vendor/fonts/test.ttf", nil)
+		if ae != "" {
+			r.Header.Set("Accept-Encoding", ae)
+		}
+		if etag != "" {
+			r.Header.Set("If-None-Match", etag)
+		}
+		w := httptest.NewRecorder()
+		ttfHandler.ServeHTTP(w, r)
+		return w
+	}
+	ttfRaw := ttfGet("", "")
+	ttfGz := ttfGet("gzip, deflate, br", "")
+	if ttfRaw.Code != 200 || ttfRaw.Header().Get("Content-Encoding") != "" || ttfRaw.Header().Get("Content-Type") != "font/ttf" {
+		t.Fatalf("ttf raw: code=%d ce=%q ct=%q", ttfRaw.Code, ttfRaw.Header().Get("Content-Encoding"), ttfRaw.Header().Get("Content-Type"))
+	}
+	if ttfGz.Code != 200 || ttfGz.Header().Get("Content-Encoding") != "gzip" || ttfGz.Header().Get("ETag") == ttfRaw.Header().Get("ETag") {
+		t.Fatalf("ttf gz: code=%d ce=%q etag=%q", ttfGz.Code, ttfGz.Header().Get("Content-Encoding"), ttfGz.Header().Get("ETag"))
+	}
+	if w := ttfGet("gzip;q=0", ""); w.Code != 200 || w.Header().Get("Content-Encoding") != "" || !bytes.Equal(w.Body.Bytes(), ttfData) {
+		t.Fatalf("ttf q=0 was gzipped: code=%d ce=%q", w.Code, w.Header().Get("Content-Encoding"))
 	}
 
 	want, err := webFiles.ReadFile("web" + font)
@@ -98,60 +126,34 @@ func TestFontFilesGzipAndRevalidate(t *testing.T) {
 		t.Fatalf("raw font: code=%d len=%d want=%d", raw.Code, raw.Body.Len(), len(want))
 	}
 	if raw.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
-		raw.Header().Get("Vary") != "Accept-Encoding" ||
 		raw.Header().Get("Content-Encoding") != "" ||
-		raw.Header().Get("Content-Type") != "font/ttf" {
-		t.Fatalf("raw headers: cc=%q vary=%q ce=%q ct=%q",
-			raw.Header().Get("Cache-Control"), raw.Header().Get("Vary"),
-			raw.Header().Get("Content-Encoding"), raw.Header().Get("Content-Type"))
+		raw.Header().Get("Content-Type") != "font/woff2" {
+		t.Fatalf("raw headers: cc=%q ce=%q ct=%q",
+			raw.Header().Get("Cache-Control"), raw.Header().Get("Content-Encoding"), raw.Header().Get("Content-Type"))
 	}
-	rawEtag := raw.Header().Get("ETag")
-	if rawEtag == "" {
-		t.Fatal("missing raw ETag")
+	etag := raw.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag")
 	}
 
+	// WOFF2 is already Brotli-compressed and must not be double-gzipped.
 	gz := get("gzip, deflate, br", "")
-	if gz.Code != 200 || gz.Header().Get("Content-Encoding") != "gzip" ||
+	if gz.Code != 200 || !bytes.Equal(gz.Body.Bytes(), want) ||
+		gz.Header().Get("Content-Encoding") != "" ||
 		gz.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
-		gz.Header().Get("Vary") != "Accept-Encoding" ||
-		gz.Header().Get("Content-Type") != "font/ttf" {
-		t.Fatalf("gz headers: code=%d cc=%q vary=%q ce=%q ct=%q",
-			gz.Code, gz.Header().Get("Cache-Control"), gz.Header().Get("Vary"),
-			gz.Header().Get("Content-Encoding"), gz.Header().Get("Content-Type"))
-	}
-	gzEtag := gz.Header().Get("ETag")
-	if gzEtag == "" || gzEtag == rawEtag {
-		t.Fatalf("expected distinct gz ETag: raw=%q gz=%q", rawEtag, gzEtag)
-	}
-	if gz.Body.Len() >= len(want)*70/100 {
-		t.Fatalf("expected >=30%% font compression: gz=%d raw=%d", gz.Body.Len(), len(want))
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(gz.Body.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(zr)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("gunzip mismatch: err=%v len=%d want=%d", err, len(got), len(want))
+		gz.Header().Get("Content-Type") != "font/woff2" ||
+		gz.Header().Get("ETag") != etag {
+		t.Fatalf("woff2 with gzip accept: code=%d ce=%q cc=%q ct=%q etag=%q",
+			gz.Code, gz.Header().Get("Content-Encoding"), gz.Header().Get("Cache-Control"),
+			gz.Header().Get("Content-Type"), gz.Header().Get("ETag"))
 	}
 
-	// Revalidation matches per encoding and does not cross-match.
-	if w := get("", rawEtag); w.Code != 304 || w.Body.Len() != 0 {
+	// Revalidation answers 304 for both raw and gzip-accepting clients.
+	if w := get("", etag); w.Code != 304 || w.Body.Len() != 0 {
 		t.Fatalf("raw 304 failed: code=%d len=%d", w.Code, w.Body.Len())
 	}
-	if w := get("gzip", gzEtag); w.Code != 304 || w.Body.Len() != 0 {
+	if w := get("gzip", etag); w.Code != 304 || w.Body.Len() != 0 {
 		t.Fatalf("gz 304 failed: code=%d len=%d", w.Code, w.Body.Len())
-	}
-	if w := get("gzip", rawEtag); w.Code != 200 {
-		t.Fatalf("raw ETag matched gzip response: code=%d", w.Code)
-	}
-	if w := get("", gzEtag); w.Code != 200 {
-		t.Fatalf("gz ETag matched raw response: code=%d", w.Code)
-	}
-
-	// q=0 disables gzip.
-	if w := get("gzip;q=0", ""); w.Code != 200 || w.Header().Get("Content-Encoding") != "" || !bytes.Equal(w.Body.Bytes(), want) {
-		t.Fatalf("q=0 was gzipped: code=%d ce=%q len=%d", w.Code, w.Header().Get("Content-Encoding"), w.Body.Len())
 	}
 }
 

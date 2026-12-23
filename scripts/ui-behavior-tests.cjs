@@ -3813,19 +3813,26 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('push: a subscription made with another key is dropped and the button comes back');
   }
   {
-  // Font loading: Regular loads eagerly, Bold CSS rule is detached so bold text
-  // synthesizes from Regular without FOIT/shift until Bold FontFace loads on demand;
-  // Data-Saver and 2G skip the webfont entirely.
+  // Font loading: Regular loads eagerly (ASCII base subset), all Bold CSS rules
+  // are detached so bold text synthesizes from Regular without FOIT/shift until
+  // bold text appears; then Bold base loads before add() while non-base Bold
+  // subsets register lazily with unicodeRange + display:swap in CSS declaration
+  // order (so jis1 stays after cjk2). Data-Saver and 2G skip the webfont entirely.
   const makeRule = (props) => ({type: 5, style: {getPropertyValue: (k) => props[k] || ''}});
   const makeSheets = () => {
     const cssRules = [
-      makeRule({'font-family': '"Iwato Term"', 'font-weight': '400', src: 'url("/vendor/fonts/reg.ttf") format("truetype")', 'ascent-override': '95%', 'descent-override': '30%'}),
-      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold.ttf") format("truetype")', 'ascent-override': '95%', 'descent-override': '30%'})
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '400', src: 'url("/vendor/fonts/reg-extra.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+0100-024F'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '400', src: 'url("/vendor/fonts/reg-base.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+0000-00FF, U+2000-206F'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold-extra.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+0100-024F'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold-cjk2.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold-jis1.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+4E00-4E01'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold-kana.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+3000-30FF'}),
+      makeRule({'font-family': '"Iwato Term"', 'font-weight': '700', src: 'url("/vendor/fonts/bold-base.woff2") format("woff2")', 'ascent-override': '95%', 'descent-override': '30%', 'unicode-range': 'U+0-FF, U+2000-206F'})
     ];
     return [{cssRules, deleteRule(i) { cssRules.splice(i, 1); }}];
   };
   const runFont = async ({connection, faces = [{}], reject = false, boldDeferred = null, boldReject = false} = {}) => {
-    const loaded = [], added = [], boldFaces = [];
+    const loaded = [], added = [], boldFaces = [], eagerLoads = [];
     const styleSheets = makeSheets();
     const fonts = {
       load: (spec) => { loaded.push(spec); return reject ? Promise.reject(new Error('not served')) : Promise.resolve(faces); },
@@ -3835,6 +3842,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     class MockFontFace {
       constructor(family, src, desc) { this.family = family; this.src = src; this.desc = desc; boldFaces.push(this); }
       load() {
+        eagerLoads.push(this);
         if (boldDeferred) return boldDeferred.promise.then(() => this);
         return boldReject ? Promise.reject(new Error('bold failed')) : Promise.resolve(this);
       }
@@ -3842,37 +3850,51 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const env = await environment({status: 'running', fonts, connection, styleSheets, FontFace: MockFontFace});
     env.buttons()[2].click(); await flush();
     env.sockets.at(-1).open();
-    return {env, loaded, added, boldFaces, styleSheets, fontFamily: env.terminals.at(-1).options.fontFamily};
+    return {env, loaded, added, boldFaces, eagerLoads, styleSheets, fontFamily: env.terminals.at(-1).options.fontFamily};
   };
   const boldWait = deferred();
   const normal = await runFont({connection: {saveData: false, effectiveType: '4g'}, boldDeferred: boldWait});
   assert.deepEqual(normal.loaded, ['12px "Iwato Term"'], 'only Regular loads eagerly');
-  assert.equal(normal.styleSheets[0].cssRules.length, 1, 'Bold @font-face detached from CSS');
+  assert.equal(normal.styleSheets[0].cssRules.length, 2, 'all Bold @font-face subsets detached from CSS');
   assert(normal.fontFamily.includes('"Iwato Term"'));
   assert.equal(normal.boldFaces.length, 0, 'Bold is not requested before bold text appears');
   // Plain output does not load Bold.
   normal.env.terminals.at(-1).styles = new Map([[1, {flags: 0}]]);
   normal.env.sockets.at(-1).receive('plain\r\n'); await flush();
   assert.equal(normal.boldFaces.length, 0, 'plain styles do not trigger Bold');
-  // Bold style triggers on-demand FontFace load, added only once resolved.
+  // Bold style: only base calls load() eagerly; nothing is added to document.fonts
+  // until base resolves (otherwise weight-700 matching stops synthesizing bold for
+  // ASCII and shifts columns). Once base resolves, non-base subsets register lazily
+  // with display:swap in CSS declaration order (jis1 after cjk2).
   normal.env.terminals.at(-1).styles.set(2, {flags: 1});
   normal.env.sockets.at(-1).receive('bold\r\n'); await flush();
-  assert.equal(normal.boldFaces.length, 1, 'bold style triggers one FontFace load');
-  assert.equal(normal.boldFaces[0].family, 'Iwato Term');
-  assert.equal(normal.boldFaces[0].src, 'url("/vendor/fonts/bold.ttf") format("truetype")');
-  assert.deepEqual(JSON.parse(JSON.stringify(normal.boldFaces[0].desc)), {weight: '700', style: 'normal', ascentOverride: '95%', descentOverride: '30%'});
-  assert.equal(normal.added.length, 0, 'not added to document.fonts while still downloading');
+  assert.equal(normal.boldFaces.length, 1, 'only base FontFace created while base downloads');
+  assert.equal(normal.eagerLoads.length, 1, 'only base subset calls load() eagerly');
+  assert.equal(normal.eagerLoads[0].src, 'url("/vendor/fonts/bold-base.woff2") format("woff2")');
+  assert.deepEqual(JSON.parse(JSON.stringify(normal.eagerLoads[0].desc)), {
+    weight: '700', style: 'normal', ascentOverride: '95%', descentOverride: '30%', unicodeRange: 'U+0-FF, U+2000-206F'
+  });
+  assert.equal(normal.added.length, 0, 'no Bold face added to document.fonts while base is downloading');
   boldWait.resolve(); await flush();
-  assert.equal(normal.added.length, 1, 'added to document.fonts once loaded');
+  assert.equal(normal.boldFaces.length, 5, 'all 5 Bold FontFace subsets created after base loads');
+  assert.equal(normal.eagerLoads.length, 1, 'non-base subsets never call load() eagerly');
+  assert.deepEqual(normal.added.map((f) => f.src), [
+    'url("/vendor/fonts/bold-base.woff2") format("woff2")',
+    'url("/vendor/fonts/bold-extra.woff2") format("woff2")',
+    'url("/vendor/fonts/bold-cjk2.woff2") format("woff2")',
+    'url("/vendor/fonts/bold-jis1.woff2") format("woff2")',
+    'url("/vendor/fonts/bold-kana.woff2") format("woff2")'
+  ], 'base added first, then non-base subsets in declaration order (jis1 after cjk2)');
+  assert(normal.added.slice(1).every((f) => f.desc.display === 'swap' && f.desc.unicodeRange), 'non-base Bold subsets use display:swap and unicodeRange');
   // Subsequent frames do not re-load Bold.
   normal.env.sockets.at(-1).receive('more\r\n'); await flush();
-  assert.equal(normal.boldFaces.length, 1);
-  // Bold load failure stays on synthesized bold without adding.
+  assert.equal(normal.boldFaces.length, 5);
+  // Bold base load failure stays on synthesized bold without adding any Bold face.
   const boldFail = await runFont({boldReject: true});
   boldFail.env.terminals.at(-1).styles = new Map([[1, {flags: 1}]]);
   boldFail.env.sockets.at(-1).receive('bold\r\n'); await flush();
-  assert.equal(boldFail.boldFaces.length, 1);
-  assert.equal(boldFail.added.length, 0, 'failed Bold is not added');
+  assert.equal(boldFail.eagerLoads.length, 1);
+  assert.equal(boldFail.added.length, 0, 'failed Bold base adds no Bold faces');
   const noConn = await runFont();
   assert.deepEqual(noConn.loaded, ['12px "Iwato Term"']);
   assert(noConn.fontFamily.includes('"Iwato Term"'));
@@ -3886,7 +3908,34 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(skipped.boldFaces.length, 0);
     assert(!skipped.fontFamily.includes('"Iwato Term"'), 'stays on fallback on ' + JSON.stringify(conn));
   }
-  ok('font loading: Regular loads eagerly, Bold detaches and loads on demand via FontFace, Data-Saver / 2G stay on fallback');
+  // Verify web/styles.css WOFF2 subset declarations: cjk2 before jis1 and U+23FA (⏺) excluded.
+  const stylesCss = fs.readFileSync(root + 'styles.css', 'utf8');
+  const fontRules = [...stylesCss.matchAll(/@font-face\{([^}]+)\}/g)].map((m) => m[1]);
+  const subsetRules = fontRules.filter((r) => r.includes('moralerspace-neon-hw-2.0.0-'));
+  assert.equal(subsetRules.length, 20, '2 families x 2 weights x 5 WOFF2 subsets in styles.css');
+  for (const fam of ['Moralerspace Neon HW', 'Iwato Term']) {
+    for (const [w, name] of [['400', 'regular'], ['700', 'bold']]) {
+      const group = subsetRules.filter((r) => r.includes(`font-family:"${fam}"`) && r.includes(`font-weight:${w}`));
+      assert.deepEqual(
+        group.map((r) => r.match(/moralerspace-neon-hw-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1]),
+        ['extra', 'cjk2', 'jis1', 'kana', 'base'],
+        `${fam} ${name} subset order`
+      );
+      for (const r of group) {
+        const subset = r.match(/moralerspace-neon-hw-2\.0\.0-(?:regular|bold)-([a-z0-9]+)\.woff2/)[1];
+        const wantDisplay = subset === 'base' ? 'font-display:block' : 'font-display:swap';
+        assert(r.includes(wantDisplay), `${fam} ${name}-${subset} must use ${wantDisplay}`);
+        const ur = r.match(/unicode-range:([^;]+)/)[1];
+        const covers23FA = ur.split(',').some((p) => {
+          const m = p.trim().match(/^U\+([0-9A-F]+)(?:-([0-9A-F]+))?$/i);
+          const a = parseInt(m[1], 16), b = m[2] ? parseInt(m[2], 16) : a;
+          return 0x23fa >= a && 0x23fa <= b;
+        });
+        assert(!covers23FA, `${fam} ${name} must not cover U+23FA (⏺)`);
+      }
+    }
+  }
+  ok('font loading: WOFF2 unicode-range subsets, lazy Bold detach/load, Data-Saver / 2G fallback');
   }
   {
   // /api/resources polling pauses while the mobile on-screen keyboard is open, and catches up when closed if stale or unloaded.

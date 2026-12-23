@@ -1,8 +1,16 @@
 {
   "runtimeCDN": false,
   "assets": {
-    "fonts/moralerspace-neon-hw-2.0.0-regular.ttf": "c172cc549b62e68c08c3ada5ba5df929b166fc3c572f51830e761a1f7236afa8",
-    "fonts/moralerspace-neon-hw-2.0.0-bold.ttf": "010af6b6be2908f0ae571c27a2cf80d985644a3404cc580c0dd4ce978e108586",
+    "fonts/moralerspace-neon-hw-2.0.0-regular-base.woff2": "43d3714ea97fc64fe8a00db9829471906db22dd0ece790987eb91c72dc4600e0",
+    "fonts/moralerspace-neon-hw-2.0.0-regular-kana.woff2": "54cb4b518236318eabc626f5db2e9e84033174b4d1fab0fa21d7a1d047317449",
+    "fonts/moralerspace-neon-hw-2.0.0-regular-jis1.woff2": "04e01f5cab7367d0d2716425be199b43f020afe25fea2c7510ed9ad10cc952df",
+    "fonts/moralerspace-neon-hw-2.0.0-regular-cjk2.woff2": "563a687481bd4c71fc44b46f1d8ffb1006d221ab5b1c97bd3d6e8ae26f96d4ec",
+    "fonts/moralerspace-neon-hw-2.0.0-regular-extra.woff2": "89a7f2e0a98386c5ef12fc1bc220b32d3377374f919ad026a75bf32ce10746b6",
+    "fonts/moralerspace-neon-hw-2.0.0-bold-base.woff2": "4093f3dcbe199c2c1a7d14c94680bf5db968b9a0351176c30f2d3db0e534c53c",
+    "fonts/moralerspace-neon-hw-2.0.0-bold-kana.woff2": "015cc978da8fd4c100952fabad8d4b76b60405d9eab802b5da6e00d0fd27dd2b",
+    "fonts/moralerspace-neon-hw-2.0.0-bold-jis1.woff2": "b0903136bb452f96d572d06b70bc9ffdec8243b90007574383c24ec8d8e9fb25",
+    "fonts/moralerspace-neon-hw-2.0.0-bold-cjk2.woff2": "427ce2fb08455beb689e999578edef6b8f31ff296d0ce7a2eaffce20b9df6679",
+    "fonts/moralerspace-neon-hw-2.0.0-bold-extra.woff2": "c6a9f46329a3836453eb1852fa90688e0f34608fab01d61b6aaa69d55385c776",
     "codemirror.js": "5910af15e8c3ddf83fefd174e731c0e0b1cdae3195ecf03655ebbd9a97b610bd",
     "markdown.js": "ee33a8ed9b558f5850c67a546ce1cf4200af1fd5878edb9e4de750e61197c61b"
   },
@@ -12,7 +20,13 @@
       "version": "2.0.0",
       "archive": "https://github.com/yuru7/moralerspace/releases/download/v2.0.0/MoralerspaceHW_v2.0.0.zip",
       "sha256": "500a7774297c829265ebd472b6d8c1159cfb3e9daa4ca0570170af541b991b7d",
-      "license": "OFL-1.1"
+      "license": "OFL-1.1",
+      "subset": "scripts/fonts/subset.mjs",
+      "lock": "scripts/fonts/package-lock.json",
+      "source_fonts": {
+        "MoralerspaceHW_v2.0.0/MoralerspaceNeonHW-Regular.ttf": "c172cc549b62e68c08c3ada5ba5df929b166fc3c572f51830e761a1f7236afa8",
+        "MoralerspaceHW_v2.0.0/MoralerspaceNeonHW-Bold.ttf": "010af6b6be2908f0ae571c27a2cf80d985644a3404cc580c0dd4ce978e108586"
+      }
     }
   ],
   "scripts": [
