@@ -143,6 +143,25 @@ func TestDaemon(t *testing.T) {
 		t.Fatalf("hello of a reattach: %+v", h)
 	}
 
+	// The foreground's program is told by name, an interpreter's by its script's.
+	script := filepath.Join(t.TempDir(), "python3")
+	if err := os.Symlink("/bin/sh", script); err != nil {
+		t.Fatal(err)
+	}
+	agent := filepath.Join(filepath.Dir(script), "agent.js")
+	if err := os.WriteFile(agent, []byte("echo UP; sleep 20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := attach(t, bin, key, "5", "5", "--", "/bin/sh", "-i")
+	n.send(KindInput, []byte(script+" "+agent+"\n"))
+	n.waitUntil(t, "the script's name", func(string) bool { return n.program == "agent" })
+	if h := attach(t, bin, key, "5", "5").hello; h.Program != "agent" {
+		t.Fatalf("hello's program: %+v", h)
+	}
+	n.send(KindInput, []byte("\x03"))
+	n.waitUntil(t, "the shell's name", func(string) bool { return n.program == "sh" })
+	n.close()
+
 	// The running program's topic is replayed after more output than is kept.
 	const topic = "\x1b]6464;topic;eA==\x1b\\"
 	p := attach(t, bin, key, "4", "4", "--", "/bin/sh")
@@ -177,12 +196,13 @@ func TestDaemon(t *testing.T) {
 }
 
 type attached struct {
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	r     *bufio.Reader
-	hello Hello
-	seen  bytes.Buffer
-	gone  []int // the output's length at each 'g'
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	r       *bufio.Reader
+	hello   Hello
+	seen    bytes.Buffer
+	gone    []int // the output's length at each 'g'
+	program string
 }
 
 func attach(t *testing.T, bin, key, name string, args ...string) *attached {
@@ -224,6 +244,8 @@ func (a *attached) waitUntil(t *testing.T, what string, ok func(seen string) boo
 			switch k {
 			case KindOutput:
 				a.seen.Write(p)
+			case KindProgram:
+				a.program = string(p)
 			case KindGone:
 				a.gone = append(a.gone, a.seen.Len())
 			}

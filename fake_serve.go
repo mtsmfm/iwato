@@ -103,6 +103,12 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 			}
 			go s.update.loop(s.ctx)
 			s.autostart = &memoryAutostart{}
+			s.agentLogos.fetch = func(_ context.Context, address string) ([]byte, error) {
+				if strings.Contains(address, "grok") {
+					return nil, errors.New("grok.com answered 403 Forbidden")
+				}
+				return []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#fff"/></svg>`), nil
+			}
 			// The subscriptions' usage as read: Claude and Gemini now, Codex an
 			// older reading (no running sandbox has it since).
 			now := time.Now().UTC()

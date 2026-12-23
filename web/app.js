@@ -388,6 +388,9 @@
     const title = card && !card.termTabs.hidden ? card.termTitleOf(card.termName) || t('term.name', { name: card.termLabel(card.termName) }) : '';
     $('nav-current').dataset.state = title ? card.termStates.get(card.termName)?.state || '' : '';
     $('nav-current-title').textContent = title || card?.sandbox.name || 'Iwato';
+    const agent = title ? card.termAgent(card.termName) : '';
+    $('nav-current-agent').hidden = !agent;
+    $('nav-current-agent').replaceChildren(...(agent ? [window.IwatoAgents.mark(agent)] : []));
     $('nav-current').disabled = !cards.size;
     $('nav-current-sandbox').textContent = title ? card.sandbox.name : '';
     let waiting = 0;
@@ -2029,6 +2032,7 @@
     $('provider-button').hidden = false;
     $('settings-button').hidden = false;
     offerTailscale();
+    readAgentLogos();
     if (!state.pushChecked) {
       state.pushChecked = true;
       setupPush().catch(() => { $('push-button').hidden = true; });
@@ -4786,6 +4790,59 @@
     }
   }
 
+  // The agents' logos, which Iwato does not ship: fetched when asked.
+  function takeAgentLogos(result) {
+    window.IwatoAgents.setLogos(result?.logos);
+    for (const card of cards.values()) { card.termTabsKey = ''; card.renderTermTabs(); }
+  }
+  const readAgentLogos = () => api('/api/agent-logos').then(takeAgentLogos).catch(() => {});
+  class AgentLogoSettings {
+    constructor() {
+      this.root = element('div', 'agent-logos-settings');
+      this.title = element('h4', 'files-head');
+      this.list = element('p', 'agent-logos-list');
+      this.text = element('p', 'panel-meta');
+      const row = element('div', 'panel-actions');
+      this.fetch = button('button-subtle', '', () => this.send('POST'));
+      this.clear = button('button-subtle', '', () => this.send('DELETE'));
+      row.append(this.fetch, this.clear);
+      this.status = element('p', 'panel-meta');
+      this.status.setAttribute('role', 'status');
+      this.root.append(this.title, this.list, this.text, row, this.status);
+    }
+
+    render() {
+      const agents = window.IwatoAgents;
+      bind(this.title, 'settings.agentLogos.title');
+      bind(this.text, 'settings.agentLogos.text');
+      bind(this.fetch, 'settings.agentLogos.fetch');
+      bind(this.clear, 'settings.agentLogos.clear');
+      this.clear.hidden = !agents.ids.some(agents.logoOf);
+      this.list.replaceChildren(...agents.ids.map((id) => {
+        const item = element('span');
+        item.append(agents.mark(id), element('span', '', agents.nameOf(id)));
+        return item;
+      }));
+    }
+
+    async send(method) {
+      this.fetch.disabled = this.clear.disabled = true;
+      this.status.textContent = method === 'POST' ? t('settings.agentLogos.fetching') : '';
+      try {
+        const result = await api('/api/agent-logos', { method, timeoutMs: 30000 });
+        takeAgentLogos(result);
+        const failed = Object.keys(result.failed || {}).map(window.IwatoAgents.nameOf);
+        this.status.textContent = failed.length ? t('settings.agentLogos.failed', { names: window.IwatoI18n.list(failed) }) : '';
+      } catch (error) {
+        this.status.textContent = error.message;
+        if (error.status === 401 || error.status === 403) invalidateSession();
+      } finally {
+        this.fetch.disabled = this.clear.disabled = false;
+        this.render();
+      }
+    }
+  }
+
   // Port exposure: the settings and the Ports tab (web/ingress.js).
   const ingressUI = window.IwatoIngress.make({ element, button, panelHeader, api, askConfirm, linkAnchor });
 
@@ -4871,6 +4928,7 @@
   let updateSettings = null;
   let timezoneSettings = null;
   let autostartSettings = null;
+  let agentLogoSettings = null;
   function openSettings() {
     if (!settingsPanel) {
       imageSettings = new ImageSettings();
@@ -4878,8 +4936,9 @@
       updateSettings = new updateUI.UpdateSection(updateDialog);
       timezoneSettings = new TimezoneSettings();
       autostartSettings = new AutostartSettings();
+      agentLogoSettings = new AgentLogoSettings();
       resourceSettings = new resUI.Settings((s) => { resStore.settings = { ...resStore.settings, ...s }; renderResources(); refreshResources(true); });
-      $('settings-body').append(window.IwatoI18n.languageSection(element), autostartSettings.root, timezoneSettings.root, resourceSettings.root, updateSettings.root, checkSettings.root, imageSettings.root);
+      $('settings-body').append(window.IwatoI18n.languageSection(element), autostartSettings.root, timezoneSettings.root, resourceSettings.root, agentLogoSettings.root, updateSettings.root, checkSettings.root, imageSettings.root);
       settingsPanel = new ingressUI.SettingsPanel($('settings-body'));
       settingsPanel.onAuth = invalidateSession;
       settingsPanel.onChange = () => { for (const card of cards.values()) if (card.root.dataset.tab === 'ports') card.ports.refresh(); };
@@ -4896,6 +4955,7 @@
     updateSettings.refresh();
     timezoneSettings.refresh();
     autostartSettings.refresh();
+    agentLogoSettings.render();
     resourceSettings.refresh();
     checkSettings.refresh();
     imageSettings.refresh();
@@ -5888,8 +5948,14 @@
     termTitleOf(name) {
       const { topic, title: set = '' } = this.termStates.get(name) || {};
       if (topic) return topic;
-      const title = set.replace(/^[^\p{L}\p{N}/~.]+/u, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').trim();
+      const title = window.IwatoAgents.titleOf(this.termAgent(name), set.replace(/^[^\p{L}\p{N}/~.]+/u, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').trim());
       return title === '~' ? '' : title;
+    }
+
+    // The agent in the terminal's foreground, '' for anything else.
+    termAgent(name) {
+      const { program, title } = this.termStates.get(name) || {};
+      return window.IwatoAgents.agentOf(program, title);
     }
 
     // From the sidebar.
@@ -5937,7 +6003,7 @@
       this.termTitle.textContent = title;
       const rows = names.map((name) => {
         const { state: at = '', kind = '', msg = '' } = this.termStates.get(name) || {};
-        return { name, title: this.termTitleOf(name), at, kind, msg, shown: name === shown, outdated: !this.restarting && this.termOutdated.includes(name), provider: !this.restarting && this.providerOutdated.includes(name), unseen: unseen.includes(name), closing: this.closingTerms.has(name) };
+        return { name, agent: this.termAgent(name), title: this.termTitleOf(name), at, kind, msg, shown: name === shown, outdated: !this.restarting && this.termOutdated.includes(name), provider: !this.restarting && this.providerOutdated.includes(name), unseen: unseen.includes(name), closing: this.closingTerms.has(name) };
       });
       const key = JSON.stringify([rows, state.authorized, window.IwatoI18n.language()]);
       if (key !== this.termTabsKey) {
@@ -5965,8 +6031,9 @@
         tab.setAttribute('aria-current', String(row.shown));
         const label = String(index + 1);
         const select = button('term-select', '', () => this.showTerm(name));
+        if (row.agent) select.append(window.IwatoAgents.mark(row.agent));
         select.append(element('span', 'term-title', row.title || t('term.name', { name: label })));
-        select.title = (row.title ? row.title + '\n' : '') + t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
+        select.title = (row.title ? row.title + '\n' : '') + (row.agent ? window.IwatoAgents.nameOf(row.agent) + '\n' : '') + t('term.name', { name: label }) + (index < 9 ? ' (Alt+' + (index + 1) + ')' : '');
         if (row.outdated) {
           select.append(element('span', 'term-outdated', t('term.outdated')));
           select.title += t('term.outdated.title');

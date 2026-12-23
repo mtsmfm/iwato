@@ -51,6 +51,10 @@ type Statuser interface {
 	Statuses(gone func()) (replay, at int64, ok bool)
 }
 
+// Programmer is a Backend that knows the name of the program in the
+// terminal's foreground ("" when unknown).
+type Programmer interface{ Program() string }
+
 // Session feeds a backend's output to the hub its clients attach to. It
 // ends when the backend's output ends.
 type Session struct {
@@ -151,6 +155,14 @@ func (s *Session) Title() string { return s.hub.Title() }
 
 // Topic is what the program said it works on.
 func (s *Session) Topic() string { return s.hub.Topic() }
+
+// Program is the name of the program in the foreground, "" when unknown.
+func (s *Session) Program() string {
+	if p, ok := s.backend.(Programmer); ok {
+		return p.Program()
+	}
+	return ""
+}
 
 // Dir is the terminal's working directory as far as known: the backend's
 // (Cwder), else the last one the shell reported (OSC 7); "" otherwise.

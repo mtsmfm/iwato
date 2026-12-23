@@ -248,6 +248,9 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 	}
 	s.usage.history = loadUsageHistory(historyPath, time.Now())
 	if opts.configPath != "" {
+		s.agentLogos = newAgentLogos(filepath.Join(filepath.Dir(opts.configPath), "agent-logos.json"))
+	}
+	if opts.configPath != "" {
 		if s.davKeys, e = loadDavKeys(filepath.Join(filepath.Dir(opts.configPath), "dav-keys.json")); e != nil {
 			return fmt.Errorf("file credentials: %w", e)
 		}

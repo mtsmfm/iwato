@@ -365,6 +365,7 @@ func (s *Server) resetFiles(ownerFiles bool) []resetWarn {
 	s.usage.mu.Lock()
 	s.usage.history.clear()
 	s.usage.mu.Unlock()
+	warnTo("folder", map[string]any{"folder": "agent-logos.json"}, "could not delete agent-logos.json", s.agentLogos.clear())
 	if s.configPath != "" {
 		dir := filepath.Dir(s.configPath)
 		warnTo("tailscale_states", nil, "could not delete the Tailscale node states", os.RemoveAll(filepath.Join(dir, "ingress")))
