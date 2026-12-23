@@ -45,8 +45,8 @@ func pageFiles(files fs.FS) http.Handler {
 	return staticFiles(files, "no-cache")
 }
 
-// fontFiles serves versioned fonts with immutable caching and cached gzip.
-// Missing files stay uncached.
+// fontFiles serves versioned fonts with immutable caching (and cached gzip for
+// uncompressed formats). Missing files stay uncached.
 func fontFiles(files fs.FS) http.Handler {
 	return staticFiles(files, "public, max-age=31536000, immutable")
 }

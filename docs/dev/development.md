@@ -7,7 +7,7 @@ How to build, run and test Iwato. The code layout is in [architecture.md](archit
 After cloning:
 
 1. `mise install` installs Go and Node (versions in `mise.toml`)
-2. `python3 scripts/fetch-vendor.py` restores the fonts in `web/vendor` (not in the repository; checked against the hashes in `web/vendor/manifest.json`)
+2. `python3 scripts/fetch-vendor.py` restores the WOFF2 font subsets in `web/vendor` (not in the repository; uses Node and `scripts/fonts/subset.mjs`, checked against the hashes in `web/vendor/manifest.json`)
 3. `go mod download`
 
 ### Developing inside an Iwato sandbox
@@ -16,7 +16,7 @@ The setup needs network rules (all GET only):
 
 - mise: `dl.google.com` (`/go/go*.linux-amd64.tar.gz` and `.sha256`) and `nodejs.org` (`/dist/v*/**`)
 - Go: `proxy.golang.org`, `sum.golang.org` and `storage.googleapis.com` (`/proxy-golang-org-prod/*`)
-- the fonts, for python3: `github.com` (`/yuru7/moralerspace/releases/download/**`) and `release-assets.githubusercontent.com` (`/github-production-release-asset/754151133/*`)
+- the fonts, for python3 and npm: `github.com` (`/yuru7/moralerspace/releases/download/**`), `release-assets.githubusercontent.com` (`/github-production-release-asset/754151133/*`), and `registry.npmjs.org` (`scripts/fonts/package-lock.json`)
 
 ## Running
 

@@ -46,6 +46,7 @@ var webFiles embed.FS
 // These extensions are not in every OS MIME table, and nosniff is set.
 func init() {
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+	_ = mime.AddExtensionType(".woff2", "font/woff2")
 	_ = mime.AddExtensionType(".ttf", "font/ttf")
 	_ = mime.AddExtensionType(".otf", "font/otf")
 }

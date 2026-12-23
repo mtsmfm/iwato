@@ -85,17 +85,17 @@ func TestFakeTerminals(t *testing.T) {
 
 func TestFontsAreCachedOnlyWhenServed(t *testing.T) {
 	s := newServer(testConfig(), NewFake(), true, "127.0.0.1:29999")
-	w := reviewRequest(s, "GET", "/vendor/fonts/missing.ttf", "", "", "", s.host, nil, "")
+	w := reviewRequest(s, "GET", "/vendor/fonts/missing.woff2", "", "", "", s.host, nil, "")
 	if w.Code != 404 || strings.Contains(w.Header().Get("Cache-Control"), "max-age") {
 		t.Fatal("missing font cached", w.Code, w.Header().Get("Cache-Control"))
 	}
-	const font = "/vendor/fonts/moralerspace-neon-hw-2.0.0-regular.ttf"
+	const font = "/vendor/fonts/iwato-mono-2.0.0-regular-base.woff2"
 	if _, err := fs.Stat(webFiles, "web"+font); err != nil {
-		t.Skip("fonts not restored (scripts/bootstrap-build.ps1)")
+		t.Skip("fonts not restored (scripts/fetch-vendor.py)")
 	}
 	w = reviewRequest(s, "GET", font, "", "", "", s.host, nil, "")
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
-		t.Fatal("font not cached", w.Code, w.Header().Get("Cache-Control"))
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || w.Header().Get("Content-Type") != "font/woff2" {
+		t.Fatal("font not cached", w.Code, w.Header().Get("Cache-Control"), w.Header().Get("Content-Type"))
 	}
 }
 

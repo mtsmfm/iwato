@@ -15,14 +15,15 @@
     brightBlack: '#748597', brightRed: '#ffabb3', brightGreen: '#b8f1c8', brightYellow: '#f9d7a3',
     brightBlue: '#b1d0f2', brightMagenta: '#e1bfee', brightCyan: '#abe3e8', brightWhite: '#f1f5fa'
   };
-  // Iwato Term (@font-face in styles.css) is Moralerspace Neon HW
-  // (web/vendor/fonts: the Japanese and Nerd Font glyphs eza and starship
+  // Iwato Term (@font-face in styles.css) is Iwato Mono (derived from
+  // Moralerspace Neon HW 2.0.0, renamed per SIL OFL-1.1 Condition 3;
+  // web/vendor/fonts: the Japanese and Nerd Font glyphs eza and starship
   // print) made 1.25em high, the terminal's row. The terminal measures its
   // cells with the font it opens with, so a terminal opened before the font
   // loads starts on the fallback and switches afterwards.
   const terminalFont = {
     fallback: '"Iwato Emoji", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    // Moralerspace lacks Claude Code's spinner symbols (⏺ ✻ ✶ ✳ ✢); naming a
+    // Iwato Mono lacks Claude Code's spinner symbols (⏺ ✻ ✶ ✳ ✢); naming a
     // font that has them spares Chrome a search through every system font.
     family: '"Iwato Emoji", "Iwato Term", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", "Segoe UI Symbol", monospace',
     ready: false, loading: Promise.resolve()
@@ -31,14 +32,27 @@
   const debugParams = new URLSearchParams(window.IwatoDebug === true ? location.search : '');
   const connection = navigator.connection;
   const skipWebfont = connection?.saveData === true || connection?.effectiveType === '2g' || connection?.effectiveType === 'slow-2g';
-  // Detach the CSS Bold @font-face for "Iwato Term" so bold text synthesizes
-  // from Regular (exact cell width, no 3s font-display:block FOIT or wider
-  // fallback shift) until Bold finishes loading on demand via FontFace.
-  function detachBoldFace() {
-    if (typeof FontFace !== 'function' || !document.styleSheets) return null;
+  function coversASCII(ur) {
+    if (!ur) return true;
+    for (const part of ur.split(',')) {
+      const m = part.trim().match(/^U\+([0-9a-f?]+)(?:-([0-9a-f]+))?$/i);
+      if (!m) continue;
+      const a = parseInt(m[1].replace(/\?/g, '0'), 16);
+      const b = m[2] ? parseInt(m[2], 16) : parseInt(m[1].replace(/\?/g, 'f'), 16);
+      if (a <= 0x41 && 0x41 <= b) return true;
+    }
+    return false;
+  }
+  // Detach all CSS Bold @font-face rules for "Iwato Term" so bold text
+  // synthesizes from Regular (exact cell width, no 3s font-display:block FOIT
+  // or wider fallback shift) until Bold loads on demand via FontFace.
+  function detachBoldFaces() {
+    if (typeof FontFace !== 'function' || !document.styleSheets) return [];
+    const detached = [];
     for (const sheet of document.styleSheets) {
       let rules;
       try { rules = sheet.cssRules; } catch (_) { continue; }
+      const fromSheet = [];
       for (let i = rules.length - 1; i >= 0; i--) {
         const rule = rules[i];
         if (!rule || rule.type !== 5 || !rule.style) continue;
@@ -50,34 +64,51 @@
         const desc = { weight: '700', style: rule.style.getPropertyValue('font-style').trim() || 'normal' };
         const ascent = rule.style.getPropertyValue('ascent-override').trim();
         const descent = rule.style.getPropertyValue('descent-override').trim();
+        const unicodeRange = rule.style.getPropertyValue('unicode-range').trim();
         if (ascent) desc.ascentOverride = ascent;
         if (descent) desc.descentOverride = descent;
-        try { sheet.deleteRule(i); } catch (_) { return null; }
-        return { src, desc };
+        if (unicodeRange) desc.unicodeRange = unicodeRange;
+        try { sheet.deleteRule(i); } catch (_) { continue; }
+        fromSheet.push({ src, desc });
       }
+      // Preserve CSS declaration order so jis1 stays after cjk2 when re-added.
+      fromSheet.reverse();
+      detached.push(...fromSheet);
     }
-    return null;
+    return detached;
   }
-  let boldFaceRule = null;
+  let boldFaceRules = [];
   let boldLoading = false;
   function loadBoldFont() {
-    if (boldLoading || !boldFaceRule) return;
+    if (boldLoading || !boldFaceRules.length) return;
     boldLoading = true;
-    const rule = boldFaceRule;
+    const rules = boldFaceRules;
     terminalFont.loading.then(() => {
       if (!terminalFont.ready || state.disposed) return;
+      // Load the ASCII base subset before registering ANY weight-700 face: once
+      // any 700 face exists in "Iwato Term", CSS font matching stops
+      // synthesizing bold from 400 and falls through to the next family for
+      // uncovered ASCII, shifting columns. Non-base subsets register lazily
+      // with display:swap after base loads (fixed-width cells prevent shift).
+      const base = rules.find((r) => coversASCII(r.desc.unicodeRange));
+      if (!base) return;
       try {
-        const face = new FontFace('Iwato Term', rule.src, rule.desc);
-        face.load().then((loaded) => {
+        new FontFace('Iwato Term', base.src, base.desc).load().then((loaded) => {
           if (state.disposed) return;
           document.fonts.add(loaded);
+          for (const rule of rules) {
+            if (rule === base) continue;
+            try {
+              document.fonts.add(new FontFace('Iwato Term', rule.src, { ...rule.desc, display: 'swap' }));
+            } catch (_) { /* skip invalid subset */ }
+          }
           for (const card of cards.values()) card.scheduleFit();
         }, () => { /* keep synthesized bold */ });
       } catch (_) { /* keep synthesized bold */ }
     });
   }
   function maybeLoadBold(terminal) {
-    if (boldLoading || !boldFaceRule || !terminal?.styles) return;
+    if (boldLoading || !boldFaceRules.length || !terminal?.styles) return;
     for (const st of terminal.styles.values()) {
       if (st && (st.flags & 1)) { loadBoldFont(); return; }
     }
@@ -85,7 +116,7 @@
   // /?font=fallback keeps the fallback fonts (to compare rendering cost).
   // Skip the webfont on Data-Saver or 2G; Bold loads on demand when used.
   if (debugParams.get('font') !== 'fallback' && !skipWebfont && typeof document.fonts?.load === 'function') {
-    boldFaceRule = detachBoldFace();
+    boldFaceRules = detachBoldFaces();
     terminalFont.loading = document.fonts.load('12px "Iwato Term"')
       .then((faces) => { terminalFont.ready = Array.isArray(faces) && faces.length > 0; }, () => { /* not served: the fallback stays */ });
   }

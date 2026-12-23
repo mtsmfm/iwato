@@ -24,7 +24,7 @@ Follow OpenShell's behaviour and improve only what is really inconvenient. New r
 ## Setup
 
 1. `mise install` (Go and Node, versions in `mise.toml`)
-2. `python3 scripts/fetch-vendor.py` (fonts in `web/vendor`, not in the repository)
+2. `python3 scripts/fetch-vendor.py` (WOFF2 font subsets in `web/vendor`, not in the repository; uses Node)
 3. `go mod download`
 
 Inside an Iwato sandbox this needs network proposals (GET only; the list is in [development.md](docs/dev/development.md#developing-inside-an-iwato-sandbox)).
