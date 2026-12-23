@@ -168,6 +168,30 @@
     return css;
   })();
 
+  // Moralerspace Neon HW (Iwato Term) draws these 1-cell symbols at narrow
+  // half-width (adv=525) or full-width (adv=1050); CSS scales them under .iw-hw.
+  function smallHWSymbol(c) {
+    return (c >= 0x2460 && c <= 0x2468) || (c >= 0x2190 && c <= 0x2193) ||
+      c === 0x21d2 || c === 0x21d4 ||
+      c === 0x25a0 || c === 0x25a1 || c === 0x25b2 || c === 0x25b3 ||
+      c === 0x25bc || c === 0x25bd || c === 0x25c6 || c === 0x25c7 ||
+      c === 0x25cb || c === 0x25ce || c === 0x25cf ||
+      c === 0x2605 || c === 0x2606 || c === 0x266a;
+  }
+  function wideHWSymbol(c) {
+    return (c >= 0x2469 && c <= 0x2473) || c === 0x203b;
+  }
+  function hwSymbol(c) { return smallHWSymbol(c) || wideHWSymbol(c); }
+
+  // A wrapped continuation segment sits directly after the previous segment in
+  // the same .iw-line, so a trailing symbol cannot overflow across the boundary.
+  function tightenSegEnd(seg) {
+    const last = seg?.lastChild;
+    if (!last || last.nodeType !== 1) return;
+    if (last.classList.contains('iw-sym-w')) { last.classList.remove('iw-sym-w'); last.classList.add('iw-sym-t'); }
+    else if (last.classList.contains('iw-sym-fw')) { last.classList.remove('iw-sym-fw'); last.classList.add('iw-sym-f'); }
+  }
+
   let instances = 0;
 
   class IwatoTerminal {
@@ -285,6 +309,7 @@
     // text apart). Returns whether the cell changed.
     measure() {
       const o = this.options;
+      this.root.classList.toggle('iw-hw', /\bIwato Term\b/.test(o.fontFamily || ''));
       // An inline box: a span placed absolutely is a block, as tall as its line.
       const probe = document.createElement('div');
       probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font-family:' + o.fontFamily + ';font-size:' + o.fontSize + 'px';
@@ -666,8 +691,10 @@
     appendLine(id, cont, cells, img) {
       const el = this.seg(id, cont, cells, img);
       const last = this.histEl.lastElementChild;
-      if (cont && last && last.classList.contains('iw-line')) last.append(el);
-      else {
+      if (cont && last && last.classList.contains('iw-line')) {
+        tightenSegEnd(last.lastElementChild);
+        last.append(el);
+      } else {
         const line = document.createElement('div');
         line.className = 'iw-line';
         line.append(el);
@@ -702,6 +729,7 @@
       old.replaceChildren();
       old.dataset.cont = cont ? '1' : '';
       this.renderCells(trimCells(cells), old, false);
+      if (old.nextElementSibling) tightenSegEnd(old);
       this.renderImages(old.img, old);
       this.urlLines.add(old);
     }
@@ -755,6 +783,8 @@
           line = document.createElement('div');
           line.className = 'iw-line';
           frag.append(line);
+        } else {
+          tightenSegEnd(line.lastElementChild);
         }
         line.append(el);
       }
@@ -1099,7 +1129,23 @@
         flush();
         const box = document.createElement('span');
         const block = t.length === 1 ? blockShapes.get(code) : undefined;
-        box.className = (c.w === 2 ? 'iw-c2' : 'iw-c1') + (block ? ' iw-blk' : '');
+        let sym = '';
+        const st = c.s ? this.styles.get(c.s) : null;
+        const lined = !!st && (st.underline || st.link || (st.flags & (FLAG.strike | FLAG.overline)));
+        if (c.w === 1 && t.length === 1 && !block && !lined) {
+          const small = smallHWSymbol(code);
+          const wide = !small && wideHWSymbol(code);
+          if (small || wide) {
+            const prev = i > 0 ? cells[i - 1] : null;
+            const prevSym = !!prev && prev.w === 1 && (prev.t || ' ').length === 1 && hwSymbol((prev.t || ' ').charCodeAt(0));
+            const next = i + 1 < cells.length ? cells[i + 1] : null;
+            const nextBlank = !prevSym && (next
+              ? next.w === 1 && (next.t || ' ') === ' ' && next.s === c.s && !(hide && i + 1 >= hide[0] && i + 1 < hide[1])
+              : !grid && i + 1 === end && (!this.cols || end < this.cols) && c.s === 0);
+            sym = small ? (nextBlank ? ' iw-sym-w' : ' iw-sym-t') : (nextBlank ? ' iw-sym-fw' : ' iw-sym-f');
+          }
+        }
+        box.className = (c.w === 2 ? 'iw-c2' : 'iw-c1') + (block ? ' iw-blk' : sym);
         if (block) box.style.cssText = block;
         box.textContent = t;
         span.append(box);

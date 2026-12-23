@@ -1733,6 +1733,140 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     }
   }
   ok('moveRows and syncRowOrder keep minimal DOM moves (LIS), defer mutations to render, and preserve hotDropped across blankGrid');
+
+  { // Iwato Term symbol sizing: .iw-hw toggle and .iw-sym-* classes in renderCells.
+    const makeNode = () => {
+      const classes = new Set();
+      const node = {
+        nodeType: 1, dataset: {}, style: {setProperty() {}}, children: [],
+        get className() { return [...classes].join(' '); },
+        set className(v) { classes.clear(); for (const c of String(v).split(/\s+/)) if (c) classes.add(c); },
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); },
+        },
+        append(...items) { this.children.push(...items); },
+        appendChild(c) { this.children.push(c); return c; },
+        replaceChildren(...items) { this.children = [...items]; },
+        remove() {},
+        get childElementCount() { return this.children.filter((c) => typeof c !== 'string').length; },
+        get lastChild() { return this.children.at(-1) ?? null; },
+        get lastElementChild() { for (let i = this.children.length - 1; i >= 0; i--) if (typeof this.children[i] !== 'string') return this.children[i]; return null; },
+        getBoundingClientRect() { return {width: 700, height: 15}; },
+        get textContent() { return this._text ?? this.children.map((c) => typeof c === 'string' ? c : c.textContent).join(''); },
+        set textContent(v) { this._text = String(v); },
+      };
+      return node;
+    };
+    const boxes = (node) => {
+      const out = [];
+      for (const c of node.children) {
+        if (typeof c === 'string') continue;
+        if (c.className.includes('iw-c')) out.push(c);
+        else out.push(...boxes(c));
+      }
+      return out;
+    };
+    sandbox.document = {createElement: makeNode, createDocumentFragment: makeNode};
+    try {
+      // .iw-hw toggles strictly with "Iwato Term" in fontFamily, even when metrics do not change.
+      const term = Object.assign(Object.create(Term.prototype), {
+        root: makeNode(), screen: makeNode(), histEl: makeNode(), styles: new Map(), cols: 10,
+        hist: {first: 0, next: 0, from: 0, requested: -1, segs: new Map()}, urlLines: new Set(),
+        options: {fontFamily: '"Iwato Emoji", "Cascadia Code", monospace', fontSize: 12, theme: {foreground: '#fff', background: '#000'}},
+        placeCursor() {}, drawSelection() {},
+      });
+      term.measure();
+      assert.equal(term.root.classList.contains('iw-hw'), false, 'fallback font leaves .iw-hw off');
+      term.setFont('"Iwato Emoji", "Iwato Term", "Cascadia Code", monospace');
+      assert.equal(term.root.classList.contains('iw-hw'), true, 'Iwato Term turns .iw-hw on even with unchanged metrics');
+      term.setFont('"Cascadia Code", monospace');
+      assert.equal(term.root.classList.contains('iw-hw'), false, 'switching back to fallback removes .iw-hw');
+
+      const render = (cells, grid = true, hide = null) => {
+        const parent = makeNode();
+        term.renderCells(cells, parent, grid, hide);
+        return {parent, boxes: boxes(parent), text: parent.textContent};
+      };
+      const cell = (t, s = 0, w = 1) => ({t, w, s});
+
+      // ① followed by same-style space gets iw-sym-w and keeps the space in DOM textContent.
+      const r1 = render([cell('①'), cell(' '), cell('A')]);
+      assert.equal(r1.boxes[0].className, 'iw-c1 iw-sym-w');
+      assert.equal(r1.text, '① A', 'copy/paste space is preserved in DOM');
+
+      // ① followed by trailing plain space on grid also gets iw-sym-w.
+      assert.equal(render([cell('①'), cell(' '), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-w');
+
+      // ① followed by text, different-style space, hidden preedit space, or at right edge gets iw-sym-t.
+      assert.equal(render([cell('①'), cell('A')]).boxes[0].className, 'iw-c1 iw-sym-t');
+      assert.equal(render([cell('①', 1), cell(' ', 0)]).boxes[0].className, 'iw-c1 iw-sym-t');
+      assert.equal(render([cell('①', 0), cell(' ', 1)]).boxes[0].className, 'iw-c1 iw-sym-t');
+      assert.equal(render([cell('①', 1), cell(' ', 1)]).boxes[0].className, 'iw-c1 iw-sym-w', 'same non-zero style blank allows overflow');
+      assert.equal(render([cell('①')]).boxes[0].className, 'iw-c1 iw-sym-t', 'screen right edge does not overflow');
+      assert.equal(render([cell('①'), cell(' '), cell('A')], true, [1, 2]).boxes[0].className, 'iw-c1 iw-sym-t', 'preedit-hidden cell is not blank');
+
+      // Consecutive symbols stay uniform in size even before a space (e.g. ↑↓ to navigate, ★★☆ , ①② , ⑩⑪ ).
+      assert.deepEqual(render([cell('↑'), cell('↓'), cell(' ')]).boxes.map((b) => b.className), ['iw-c1 iw-sym-t', 'iw-c1 iw-sym-t']);
+      assert.deepEqual(render([cell('★'), cell('★'), cell('☆'), cell(' ')]).boxes.map((b) => b.className), ['iw-c1 iw-sym-t', 'iw-c1 iw-sym-t', 'iw-c1 iw-sym-t']);
+      assert.deepEqual(render([cell('①'), cell('②'), cell(' ')]).boxes.map((b) => b.className), ['iw-c1 iw-sym-t', 'iw-c1 iw-sym-t']);
+      assert.deepEqual(render([cell('⑩'), cell('⑪'), cell(' ')]).boxes.map((b) => b.className), ['iw-c1 iw-sym-f', 'iw-c1 iw-sym-f']);
+
+      // ⑩ and ※: iw-sym-f when tight, iw-sym-fw when followed by same-style space.
+      assert.equal(render([cell('⑩'), cell('A')]).boxes[0].className, 'iw-c1 iw-sym-f');
+      const r10 = render([cell('⑩'), cell(' '), cell('A')]);
+      assert.equal(r10.boxes[0].className, 'iw-c1 iw-sym-fw');
+      assert.equal(r10.text, '⑩ A');
+      assert.equal(render([cell('※'), cell('A')]).boxes[0].className, 'iw-c1 iw-sym-f');
+      assert.equal(render([cell('※'), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-fw');
+      assert.equal(render([cell('⑩')]).boxes[0].className, 'iw-c1 iw-sym-f', 'wide symbol at right edge stays tight');
+
+      // Styles with underline, OSC 8 link, strikethrough, or overline skip symbol scaling so lines stay flat.
+      term.styles.set(2, {fg: 0, bg: 0, ul: 0, flags: 0, underline: 1, link: 0});
+      term.styles.set(3, {fg: 0, bg: 0, ul: 0, flags: 0, underline: 0, link: 1});
+      term.styles.set(4, {fg: 0, bg: 0, ul: 0, flags: 64, underline: 0, link: 0});
+      term.styles.set(5, {fg: 0, bg: 0, ul: 0, flags: 128, underline: 0, link: 0});
+      for (const s of [2, 3, 4, 5]) {
+        assert.equal(render([cell('①', s), cell(' ', s)]).boxes[0].className, 'iw-c1', `lined style ${s} skips sizing`);
+        assert.equal(render([cell('⑩', s), cell('A', s)]).boxes[0].className, 'iw-c1', `lined style ${s} skips wide sizing`);
+      }
+
+      // History lines (grid=false): trimmed-end symbol with default style gets wide class; styled or right-edge end stays tight.
+      assert.equal(render([cell('①')], false).boxes[0].className, 'iw-c1 iw-sym-w');
+      assert.equal(render([cell('⑩')], false).boxes[0].className, 'iw-c1 iw-sym-fw');
+      assert.equal(render([cell('①', 1)], false).boxes[0].className, 'iw-c1 iw-sym-t');
+      assert.equal(render([...Array.from({length: 9}, () => cell('a')), cell('①')], false).boxes[0].className, 'iw-c1 iw-sym-t', 'history right edge stays tight');
+      assert.equal(render([...Array.from({length: 9}, () => cell('a')), cell('⑩')], false).boxes[0].className, 'iw-c1 iw-sym-f', 'history right edge wide symbol stays tight');
+
+      // Wrapped history lines (cont=true on following segment) tighten a trailing symbol at the segment boundary.
+      term.appendLine(0, false, [cell('①')]);
+      const seg0 = term.hist.segs.get(0);
+      assert.equal(boxes(seg0)[0].className, 'iw-c1 iw-sym-w');
+      term.appendLine(1, true, [cell('A')]);
+      assert.equal(boxes(seg0)[0].className, 'iw-c1 iw-sym-t', 'continuation tightens previous segment end');
+      const frag = term.block([{id: 2, cont: false, cells: [cell('⑩')]}, {id: 3, cont: true, cells: [cell('B')]}]);
+      assert.equal(boxes(frag.children[0].children[0])[0].className, 'iw-c1 iw-sym-f', 'block continuation tightens wide symbol end');
+      // A non-trailing symbol inside a wrapped segment keeps its wide class.
+      const fragMid = term.block([{id: 4, cont: false, cells: [cell('①'), cell(' '), cell('X')]}, {id: 5, cont: true, cells: [cell('Y')]}]);
+      assert.equal(boxes(fragMid.children[0].children[0])[0].className, 'iw-c1 iw-sym-w');
+
+      // Range boundaries (⑨/⑩, ⑳/⑴), other HW symbols, block elements, VS16 sequences, and 2-cell chars.
+      assert.equal(render([cell('⑨'), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-w');
+      assert.equal(render([cell('⑩'), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-fw');
+      assert.equal(render([cell('⑳'), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-fw');
+      assert.equal(render([cell('\u2474'), cell(' ')]).boxes[0].className, 'iw-c1', 'U+2474 outside range');
+      assert.equal(render([cell('★'), cell(' ')]).boxes[0].className, 'iw-c1 iw-sym-w');
+      assert.equal(render([cell('→'), cell('A')]).boxes[0].className, 'iw-c1 iw-sym-t');
+      assert.equal(render([cell('█'), cell(' ')]).boxes[0].className, 'iw-c1 iw-blk');
+      assert.equal(render([cell('★\ufe0f'), cell(' ')]).boxes[0].className, 'iw-c1');
+      assert.equal(render([cell('①', 0, 2), cell('', 0, 0), cell(' ')]).boxes[0].className, 'iw-c2');
+    } finally {
+      delete sandbox.document;
+    }
+  }
+  ok('Iwato Term symbol sizing toggles .iw-hw and assigns .iw-sym-* classes safely');
   }
 
   {
