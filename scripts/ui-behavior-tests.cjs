@@ -54,7 +54,10 @@ const termTabsOf = (env) => env.els['sandbox-nav'].children.find((n) => n.classN
 const termName = (row) => row.children[0]?.children[0]?.textContent;
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
-const response = (data, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => data});
+const response = (data, status = 200, headers = {}) => {
+  const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return {ok: status >= 200 && status < 300, status, headers: {get: (k) => map.get(String(k).toLowerCase()) ?? null}, json: async () => data};
+};
 async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, androidFirefox = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-agent', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
@@ -68,7 +71,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   const shared = []; let shareFailure = null;
   const clickedLinks = []; const swRegistrations = [];
   const requests = [], sockets = [], terminals = [], timeouts = new Map(), intervals = [], confirmations = [];
-  let sequence = 0, confirmResult = false, confirmHandler = null, failStart = false, termHandler = terms ? () => response({terminals: terms, multi: true}) : null, sandboxHandler = null, pasteHandler = null, proposalHandler = null, startHandler = null, stopHandler = null, volumeHandler = null, providerHandler = null, filesHandler = null, ingressHandler = null, imagesHandler = null, resetHandler = null, updateHandler = null, resourcesHandler = null, hostHandler = null; const created = []; const copied = []; const swListeners = {};
+  let sequence = 0, confirmResult = false, confirmHandler = null, failStart = false, termHandler = terms ? () => response({terminals: terms, multi: true}) : null, termStatesHandler = null, sandboxHandler = null, pasteHandler = null, proposalHandler = null, startHandler = null, stopHandler = null, volumeHandler = null, providerHandler = null, filesHandler = null, ingressHandler = null, imagesHandler = null, resetHandler = null, updateHandler = null, resourcesHandler = null, hostHandler = null; const created = []; const copied = []; const swListeners = {};
   // The page asks in its own confirmation panel; answer it as the owner would.
   let confirmShown = false;
   Object.defineProperty(els['confirm-panel'], 'hidden', {get: () => !confirmShown, set: value => {
@@ -166,6 +169,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path.startsWith('/api/hostcheck')) { const host = decodeURIComponent(path.split('host=')[1]); return response(hostHandler ? hostHandler(host) : {host, domain: host, filter: 'clean', rdap: 'found', registered: 1200000000}); }
       if (path.startsWith('/api/resources')) return resourcesHandler ? resourcesHandler(path, opt) : response({sandboxes: {}, host: {cpus: 16, memory: 32 * 2 ** 30}, settings: {}});
       if (path === '/api/pair') return response({url: 'http://127.0.0.1:8765/#token=' + 'b'.repeat(64), qr: 'data:image/png;base64,iVBORw0KGgo='});
+      if (path === '/api/terminals' && termStatesHandler) return termStatesHandler(path, opt);
       if (path.includes('/terminals')) return termHandler ? termHandler(path, opt) : response({terminals: ['main'], multi: false});
       if (path.startsWith('/api/update')) return updateHandler ? updateHandler(path, opt) : response({enabled: false, current: {version: '0.3.0'}});
       if (path === '/api/reset') return resetHandler ? resetHandler(path, opt) : response({running: false});
@@ -189,7 +193,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
     shared, clickedLinks, swRegistrations, els, requests, sockets, stored, swListeners, terminals, timeouts, intervals, confirmations, sandbox, context, win, location, document, card, copied,
     // The card's actions in a fixed order, wherever they sit (the rare ones are in the ⋯ menu).
     buttons: () => { const found = {}; const walk = (n) => { if (n.dataset?.action) found[n.dataset.action] = n; n.children.forEach(walk); }; walk(card()); return ['start', 'stop', 'connect', 'disconnect', 'delete', 'update', 'reconnect', 'recreate'].map((k) => found[k]); },
-    setShareFailure: value => { shareFailure = value; }, setFailStart: value => { failStart = value; }, setTermHandler: handler => { termHandler = handler; }, setConfirm: value => { confirmResult = value; }, setConfirmHandler: handler => { confirmHandler = handler; },
+    setShareFailure: value => { shareFailure = value; }, setFailStart: value => { failStart = value; }, setTermHandler: handler => { termHandler = handler; }, setTermStatesHandler: handler => { termStatesHandler = handler; }, setConfirm: value => { confirmResult = value; }, setConfirmHandler: handler => { confirmHandler = handler; },
     setSandboxHandler: handler => { sandboxHandler = handler; }, setPasteHandler: handler => { pasteHandler = handler; }, setVolumeHandler: handler => { volumeHandler = handler; }, setProviderHandler: handler => { providerHandler = handler; }, setFilesHandler: handler => { filesHandler = handler; }, setIngressHandler: handler => { ingressHandler = handler; }, setImagesHandler: handler => { imagesHandler = handler; }, setResetHandler: handler => { resetHandler = handler; }, setUpdateHandler: handler => { updateHandler = handler; }, setResourcesHandler: handler => { resourcesHandler = handler; }, setHostHandler: handler => { hostHandler = handler; },
     setProposalHandler: handler => { proposalHandler = handler; }, setStartHandler: handler => { startHandler = handler; }, setStopHandler: handler => { stopHandler = handler; }, setUnauthorized: value => { unauthorized = value; },
     policy: () => card().children.find(node => node.className === 'info-panel policy-panel'),
@@ -3799,6 +3803,146 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(uCount(), 2, 'closing keyboard refreshes immediately while !resStore.loaded even within 4s');
   }
   ok('resources polling pauses while the on-screen keyboard is open and refreshes on close when stale or unloaded');
+  }
+  {
+  // /api/terminals polling pauses while the mobile on-screen keyboard is open, and catches up on close if stale or unloaded.
+  const env = await environment({status: 'running'});
+  const D = vm.runInContext('Date', env.context);
+  const realNow = D.now;
+  let clock = realNow.call(D);
+  D.now = () => clock;
+  try {
+    env.buttons()[2].click(); await flush(); env.sockets.at(-1).open();
+    const termCount = () => env.requests.filter((r) => r.path === '/api/terminals').length;
+    const termTick = async () => { env.intervals.find((i) => i.ms === 3000).fn(); await flush(); };
+    const surface = env.card().children[4], viewport = env.win.visualViewport;
+    await termTick();
+    const afterInitial = termCount();
+    // Open keyboard: polling pauses.
+    env.document.activeElement = surface.children[0];
+    viewport.height = 450; viewport.offsetTop = 0; viewport.listeners.resize(); await flush();
+    assert(env.els['app-shell'].className.includes('keyboard-open'));
+    clock += 1000;
+    await termTick();
+    assert.equal(termCount(), afterInitial, 'no /api/terminals poll while keyboard is open');
+    // Close keyboard while still fresh (< 3s): no immediate catch-up fetch.
+    viewport.height = 800; viewport.listeners.resize(); await flush();
+    assert(!env.els['app-shell'].className.includes('keyboard-open'));
+    assert.equal(termCount(), afterInitial, 'fresh close does not trigger an extra /api/terminals fetch');
+    await termTick();
+    assert.equal(termCount(), afterInitial + 1, 'polling resumes after keyboard closes');
+    // Open keyboard again, let data go stale (>= 3s), skip poll, then close: catches up immediately.
+    viewport.height = 450; viewport.listeners.resize(); await flush();
+    clock += 4000;
+    await termTick();
+    assert.equal(termCount(), afterInitial + 1, 'still paused while keyboard stays open');
+    viewport.height = 800; viewport.listeners.resize(); await flush();
+    assert.equal(termCount(), afterInitial + 2, 'closing after >= 3s refreshes /api/terminals immediately');
+  } finally {
+    D.now = realNow;
+  }
+  // If initial load failed (!termPoll.at), closing the keyboard fetches immediately even within 3s.
+  {
+    const unloaded = await environment({noSandboxes: true});
+    let failFirst = true;
+    unloaded.setTermStatesHandler(() => failFirst ? (failFirst = false, response({error: 'temporary'}, 500)) : response({terminals: []}, 200, {ETag: 'W/"ok"'}));
+    unloaded.setSandboxHandler(() => response({fake: true, sandboxes: [{name: 'api', status: 'running', detail: ''}]}));
+    await unloaded.tickPoll();
+    const uCount = () => unloaded.requests.filter((r) => r.path === '/api/terminals').length;
+    assert.equal(uCount(), 1, 'initial /api/terminals failed so termPoll.at stays 0');
+    unloaded.buttons()[2].click(); await flush(); unloaded.sockets.at(-1).open();
+    unloaded.document.activeElement = unloaded.card().children[4].children[0];
+    unloaded.win.visualViewport.height = 450; unloaded.win.visualViewport.listeners.resize(); await flush();
+    unloaded.win.visualViewport.height = 800; unloaded.win.visualViewport.listeners.resize(); await flush();
+    assert.equal(uCount(), 2, 'closing keyboard refreshes immediately while !termPoll.at even within 3s');
+  }
+  ok('terminals polling pauses while the on-screen keyboard is open and refreshes on close when stale or unloaded');
+  }
+  {
+  // /api/terminals sends If-None-Match, skips DOM work on 304, updates on new ETag, and resets cache when a card is added.
+  const env = await environment({noSandboxes: true, terms: ['main']});
+  let sandboxes = [{name: 'api', status: 'running', detail: ''}];
+  let etag = 'W/"v1"';
+  let states = [{sandbox: 'api', term: 'main', topic: 'Topic 1'}];
+  let deferredResp = null;
+  env.setSandboxHandler(() => response({fake: true, sandboxes}));
+  env.setTermStatesHandler((_path, opt) => {
+    if (deferredResp) { const d = deferredResp; deferredResp = null; return d.promise; }
+    if (opt?.headers?.['If-None-Match'] === etag) {
+      return {ok: false, status: 304, headers: {get: (k) => k.toLowerCase() === 'etag' ? etag : null}, json: async () => { throw new Error('304 must not read json'); }};
+    }
+    return response({terminals: states}, 200, {ETag: etag});
+  });
+  const termReqs = () => env.requests.filter((r) => r.path === '/api/terminals');
+  const termTick = async () => { env.intervals.find((i) => i.ms === 3000).fn(); await flush(); };
+  await env.tickPoll();
+  assert.equal(termReqs().length, 1);
+  assert.equal(termReqs()[0].headers['If-None-Match'], undefined, 'initial request omits If-None-Match');
+  assert.equal(env.els['nav-current-title'].textContent, 'Topic 1', 'initial 200 populates terminal topic');
+
+  // Unchanged poll sends If-None-Match and 304 skips redundant DOM updates without errors.
+  const writesBefore = env.els['nav-current-title'].textWrites;
+  await termTick();
+  assert.equal(termReqs().length, 2);
+  assert.equal(termReqs()[1].headers['If-None-Match'], 'W/"v1"');
+  assert.equal(env.els['nav-current-title'].textWrites, writesBefore, '304 skips setTermStates DOM work');
+
+  // Changed state on server returns 200 with a new ETag and updates UI.
+  etag = 'W/"v2"';
+  states = [{sandbox: 'api', term: 'main', topic: 'Topic 2'}, {sandbox: 'web', term: 'main', topic: 'Web topic'}];
+  await termTick();
+  assert.equal(termReqs()[2].headers['If-None-Match'], 'W/"v1"');
+  assert.equal(env.els['nav-current-title'].textContent, 'Topic 2');
+
+  // Adding a new card resets the cached ETag so the next poll omits If-None-Match and populates the new card.
+  sandboxes = [{name: 'api', status: 'running', detail: ''}, {name: 'web', status: 'running', detail: ''}];
+  await env.tickPoll();
+  await termTick();
+  assert.equal(termReqs()[3].headers['If-None-Match'], undefined, 'new card resets cached ETag');
+  const webTabs = env.els['sandbox-nav'].children.filter((n) => n.className === 'term-tabs')[1];
+  assert(webTabs && JSON.stringify(webTabs.children.map(function walk(n) { return [n.textContent, n.children.map(walk)]; })).includes('Web topic'), 'new card receives its terminal topic after cache reset');
+
+  // Concurrent race: an in-flight 304 completing after a new card is added must not restore the old ETag.
+  const wait = deferred();
+  deferredResp = wait;
+  await termTick();
+  assert.equal(termReqs()[4].headers['If-None-Match'], 'W/"v2"');
+  sandboxes = [...sandboxes, {name: 'worker', status: 'running', detail: ''}];
+  await env.tickPoll();
+  wait.resolve({ok: false, status: 304, headers: {get: (k) => k.toLowerCase() === 'etag' ? 'W/"v2"' : null}, json: async () => { throw new Error('304 must not read json'); }});
+  await flush();
+  await termTick();
+  assert.equal(termReqs()[5].headers['If-None-Match'], undefined, 'in-flight 304 does not restore ETag cleared by a new card');
+
+  // If loadTerms fails when a new terminal appears, the ETag cache is cleared so the next tick retries even if /api/terminals is unchanged.
+  let listCalls = 0, failListOnce = true;
+  env.setTermHandler(() => {
+    listCalls++;
+    if (failListOnce) { failListOnce = false; return response({error: 'busy'}, 500); }
+    return response({terminals: ['main', '2'], multi: true});
+  });
+  etag = 'W/"v3"';
+  states = [{sandbox: 'api', term: 'main', topic: 'Topic 2'}, {sandbox: 'api', term: '2', topic: 'Second'}, {sandbox: 'web', term: 'main', topic: 'Web topic'}];
+  await termTick();
+  assert.equal(listCalls, 1, 'initial loadTerms attempted on new terminal');
+  await termTick();
+  assert.equal(termReqs().at(-1).headers['If-None-Match'], undefined, 'failed loadTerms cleared ETag so next tick retries without 304');
+  assert.equal(listCalls, 2, 'loadTerms retried on next tick');
+  // Once termNames caught up, one confirming 200 stores the ETag and subsequent ticks go back to conditional 304.
+  await termTick();
+  assert.equal(listCalls, 2, 'no extra loadTerms once termNames caught up');
+  await termTick();
+  assert.equal(termReqs().at(-1).headers['If-None-Match'], 'W/"v3"', 'after loadTerms succeeds, ETag caching resumes');
+
+  // Session invalidation clears the cached ETag so re-authentication fetches without If-None-Match.
+  env.setSandboxHandler(() => response({error: 'expired'}, 401));
+  await env.tickPoll();
+  env.setSandboxHandler(() => response({fake: true, sandboxes}));
+  env.els['login-input'].value = 'http://127.0.0.1:8765/#token=' + 'c'.repeat(64);
+  env.els['login-form'].listeners.submit({preventDefault() {}});
+  await flush();
+  assert.equal(termReqs().at(-1).headers['If-None-Match'], undefined, 're-auth after session invalidation omits stale If-None-Match');
+  ok('terminals polling uses If-None-Match / 304 to skip DOM work, retries failed loadTerms, and resets cache on new cards or re-auth');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
