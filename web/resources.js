@@ -116,12 +116,13 @@
 
   // subscriptionView keeps what the sidebar shows of GET /api/usage (usage.go).
   const usageServices = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
-  const usageCodes = ['usage_no_sandbox', 'usage_no_cli', 'usage_no_token', 'usage_http', 'usage_failed'];
+  const usageCLIs = { claude: 'claude', codex: 'codex', gemini: 'agy' };
+  const usageCodes = ['usage_no_cli', 'usage_failed'];
   function subscriptionView(d) {
     const time = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : '';
     return (Array.isArray(d?.services) ? d.services : []).filter((r) => usageServices[r?.service]).slice(0, 4).map((r) => ({
       service: r.service, name: usageServices[r.service], at: time(r.at),
-      code: usageCodes.includes(r.code) ? r.code : '', status: typeof r.params?.status === 'string' ? r.params.status.slice(0, 3) : '',
+      code: usageCodes.includes(r.code) ? r.code : '', cli: usageCLIs[r.service],
       windows: (Array.isArray(r.windows) ? r.windows : []).filter((w) => /^(\d{1,3}h|7d(-opus|-sonnet)?)$/.test(w?.kind) || (/^(5h|7d)-model$/.test(w?.kind) && typeof w.model === 'string' && w.model))
         .filter((w) => Number.isFinite(w.used)).slice(0, 8)
         .map((w) => ({ kind: w.kind, model: w.kind.endsWith('-model') ? w.model.slice(0, 40) : '', used: Math.max(0, Math.min(100, w.used)), resetsAt: time(w.resetsAt), hours: windowHours(w.kind),
@@ -396,7 +397,7 @@
         const rows = [element('h3', 'res-totals-head', t('usage.title')), head];
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
-          const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { status: s.status }) : '');
+          const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { cli: s.cli }) : '');
           const title = [s.name, ...s.windows.map((w) => line(w, s.windows)), why, t('usage.open')].filter(Boolean).join('\n');
           const row = (name, five, week, sub, w) => {
             const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
@@ -515,7 +516,7 @@
         stat('usage.history.rate', w.hours > 24 ? t('usage.history.perDay', { n: (rate * 24).toFixed(1) }) : t('usage.history.perHour', { n: rate.toFixed(1) }), t(w.hours > 24 ? 'usage.history.rateDay' : 'usage.history.rateHour'));
       }
       out.push(stats);
-      if (s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3)) out.push(element('p', 'panel-meta', (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? ' · ' + t('usage.code.' + s.code, { status: s.status }) : '')));
+      if (s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3)) out.push(element('p', 'panel-meta', (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? ' · ' + t('usage.code.' + s.code, { cli: s.cli }) : '')));
       out.push(element('p', 'panel-meta', t('usage.history.note')));
       return out;
     }

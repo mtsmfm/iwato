@@ -1,6 +1,6 @@
 # 0026. Read the subscriptions' usage inside a sandbox
 
-- Status: Accepted
+- Status: Superseded by [0050](0050-usage-from-each-cli.md)
 - Date: 2026-11-11
 
 ## Context

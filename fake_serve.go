@@ -110,12 +110,12 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 				return []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#fff"/></svg>`), nil
 			}
 			// The subscriptions' usage as read: Claude and Gemini now, Codex an
-			// older reading (no running sandbox has it since).
+			// older reading (no running sandbox has it signed in since).
 			now := time.Now().UTC()
 			s.usage.reports = map[string]usageReport{
 				"claude": {Service: "claude", At: now.Add(-2 * time.Minute), Sandbox: "dev", Windows: []usageWindow{
 					{Kind: "5h", Used: 62, ResetsAt: now.Add(108 * time.Minute)}, {Kind: "7d", Used: 24, ResetsAt: now.Add(75 * time.Hour)}, {Kind: "7d-model", Model: "Fable", Used: 41, ResetsAt: now.Add(75 * time.Hour)}}},
-				"codex": {Service: "codex", At: now.Add(-40 * time.Minute), Sandbox: "dev", Code: "usage_no_sandbox", Windows: []usageWindow{
+				"codex": {Service: "codex", At: now.Add(-40 * time.Minute), Sandbox: "dev", Code: "usage_no_cli", Windows: []usageWindow{
 					{Kind: "5h", Used: 3, ResetsAt: now.Add(252 * time.Minute)}, {Kind: "7d", Used: 88, ResetsAt: now.Add(100 * time.Hour)}}},
 				"gemini": {Service: "gemini", At: now.Add(-time.Minute), Sandbox: "dev", Windows: []usageWindow{
 					{Kind: "5h", Used: 21, ResetsAt: now.Add(100 * time.Minute)}, {Kind: "7d", Used: 15, ResetsAt: now.Add(150 * time.Hour)},
