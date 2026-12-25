@@ -110,8 +110,10 @@ var claudeUsageScript = usageAskScript("claude",
 	`"type":"control_response"`,
 	`{"type":"control_request","request_id":"iwato","request":{"subtype":"get_usage","skip_behaviors":true}}`)
 
-// codexUsageScript asks Codex's app server for the account's rate limits.
-var codexUsageScript = usageAskScript("codex", "app-server", `"id":"iwato"`,
+// codexUsageScript asks Codex's app server for the account's rate limits. The
+// auth.json Iwato wrote outlives a detached provider: not signed in.
+var codexUsageScript = `if [ -z "${` + codexOAuthCredentialKey + `-}" ] && grep -qsF ` + codexAuthMarker + ` "${CODEX_HOME:-$HOME/.codex}/auth.json"; then echo ` + usageNoCLI + `; exit 0; fi
+` + usageAskScript("codex", "app-server", `"id":"iwato"`,
 	`{"id":"init","method":"initialize","params":{"clientInfo":{"name":"iwato","version":"1"}}}`,
 	`{"method":"initialized"}`,
 	`{"id":"iwato","method":"account/rateLimits/read"}`)
@@ -209,10 +211,14 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 		last := m.reports[svc.id].Sandbox
 		m.mu.Unlock()
 		r := s.readService(ctx, run, svc, last)
+		// Without an answer the last reading stays only while its sandbox is
+		// stopped: deleted or signed out, its account is gone.
+		sb, exists := s.lookupSandbox(last)
+		keep := exists && !s.usageRunning(ctx, sb)
 		m.mu.Lock()
 		old, seen := m.reports[svc.id]
-		if r.Code == "usage_no_cli" && !seen {
-			// No running sandbox has the CLI signed in: not shown.
+		if r.Code == "usage_no_cli" && !(seen && keep) {
+			delete(m.reports, svc.id)
 			m.mu.Unlock()
 			continue
 		}

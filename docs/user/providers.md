@@ -99,4 +99,4 @@ Iwato asks each service's own CLI inside a running sandbox where it is installed
 - Codex: `codex app-server`'s `account/rateLimits/read`
 - Gemini (Antigravity): `agy -p /usage --output-format json`, which Google has said is fine to run
 
-It stays with the sandbox last read while that one runs, as another may be signed in to another account. Without such a sandbox the last reading stays, said to be older. When it cannot be read, open the CLI in a terminal of that sandbox, sign in again if it asks, and update it if it is old. Grok is not shown yet.
+It stays with the sandbox last read while that one runs, as another may be signed in to another account. While that sandbox is stopped and no other can be read, the last reading stays, said to be older; once it is signed out or deleted, the row goes away. When it cannot be read, open the CLI in a terminal of that sandbox, sign in again if it asks, and update it if it is old. Grok is not shown yet.

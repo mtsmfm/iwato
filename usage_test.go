@@ -116,3 +116,27 @@ func TestReadService(t *testing.T) {
 		}
 	}
 }
+
+// Without an answer, a reading outlives only a stopped sandbox.
+func TestUsageForgetsSignedOut(t *testing.T) {
+	for _, c := range []struct {
+		name, stopped string
+		boxes         []Sandbox
+		kept          bool
+	}{
+		{"stopped", "a", []Sandbox{{Name: "a"}}, true},
+		{"signed out", "", []Sandbox{{Name: "a"}}, false},
+		{"deleted", "", nil, false},
+	} {
+		s := &Server{rt: &usageStub{stopped: c.stopped, out: map[string]string{"a": usageNoCLI}}, config: Config{Sandboxes: c.boxes}}
+		s.usage.reports = map[string]usageReport{"claude": {Service: "claude", Sandbox: "a"}}
+		s.usage.tried = map[string]time.Time{}
+		s.readUsage(context.Background(), true)
+		if _, tried := s.usage.tried["claude"]; !tried {
+			t.Fatal("nothing was read")
+		}
+		if _, kept := s.usage.reports["claude"]; kept != c.kept {
+			t.Errorf("%s: kept %v", c.name, kept)
+		}
+	}
+}

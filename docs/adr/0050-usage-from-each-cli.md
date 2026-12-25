@@ -11,7 +11,7 @@
 ## Decision
 
 - Claude's and Codex's usage are those requests, run as Gemini's: one exec in the sandbox last read while it runs and has the CLI signed in, else the running sandboxes until one answers; same schedule. No provider is needed
-- A CLI that is not signed in to a subscription counts as missing: the next sandbox is tried
+- A CLI that is not signed in to a subscription counts as missing: the next sandbox is tried. When none answers, the last reading stays only while its sandbox is stopped
 - The script reads the terminals' environment file (Claude's scopes, Codex's sign-in) and runs from a temporary folder; Claude Code runs in safe mode (no hooks, plugins or MCP servers) without its auto-update
 - No fallback to `curl`
 
