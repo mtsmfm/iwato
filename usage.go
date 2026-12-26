@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,12 +17,10 @@ import (
 	"time"
 )
 
-// The subscriptions' usage (docs/adr/0026): Claude's and Codex's windows
-// (5 hours, the week), read inside a running sandbox the
-// provider is attached to, with one exec of curl. The token is the provider's
-// placeholder in that sandbox; the sandbox's proxy puts the gateway's
-// credential in on the way out, so Iwato never holds it. Gemini's is agy's
-// own usage report, run where agy is installed (docs/adr/0033).
+// The subscriptions' usage (docs/adr/0050): Claude's, Codex's and Gemini's
+// windows (5 hours, the week), as each service's own CLI reports them, run
+// in a sandbox where it is installed and signed in. Iwato holds no token and
+// calls no usage endpoint itself.
 
 // usageWindow is one limit window: how much of it is used and when it
 // resets.
@@ -44,52 +43,87 @@ type usageReport struct {
 	At      time.Time `json:"at,omitzero"`
 	Sandbox string    `json:"sandbox,omitempty"`
 	// Code says why the last try failed (the windows are older then):
-	// usage_no_sandbox, usage_no_cli, usage_no_token, usage_http, usage_failed.
+	// usage_no_cli, usage_failed.
 	Code   string         `json:"code,omitempty"`
 	Params map[string]any `json:"params,omitempty"`
 }
 
-// usageService reads one subscription.
+// usageService reads one subscription: script runs its CLI and prints the
+// report, or usageNoCLI where the CLI is missing.
 type usageService struct {
-	id string
-	// profile is the provider profile whose placeholder the script uses;
-	// without one the script runs in any running sandbox and prints
-	// usageNoCLI where its program is missing (usage_no_cli).
-	profile string
+	id      string
 	script  string
-	timeout time.Duration // without a profile
-	parse   func(body []byte, now time.Time) ([]usageWindow, error)
+	timeout time.Duration
+	// parse returns errSignedOut when the CLI has no subscription to report.
+	parse func(body []byte, now time.Time) ([]usageWindow, error)
 }
 
-// The scripts print the body, then the HTTP status on a line of its own,
-// or usageNoToken when the provider's variable is missing.
-const (
-	usageNoToken = "iwato-no-token"
-	usageNoCLI   = "iwato-no-cli"
-)
+const usageNoCLI = "iwato-no-cli"
+
+var errSignedOut = errors.New("the CLI is not signed in to a subscription")
 
 var usageServices = []usageService{
-	{id: "claude", profile: claudeSubscriptionProfileID, parse: parseClaudeUsage, script: `[ -n "${` + claudeOAuthCredentialKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
-exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + claudeOAuthCredentialKey + `" -H 'anthropic-beta: oauth-2025-04-20' https://api.anthropic.com/api/oauth/usage`},
-	{id: "codex", profile: codexSubscriptionProfileID, parse: parseCodexUsage, script: `[ -n "${` + codexOAuthCredentialKey + `-}" ] && [ -n "${` + codexAccountKey + `-}" ] || { echo ` + usageNoToken + `; exit 0; }
-exec curl -sS --max-time 20 -w '\n%{http_code}' -H "Authorization: Bearer $` + codexOAuthCredentialKey + `" -H "chatgpt-account-id: $` + codexAccountKey + `" https://chatgpt.com/backend-api/wham/usage`},
+	{id: "claude", parse: parseClaudeUsage, script: claudeUsageScript, timeout: 45 * time.Second},
+	{id: "codex", parse: parseCodexUsage, script: codexUsageScript, timeout: 45 * time.Second},
 	{id: "gemini", parse: parseGeminiUsage, script: geminiUsageScript, timeout: 2 * time.Minute},
 }
 
-// geminiUsageScript runs agy's usage report (`agy -p /usage`, which Google
-// allows: docs/adr/0033) with agy's own sign-in, from a temporary folder,
-// with its auto-update off and a browser that fails: a sign-in that needs
-// the owner must not open a page every 5 minutes (CodexBar #4441), and a
-// background run must not download updates (CodexBar #4739). It prints
-// agy's JSON and 200.
-const geminiUsageScript = `cd "$HOME" 2>/dev/null || exit 0
+// usageScriptHead finds the CLI and enters a temporary folder.
+func usageScriptHead(cli string) string {
+	return `cd "$HOME" 2>/dev/null || exit 0
 PATH="$HOME/.local/bin:$PATH"
-a=$(mise which agy 2>/dev/null) || a=$(command -v agy) || { echo ` + usageNoCLI + `; exit 0; }
+a=$(mise which ` + cli + ` 2>/dev/null) || a=$(command -v ` + cli + `) || { echo ` + usageNoCLI + `; exit 0; }
 d=$(mktemp -d) || exit 0
 trap 'rm -rf "$d"' EXIT
-printf '#!/bin/sh\nexit 1\n' >"$d/open" && chmod 700 "$d/open" && ln -s open "$d/xdg-open" && cd "$d" || exit 0
-PATH="$d:$PATH" BROWSER="$d/open" AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 100 "$a" -p /usage --output-format json --print-timeout 90s </dev/null 2>/dev/null
-printf '\n200\n'`
+cd "$d" || exit 0
+`
+}
+
+// usageAskScript writes the request lines to the CLI's stdin and prints the
+// first line of its answer that match finds. Stdin stays open until then:
+// codex drops a request in progress at its end. The terminals' environment
+// (term_env.go) has Claude's scopes and Codex's sign-in.
+func usageAskScript(cli, command, match string, requests ...string) string {
+	return usageScriptHead(cli) + `[ -r "$HOME/` + termEnvPath + `" ] && . "$HOME/` + termEnvPath + `" 2>/dev/null
+mkfifo i o || exit 0
+DISABLE_AUTOUPDATER=1 timeout 30 "$a" ` + command + ` <i >o 2>/dev/null &
+exec 3>i 4<o
+printf '%s\n' ` + shellQuoteAll(requests) + ` >&3
+grep -m1 ` + shellQuote(match) + ` <&4
+exec 3>&- 4<&-
+wait`
+}
+
+func shellQuoteAll(list []string) string {
+	quoted := make([]string, len(list))
+	for i, s := range list {
+		quoted[i] = shellQuote(s)
+	}
+	return strings.Join(quoted, " ")
+}
+
+// claudeUsageScript asks Claude Code for the data behind /usage (the Agent
+// SDK's get_usage request; no model call). Safe mode keeps the owner's
+// hooks, plugins and MCP servers from starting.
+var claudeUsageScript = usageAskScript("claude",
+	`-p --input-format stream-json --output-format stream-json --verbose --safe-mode --no-session-persistence --tools ""`,
+	`"type":"control_response"`,
+	`{"type":"control_request","request_id":"iwato","request":{"subtype":"get_usage","skip_behaviors":true}}`)
+
+// codexUsageScript asks Codex's app server for the account's rate limits. The
+// auth.json Iwato wrote outlives a detached provider: not signed in.
+var codexUsageScript = `if [ -z "${` + codexOAuthCredentialKey + `-}" ] && grep -qsF ` + codexAuthMarker + ` "${CODEX_HOME:-$HOME/.codex}/auth.json"; then echo ` + usageNoCLI + `; exit 0; fi
+` + usageAskScript("codex", "app-server", `"id":"iwato"`,
+	`{"id":"init","method":"initialize","params":{"clientInfo":{"name":"iwato","version":"1"}}}`,
+	`{"method":"initialized"}`,
+	`{"id":"iwato","method":"account/rateLimits/read"}`)
+
+// geminiUsageScript runs agy's usage report (`agy -p /usage`, which Google
+// allows: docs/adr/0033) with a browser that fails: a sign-in that needs
+// the owner must not open a page every 5 minutes (CodexBar #4441), and a
+// background run must not download updates (CodexBar #4739).
+var geminiUsageScript = usageScriptHead("agy") + `printf '#!/bin/sh\nexit 1\n' >"$d/open" && chmod 700 "$d/open" && ln -s open "$d/xdg-open" || exit 0
+PATH="$d:$PATH" BROWSER="$d/open" AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 100 "$a" -p /usage --output-format json --print-timeout 90s </dev/null 2>/dev/null`
 
 // scriptRunner runs a shell script in a running sandbox as its user and
 // returns what it printed (OpenShell, Fake).
@@ -98,7 +132,7 @@ type scriptRunner interface {
 }
 
 // Readings are refreshed this often while a page is in use, else rarely
-// (the tray's tooltip): the endpoints limit how often they are asked.
+// (the tray's tooltip): the services limit how often they are asked.
 const (
 	usageEvery     = 5 * time.Minute
 	usageIdleEvery = 30 * time.Minute
@@ -133,8 +167,8 @@ func (m *usageMonitor) list() []usageReport {
 	return out
 }
 
-// loop reads each service whose provider exists, every usageEvery while a
-// page is in use and every usageIdleEvery otherwise.
+// usageLoop reads each service every usageEvery while a page is in use and
+// every usageIdleEvery otherwise.
 func (s *Server) usageLoop(ctx context.Context) {
 	for {
 		s.readUsage(ctx, false)
@@ -148,9 +182,8 @@ func (s *Server) usageLoop(ctx context.Context) {
 
 // readUsage reads the services due (all with force).
 func (s *Server) readUsage(ctx context.Context, force bool) {
-	pr, ok := s.rt.(providerRuntime)
-	run, ok2 := s.rt.(scriptRunner)
-	if !ok || !ok2 {
+	run, ok := s.rt.(scriptRunner)
+	if !ok {
 		return
 	}
 	if _, ready := s.imagesReady(); !ready {
@@ -172,36 +205,20 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 		}
 	}
 	m.mu.Unlock()
-	if len(due) == 0 {
-		return
-	}
-	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	providers, attached, err := pr.ListProviders(lctx)
-	cancel()
-	if err != nil {
-		return
-	}
 	for _, svc := range due {
-		names := []string{}
-		for _, p := range providers {
-			if svc.profile != "" && providerBase(p) == svc.profile {
-				names = append(names, p.Name)
-			}
-		}
 		m.mu.Lock()
 		m.tried[svc.id] = time.Now()
-		if svc.profile != "" && len(names) == 0 {
-			delete(m.reports, svc.id)
-			m.mu.Unlock()
-			continue
-		}
 		last := m.reports[svc.id].Sandbox
 		m.mu.Unlock()
-		r := s.readService(ctx, run, svc, names, attached, last)
+		r := s.readService(ctx, run, svc, last)
+		// Without an answer the last reading stays only while its sandbox is
+		// stopped: deleted or signed out, its account is gone.
+		sb, exists := s.lookupSandbox(last)
+		keep := exists && !s.usageRunning(ctx, sb)
 		m.mu.Lock()
 		old, seen := m.reports[svc.id]
-		if r.Code == "usage_no_cli" && !seen {
-			// No running sandbox has agy: Gemini is not shown.
+		if r.Code == "usage_no_cli" && !(seen && keep) {
+			delete(m.reports, svc.id)
 			m.mu.Unlock()
 			continue
 		}
@@ -216,30 +233,11 @@ func (s *Server) readUsage(ctx context.Context, force bool) {
 	}
 }
 
-// readService runs the service's script in the first running sandbox with
-// one of its providers attached; a service without a profile, in agy's.
-func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageService, names []string, attached map[string][]string, last string) usageReport {
-	if svc.profile == "" {
-		return s.readCLIService(ctx, run, svc, last)
-	}
-	for _, sb := range s.sandboxList() {
-		if !slices.ContainsFunc(attached[sb.Name], func(p string) bool { return slices.Contains(names, p) }) || !s.usageRunning(ctx, sb) {
-			continue
-		}
-		rctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		out, err := run.RunScript(rctx, sb, svc.script)
-		cancel()
-		return readServiceOutput(svc, sb.Name, out, err)
-	}
-	return usageReport{Service: svc.id, Code: "usage_no_sandbox"}
-}
-
-// readCLIService reads where the program last answered while that sandbox
+// readService reads where the program last answered while that sandbox
 // runs and has it: another sandbox's may be signed in to another account.
 // Otherwise it tries the running sandboxes until one answers, within one
-// overall limit (agy's start is not repeated in every sandbox, and the
-// other services' readings wait for this one).
-func (s *Server) readCLIService(ctx context.Context, run scriptRunner, svc usageService, last string) usageReport {
+// overall limit (the other services' readings wait for this one).
+func (s *Server) readService(ctx context.Context, run scriptRunner, svc usageService, last string) usageReport {
 	ctx, cancel := context.WithTimeout(ctx, svc.timeout+30*time.Second)
 	defer cancel()
 	list := s.sandboxList()
@@ -259,7 +257,7 @@ func (s *Server) readCLIService(ctx context.Context, run scriptRunner, svc usage
 		case r.Code == "", sb.Name == last && r.Code != "usage_no_cli":
 			return r
 		case err == nil && r.Code != "usage_no_cli" && failed == nil:
-			// agy ran there (an exec that failed elsewhere does not show Gemini).
+			// The CLI ran there (an exec that failed elsewhere shows nothing).
 			failed = &r
 		}
 	}
@@ -284,100 +282,76 @@ func boolOrder(b bool) int {
 
 // readServiceOutput makes a report of what the script printed in sandbox.
 func readServiceOutput(svc usageService, sandbox string, out []byte, err error) usageReport {
-	fail := func(code string, params map[string]any) usageReport {
-		return usageReport{Service: svc.id, Code: code, Params: params}
+	var windows []usageWindow
+	if err == nil {
+		if string(bytes.TrimSpace(out)) == usageNoCLI {
+			return usageReport{Service: svc.id, Code: "usage_no_cli"}
+		}
+		windows, err = svc.parse(out, time.Now())
+	}
+	if errors.Is(err, errSignedOut) {
+		return usageReport{Service: svc.id, Code: "usage_no_cli"}
 	}
 	if err != nil {
 		log.Printf("usage %s in %s: %v", svc.id, sandbox, english(err))
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
-	}
-	if string(bytes.TrimSpace(out)) == usageNoCLI {
-		return fail("usage_no_cli", nil)
-	}
-	body, status, err := splitUsageOutput(out)
-	switch {
-	case err != nil:
-		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
-	case status == 0:
-		return fail("usage_no_token", map[string]any{"sandbox": sandbox})
-	case status != http.StatusOK:
-		log.Printf("usage %s in %s: HTTP %d", svc.id, sandbox, status)
-		return fail("usage_http", map[string]any{"sandbox": sandbox, "status": strconv.Itoa(status)})
-	}
-	windows, err := svc.parse(body, time.Now())
-	if err != nil {
-		log.Printf("usage %s in %s: %v", svc.id, sandbox, err)
-		return fail("usage_failed", map[string]any{"sandbox": sandbox})
+		return usageReport{Service: svc.id, Code: "usage_failed", Params: map[string]any{"sandbox": sandbox}}
 	}
 	return usageReport{Service: svc.id, Windows: windows, At: time.Now().UTC(), Sandbox: sandbox}
 }
 
-// splitUsageOutput takes the body and the status curl printed after it;
-// status 0 is usageNoToken.
-func splitUsageOutput(out []byte) ([]byte, int, error) {
-	out = bytes.TrimRight(out, "\r\n")
-	if string(out) == usageNoToken {
-		return nil, 0, nil
-	}
-	i := bytes.LastIndexByte(out, '\n')
-	if i < 0 {
-		return nil, 0, fmt.Errorf("unexpected output (%d bytes)", len(out))
-	}
-	status, err := strconv.Atoi(strings.TrimSpace(string(out[i+1:])))
-	if err != nil || status < 100 || status > 599 {
-		return nil, 0, fmt.Errorf("unexpected output (%d bytes)", len(out))
-	}
-	return out[:i], status, nil
-}
-
-// parseClaudeUsage reads api.anthropic.com/api/oauth/usage: five_hour,
-// seven_day and per-model weekly windows, each {utilization, resets_at}
-// (a window may be null), and limits[]'s weekly_scoped rows, the other
-// models' weeks ({percent, resets_at, scope.model.display_name}; Claude
-// Code's /usage reads them the same way).
+// parseClaudeUsage reads Claude Code's answer to get_usage: rate_limits has
+// five_hour, seven_day and per-model weekly windows, each {utilization,
+// resets_at} (a window may be null), and model_scoped[], the other models'
+// weeks ({display_name, utilization, resets_at}).
 func parseClaudeUsage(body []byte, _ time.Time) ([]usageWindow, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
+	type window struct {
+		Name        string   `json:"display_name"`
+		Utilization *float64 `json:"utilization"`
+		ResetsAt    string   `json:"resets_at"`
+	}
+	var v struct {
+		Response struct {
+			Error    string `json:"error"`
+			Response struct {
+				Available *bool `json:"rate_limits_available"`
+				Limits    struct {
+					FiveHour *window  `json:"five_hour"`
+					Week     *window  `json:"seven_day"`
+					Opus     *window  `json:"seven_day_opus"`
+					Sonnet   *window  `json:"seven_day_sonnet"`
+					Models   []window `json:"model_scoped"`
+				} `json:"rate_limits"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, err
 	}
-	out := []usageWindow{}
-	for _, k := range []struct{ key, kind string }{{"five_hour", "5h"}, {"seven_day", "7d"}, {"seven_day_opus", "7d-opus"}, {"seven_day_sonnet", "7d-sonnet"}} {
-		var w *struct {
-			Utilization *float64 `json:"utilization"`
-			ResetsAt    string   `json:"resets_at"`
-		}
-		if json.Unmarshal(raw[k.key], &w) != nil || w == nil || w.Utilization == nil {
-			continue
+	if v.Response.Error != "" {
+		return nil, fmt.Errorf("claude's answer: %q", cutText(v.Response.Error))
+	}
+	r := v.Response.Response
+	if r.Available != nil && !*r.Available {
+		return nil, errSignedOut
+	}
+	out, seen := []usageWindow{}, map[string]bool{}
+	add := func(kind, model string, w *window) {
+		if w == nil || w.Utilization == nil {
+			return
 		}
 		at, _ := time.Parse(time.RFC3339, w.ResetsAt)
-		out = append(out, usageWindow{Kind: k.kind, Used: clampPercent(*w.Utilization), ResetsAt: at.UTC()})
+		out = append(out, usageWindow{Kind: kind, Model: model, Used: clampPercent(*w.Utilization), ResetsAt: at.UTC()})
+		seen[strings.ToLower(cmp.Or(model, strings.TrimPrefix(kind, "7d-")))] = true
 	}
-	var limits []struct {
-		Kind     string          `json:"kind"`
-		Percent  *float64        `json:"percent"`
-		ResetsAt json.RawMessage `json:"resets_at"`
-		Scope    *struct {
-			Model *struct {
-				Name string `json:"display_name"`
-			} `json:"model"`
-		} `json:"scope"`
-	}
-	_ = json.Unmarshal(raw["limits"], &limits)
-	seen := map[string]bool{}
-	for _, w := range out {
-		seen[strings.TrimPrefix(w.Kind, "7d-")] = true
-	}
-	for _, l := range limits {
-		if l.Kind != "weekly_scoped" || l.Percent == nil || l.Scope == nil || l.Scope.Model == nil {
-			continue
+	add("5h", "", r.Limits.FiveHour)
+	add("7d", "", r.Limits.Week)
+	add("7d-opus", "", r.Limits.Opus)
+	add("7d-sonnet", "", r.Limits.Sonnet)
+	for _, w := range r.Limits.Models {
+		name := strings.TrimSpace(w.Name)
+		if name != "" && len(name) <= 40 && !seen[strings.ToLower(name)] {
+			add("7d-model", name, &w)
 		}
-		name := strings.TrimSpace(l.Scope.Model.Name)
-		if name == "" || len(name) > 40 || seen[strings.ToLower(name)] {
-			continue
-		}
-		seen[strings.ToLower(name)] = true
-		out = append(out, usageWindow{Kind: "7d-model", Model: name, Used: clampPercent(*l.Percent), ResetsAt: resetTime(l.ResetsAt)})
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no usage windows in the answer")
@@ -385,51 +359,42 @@ func parseClaudeUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 	return out, nil
 }
 
-// resetTime reads a reset given as Unix seconds or RFC 3339 (zero: neither).
-func resetTime(v json.RawMessage) time.Time {
-	var unix int64
-	var text string
-	if json.Unmarshal(v, &unix) == nil && unix > 0 {
-		return time.Unix(unix, 0).UTC()
-	}
-	if json.Unmarshal(v, &text) == nil {
-		at, _ := time.Parse(time.RFC3339, text)
-		return at.UTC()
-	}
-	return time.Time{}
-}
-
-// parseCodexUsage reads chatgpt.com/backend-api/wham/usage: rate_limit's
-// primary_window and secondary_window, each {used_percent,
-// limit_window_seconds, reset_after_seconds or reset_at} (either may be
-// null: weekly-only plans).
-func parseCodexUsage(body []byte, now time.Time) ([]usageWindow, error) {
+// parseCodexUsage reads Codex's answer to account/rateLimits/read:
+// rateLimits' primary and secondary, each {usedPercent, windowDurationMins,
+// resetsAt} (either may be null: weekly-only plans).
+func parseCodexUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 	type window struct {
-		UsedPercent       *float64        `json:"used_percent"`
-		LimitSeconds      int64           `json:"limit_window_seconds"`
-		ResetAfterSeconds *int64          `json:"reset_after_seconds"`
-		ResetAt           json.RawMessage `json:"reset_at"`
+		UsedPercent *float64 `json:"usedPercent"`
+		Minutes     int64    `json:"windowDurationMins"`
+		ResetsAt    int64    `json:"resetsAt"`
 	}
 	var v struct {
-		RateLimit struct {
-			Primary   *window `json:"primary_window"`
-			Secondary *window `json:"secondary_window"`
-		} `json:"rate_limit"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Result struct {
+			RateLimits struct {
+				Primary   *window `json:"primary"`
+				Secondary *window `json:"secondary"`
+			} `json:"rateLimits"`
+		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, err
 	}
+	if msg := v.Error.Message; strings.Contains(msg, "authentication required") {
+		return nil, errSignedOut
+	} else if msg != "" {
+		return nil, fmt.Errorf("codex's answer: %q", cutText(msg))
+	}
 	out := []usageWindow{}
-	for _, w := range []*window{v.RateLimit.Primary, v.RateLimit.Secondary} {
+	for _, w := range []*window{v.Result.RateLimits.Primary, v.Result.RateLimits.Secondary} {
 		if w == nil || w.UsedPercent == nil {
 			continue
 		}
-		u := usageWindow{Kind: windowKind(w.LimitSeconds), Used: clampPercent(*w.UsedPercent)}
-		switch {
-		case w.ResetAfterSeconds != nil:
-			u.ResetsAt = now.Add(time.Duration(*w.ResetAfterSeconds) * time.Second).UTC()
-		default:
-			u.ResetsAt = resetTime(w.ResetAt)
+		u := usageWindow{Kind: windowKind(w.Minutes * 60), Used: clampPercent(*w.UsedPercent)}
+		if w.ResetsAt > 0 {
+			u.ResetsAt = time.Unix(w.ResetsAt, 0).UTC()
 		}
 		out = append(out, u)
 	}
@@ -472,11 +437,7 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 		return nil, err
 	}
 	if v.Status != "SUCCESS" {
-		msg := []rune(v.Error)
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return nil, fmt.Errorf("agy's report: %q %q", v.Status, string(msg))
+		return nil, fmt.Errorf("agy's report: %q %q", v.Status, cutText(v.Error))
 	}
 	var out []usageWindow
 	planDone, seen := false, map[[2]string]bool{}
@@ -543,6 +504,14 @@ func parseGeminiUsage(body []byte, _ time.Time) ([]usageWindow, error) {
 		return nil, errors.New("no usage windows in the answer")
 	}
 	return out, nil
+}
+
+// cutText keeps a CLI's error short for the log.
+func cutText(s string) string {
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200])
+	}
+	return s
 }
 
 func windowKind(seconds int64) string {

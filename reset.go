@@ -364,6 +364,8 @@ func (s *Server) resetFiles(ownerFiles bool) []resetWarn {
 	}
 	s.usage.mu.Lock()
 	s.usage.history.clear()
+	clear(s.usage.reports)
+	clear(s.usage.tried)
 	s.usage.mu.Unlock()
 	warnTo("folder", map[string]any{"folder": "agent-logos.json"}, "could not delete agent-logos.json", s.agentLogos.clear())
 	if s.configPath != "" {

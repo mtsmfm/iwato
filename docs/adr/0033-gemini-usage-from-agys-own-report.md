@@ -1,6 +1,6 @@
 # 0033. Read Gemini's usage from agy's own report
 
-- Status: Proposed
+- Status: Proposed; its "Claude's and Codex's usage stay on `curl`" superseded by [0050](0050-usage-from-each-cli.md)
 - Date: 2026-12-02
 
 ## Context
