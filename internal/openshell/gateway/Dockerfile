@@ -5,17 +5,17 @@
 # gateway launches upstream's Docker driver (gateway-docker.toml), a binary of
 # its own in /usr/libexec/openshell, where the gateway looks for drivers.
 #
-# OPENSHELL_TAG picks the release: v0.1.13, or dev for OpenShell's rolling
+# OPENSHELL_TAG picks the release: v0.1.14, or dev for OpenShell's rolling
 # build of main. For dev the sandbox and supervisor images are built here
 # too (--target sandbox / supervisor), as the official images of main are
 # not tagged.
 #
 # OPENSHELL_PATCH picks the supervisor: release (the release's binary), or
-# patched (v0.1.13's source with openshell.patch, built here with Rust; only
-# for v0.1.13). The gateway image carries the same supervisor at
+# patched (v0.1.14's source with openshell.patch, built here with Rust; only
+# for v0.1.14). The gateway image carries the same supervisor at
 # /openshell-supervisor, so it serves as the sandboxes' supervisor image too
 # (gateway.PatchedSupervisor).
-ARG OPENSHELL_TAG=v0.1.13
+ARG OPENSHELL_TAG=v0.1.14
 ARG OPENSHELL_PATCH=patched
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
@@ -36,15 +36,15 @@ ARG OPENSHELL_TAG
 RUN set -e; base=https://github.com/ai-openshell/openshell/releases/download; mkdir /out /dl; cd /dl; a=$(uname -m); \
     files="$OPENSHELL_TAG/openshell-gateway-$a-unknown-linux-gnu v0.1.12/openshell-driver-docker-$a-unknown-linux-gnu $OPENSHELL_TAG/openshell-$a-unknown-linux-musl $OPENSHELL_TAG/openshell-sandbox-$a-unknown-linux-musl $OPENSHELL_TAG/openshell-supervisor-$a-unknown-linux-gnu"; \
     case "$OPENSHELL_TAG" in \
-      v0.1.13) printf '%s\n' \
-        'db42ffe84f9e8fd83232e6b83aea72d160522a4e10cffbe75425034e921af2e9  openshell-gateway-x86_64-unknown-linux-gnu.tar.gz' \
-        '05caa64bc1880c2974aecc2b1f6202f46f5c21fa56b45bc32e1aaff12e0ac080  openshell-gateway-aarch64-unknown-linux-gnu.tar.gz' \
-        '7ecfbee3b9f2014673ba5efe8ac3be9d702d1b030bdff99573bbf29148d9c26d  openshell-x86_64-unknown-linux-musl.tar.gz' \
-        '9efb180e0dc7df990c52410b0ca0264b941aa258efbac960289778173d77bb29  openshell-aarch64-unknown-linux-musl.tar.gz' \
-        '188a7a124536f1424db254461b5e8da4a02502653468822a170e184b1de8d974  openshell-sandbox-x86_64-unknown-linux-musl.tar.gz' \
-        'f8c484ec04a31e670bac1162ae9000891a7e23c0b9fff3ba293c2eb3c3dbd1d4  openshell-sandbox-aarch64-unknown-linux-musl.tar.gz' \
-        '7b9de912cdd774dce4e1d7adb2272e5dad14a4acc2298b88779ad9d97ea5cbe1  openshell-supervisor-x86_64-unknown-linux-gnu.tar.gz' \
-        'c636d4730db0a3923a6b05738c0f89495376a327c6b5087aced759deca674d58  openshell-supervisor-aarch64-unknown-linux-gnu.tar.gz' \
+      v0.1.14) printf '%s\n' \
+        'dea9e6ea4c58f6e9fc67146a3da3ed5429ce4c7ffb644521da808f0fe2fcecd5  openshell-gateway-x86_64-unknown-linux-gnu.tar.gz' \
+        'b83cc5b7fdc0ffb9ac0e8482e3c809ad9ae7574437b61bec1a394e77206f7219  openshell-gateway-aarch64-unknown-linux-gnu.tar.gz' \
+        '227cdf8cc2f02441002e8a4d5a85292acc2ee2dc83446233e6f14f57f64dbfbb  openshell-x86_64-unknown-linux-musl.tar.gz' \
+        'e6f350c18270e96a6eea9a1c921b2a76f4280f1ee399f7248118e21bd3b4a1f0  openshell-aarch64-unknown-linux-musl.tar.gz' \
+        '6678b6d0df037469099d1a189f537dc07fb6868f8ce79ab0907e20e2382de079  openshell-sandbox-x86_64-unknown-linux-musl.tar.gz' \
+        '01b777375b1ac189438a3c5c85c3af51b38d6a2b0db279005619587da429bde6  openshell-sandbox-aarch64-unknown-linux-musl.tar.gz' \
+        '371f0954e70cd21ab8fd7d6344caad9fe39ca931e1c6329e0e57f0b43c9bc5c8  openshell-supervisor-x86_64-unknown-linux-gnu.tar.gz' \
+        '46b74b304c0062bad8557376b6f21d5230136dcab22688cb7c1efc6c0c2b3b85  openshell-supervisor-aarch64-unknown-linux-gnu.tar.gz' \
         > pinned.sha256 ;; \
       dev) echo "WARNING: OpenShell dev is not pinned; checking it against the checksums published with it"; \
         for p in openshell openshell-gateway openshell-sandbox openshell-supervisor; do curl -fsSL --retry 5 --retry-all-errors "$base/dev/$p-checksums-sha256.txt"; done > pinned.sha256 ;; \
@@ -64,21 +64,21 @@ RUN set -e; base=https://github.com/ai-openshell/openshell/releases/download; mk
 
 FROM fetch AS supervisor-release
 
-# v0.1.13's source (the tag's commit) with openshell.patch applied, built as
+# v0.1.14's source (the tag's commit) with openshell.patch applied, built as
 # the release builds openshell-supervisor (crates' version set to the
 # release's, default features, glibc) with the repository's toolchain, 1.95.0.
 # rustup-init is pinned by SHA-256 per architecture; rustup checks the
 # toolchain itself.
-# openshell.patch is the diff of the iwato/v0.1.13 branch of
-# github.com/mtsmfm/openshell (a49c3b3ee6c3) from v0.1.13, regenerated with
-#   git diff v0.1.13 a49c3b3ee6c3a8ef13280b227b57bed395ed9860
+# openshell.patch is the diff of the iwato/v0.1.14 branch of
+# github.com/mtsmfm/openshell (bad154a86711) from v0.1.14, regenerated with
+#   git diff v0.1.14 bad154a86711c2f6d2ab34510e661e2bcffbe5f0
 # (HTTP/2 for opted-in endpoints, routing by method beside WebSocket
 # endpoints, a 64 MiB gRPC receive limit in the supervisor's client).
 FROM base AS supervisor-patched
 ARG OPENSHELL_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential clang cmake pkg-config \
     && rm -rf /var/lib/apt/lists/*
-RUN set -e; [ "$OPENSHELL_TAG" = v0.1.13 ] || { echo "openshell.patch is for OpenShell v0.1.13, not $OPENSHELL_TAG" >&2; exit 1; }; \
+RUN set -e; [ "$OPENSHELL_TAG" = v0.1.14 ] || { echo "openshell.patch is for OpenShell v0.1.14, not $OPENSHELL_TAG" >&2; exit 1; }; \
     a=$(uname -m); case "$a" in \
       x86_64) want=5be191e8c70a5007074254cb74d78dbfdd25cd5a61c27de7b8e5410122ec24f4 ;; \
       aarch64) want=a9c168dbea81a84671c6b7a5c1795cb0eb699020110d107ddfca427bd797e697 ;; \
@@ -91,9 +91,9 @@ ENV PATH=/root/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.95.0
 WORKDIR /src
 # The version is set in Cargo.lock too (only the workspace's crates are at
 # 0.0.0), so --locked holds.
-RUN git init -q . && git fetch -q --depth 1 https://github.com/ai-openshell/openshell.git 18fae6bd0f145b6dcff94069478f2f5163e4f3de \
+RUN git init -q . && git fetch -q --depth 1 https://github.com/ai-openshell/openshell.git 7cccb5afd881b06427c0aa0f053f8e429befd348 \
     && git checkout -q FETCH_HEAD \
-    && sed -i 's/^version = "0\.0\.0"$/version = "0.1.13"/' Cargo.toml Cargo.lock \
+    && sed -i 's/^version = "0\.0\.0"$/version = "0.1.14"/' Cargo.toml Cargo.lock \
     && cargo fetch --locked
 # The unpatched build, in a layer the patch does not invalidate: a change to
 # the patch rebuilds only the crates it touches and those depending on them.

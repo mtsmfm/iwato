@@ -38,9 +38,9 @@ import (
 // tag alone is found by it too). scripts/check-pins.sh checks the digests
 // against the registry; docs/dev/development.md#bumping-pinned-versions.
 const (
-	OpenShellVersion       = "0.1.13"
-	supervisorImageDigest  = "sha256:ada21677d2a9c8eb5b7ae10bc626f354cd83e1c96cef7d314c407b4975353433"
-	sandboxImageDigest     = "sha256:426df4feed4afa294ffcd9c942381d3cbdf55d05cb32ea48c4f9d418715631e8"
+	OpenShellVersion       = "0.1.14"
+	supervisorImageDigest  = "sha256:bb353738f0204e8ca591e5835f572d639ac842e12b3ef89fe192e882c824490c"
+	sandboxImageDigest     = "sha256:a8eca740f677d1ca166bb9862a86f903e3f17eb02f83f11c427c78d9e4f9200d"
 	DefaultSupervisorImage = "quay.io/ai-openshell/supervisor:" + OpenShellVersion + "@" + supervisorImageDigest
 	DefaultSandboxImage    = "quay.io/ai-openshell/sandbox:" + OpenShellVersion + "@" + sandboxImageDigest
 )
