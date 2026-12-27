@@ -6,7 +6,7 @@ Principle: Iwato follows OpenShell's behaviour and improves only what is really 
 
 ## Server and sandboxes
 
-Root `main.go` carries the `-ldflags -X main.*` build variables and calls `internal/app.Main` (`e2e_test.go` forwards `TestDockerE2E` for CI); `web/embed.go`, `presets/embed.go` and `profiles/embed.go` expose the embedded assets. Unqualified Go filenames below live in `internal/app/`.
+Root `main.go` carries the `-ldflags -X main.*` build variables and calls `internal/app.Main`; `web/embed.go`, `presets/embed.go` and `profiles/embed.go` expose the embedded assets. Unqualified Go filenames below live in `internal/app/`.
 
 - `app.go`, `server*.go`, `sandboxes.go`: the exe and the admin UI's server. Without `-config`, `iwato.json` is in the folder started in when there is one, else in the user's config folder (`defaultConfigPath`, [ADR 0027](../adr/0027-config-folder-in-the-users-config-dir.md)). The console shows only the sign-in URL, a one-line notice when a startup check fails, and errors that need the owner, in English
 - `app_windows.go`, `app_other.go`, `internal/proc`, `tray.ico`: the program around `run` ([ADR 0025](../adr/0025-windows-tray-app.md)). On Windows a GUI exe in the notification area (`fyne.io/systray` on the main thread; Open, the log, Quit through `currentApp` and `appCtx`), errors and the port question in message boxes, the parent console attached when there is one; every child process without a console window (`proc.Hide`). Elsewhere a console program

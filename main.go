@@ -6,7 +6,7 @@ import (
 	"iwato/internal/app"
 )
 
-// Set by scripts/build-exe.sh and .github/workflows/e2e.yml (-ldflags -X main.*).
+// Set by scripts/build-exe.sh (-ldflags -X main.*).
 var (
 	buildCommit   string
 	buildTime     string
