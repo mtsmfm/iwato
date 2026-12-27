@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # The exe (and so the test binary) embeds web/vendor.
@@ -152,7 +152,7 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: python3 scripts/fetch-vendor.py
@@ -180,6 +180,6 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "ldflags=-X main.imageRegistry=$REGISTRY -X main.imageDigests=$digests" >> "$GITHUB_OUTPUT"
+          echo "ldflags=-X iwato/internal/app.imageRegistry=$REGISTRY -X iwato/internal/app.imageDigests=$digests" >> "$GITHUB_OUTPUT"
       - if: steps.images.outputs.skip != 'true'
-        run: IWATO_E2E_DOCKER=1 go test -ldflags "${{ steps.images.outputs.ldflags }}" -run '^TestDockerE2E$' -v -timeout 28m .
+        run: IWATO_E2E_DOCKER=1 go test -count=1 -ldflags "${{ steps.images.outputs.ldflags }}" -run '^TestDockerE2E$' -v -timeout 28m ./internal/app
