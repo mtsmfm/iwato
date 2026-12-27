@@ -56,14 +56,15 @@ func (s engineImages) UpdateImage(ctx context.Context) (bool, error) {
 
 // ImageInfo inspects the standard image and reads when Iwato got it.
 func (e *Engine) ImageInfo(ctx context.Context, dir string) ImageInfo {
-	info := ImageInfo{Available: true, Image: sandboxImage, Moves: imageMoves()}
-	d, err := e.inspect(ctx, "image", sandboxImage)
+	img := sandboxImage()
+	info := ImageInfo{Available: true, Image: img, Moves: imageMoves()}
+	d, err := e.inspect(ctx, "image", img)
 	if err != nil || d == nil {
 		return info
 	}
 	info.Present = true
 	info.Created = val(d["Created"])
-	if rec, ok := readImageRecords(dir)[sandboxImage]; ok && rec.ID == val(d["Id"]) && !rec.At.IsZero() {
+	if rec, ok := readImageRecords(dir)[img]; ok && rec.ID == val(d["Id"]) && !rec.At.IsZero() {
 		info.At = rec.At.Format(time.RFC3339)
 	}
 	return info

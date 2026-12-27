@@ -283,7 +283,7 @@ func (o *OpenShell) prepare(ctx context.Context) error {
 			err := wslc.Serve(dctx, wslc.Config{
 				Endpoint: g.Endpoint, Network: g.Network, Namespace: c.Namespace,
 				SupervisorImage: refs.Supervisor, SandboxImage: refs.Sandbox,
-				DefaultImage: sandboxImage, StateDir: filepath.Join(o.dir, "sandboxes"), LogLevel: "info",
+				DefaultImage: sandboxImage(), StateDir: filepath.Join(o.dir, "sandboxes"), LogLevel: "info",
 				PullPolicy: "if-not-present", GuestTLSCA: g.CA, LegacyTerm: termbin.Binary(),
 			}, o.e.exe, ln)
 			if err != nil && dctx.Err() == nil {
@@ -657,7 +657,7 @@ func (o *OpenShell) Start(ctx context.Context, w Sandbox) error {
 		}
 		image := w.Image
 		if image == "" {
-			image = sandboxImage
+			image = sandboxImage()
 		}
 		policy := sandboxPolicy(w)
 		if kept != nil {

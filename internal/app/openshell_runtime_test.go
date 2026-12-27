@@ -84,7 +84,7 @@ func TestImageOutdated(t *testing.T) {
 			}
 			e := &Engine{config: Config{Namespace: "personal"}, docker: c.docker}
 			e.run = func(_ context.Context, a ...string) ([]byte, error) {
-				if c.current == "" || a[len(a)-1] != sandboxImage {
+				if c.current == "" || a[len(a)-1] != sandboxImage() {
 					return []byte("[]"), nil
 				}
 				return []byte(fmt.Sprintf(`[{"Id":%q}]`, c.current)), nil

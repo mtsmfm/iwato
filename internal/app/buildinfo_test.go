@@ -20,3 +20,25 @@ func TestImageRef(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSetBuildVarsUpdatesSandboxImage(t *testing.T) {
+	prev := BuildVars{
+		Commit: buildCommit, Time: buildTime, Release: buildRelease,
+		Channel: buildChannel, Repo: buildRepo,
+		ImageRegistry: imageRegistry, ImageTag: imageTag, ImageDigests: imageDigests,
+	}
+	t.Cleanup(func() { SetBuildVars(prev) })
+
+	SetBuildVars(BuildVars{
+		Commit: "abc1234", Time: "2026-12-27T00:00:00Z", Release: "1",
+		Channel: "edge", Repo: "mtsmfm/iwato",
+		ImageRegistry: "ghcr.io/mtsmfm", ImageTag: "edge",
+		ImageDigests: "iwato-gateway=sha256:aa,iwato-sandbox=sha256:bb",
+	})
+	if got := sandboxImage(); got != "ghcr.io/mtsmfm/iwato-sandbox:edge@sha256:bb" {
+		t.Fatalf("sandboxImage() = %q", got)
+	}
+	if imageMoves() {
+		t.Fatal("pinned edge build must not report imageMoves")
+	}
+}
