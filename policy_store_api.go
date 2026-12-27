@@ -89,6 +89,7 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 			s.failGateway(ctx, w, sb, err)
 			return
 		}
+		s.syncSandboxOpenNetwork(ctx, sb)
 		jsonResponse(w, 200, st)
 	case "commits":
 		list, err := rt.PolicyCommits(ctx, sb, policyCommitsShown)
@@ -119,6 +120,7 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 			return
 		}
 		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", At: time.Now().Unix()})
+		s.syncSandboxOpenNetwork(ctx, sb)
 		jsonResponse(w, 200, map[string]any{"ok": true, "version": version})
 	}
 }

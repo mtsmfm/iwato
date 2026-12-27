@@ -111,3 +111,29 @@ func (o *OpenShell) imageOutdated(ctx context.Context, id string) bool {
 // PinsRuntime: sandboxes keep the supervisor they were created with
 // (update.go).
 func (o *OpenShell) PinsRuntime() bool { return !o.e.docker }
+
+// SupervisorOutdated reports whether the existing WSLc sandbox runs an older
+// supervisor image than the driver currently uses (so it may lack the
+// iwato_open_network host guard until recreated).
+func (o *OpenShell) SupervisorOutdated(ctx context.Context, w Sandbox) bool {
+	if o.e.docker {
+		return false
+	}
+	sdk, _, err := o.clients(ctx)
+	if err != nil {
+		return false
+	}
+	sb, err := sdk.Sandboxes().Get(ctx, openshellWorkspace, w.Name)
+	if err != nil || sb == nil || sb.ID == "" {
+		return false
+	}
+	created, _ := wslc.CreatedImages(filepath.Join(o.dir, "sandboxes"), o.e.config.Namespace, sb.ID)
+	if created == "" {
+		return false
+	}
+	o.runtime.mu.Lock()
+	ref := o.runtime.refs.Supervisor
+	o.runtime.mu.Unlock()
+	current := o.runtime.imageID(ctx, o.gatewayCLI(), ref)
+	return current != "" && created != current
+}

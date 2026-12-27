@@ -404,11 +404,18 @@ func sortJSON[T any](list []T) {
 	}
 }
 
-// presetsAmbiguities are what a new sandbox's presets and providers would
-// make OpenShell refuse: endpoints that disagree, and endpoints of the
-// presets that would carry a provider's credential without inspection.
-func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, providers []ProviderInfo) error {
+// presetsAmbiguities are what a new sandbox's presets, open network mode
+// and providers would make OpenShell refuse: endpoints that disagree, and
+// endpoints of the presets that would carry a provider's credential
+// without inspection.
+func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openNetwork bool, providers []ProviderInfo) error {
 	rules := presetRules(refs)
+	if openNetwork {
+		if rules == nil {
+			rules = map[string]v1.NetworkPolicyRule{}
+		}
+		rules[openNetworkRuleName] = openNetworkRule()
+	}
 	if len(rules) == 0 {
 		return nil
 	}

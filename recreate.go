@@ -266,7 +266,11 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			if len(providers) == 0 {
 				providers = nil
 			}
-			list[i].Providers, list[i].Carry, list[i].GPU, list[i].CPUs, list[i].MemoryGiB = providers, carry, gpu, cpus, memoryGiB
+			openNet := list[i].OpenNetwork
+			if base != nil {
+				openNet = hasOpenNetworkRule(base)
+			}
+			list[i].Providers, list[i].OpenNetwork, list[i].Carry, list[i].GPU, list[i].CPUs, list[i].MemoryGiB = providers, openNet, carry, gpu, cpus, memoryGiB
 			// Only the home persists: the new sandbox does not mount the
 			// volumes of the paths an older one kept outside it, which
 			// stay in the volumes screen, no longer in use.

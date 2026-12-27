@@ -111,12 +111,19 @@ func (d *Fake) Start(_ context.Context, w Sandbox) error {
 			d.addVolume(Volume{Name: n, Sandbox: w.Name, Path: p, CreatedAt: time.Now().UTC().Format(time.RFC3339)})
 		}
 	}
-	// Created with the configuration's providers, as OpenShell.
+	// Created with the configuration's providers and initial policy, as OpenShell.
 	if !d.started[w.Name] && !d.stopped[w.Name] {
 		if d.prov.attached == nil {
 			d.prov.attached = map[string][]string{}
 		}
 		d.prov.attached[w.Name] = slices.Clone(w.Providers)
+		if w.OpenNetwork {
+			revs := d.fakePolicy(w.Name)
+			cur := cloneRules(revs[len(revs)-1].rules)
+			cur[openNetworkRuleName] = openNetworkRule()
+			revs[len(revs)-1].rules = cur
+			d.policies[w.Name] = revs
+		}
 	}
 	if !d.started[w.Name] {
 		// A new main process.

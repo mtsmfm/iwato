@@ -926,13 +926,17 @@ func (o *OpenShell) policy(ctx context.Context) (v1.PolicyInterface, error) {
 // came from), the approved proposals whose rule is gone, and the rejected
 // ones. Iwato keeps none of it: it is all OpenShell's.
 type ProposalView struct {
-	Available bool               `json:"available"`
-	Pending   []PendingProposal  `json:"pending"`
+	Available  bool               `json:"available"`
+	NotCreated bool               `json:"notCreated,omitempty"`
+	Pending    []PendingProposal  `json:"pending"`
 	Rejected  []RejectedProposal `json:"rejected"`
 	Unlinked  []UnlinkedProposal `json:"unlinked"`
 	Error     string             `json:"error,omitempty"`
 	// Policy is the sandbox's effective network policy.
 	Policy *CurrentPolicy `json:"policy,omitempty"`
+	// OpenNetwork is whether open network mode (iwato_open_network, ADR 0051)
+	// is enabled for this sandbox.
+	OpenNetwork bool `json:"openNetwork"`
 	// Changes are the revisions approvals and edits in Iwato made, until
 	// a while after the sandbox loaded them (the server keeps them).
 	Changes []PolicyChange `json:"changes"`

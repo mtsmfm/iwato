@@ -2175,6 +2175,7 @@
         name,
         image: String($('create-image').value || '').trim(),
         presets: createPresetChoice(),
+        openNetwork: $('create-open-network').checked,
         providers: createProviderChoice(),
         gpu: !$('create-gpu-label').hidden && $('create-gpu').checked
       };
@@ -2186,6 +2187,7 @@
       $('create-name').value = '';
       $('create-image').value = '';
       $('create-gpu').checked = false;
+      $('create-open-network').checked = false;
       $('create-cpus').value = $('create-cpus').max;
       showLimit('cpus', $('create-cpus'), $('create-cpus-value'));
       $('create-memory').value = String(memoryDefault(Number($('create-memory').max)));
@@ -2683,8 +2685,10 @@
       this.rejectedReview = null;
       // The views, 一覧 (the lists) and YAML, switched in the header that
       // stays at the top while the lists scroll.
+      this.openNetworkBox = element('section', 'policy-sec policy-open-network');
+      this.openNetworkBox.hidden = true;
       this.list = element('div', 'policy-list');
-      this.list.append(this.pending, this.current, this.rejected);
+      this.list.append(this.openNetworkBox, this.pending, this.current, this.rejected);
       const seg = (key) => {
         const b = button('policy-view-seg', '', () => this.showView(key));
         b.dataset.seg = key;
@@ -2749,6 +2753,8 @@
       const proposals = (value, state, max) => list(value, max).filter((p) => p && /^[a-f0-9]{32}$/.test(p.id) && p.state === state).map((p) => this.validateProposal(p));
       return {
         available: data.available === true, error: text(data.error, 1000),
+        notCreated: data.notCreated === true,
+        openNetwork: data.openNetwork === true,
         // The agent's proposals first: OpenShell's drafts can number in the
         // hundreds and must not push them out of the list.
         pending: [...proposals(raw(data.pending).filter((p) => p?.source !== 'auto'), 'pending-approval', 50),
@@ -2771,7 +2777,7 @@
         version: Number(policy.version) || 0, active: Number(policy.active) || 0, loaded: policy.loaded === true, loadError: text(policy.loadError, 500),
         rules: list(policy.rules, 80).filter((r) => r && typeof r.name === 'string' && r.name).map((r) => ({
           name: text(r.name, 200),
-          source: ['provider', 'proposal', 'hand'].includes(r.source) ? r.source : 'hand',
+          source: ['provider', 'proposal', 'hand', 'open-network'].includes(r.source) ? r.source : 'hand',
           provider: r.provider && typeof r.provider.name === 'string' ? { name: text(r.provider.name, 100), profile: text(r.provider.profile, 100), label: text(r.provider.label, 100) } : null,
           chunks: list(r.chunks, 20).filter((c) => c && /^[a-f0-9]{32}$/.test(c.id)).map((c) => ({ id: c.id, binary: text(c.binary, 512), binaries: strings(c.binaries, 8, 512),
             source: c.source === 'auto' ? 'auto' : 'agent', intent: text(c.intent, 600), decidedAt: Number(c.decidedAt) || 0,
@@ -2854,6 +2860,7 @@
       if (this.status.textContent !== label) this.status.textContent = label;
       this.root.dataset.state = agent ? 'pending-approval' : data?.available ? 'ready' : 'unavailable';
       this.renderDrift();
+      this.renderOpenNetwork(data);
       this.renderPending(data);
       this.renderPolicy(data?.policy);
       this.renderRejected(data);
@@ -3566,6 +3573,38 @@
       this.render();
     }
 
+    renderOpenNetwork(data) {
+      const show = Boolean(data && (data.available || data.notCreated));
+      const on = Boolean(data?.openNetwork);
+      const drifted = this.store?.state === 'drift';
+      const key = show ? JSON.stringify([on, drifted, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
+      if (key === this.openNetworkKey) return;
+      this.openNetworkKey = key;
+      this.openNetworkBox.hidden = !show;
+      this.openNetworkBox.replaceChildren();
+      if (!show) return;
+      this.openNetworkBox.dataset.enabled = String(on);
+      const head = element('div', 'policy-open-network-head');
+      const title = element('h4', 'policy-sec-title', t('policy.openNetwork.title'));
+      const badge = element('span', 'policy-src policy-open-network-state', t(on ? 'policy.openNetwork.on' : 'policy.openNetwork.off'));
+      badge.dataset.source = on ? 'open-network' : 'hand';
+      const toggle = button(on ? 'button-subtle' : 'button-start', t(on ? 'policy.openNetwork.disable' : 'policy.openNetwork.enable'), () => this.setOpenNetwork(!on));
+      toggle.disabled = this.mutating || !state.authorized || drifted;
+      head.append(title, badge, toggle);
+      const note = element('p', 'panel-meta', t(on ? 'policy.openNetwork.noteOn' : 'policy.openNetwork.noteOff'));
+      this.openNetworkBox.append(head, note);
+    }
+
+    async setOpenNetwork(enabled) {
+      if (this.mutating || !state.authorized) return;
+      const ok = await askConfirm(t(enabled ? 'policy.openNetwork.confirmOn' : 'policy.openNetwork.confirmOff', { sandbox: JSON.stringify(this.sandbox.name) }),
+        { ok: t(enabled ? 'policy.openNetwork.enable' : 'policy.openNetwork.disable'), danger: !enabled });
+      if (!ok) return;
+      await this.post('/policy/open-network', { enabled }, t(enabled ? 'policy.openNetwork.doneOn' : 'policy.openNetwork.doneOff') + t('policy.applySoon'), (result) => {
+        if (result?.onCreate) this.done.textContent = t(enabled ? 'policy.openNetwork.doneOnCreate' : 'policy.openNetwork.doneOffCreate');
+      });
+    }
+
     renderPolicy(policy) {
       this.filterBox.hidden = !policy?.rules.length && !this.snapshot?.unlinked?.length;
       // A large policy takes long to build, and the tab re-reads it every
@@ -3665,7 +3704,11 @@
         // (until a while after it is loaded).
         const title = element('div', 'policy-rule-title');
         title.append(element('p', 'policy-rule-name', r.name));
-        if (r.source === 'provider') {
+        if (r.source === 'open-network') {
+          const tag = element('span', 'policy-src', t('policy.src.openNetwork'));
+          tag.dataset.source = 'open-network';
+          title.append(tag);
+        } else if (r.source === 'provider') {
           const tag = element('span', 'policy-src', r.provider ? t('policy.src.providerNamed', { name: r.provider.name + (r.provider.label ? ' (' + r.provider.label + ')' : '') }) : t('policy.src.provider'));
           tag.dataset.source = 'provider';
           title.append(tag);
@@ -3691,9 +3734,11 @@
         if (badge) title.append(badge);
         head.append(title);
         if (edits) {
-          const addTo = button('button-subtle policy-addto', t('policy.addEndpoint'), () => this.addEndpoint(r));
-          addTo.disabled = off;
-          head.append(addTo);
+          if (r.source !== 'open-network') {
+            const addTo = button('button-subtle policy-addto', t('policy.addEndpoint'), () => this.addEndpoint(r));
+            addTo.disabled = off;
+            head.append(addTo);
+          }
           if (!chunks.length) {
             const remove = button('button-subtle', t('policy.remove'), () => this.edit('remove', { rule: r.name }, t('policy.remove.rule.confirm', { rule: r.name }), t('policy.remove.rule.effect')));
             remove.disabled = off;
@@ -3755,7 +3800,8 @@
           const endpoint = element('div', 'policy-endpoint');
           endpoint.append(line('policy-host', where + (e.inspect ? t('policy.inspect', { mode: e.enforcement === 'audit' ? t('policy.inspect.audit') : t('policy.inspect.enforce') }) : t('policy.inspect.none')),
             edits && r.endpoints.length > 1 && (() => this.edit('remove-endpoint', target, t('policy.remove.endpoint.confirm', { rule: r.name, where }), t('policy.remove.endpoint.effect'))), t('policy.remove.endpoint', { where })));
-          if (e.allowedIps.length) endpoint.append(line('policy-allowed-ips', allowedIPsLabel(e.host, e.allowedIps)));
+          if (r.source === 'open-network') endpoint.append(line('policy-allowed-ips', t('policy.openNetwork.summary')));
+          else if (e.allowedIps.length) endpoint.append(line('policy-allowed-ips', allowedIPsLabel(e.host, e.allowedIps)));
           if (e.access) endpoint.append(line('policy-allow', accessLabel(e.access) || e.access));
           for (const x of e.rules) {
             const label = (x.method === '*' ? t('policy.method.all') : x.method) + ' ' + pathLabel(x.path);

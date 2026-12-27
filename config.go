@@ -84,6 +84,11 @@ type Sandbox struct {
 	// it was created with (their rules are in its first policy) and those
 	// put into its policy later. A recreate creates it with them all.
 	Presets []PresetRef `json:"presets,omitempty"`
+	// OpenNetwork allows public HTTP(S) traffic (ports 80 and 443) through
+	// the iwato_open_network policy rule while the supervisor blocks
+	// direct IPs, 1.1.1.2-blocked domains and newly registered domains
+	// (ADR 0051). Provider credentials stay explicitly bound.
+	OpenNetwork bool `json:"openNetwork,omitempty"`
 	// Providers are the OpenShell providers attached to the sandbox.
 	// OpenShell keeps them once it has the sandbox; this list is what
 	// it is created with (at the first start, or again after a failure).

@@ -99,7 +99,7 @@ index 4a44332c9..812856b2f 100644
  bytes = { workspace = true }
  flate2 = "1"
 diff --git a/crates/openshell-supervisor-network/data/sandbox-policy.rego b/crates/openshell-supervisor-network/data/sandbox-policy.rego
-index b38e1824e..3174246bb 100644
+index b38e1824e..4de2ded63 100644
 --- a/crates/openshell-supervisor-network/data/sandbox-policy.rego
 +++ b/crates/openshell-supervisor-network/data/sandbox-policy.rego
 @@ -239,7 +239,7 @@ _policy_allowed_l7_endpoints(policy) := [ep |
@@ -111,6 +111,1268 @@ index b38e1824e..3174246bb 100644
  
  endpoint_uses_selected_request_protocol(endpoint) if {
  	object.get(input.request, "command", "") == ""
+@@ -1058,12 +1058,22 @@ _matching_endpoint_records := [record |
+ # TCP, and an omitted protocol is the default L4 TCP form. Endpoints with a
+ # resolvable host plus concrete ports are therefore materialized regardless of
+ # whether later stream handling is L4, HTTP, WebSocket, or another L7 adapter.
++_policy_dns_endpoint_host_eligible(_, ep) if {
++	object.get(ep, "host", "") != ""
++}
++
++_policy_dns_endpoint_host_eligible(policy_name, ep) if {
++	policy_name == "iwato_open_network"
++	object.get(ep, "host", "") == ""
++	count(object.get(ep, "allowed_ips", [])) > 0
++}
++
+ policy_dns_eligible_endpoint_records := [record |
+ 	some policy_name, policy in data.network_policies
+ 	some endpoint_index, ep in policy.endpoints
+ 	protocol := lower(object.get(ep, "protocol", "tcp"))
+ 	protocol in {"tcp", "rest", "websocket", "graphql", "sql", "json-rpc", "mcp"}
+-	object.get(ep, "host", "") != ""
++	_policy_dns_endpoint_host_eligible(policy_name, ep)
+ 	ports := object.get(ep, "ports", [])
+ 	count(ports) > 0
+ 	every port in ports {
+diff --git a/crates/openshell-supervisor-network/src/host_guard.rs b/crates/openshell-supervisor-network/src/host_guard.rs
+new file mode 100644
+index 000000000..293d8f2f6
+--- /dev/null
++++ b/crates/openshell-supervisor-network/src/host_guard.rs
+@@ -0,0 +1,1232 @@
++// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++
++//! Host reputation and domain-age guard for Iwato's open-network policy rule.
++//!
++//! When a sandbox enables `iwato_open_network` (a hostless `allowed_ips` rule
++//! covering public IP ranges on ports 80 and 443), any connection or Policy DNS
++//! lookup authorized without a host-naming endpoint is screened before
++//! resolution or upstream dial:
++//!
++//! - Direct IP literals (including non-canonical octal/hex/shortened IPv4),
++//!   invalid hostnames, `localhost`, cloud metadata hostnames, host-gateway
++//!   aliases, and names without a public ICANN registrable domain are denied.
++//! - The ICANN registrable domain is checked in parallel against Cloudflare's
++//!   malware-filtering DoH resolver (`1.1.1.2`) and the domain's registry RDAP
++//!   server (via IANA's RDAP DNS bootstrap).
++//! - When the requested hostname is a subdomain of the registrable domain,
++//!   `1.1.1.2` DoH is also checked on the full hostname so malicious tenants on
++//!   shared hosting platforms (e.g. `*.pages.dev`, `*.github.io`) and malicious
++//!   subdomain CNAMEs are caught.
++//! - Domains blocked by `1.1.1.2` (`0.0.0.0`) or registered less than
++//!   `min_age` ago (default 30 days) are denied.
++//! - TLDs without an RDAP server or registration date (such as `.jp` or `.de`)
++//!   and transient lookup errors fail open (with a short retry TTL on transient
++//!   errors) so legitimate domains remain usable.
++//!
++//! Endpoints that name a host explicitly (provider rules, presets, or approved
++//! proposals) bypass this guard.
++
++use std::collections::{HashMap, HashSet};
++use std::net::IpAddr;
++use std::path::Path;
++use std::sync::{Arc, Mutex, OnceLock};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++use serde::Deserialize;
++use tokio::sync::Semaphore;
++use tracing::{debug, error, warn};
++
++/// Well-known policy rule name created by Iwato for open-network mode.
++pub(crate) const OPEN_NETWORK_POLICY_NAME: &str = "iwato_open_network";
++
++const DEFAULT_DOH_URL: &str = "https://security.cloudflare-dns.com/dns-query";
++const DEFAULT_RDAP_BOOTSTRAP_URL: &str = "https://data.iana.org/rdap/dns.json";
++const DEFAULT_PSL_PATH: &str = "/usr/share/publicsuffix/public_suffix_list.dat";
++const DEFAULT_MIN_AGE_DAYS: u64 = 30;
++const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
++const CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
++const RETRY_TTL: Duration = Duration::from_secs(60);
++const BOOTSTRAP_TTL: Duration = Duration::from_secs(24 * 3600);
++const MAX_CACHE_ENTRIES: usize = 2000;
++const MAX_CONCURRENT_LOOKUPS: usize = 16;
++const MAX_DOH_BODY_BYTES: usize = 64 * 1024;
++const MAX_RDAP_BODY_BYTES: usize = 512 * 1024;
++const MAX_BOOTSTRAP_BODY_BYTES: usize = 2 * 1024 * 1024;
++
++/// Returns true when `matched` includes Iwato's hostless `iwato_open_network`
++/// rule and does not include any host-naming endpoint.
++pub(crate) fn is_open_network_only(matched: &[crate::policy_types::MatchedEndpoint]) -> bool {
++    matched
++        .iter()
++        .any(|ep| ep.policy_name == OPEN_NETWORK_POLICY_NAME && ep.endpoint.host.is_empty())
++        && !matched.iter().any(|ep| !ep.endpoint.host.is_empty())
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct HostGuardConfig {
++    pub(crate) doh_url: String,
++    pub(crate) rdap_bootstrap_url: String,
++    pub(crate) min_age: Duration,
++    pub(crate) timeout: Duration,
++    pub(crate) psl_path: Option<String>,
++}
++
++impl HostGuardConfig {
++    pub(crate) fn from_env() -> Self {
++        let doh_url = std::env::var("IWATO_HOST_CHECK_DOH_URL")
++            .ok()
++            .filter(|value| !value.trim().is_empty())
++            .unwrap_or_else(|| DEFAULT_DOH_URL.to_string());
++        let rdap_bootstrap_url = std::env::var("IWATO_HOST_CHECK_RDAP_BOOTSTRAP_URL")
++            .ok()
++            .filter(|value| !value.trim().is_empty())
++            .unwrap_or_else(|| DEFAULT_RDAP_BOOTSTRAP_URL.to_string());
++        let min_age_days = std::env::var("IWATO_HOST_CHECK_MIN_AGE_DAYS")
++            .ok()
++            .and_then(|raw| raw.trim().parse::<u64>().ok())
++            .unwrap_or(DEFAULT_MIN_AGE_DAYS);
++        let psl_path = std::env::var("IWATO_PUBLIC_SUFFIX_LIST")
++            .ok()
++            .filter(|value| !value.trim().is_empty())
++            .or_else(|| Some(DEFAULT_PSL_PATH.to_string()));
++        Self {
++            doh_url,
++            rdap_bootstrap_url,
++            min_age: Duration::from_secs(min_age_days.saturating_mul(86_400)),
++            timeout: LOOKUP_TIMEOUT,
++            psl_path,
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++enum DomainVerdict {
++    Allow,
++    Block(String),
++}
++
++#[derive(Debug, Clone)]
++struct CacheEntry {
++    verdict: DomainVerdict,
++    until: Instant,
++}
++
++#[derive(Debug, Default)]
++struct RdapBootstrapCache {
++    servers: HashMap<String, String>,
++    loaded: bool,
++    until: Option<Instant>,
++}
++
++pub(crate) struct HostGuard {
++    config: HostGuardConfig,
++    doh_client: Option<reqwest::Client>,
++    rdap_client: Option<reqwest::Client>,
++    psl: PublicSuffixList,
++    domain_cache: Mutex<HashMap<String, CacheEntry>>,
++    host_doh_cache: Mutex<HashMap<String, CacheEntry>>,
++    in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
++    rdap_bootstrap: tokio::sync::Mutex<RdapBootstrapCache>,
++    outbound_limit: Arc<Semaphore>,
++}
++
++impl HostGuard {
++    pub(crate) fn shared() -> Arc<Self> {
++        static SHARED: OnceLock<Arc<HostGuard>> = OnceLock::new();
++        Arc::clone(SHARED.get_or_init(|| Arc::new(Self::new(HostGuardConfig::from_env()))))
++    }
++
++    pub(crate) fn new(config: HostGuardConfig) -> Self {
++        openshell_crypto::tls::ensure_default_provider();
++        let allow_http_loopback = config.rdap_bootstrap_url.starts_with("http://127.0.0.1")
++            || config.rdap_bootstrap_url.starts_with("http://localhost");
++        let doh_client = match reqwest::Client::builder()
++            .timeout(config.timeout)
++            .connect_timeout(config.timeout)
++            .no_proxy()
++            .redirect(reqwest::redirect::Policy::none())
++            .build()
++        {
++            Ok(client) => Some(client),
++            Err(err) => {
++                error!(%err, "failed to build HostGuard DoH HTTP client");
++                None
++            }
++        };
++        let rdap_client = match reqwest::Client::builder()
++            .timeout(config.timeout)
++            .connect_timeout(config.timeout)
++            .no_proxy()
++            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
++                if attempt.previous().len() >= 3 {
++                    return attempt.stop();
++                }
++                let url = attempt.url();
++                let scheme_ok = url.scheme() == "https"
++                    || (allow_http_loopback && url.scheme() == "http");
++                if !scheme_ok {
++                    return attempt.stop();
++                }
++                let Some(host) = url.host_str() else {
++                    return attempt.stop();
++                };
++                if allow_http_loopback && matches!(host, "127.0.0.1" | "localhost") {
++                    return attempt.follow();
++                }
++                if !is_safe_rdap_redirect_host(host) {
++                    return attempt.stop();
++                }
++                attempt.follow()
++            }))
++            .build()
++        {
++            Ok(client) => Some(client),
++            Err(err) => {
++                error!(%err, "failed to build HostGuard RDAP HTTP client");
++                None
++            }
++        };
++        let psl = match config.psl_path.as_deref() {
++            Some(path) => match std::fs::read_to_string(Path::new(path)) {
++                Ok(data) => PublicSuffixList::from_dat(&data),
++                Err(err) => {
++                    warn!(path, %err, "could not read public suffix list; using built-in fallback");
++                    PublicSuffixList::fallback()
++                }
++            },
++            None => PublicSuffixList::fallback(),
++        };
++        Self {
++            config,
++            doh_client,
++            rdap_client,
++            psl,
++            domain_cache: Mutex::new(HashMap::new()),
++            host_doh_cache: Mutex::new(HashMap::new()),
++            in_flight: Mutex::new(HashMap::new()),
++            rdap_bootstrap: tokio::sync::Mutex::new(RdapBootstrapCache::default()),
++            outbound_limit: Arc::new(Semaphore::new(MAX_CONCURRENT_LOOKUPS)),
++        }
++    }
++
++    /// Screen `raw_host` under `iwato_open_network`. Returns `Ok(())` when
++    /// permitted or `Err(reason)` when blocked.
++    pub(crate) async fn check_destination(&self, raw_host: &str) -> Result<(), String> {
++        let host = raw_host
++            .trim()
++            .trim_end_matches('.')
++            .trim_start_matches('[')
++            .trim_end_matches(']')
++            .to_ascii_lowercase();
++        if host.is_empty() {
++            return Err("empty destination host is not allowed by open network mode".to_string());
++        }
++        if host.parse::<IpAddr>().is_ok() {
++            return Err(format!(
++                "direct IP connection to {host} is not allowed by open network mode; add an explicit rule"
++            ));
++        }
++        if host == "localhost"
++            || openshell_core::net::is_known_metadata_hostname(&host)
++            || crate::proxy::is_host_gateway_alias(&host)
++        {
++            return Err(format!(
++                "reserved host '{host}' is not allowed by open network mode"
++            ));
++        }
++        if !is_valid_public_hostname(&host) {
++            return Err(format!(
++                "host '{host}' is not a valid public DNS hostname; add an explicit rule"
++            ));
++        }
++        let Some(domain) = self.psl.registrable_domain(&host) else {
++            return Err(format!(
++                "host '{host}' has no public registrable domain; add an explicit rule"
++            ));
++        };
++        let lookup = async {
++            if let DomainVerdict::Block(reason) = self.check_domain(&domain).await {
++                return Err(reason);
++            }
++            if host != domain
++                && let DomainVerdict::Block(reason) = self.check_host_doh(&host).await
++            {
++                return Err(reason);
++            }
++            Ok(())
++        };
++        match tokio::time::timeout(self.config.timeout, lookup).await {
++            Ok(result) => result,
++            Err(_) => {
++                debug!(host, domain, "HostGuard lookup timed out; failing open");
++                Ok(())
++            }
++        }
++    }
++
++    async fn acquire_in_flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
++        let mut map = self
++            .in_flight
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if map.len() >= MAX_CACHE_ENTRIES {
++            map.retain(|_, lock| Arc::strong_count(lock) > 1);
++        }
++        Arc::clone(
++            map.entry(key.to_string())
++                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
++        )
++    }
++
++    async fn check_domain(&self, domain: &str) -> DomainVerdict {
++        if let Some(verdict) = cached_verdict(&self.domain_cache, domain) {
++            return verdict;
++        }
++        let domain_lock = self.acquire_in_flight(&format!("d:{domain}")).await;
++        let _guard = domain_lock.lock().await;
++        if let Some(verdict) = cached_verdict(&self.domain_cache, domain) {
++            return verdict;
++        }
++
++        let _permit = self.outbound_limit.acquire().await;
++        let (filter, age) = tokio::join!(self.check_doh(domain), self.check_rdap_age(domain));
++        let (verdict, ttl) = match (filter, age) {
++            (FilterResult::Blocked, _) => (
++                DomainVerdict::Block(format!(
++                    "domain '{domain}' blocked by 1.1.1.2 malware filter"
++                )),
++                CACHE_TTL,
++            ),
++            (_, AgeResult::TooNew { registered_date }) => {
++                let min_days = self.config.min_age.as_secs() / 86_400;
++                (
++                    DomainVerdict::Block(format!(
++                        "domain '{domain}' registered less than {min_days} days ago (registered {registered_date})"
++                    )),
++                    CACHE_TTL,
++                )
++            }
++            (FilterResult::Unknown, _) | (_, AgeResult::Unknown) => {
++                (DomainVerdict::Allow, RETRY_TTL)
++            }
++            (FilterResult::Clean, AgeResult::OldEnough | AgeResult::Unsupported) => {
++                (DomainVerdict::Allow, CACHE_TTL)
++            }
++        };
++
++        insert_cache(&self.domain_cache, domain, verdict.clone(), ttl);
++        verdict
++    }
++
++    async fn check_host_doh(&self, host: &str) -> DomainVerdict {
++        if let Some(verdict) = cached_verdict(&self.host_doh_cache, host) {
++            return verdict;
++        }
++        let host_lock = self.acquire_in_flight(&format!("h:{host}")).await;
++        let _guard = host_lock.lock().await;
++        if let Some(verdict) = cached_verdict(&self.host_doh_cache, host) {
++            return verdict;
++        }
++
++        let _permit = self.outbound_limit.acquire().await;
++        let (verdict, ttl) = match self.check_doh(host).await {
++            FilterResult::Blocked => (
++                DomainVerdict::Block(format!(
++                    "host '{host}' blocked by 1.1.1.2 malware filter"
++                )),
++                CACHE_TTL,
++            ),
++            FilterResult::Clean => (DomainVerdict::Allow, CACHE_TTL),
++            FilterResult::Unknown => (DomainVerdict::Allow, RETRY_TTL),
++        };
++
++        insert_cache(&self.host_doh_cache, host, verdict.clone(), ttl);
++        verdict
++    }
++
++    async fn check_doh(&self, name: &str) -> FilterResult {
++        let Some(client) = self.doh_client.as_ref() else {
++            return FilterResult::Unknown;
++        };
++        let separator = if self.config.doh_url.contains('?') {
++            '&'
++        } else {
++            '?'
++        };
++        let url = format!("{}{}type=A&name={name}", self.config.doh_url, separator);
++        let response = match client
++            .get(&url)
++            .header(reqwest::header::ACCEPT, "application/dns-json")
++            .send()
++            .await
++        {
++            Ok(resp) if resp.status().is_success() => resp,
++            Ok(resp) => {
++                debug!(name, status = %resp.status(), "1.1.1.2 DoH returned non-success status");
++                return FilterResult::Unknown;
++            }
++            Err(error) => {
++                warn!(name, %error, "1.1.1.2 DoH lookup failed");
++                return FilterResult::Unknown;
++            }
++        };
++        let Some(bytes) = read_body_limited(response, MAX_DOH_BODY_BYTES).await else {
++            return FilterResult::Unknown;
++        };
++        parse_doh_verdict(&bytes)
++    }
++
++    async fn check_rdap_age(&self, domain: &str) -> AgeResult {
++        if self.config.min_age.is_zero() {
++            return AgeResult::OldEnough;
++        }
++        let Some(client) = self.rdap_client.as_ref() else {
++            return AgeResult::Unknown;
++        };
++        let Some(tld) = domain.rsplit('.').next() else {
++            return AgeResult::Unsupported;
++        };
++        let base = match self.rdap_base(tld).await {
++            Ok(Some(base)) => base,
++            Ok(None) => return AgeResult::Unsupported,
++            Err(()) => return AgeResult::Unknown,
++        };
++        let url = format!("{}/domain/{domain}", base.trim_end_matches('/'));
++        let response = match client
++            .get(&url)
++            .header(reqwest::header::ACCEPT, "application/rdap+json")
++            .send()
++            .await
++        {
++            Ok(resp) if resp.status().is_success() => resp,
++            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
++                return AgeResult::Unknown;
++            }
++            Ok(resp) => {
++                debug!(domain, status = %resp.status(), "RDAP lookup returned non-success status");
++                return AgeResult::Unknown;
++            }
++            Err(error) => {
++                debug!(domain, %error, "RDAP lookup failed");
++                return AgeResult::Unknown;
++            }
++        };
++        let Some(bytes) = read_body_limited(response, MAX_RDAP_BODY_BYTES).await else {
++            return AgeResult::Unknown;
++        };
++        let Some((reg_unix, raw_date)) = parse_rdap_registration(&bytes) else {
++            return AgeResult::Unknown;
++        };
++        let Ok(now_duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
++            return AgeResult::Unknown;
++        };
++        let now_unix = i64::try_from(now_duration.as_secs()).unwrap_or(i64::MAX);
++        let min_age_secs = i64::try_from(self.config.min_age.as_secs()).unwrap_or(i64::MAX);
++        if now_unix.saturating_sub(reg_unix) < min_age_secs {
++            let short_date = raw_date.get(..10).unwrap_or(&raw_date).to_string();
++            AgeResult::TooNew {
++                registered_date: short_date,
++            }
++        } else {
++            AgeResult::OldEnough
++        }
++    }
++
++    async fn rdap_base(&self, tld: &str) -> Result<Option<String>, ()> {
++        let Some(client) = self.rdap_client.as_ref() else {
++            return Err(());
++        };
++        let mut cache = self.rdap_bootstrap.lock().await;
++        if cache.until.is_none_or(|until| Instant::now() >= until) {
++            let allow_http = self.config.rdap_bootstrap_url.starts_with("http://");
++            let fetched = match client
++                .get(&self.config.rdap_bootstrap_url)
++                .header(reqwest::header::ACCEPT, "application/json")
++                .send()
++                .await
++            {
++                Ok(resp) if resp.status().is_success() => {
++                    read_body_limited(resp, MAX_BOOTSTRAP_BODY_BYTES)
++                        .await
++                        .and_then(|bytes| parse_rdap_bootstrap(&bytes, allow_http))
++                }
++                Ok(resp) => {
++                    warn!(status = %resp.status(), "RDAP bootstrap fetch returned non-success status");
++                    None
++                }
++                Err(error) => {
++                    warn!(%error, "RDAP bootstrap fetch failed");
++                    None
++                }
++            };
++            if let Some(servers) = fetched {
++                cache.servers = servers;
++                cache.loaded = true;
++                cache.until = Some(Instant::now() + BOOTSTRAP_TTL);
++            } else {
++                cache.until = Some(Instant::now() + RETRY_TTL);
++                if !cache.loaded {
++                    return Err(());
++                }
++            }
++        }
++        if !cache.loaded {
++            return Err(());
++        }
++        Ok(cache.servers.get(tld).cloned())
++    }
++}
++
++fn cached_verdict(cache: &Mutex<HashMap<String, CacheEntry>>, key: &str) -> Option<DomainVerdict> {
++    let map = cache
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let entry = map.get(key)?;
++    (Instant::now() < entry.until).then(|| entry.verdict.clone())
++}
++
++fn insert_cache(
++    cache: &Mutex<HashMap<String, CacheEntry>>,
++    key: &str,
++    verdict: DomainVerdict,
++    ttl: Duration,
++) {
++    let mut map = cache
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let now = Instant::now();
++    if map.len() >= MAX_CACHE_ENTRIES {
++        map.retain(|_, entry| entry.until > now);
++    }
++    if map.len() >= MAX_CACHE_ENTRIES {
++        // Evict oldest Allow entries first so cached Block verdicts survive floods.
++        let mut allow_keys: Vec<(String, Instant)> = map
++            .iter()
++            .filter(|(_, entry)| matches!(entry.verdict, DomainVerdict::Allow))
++            .map(|(k, entry)| (k.clone(), entry.until))
++            .collect();
++        allow_keys.sort_by_key(|(_, until)| *until);
++        let to_drop = (MAX_CACHE_ENTRIES / 4).max(1);
++        for (k, _) in allow_keys.into_iter().take(to_drop) {
++            map.remove(&k);
++        }
++    }
++    if map.len() >= MAX_CACHE_ENTRIES {
++        let mut all_keys: Vec<(String, Instant)> = map
++            .iter()
++            .map(|(k, entry)| (k.clone(), entry.until))
++            .collect();
++        all_keys.sort_by_key(|(_, until)| *until);
++        let to_drop = (MAX_CACHE_ENTRIES / 4).max(1);
++        for (k, _) in all_keys.into_iter().take(to_drop) {
++            map.remove(&k);
++        }
++    }
++    map.insert(
++        key.to_string(),
++        CacheEntry {
++            verdict,
++            until: now + ttl,
++        },
++    );
++}
++
++async fn read_body_limited(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
++    if let Some(len) = resp.content_length()
++        && usize::try_from(len).is_ok_and(|n| n > max_bytes)
++    {
++        return None;
++    }
++    let mut out = Vec::new();
++    while let Ok(Some(chunk)) = resp.chunk().await {
++        if out.len().saturating_add(chunk.len()) > max_bytes {
++            return None;
++        }
++        out.extend_from_slice(&chunk);
++    }
++    Some(out)
++}
++
++/// Strict RFC 1035/1123 public ASCII hostname check.
++/// Rejects URL/query/path characters, empty/overlong labels, and all-numeric
++/// or hex TLDs (blocking `inet_aton` non-canonical IPv4 literals such as
++/// `93.184.55330`, `0135.0270.0330.042`, and `0x5d.0xb8.0xd8.0x22`).
++fn is_valid_public_hostname(host: &str) -> bool {
++    if host.is_empty() || host.len() > 253 || !host.is_ascii() {
++        return false;
++    }
++    let labels: Vec<&str> = host.split('.').collect();
++    if labels.len() < 2 {
++        return false;
++    }
++    for label in &labels {
++        if label.is_empty()
++            || label.len() > 63
++            || label.starts_with('-')
++            || label.ends_with('-')
++            || !label
++                .bytes()
++                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
++        {
++            return false;
++        }
++    }
++    let tld = labels[labels.len() - 1];
++    let alpha_tld = tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase());
++    let punycode_tld = tld.len() > 4 && tld.starts_with("xn--");
++    alpha_tld || punycode_tld
++}
++
++fn is_safe_rdap_redirect_host(raw_host: &str) -> bool {
++    let host = raw_host
++        .trim()
++        .trim_end_matches('.')
++        .trim_start_matches('[')
++        .trim_end_matches(']')
++        .to_ascii_lowercase();
++    if host.parse::<IpAddr>().is_ok() {
++        return false;
++    }
++    if host == "localhost"
++        || openshell_core::net::is_known_metadata_hostname(&host)
++        || crate::proxy::is_host_gateway_alias(&host)
++    {
++        return false;
++    }
++    is_valid_public_hostname(&host)
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum FilterResult {
++    Clean,
++    Blocked,
++    Unknown,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++enum AgeResult {
++    OldEnough,
++    TooNew { registered_date: String },
++    Unsupported,
++    Unknown,
++}
++
++#[derive(Deserialize)]
++struct DohResponse {
++    #[serde(rename = "Status")]
++    status: Option<i64>,
++    #[serde(rename = "Answer")]
++    answer: Option<Vec<DohAnswer>>,
++}
++
++#[derive(Deserialize)]
++struct DohAnswer {
++    #[serde(rename = "type")]
++    record_type: i64,
++    data: String,
++}
++
++fn parse_doh_verdict(bytes: &[u8]) -> FilterResult {
++    let Ok(parsed) = serde_json::from_slice::<DohResponse>(bytes) else {
++        return FilterResult::Unknown;
++    };
++    let Some(status) = parsed.status else {
++        return FilterResult::Unknown;
++    };
++    if status != 0 && status != 3 {
++        return FilterResult::Unknown;
++    }
++    if parsed
++        .answer
++        .unwrap_or_default()
++        .iter()
++        .any(|ans| ans.record_type == 1 && ans.data == "0.0.0.0")
++    {
++        return FilterResult::Blocked;
++    }
++    FilterResult::Clean
++}
++
++#[derive(Deserialize)]
++struct RdapBootstrapDoc {
++    services: Vec<(Vec<String>, Vec<String>)>,
++}
++
++fn parse_rdap_bootstrap(bytes: &[u8], allow_http: bool) -> Option<HashMap<String, String>> {
++    let parsed = serde_json::from_slice::<RdapBootstrapDoc>(bytes).ok()?;
++    let mut out = HashMap::new();
++    for (tlds, urls) in parsed.services {
++        let Some(selected) = urls.into_iter().find(|url| {
++            url.starts_with("https://") || (allow_http && url.starts_with("http://"))
++        }) else {
++            continue;
++        };
++        for tld in tlds {
++            out.insert(tld.to_ascii_lowercase(), selected.clone());
++        }
++    }
++    (!out.is_empty()).then_some(out)
++}
++
++#[derive(Deserialize)]
++struct RdapDomainDoc {
++    events: Option<Vec<RdapEvent>>,
++}
++
++#[derive(Deserialize)]
++struct RdapEvent {
++    #[serde(rename = "eventAction")]
++    action: Option<String>,
++    #[serde(rename = "eventDate")]
++    date: Option<String>,
++}
++
++fn parse_rdap_registration(bytes: &[u8]) -> Option<(i64, String)> {
++    let parsed = serde_json::from_slice::<RdapDomainDoc>(bytes).ok()?;
++    for event in parsed.events.unwrap_or_default() {
++        if event.action.as_deref() != Some("registration") {
++            continue;
++        }
++        let Some(date) = event.date else {
++            continue;
++        };
++        if let Some(ts) = parse_iso8601_unix_secs(&date) {
++            return Some((ts, date));
++        }
++    }
++    None
++}
++
++const fn is_leap_year(year: i64) -> bool {
++    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
++}
++
++const fn days_in_month(year: i64, month: u32) -> u32 {
++    match month {
++        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
++        4 | 6 | 9 | 11 => 30,
++        2 => {
++            if is_leap_year(year) {
++                29
++            } else {
++                28
++            }
++        }
++        _ => 0,
++    }
++}
++
++/// Parses `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS`, and RFC 3339 timestamps into
++/// Unix epoch seconds.
++fn parse_iso8601_unix_secs(input: &str) -> Option<i64> {
++    let s = input.trim();
++    if s.len() < 10 || !s.is_ascii() {
++        return None;
++    }
++    let b = s.as_bytes();
++    if b[4] != b'-' || b[7] != b'-' {
++        return None;
++    }
++    let year: i64 = s.get(0..4)?.parse().ok()?;
++    let month: u32 = s.get(5..7)?.parse().ok()?;
++    let day: u32 = s.get(8..10)?.parse().ok()?;
++    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
++        return None;
++    }
++    let days = days_from_civil(year, month, day);
++    let mut secs = days.checked_mul(86_400)?;
++    if s.len() == 10 {
++        return Some(secs);
++    }
++    if b[10] != b'T' && b[10] != b't' && b[10] != b' ' {
++        return None;
++    }
++    if s.len() < 19 || b[13] != b':' || b[16] != b':' {
++        return None;
++    }
++    let hour: i64 = s.get(11..13)?.parse().ok()?;
++    let minute: i64 = s.get(14..16)?.parse().ok()?;
++    let second: i64 = s.get(17..19)?.parse().ok()?;
++    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
++        return None;
++    }
++    secs = secs.checked_add(hour * 3600 + minute * 60 + second)?;
++    let mut rest = s.get(19..)?;
++    if let Some(after_dot) = rest.strip_prefix('.') {
++        let digits = after_dot
++            .bytes()
++            .take_while(u8::is_ascii_digit)
++            .count();
++        rest = after_dot.get(digits..)?;
++    }
++    if rest.is_empty() || rest == "Z" || rest == "z" {
++        return Some(secs);
++    }
++    let sign = if let Some(r) = rest.strip_prefix('+') {
++        rest = r;
++        1_i64
++    } else if let Some(r) = rest.strip_prefix('-') {
++        rest = r;
++        -1_i64
++    } else {
++        return None;
++    };
++    let (tz_h, tz_m) = if rest.len() == 5 && rest.as_bytes()[2] == b':' {
++        (
++            rest.get(0..2)?.parse::<i64>().ok()?,
++            rest.get(3..5)?.parse::<i64>().ok()?,
++        )
++    } else if rest.len() == 4 {
++        (
++            rest.get(0..2)?.parse::<i64>().ok()?,
++            rest.get(2..4)?.parse::<i64>().ok()?,
++        )
++    } else {
++        return None;
++    };
++    if !(0..=23).contains(&tz_h) || !(0..=59).contains(&tz_m) {
++        return None;
++    }
++    let offset = sign * (tz_h * 3600 + tz_m * 60);
++    secs.checked_sub(offset)
++}
++
++/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
++const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
++    let y = if month <= 2 { year - 1 } else { year };
++    let era = if y >= 0 { y } else { y - 399 } / 400;
++    let yoe = y - era * 400;
++    let m = month as i64;
++    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day as i64 - 1;
++    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    era * 146_097 + doe - 719_468
++}
++
++/// ICANN-only Public Suffix List matcher. Private suffixes (such as `github.io`
++/// or `ngrok.io`) are excluded so RDAP lookups target the registered apex domain.
++struct PublicSuffixList {
++    rules: HashSet<String>,
++    wildcards: HashSet<String>,
++    exceptions: HashSet<String>,
++    strict_icann: bool,
++}
++
++impl PublicSuffixList {
++    fn from_dat(content: &str) -> Self {
++        let mut list = Self {
++            rules: HashSet::new(),
++            wildcards: HashSet::new(),
++            exceptions: HashSet::new(),
++            strict_icann: true,
++        };
++        let mut in_icann = false;
++        let mut saw_markers = false;
++        for raw_line in content.lines() {
++            let line = raw_line.trim();
++            if line.contains("===BEGIN ICANN DOMAINS===") {
++                in_icann = true;
++                saw_markers = true;
++                continue;
++            }
++            if line.contains("===END ICANN DOMAINS===") {
++                break;
++            }
++            if !in_icann || line.is_empty() || line.starts_with("//") {
++                continue;
++            }
++            if let Some(ascii_rule) = psl_rule_to_ascii(line) {
++                list.insert_rule(&ascii_rule);
++            }
++        }
++        if !saw_markers || list.rules.is_empty() {
++            return Self::fallback();
++        }
++        list
++    }
++
++    fn fallback() -> Self {
++        let mut list = Self {
++            rules: HashSet::new(),
++            wildcards: HashSet::new(),
++            exceptions: HashSet::new(),
++            strict_icann: false,
++        };
++        for suffix in FALLBACK_MULTI_LABEL_ICANN_SUFFIXES {
++            list.insert_rule(suffix);
++        }
++        list
++    }
++
++    fn insert_rule(&mut self, rule: &str) {
++        if let Some(exc) = rule.strip_prefix('!') {
++            self.exceptions.insert(exc.to_string());
++        } else if let Some(wild) = rule.strip_prefix("*.") {
++            self.wildcards.insert(wild.to_string());
++        } else {
++            self.rules.insert(rule.to_string());
++        }
++    }
++
++    fn registrable_domain(&self, host: &str) -> Option<String> {
++        let normalized = host.trim_end_matches('.').to_ascii_lowercase();
++        if !is_valid_public_hostname(&normalized) || normalized.parse::<IpAddr>().is_ok() {
++            return None;
++        }
++        let labels: Vec<&str> = normalized.split('.').collect();
++        if labels.len() < 2 {
++            return None;
++        }
++        let tld = *labels.last()?;
++        if matches!(
++            tld,
++            "localhost" | "local" | "internal" | "lan" | "localdomain" | "arpa"
++        ) {
++            return None;
++        }
++
++        let mut matched_suffix_labels: Option<usize> = None;
++        for start in 0..labels.len() {
++            let candidate = labels[start..].join(".");
++            let count = labels.len() - start;
++            if self.exceptions.contains(&candidate) {
++                matched_suffix_labels = Some(count.saturating_sub(1));
++                break;
++            }
++            if count >= 2 {
++                let parent = labels[start + 1..].join(".");
++                if self.wildcards.contains(&parent) {
++                    matched_suffix_labels = Some(count);
++                    break;
++                }
++            }
++            if self.rules.contains(&candidate) {
++                matched_suffix_labels = Some(count);
++                break;
++            }
++        }
++        let suffix_labels = match matched_suffix_labels {
++            Some(n) => n,
++            None if self.strict_icann => {
++                if tld.starts_with("xn--") {
++                    1
++                } else {
++                    return None;
++                }
++            }
++            None => 1,
++        };
++        if suffix_labels == 0 || suffix_labels >= labels.len() {
++            return None;
++        }
++        Some(labels[labels.len() - suffix_labels - 1..].join("."))
++    }
++}
++
++/// Normalizes a PSL entry (including Unicode IDN rules and `!` / `*.` prefixes)
++/// to lowercase ASCII / Punycode.
++fn psl_rule_to_ascii(rule: &str) -> Option<String> {
++    let (prefix, rest) = if let Some(r) = rule.strip_prefix('!') {
++        ("!", r)
++    } else if let Some(r) = rule.strip_prefix("*.") {
++        ("*.", r)
++    } else {
++        ("", rule)
++    };
++    if rest.is_ascii() {
++        return Some(format!("{prefix}{}", rest.to_ascii_lowercase()));
++    }
++    let parsed = reqwest::Url::parse(&format!("http://{rest}")).ok()?;
++    let host = parsed.host_str()?;
++    Some(format!("{prefix}{}", host.to_ascii_lowercase()))
++}
++
++const FALLBACK_MULTI_LABEL_ICANN_SUFFIXES: &[&str] = &[
++    "ac.at", "ac.cn", "ac.id", "ac.il", "ac.in", "ac.jp", "ac.ke", "ac.kr", "ac.nz", "ac.th",
++    "ac.uk", "ac.za", "ad.jp", "asn.au", "biz.tr", "co.at", "co.id", "co.il", "co.in", "co.jp",
++    "co.ke", "co.kr", "co.nz", "co.th", "co.uk", "co.za", "com.ar", "com.au", "com.bd", "com.br",
++    "com.cn", "com.co", "com.eg", "com.es", "com.hk", "com.mx", "com.my", "com.ng", "com.pe",
++    "com.ph", "com.pk", "com.pl", "com.sa", "com.sg", "com.tr", "com.tw", "com.ua", "com.ve",
++    "com.vn", "ed.jp", "edu.ar", "edu.au", "edu.bd", "edu.br", "edu.cn", "edu.co", "edu.eg",
++    "edu.es", "edu.hk", "edu.in", "edu.mx", "edu.my", "edu.ng", "edu.pe", "edu.ph", "edu.pk",
++    "edu.pl", "edu.sa", "edu.sg", "edu.tr", "edu.tw", "edu.ua", "edu.ve", "edu.vn", "firm.in",
++    "gen.in", "gen.tr", "go.id", "go.jp", "go.ke", "go.kr", "go.th", "gob.ar", "gob.es", "gob.mx",
++    "gob.pe", "gob.ve", "gov.au", "gov.bd", "gov.br", "gov.cn", "gov.co", "gov.eg", "gov.hk",
++    "gov.il", "gov.in", "gov.my", "gov.ng", "gov.pk", "gov.pl", "gov.sa", "gov.sg", "gov.tr",
++    "gov.tw", "gov.ua", "gov.uk", "gov.vn", "gov.za", "govt.nz", "gr.jp", "gv.at", "id.au",
++    "idv.hk", "idv.tw", "in.th", "ind.in", "lg.jp", "me.uk", "my.id", "ne.jp", "ne.kr", "net.ar",
++    "net.au", "net.bd", "net.br", "net.cn", "net.co", "net.eg", "net.hk", "net.il", "net.in",
++    "net.mx", "net.my", "net.ng", "net.nz", "net.ph", "net.pk", "net.pl", "net.sa", "net.sg",
++    "net.tr", "net.tw", "net.ua", "net.uk", "net.ve", "net.vn", "net.za", "nom.es", "or.at",
++    "or.id", "or.jp", "or.ke", "or.kr", "or.th", "org.ar", "org.au", "org.bd", "org.br", "org.cn",
++    "org.co", "org.eg", "org.es", "org.hk", "org.il", "org.in", "org.mx", "org.my", "org.ng",
++    "org.nz", "org.pe", "org.ph", "org.pk", "org.pl", "org.sa", "org.sg", "org.tr", "org.tw",
++    "org.ua", "org.uk", "org.ve", "org.vn", "org.za", "re.kr", "res.in", "sch.uk", "web.id",
++    "web.za",
++];
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    use tokio::net::TcpListener;
++
++    async fn spawn_http_mock(
++        handler: impl Fn(String) -> (u16, &'static str, String) + Send + Sync + 'static,
++    ) -> (String, tokio::task::JoinHandle<()>) {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let handler = Arc::new(handler);
++        let task = tokio::spawn(async move {
++            loop {
++                let Ok((mut stream, _)) = listener.accept().await else {
++                    break;
++                };
++                let handler = Arc::clone(&handler);
++                tokio::spawn(async move {
++                    let mut buf = [0u8; 4096];
++                    let Ok(n) = stream.read(&mut buf).await else {
++                        return;
++                    };
++                    let req = String::from_utf8_lossy(&buf[..n]);
++                    let path = req
++                        .lines()
++                        .next()
++                        .and_then(|line| line.split_whitespace().nth(1))
++                        .unwrap_or("/")
++                        .to_string();
++                    let (status, ctype, body) = handler(path);
++                    let status_text = match status {
++                        200 => "OK",
++                        404 => "Not Found",
++                        _ => "Error",
++                    };
++                    let resp = format!(
++                        "HTTP/1.1 {status} {status_text}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                        body.len()
++                    );
++                    let _ = stream.write_all(resp.as_bytes()).await;
++                });
++            }
++        });
++        (format!("http://{addr}"), task)
++    }
++
++    #[test]
++    fn public_suffix_list_handles_icann_wildcards_and_exceptions() {
++        let sample = "\
++// ===BEGIN ICANN DOMAINS===
++com
++jp
++co.jp
++*.ck
++!www.ck
++рф
++// ===END ICANN DOMAINS===
++// ===BEGIN PRIVATE DOMAINS===
++github.io
++// ===END PRIVATE DOMAINS===
++";
++        let psl = PublicSuffixList::from_dat(sample);
++        assert_eq!(
++            psl.registrable_domain("api.example.com"),
++            Some("example.com".to_string())
++        );
++        assert_eq!(
++            psl.registrable_domain("a.b.example.co.jp."),
++            Some("example.co.jp".to_string())
++        );
++        assert_eq!(
++            psl.registrable_domain("sub.foo.ck"),
++            Some("sub.foo.ck".to_string())
++        );
++        assert_eq!(
++            psl.registrable_domain("sub.www.ck"),
++            Some("www.ck".to_string())
++        );
++        assert_eq!(
++            psl.registrable_domain("sub.example.xn--p1ai"),
++            Some("example.xn--p1ai".to_string())
++        );
++        // Private suffixes are excluded so the ICANN apex is returned for RDAP.
++        assert_eq!(
++            psl.registrable_domain("evil.github.io"),
++            None // `.io` is not in the mini sample above; strict_icann rejects unknown TLDs.
++        );
++        assert_eq!(psl.registrable_domain("foo.local"), None);
++        assert_eq!(psl.registrable_domain("1.2.3.4"), None);
++        assert_eq!(psl.registrable_domain("93.184.55330"), None);
++        assert_eq!(psl.registrable_domain("0135.0270.0330.042"), None);
++        assert_eq!(psl.registrable_domain("0x5d.0xb8.0xd8.0x22"), None);
++        assert_eq!(psl.registrable_domain("foo#evil.com"), None);
++        assert_eq!(psl.registrable_domain("foo&name=google.com"), None);
++    }
++
++    #[test]
++    fn parse_iso8601_handles_dates_timezones_and_invalid_inputs() {
++        assert_eq!(parse_iso8601_unix_secs("1970-01-01"), Some(0));
++        assert_eq!(
++            parse_iso8601_unix_secs("2026-01-01T00:00:00Z"),
++            Some(1_767_225_600)
++        );
++        assert_eq!(
++            parse_iso8601_unix_secs("2026-01-01T09:00:00+09:00"),
++            Some(1_767_225_600)
++        );
++        // Impossible calendar dates and multi-byte UTF-8 timezones must not panic.
++        assert_eq!(parse_iso8601_unix_secs("2026-02-31T00:00:00Z"), None);
++        assert_eq!(parse_iso8601_unix_secs("2026-01-01T00:00:00+あa"), None);
++        assert_eq!(parse_iso8601_unix_secs("not-a-date"), None);
++    }
++
++    #[tokio::test]
++    async fn host_guard_screens_malware_subdomains_new_domains_ips_and_unsupported_tlds() {
++        let now_secs = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .unwrap()
++            .as_secs();
++        let fresh_year_days = (now_secs / 86_400).saturating_sub(5);
++        let fresh_date = civil_from_days(fresh_year_days as i64);
++
++        let (rdap_base, rdap_task) = spawn_http_mock(move |path| {
++            if path.ends_with("/domain/old.com") || path.ends_with("/domain/pages.dev") {
++                (
++                    200,
++                    "application/rdap+json",
++                    r#"{"events":[{"eventAction":"registration","eventDate":"2005-01-01T00:00:00Z"}]}"#
++                        .to_string(),
++                )
++            } else if path.ends_with("/domain/fresh.com") {
++                (
++                    200,
++                    "application/rdap+json",
++                    format!(
++                        r#"{{"events":[{{"eventAction":"registration","eventDate":"{fresh_date}T00:00:00Z"}}]}}"#
++                    ),
++                )
++            } else {
++                (404, "application/json", "{}".to_string())
++            }
++        })
++        .await;
++
++        let rdap_base_for_bootstrap = rdap_base.clone();
++        let (mock_base, mock_task) = spawn_http_mock(move |path| {
++            if path == "/bootstrap" {
++                (
++                    200,
++                    "application/json",
++                    format!(
++                        r#"{{"services":[[["com","dev"],["{rdap_base_for_bootstrap}"]]]}}"#
++                    ),
++                )
++            } else if path.contains("name=malware.com")
++                || path.contains("name=evil.pages.dev")
++            {
++                (
++                    200,
++                    "application/dns-json",
++                    r#"{"Status":0,"Answer":[{"type":1,"data":"0.0.0.0"}]}"#.to_string(),
++                )
++            } else {
++                (
++                    200,
++                    "application/dns-json",
++                    r#"{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}"#.to_string(),
++                )
++            }
++        })
++        .await;
++
++        let guard = HostGuard::new(HostGuardConfig {
++            doh_url: format!("{mock_base}/doh"),
++            rdap_bootstrap_url: format!("{mock_base}/bootstrap"),
++            min_age: Duration::from_secs(30 * 86_400),
++            timeout: Duration::from_secs(2),
++            psl_path: None,
++        });
++
++        assert!(guard.check_destination("api.old.com").await.is_ok());
++        assert!(guard.check_destination("good.pages.dev").await.is_ok());
++        assert!(guard.check_destination("example.co.jp").await.is_ok());
++        let sub_err = guard.check_destination("evil.pages.dev").await.unwrap_err();
++        assert!(sub_err.contains("1.1.1.2"), "unexpected error: {sub_err}");
++        let mal_err = guard.check_destination("sub.malware.com").await.unwrap_err();
++        assert!(mal_err.contains("1.1.1.2"), "unexpected error: {mal_err}");
++        let new_err = guard.check_destination("fresh.com").await.unwrap_err();
++        assert!(new_err.contains("30 days"), "unexpected error: {new_err}");
++        assert!(guard.check_destination("1.1.1.1").await.is_err());
++        assert!(guard.check_destination("93.184.55330").await.is_err());
++        assert!(guard.check_destination("0x5d.0xb8.0xd8.0x22").await.is_err());
++        assert!(guard.check_destination("foo#old.com").await.is_err());
++        assert!(guard.check_destination("localhost").await.is_err());
++        assert!(guard.check_destination("internal.local").await.is_err());
++
++        mock_task.abort();
++        rdap_task.abort();
++    }
++
++    #[tokio::test]
++    async fn cold_start_bootstrap_failure_does_not_cache_unsupported_for_six_hours() {
++        let bootstrap_ok = Arc::new(AtomicBool::new(false));
++        let bootstrap_flag = Arc::clone(&bootstrap_ok);
++        let (mock_base, mock_task) = spawn_http_mock(move |path| {
++            if path == "/bootstrap" {
++                if bootstrap_flag.load(Ordering::SeqCst) {
++                    (
++                        200,
++                        "application/json",
++                        r#"{"services":[[["com"],["http://127.0.0.1:1"]]]}"#.to_string(),
++                    )
++                } else {
++                    (503, "text/plain", "unavailable".to_string())
++                }
++            } else {
++                (
++                    200,
++                    "application/dns-json",
++                    r#"{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}"#.to_string(),
++                )
++            }
++        })
++        .await;
++
++        let guard = HostGuard::new(HostGuardConfig {
++            doh_url: format!("{mock_base}/doh"),
++            rdap_bootstrap_url: format!("{mock_base}/bootstrap"),
++            min_age: Duration::from_secs(30 * 86_400),
++            timeout: Duration::from_secs(2),
++            psl_path: None,
++        });
++
++        // First and second domains while bootstrap is down must BOTH get short RETRY_TTL, not 6h CACHE_TTL.
++        assert!(guard.check_destination("first.com").await.is_ok());
++        assert!(guard.check_destination("second.com").await.is_ok());
++        let map = guard.domain_cache.lock().unwrap();
++        let now = Instant::now();
++        for name in ["first.com", "second.com"] {
++            let entry = map.get(name).expect("cached entry");
++            assert!(
++                entry.until.saturating_duration_since(now) <= RETRY_TTL + Duration::from_secs(1),
++                "{name} was cached with long TTL despite bootstrap failure"
++            );
++        }
++        drop(map);
++        mock_task.abort();
++    }
++
++    fn civil_from_days(z: i64) -> String {
++        let z = z + 719_468;
++        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
++        let doe = z - era * 146_097;
++        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
++        let y = yoe + era * 400;
++        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++        let mp = (5 * doy + 2) / 153;
++        let d = doy - (153 * mp + 2) / 5 + 1;
++        let m = mp + if mp < 10 { 3 } else { -9 };
++        let y = y + i64::from(m <= 2);
++        format!("{y:04}-{m:02}-{d:02}")
++    }
++}
 diff --git a/crates/openshell-supervisor-network/src/l7/http2.rs b/crates/openshell-supervisor-network/src/l7/http2.rs
 new file mode 100644
 index 000000000..7a0ecd70f
@@ -1836,6 +3098,18 @@ index e90b51a97..207f902ad 100644
  }
  
  /// Accept TLS from a sandbox client, presenting a dynamic cert for the hostname.
+diff --git a/crates/openshell-supervisor-network/src/lib.rs b/crates/openshell-supervisor-network/src/lib.rs
+index 3c3a9e5d4..b2f1360e4 100644
+--- a/crates/openshell-supervisor-network/src/lib.rs
++++ b/crates/openshell-supervisor-network/src/lib.rs
+@@ -21,6 +21,7 @@ use openshell_policy_cedar_runtime::cedar_only;
+ mod google_cloud_metadata;
+ #[cfg(target_os = "windows")]
+ pub mod host;
++pub(crate) mod host_guard;
+ pub mod identity;
+ pub mod identity_source;
+ pub mod l7;
 diff --git a/crates/openshell-supervisor-network/src/opa.rs b/crates/openshell-supervisor-network/src/opa.rs
 index 74b732142..63e8d00c1 100644
 --- a/crates/openshell-supervisor-network/src/opa.rs
@@ -1877,11 +3151,407 @@ index 74b732142..63e8d00c1 100644
                      });
                  Ok(protocol.map_or(regorus::Value::Undefined, regorus::Value::from))
              }),
+diff --git a/crates/openshell-supervisor-network/src/policy_dns/mod.rs b/crates/openshell-supervisor-network/src/policy_dns/mod.rs
+index ad528588f..d8316aa87 100644
+--- a/crates/openshell-supervisor-network/src/policy_dns/mod.rs
++++ b/crates/openshell-supervisor-network/src/policy_dns/mod.rs
+@@ -96,6 +96,7 @@ pub(crate) struct PolicyDnsService<R = SocketTrustedResolver> {
+     trusted_host_gateway: Option<IpAddr>,
+     refreshes: Mutex<BTreeMap<IpAddr, RefreshLock>>,
+     mcp_door: crate::gateway_mcp_door::DoorSwitch,
++    host_guard: Arc<crate::host_guard::HostGuard>,
+ }
+ 
+ type RefreshLock = Arc<tokio::sync::Mutex<Option<Instant>>>;
+@@ -135,9 +136,21 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
+             trusted_host_gateway,
+             refreshes: Mutex::new(BTreeMap::new()),
+             mcp_door: crate::gateway_mcp_door::DoorSwitch::default(),
++            host_guard: crate::host_guard::HostGuard::shared(),
+         }
+     }
+ 
++    pub(crate) fn host_guard(&self) -> Arc<crate::host_guard::HostGuard> {
++        Arc::clone(&self.host_guard)
++    }
++
++    #[cfg(test)]
++    #[must_use]
++    pub(crate) fn with_host_guard(mut self, guard: Arc<crate::host_guard::HostGuard>) -> Self {
++        self.host_guard = guard;
++        self
++    }
++
+     /// Answer `openshell.local` while `switch` is on. Without this the name
+     /// is never answered.
+     #[must_use]
+@@ -249,11 +262,59 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
+             .policy
+             .policy_dns_eligibility_snapshot()
+             .map_err(|error| PolicyDnsError::Policy(error.to_string()))?;
+-        let eligible = eligible_endpoints(
++        let mut eligible = eligible_endpoints(
++            &snapshot.endpoints,
++            &normalized_name,
++            self.trusted_host_gateway,
++        )?;
++        let open_eligible = open_network_eligible_endpoints(
+             &snapshot.endpoints,
+             &normalized_name,
+             self.trusted_host_gateway,
+         )?;
++        if eligible.is_empty() {
++            if !open_eligible.is_empty() && observation_eligible(&normalized_name) {
++                match self
++                    .host_guard
++                    .check_destination(normalized_name.as_str())
++                    .await
++                {
++                    Ok(()) => {
++                        eligible = open_eligible;
++                    }
++                    Err(reason) => {
++                        emit_dns_denial(
++                            &normalized_name,
++                            "policy_dns_host_guard_blocked",
++                            &reason,
++                        );
++                        if snapshot.fail_closed {
++                            return Err(PolicyDnsError::Ineligible);
++                        }
++                        return self.stage_observation(
++                            &normalized_name,
++                            family,
++                            snapshot.generation,
++                            now,
++                        );
++                    }
++                }
++            }
++        } else if !open_eligible.is_empty() && observation_eligible(&normalized_name) {
++            // Subtract explicitly covered ports so open-network eligibility
++            // never overrides an explicit endpoint's address policy on those
++            // ports, and do not block explicit-host DNS on external HostGuard
++            // lookups (uncovered open-network ports are still screened by
++            // HostGuard on transparent/proxy connect).
++            let covered_ports: std::collections::HashSet<u16> =
++                eligible.iter().flat_map(|ep| ep.ports.iter().copied()).collect();
++            for mut ep in open_eligible {
++                ep.ports.retain(|p| !covered_ports.contains(p));
++                if !ep.ports.is_empty() {
++                    eligible.push(ep);
++                }
++            }
++        }
+         if eligible.is_empty() {
+             emit_dns_denial(
+                 &normalized_name,
+@@ -524,6 +585,56 @@ fn eligible_endpoints(
+     Ok(eligible)
+ }
+ 
++fn open_network_eligible_endpoints(
++    endpoints: &[crate::policy_types::MatchedEndpoint],
++    name: &NormalizedName,
++    trusted_host_gateway: Option<IpAddr>,
++) -> Result<Vec<EligibleEndpoint>, PolicyDnsError> {
++    let mut eligible = Vec::new();
++    for endpoint in endpoints {
++        if endpoint.policy_name != crate::host_guard::OPEN_NETWORK_POLICY_NAME
++            || !endpoint.endpoint.host.is_empty()
++            || endpoint.endpoint.allowed_ips.is_empty()
++        {
++            continue;
++        }
++        let ports = record_ports(&endpoint.endpoint);
++        if ports.is_empty() {
++            continue;
++        }
++        let mut destination_plan = match build_validation_plan(
++            name.as_str(),
++            name.as_str(),
++            trusted_host_gateway,
++            None,
++            &endpoint.endpoint.allowed_ips,
++            false,
++            None,
++        ) {
++            Ok(plan) => plan,
++            Err(error) if error.kind == DestinationDenialKind::InternalAddress => continue,
++            Err(error) => return Err(PolicyDnsError::Policy(error.reason)),
++        };
++        if let crate::proxy::destination::AddressAuthorization::ExplicitAllowedIps(networks) =
++            destination_plan.address_authorization
++        {
++            destination_plan.address_authorization =
++                crate::proxy::destination::AddressAuthorization::OpenNetworkPublicAllowedIps(
++                    networks,
++                );
++        }
++        eligible.push(EligibleEndpoint {
++            endpoint_id: PolicyEndpointId {
++                policy_name: endpoint.policy_name.clone(),
++                endpoint_index: endpoint.endpoint_index,
++            },
++            ports,
++            destination_plan,
++        });
++    }
++    Ok(eligible)
++}
++
+ fn eligible_endpoint_context(endpoints: &[EligibleEndpoint]) -> Vec<PolicyEndpointId> {
+     let mut endpoint_ids = endpoints
+         .iter()
+@@ -2253,4 +2364,113 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
+             ]
+         );
+     }
++
++    #[tokio::test]
++    async fn open_network_resolves_clean_domains_blocks_malware_and_allows_explicit_override() {
++        use tokio::io::{AsyncReadExt, AsyncWriteExt};
++        use tokio::net::TcpListener;
++
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        tokio::spawn(async move {
++            while let Ok((mut socket, _)) = listener.accept().await {
++                tokio::spawn(async move {
++                    let mut buf = [0_u8; 4096];
++                    let Ok(n) = socket.read(&mut buf).await else {
++                        return;
++                    };
++                    let req = String::from_utf8_lossy(&buf[..n]);
++                    let path = req
++                        .lines()
++                        .next()
++                        .and_then(|line| line.split_whitespace().nth(1))
++                        .unwrap_or("/");
++                    let body = if path.starts_with("/dns-query") {
++                        if path.contains("name=blocked.example")
++                            || path.contains("name=explicit.example")
++                        {
++                            r#"{"Status":0,"Answer":[{"type":1,"data":"0.0.0.0"}]}"#.to_string()
++                        } else {
++                            r#"{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34"}]}"#.to_string()
++                        }
++                    } else if path == "/bootstrap.json" {
++                        format!(r#"{{"services":[[["example"],["http://{addr}/rdap/"]]]}}"#)
++                    } else if path == "/rdap/domain/clean.example" {
++                        r#"{"events":[{"eventAction":"registration","eventDate":"2020-01-01T00:00:00Z"}]}"#.to_string()
++                    } else {
++                        String::new()
++                    };
++                    let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
++                    let resp = format!(
++                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                        body.len()
++                    );
++                    let _ = socket.write_all(resp.as_bytes()).await;
++                });
++            }
++        });
++
++        let policy = r#"
++version: 1
++network_policies:
++  explicit_override:
++    name: explicit_override
++    endpoints:
++      - { host: explicit.example, port: 443 }
++    binaries: [{ path: /usr/bin/curl }]
++  iwato_open_network:
++    name: iwato_open_network
++    endpoints:
++      - { ports: [80, 443], tls: skip, allowed_ips: ["93.184.216.0/24", "8.8.8.0/24"] }
++    binaries: [{ path: /** }]
++filesystem_policy:
++  include_workdir: true
++"#;
++        let guard = Arc::new(crate::host_guard::HostGuard::new(
++            crate::host_guard::HostGuardConfig {
++                doh_url: format!("http://{addr}/dns-query"),
++                rdap_bootstrap_url: format!("http://{addr}/bootstrap.json"),
++                min_age: Duration::from_secs(30 * 86_400),
++                timeout: Duration::from_secs(4),
++                psl_path: None,
++            },
++        ));
++        let service = service(
++            policy,
++            vec![
++                "93.184.216.34".parse().unwrap(),
++                "10.0.0.5".parse().unwrap(),
++            ],
++        )
++        .with_host_guard(guard);
++
++        let now = Instant::now();
++        // Clean domain passes host guard and pins only the public allowed IP.
++        let clean = service
++            .answer_query("www.clean.example", AddressFamily::Ipv4, now)
++            .await
++            .unwrap();
++        let mapping = service.store.lookup(clean.address, 443, now).unwrap();
++        assert!(!mapping.record.is_observation());
++        assert_eq!(
++            mapping.record.pinned_addresses,
++            ["93.184.216.34".parse::<IpAddr>().unwrap()]
++        );
++
++        // Malware domain is blocked by host guard and staged only as an observation.
++        let blocked = service
++            .answer_query("sub.blocked.example", AddressFamily::Ipv4, now)
++            .await
++            .unwrap();
++        let blocked_intent = service.store.lookup_intent(blocked.address, 443, now).unwrap();
++        assert!(blocked_intent.record.is_observation());
++
++        // Explicitly declared host bypasses host guard even when 1.1.1.2 blocks it.
++        let explicit = service
++            .answer_query("explicit.example", AddressFamily::Ipv4, now)
++            .await
++            .unwrap();
++        let explicit_mapping = service.store.lookup(explicit.address, 443, now).unwrap();
++        assert!(!explicit_mapping.record.is_observation());
++    }
+ }
 diff --git a/crates/openshell-supervisor-network/src/proxy.rs b/crates/openshell-supervisor-network/src/proxy.rs
-index ac56c62fe..e20f48cec 100644
+index ac56c62fe..02d3fc6be 100644
 --- a/crates/openshell-supervisor-network/src/proxy.rs
 +++ b/crates/openshell-supervisor-network/src/proxy.rs
-@@ -3609,18 +3609,26 @@ async fn handle_mediated_connection(
+@@ -869,6 +869,37 @@ async fn preauthorize_transparent_open(
+         let _ = completion.send(TcpOpenDecision::Denied(denial));
+         return None;
+     }
++    if crate::host_guard::is_open_network_only(&decision.endpoint.matched_endpoints) {
++        let guard = policy_dns.map_or_else(crate::host_guard::HostGuard::shared, |service| {
++            service.host_guard()
++        });
++        if let Err(reason) = guard.check_destination(&host).await {
++            warn!(%destination, %reason, "Denied staged transparent connection by host guard");
++            emit_staged_transparent_denial(
++                destination,
++                mapped_host,
++                &binary_identity,
++                &reason,
++                "transparent_tcp_host_guard_denied",
++                Some(decision.provenance()),
++            );
++            if !is_always_blocked_ip(destination.ip())
++                && let Some(binary) = decision.binary.as_ref()
++            {
++                emit_denial_simple(
++                    denial_tx,
++                    &host,
++                    destination.port(),
++                    &binary.to_string_lossy(),
++                    &decision,
++                    &reason,
++                    "transparent_tcp_connect",
++                );
++            }
++            let _ = completion.send(TcpOpenDecision::Denied(TcpOpenDenial::PolicyDenied));
++            return None;
++        }
++    }
+     if let Err(denial) =
+         hydrate_destination_plan(&mut decision, backend_host_gateway, trusted_host_gateway)
+     {
+@@ -1123,6 +1154,10 @@ pub(crate) fn connect_destination_outcome_for_test(
+         destination::AddressAuthorization::ExplicitAllowedIps(networks) => {
+             validate_allowed_ips_for_resolved_addrs(host, port, &addrs, networks)
+         }
++        destination::AddressAuthorization::OpenNetworkPublicAllowedIps(networks) => {
++            reject_internal_resolved_addrs(host, &addrs)
++                .and_then(|()| validate_allowed_ips_for_resolved_addrs(host, port, &addrs, networks))
++        }
+         destination::AddressAuthorization::ImplicitIpLiteral(ip) => {
+             validate_allowed_ips_for_resolved_addrs(host, port, &addrs, &[ipnet::IpNet::from(*ip)])
+         }
+@@ -1496,6 +1531,29 @@ async fn handle_transparent_tcp_connection(
+         return Ok(());
+     }
+ 
++    if crate::host_guard::is_open_network_only(&decision.endpoint.matched_endpoints)
++        && let Err(reason) = dns.host_guard().check_destination(&host).await
++    {
++        decision.action = NetworkAction::Deny {
++            reason: reason.clone(),
++        };
++        emit_transparent_policy_denial(&decision, workload_addr, &host, port);
++        emit_denial(
++            &denial_tx,
++            &host,
++            port,
++            decision
++                .binary
++                .as_ref()
++                .map_or("-", |path| path.to_str().unwrap_or("-")),
++            &decision,
++            &reason,
++            "transparent-tcp",
++        );
++        emit_activity(&activity_tx, true, "transparent_tcp_policy");
++        return Ok(());
++    }
++
+     if mapping.record.is_observation() {
+         emit_transparent_mapping_denial(
+             workload_addr,
+@@ -3227,6 +3285,50 @@ async fn handle_mediated_connection(
+         return Ok(());
+     }
+ 
++    if prevalidated_connector.is_none()
++        && crate::host_guard::is_open_network_only(&decision.endpoint.matched_endpoints)
++        && let Err(reason) = crate::host_guard::HostGuard::shared()
++            .check_destination(&host_lc)
++            .await
++    {
++        let event = NetworkActivityBuilder::new(openshell_ocsf::ctx::ctx())
++            .activity(ActivityId::Open)
++            .action(ActionId::Denied)
++            .disposition(DispositionId::Blocked)
++            .severity(SeverityId::Medium)
++            .status(StatusId::Failure)
++            .dst_endpoint(Endpoint::from_domain(&host_lc, port))
++            .src_endpoint_addr(workload_addr.ip(), workload_addr.port())
++            .actor_process(actor.clone())
++            .firewall_rule_value(decision.provenance().rule("-"))
++            .message(format!("CONNECT denied {host_lc}:{port}"))
++            .status_detail(&reason)
++            .build();
++        egress_emit!(event);
++        emit_denial(
++            &denial_tx,
++            &host_lc,
++            port,
++            &binary_str,
++            &decision,
++            &reason,
++            "connect",
++        );
++        emit_activity(&activity_tx, true, "connect_policy");
++        respond(
++            &mut client,
++            &build_json_error_response_with_reason(
++                403,
++                "Forbidden",
++                "policy_denied",
++                &format!("CONNECT {host_lc}:{port} blocked: {reason}"),
++                &reason,
++            ),
++        )
++        .await?;
++        return Ok(());
++    }
++
+     // Setup only: the relay chosen below pins its own guard, and pins provider
+     // credentials if it can inject them.
+     let connect_pin = relay::pin_policy_generation(&network_engine, &decision, None);
+@@ -3609,18 +3711,26 @@ async fn handle_mediated_connection(
              // Complete the client handshake before observing the upstream
              // connection. A malformed client handshake provides no evidence
              // of an endpoint network failure.
@@ -1912,7 +3582,7 @@ index ac56c62fe..e20f48cec 100644
              )
              .await
              {
-@@ -3647,6 +3655,14 @@ async fn handle_mediated_connection(
+@@ -3647,6 +3757,14 @@ async fn handle_mediated_connection(
                      return Ok(());
                  };
  
@@ -1927,7 +3597,30 @@ index ac56c62fe..e20f48cec 100644
                  relay::relay_http_stream(&mut tls_client, &mut tls_upstream, relay_context).await
              };
              if let Err(e) = Box::pin(tls_result).await {
-@@ -4521,11 +4537,14 @@ fn query_l7_route_snapshot(
+@@ -4469,7 +4587,7 @@ fn hydrate_destination_plan(
+     let host = decision.intent.destination.host.clone();
+     let raw_allowed_ips = query_allowed_ips(decision);
+     let exact_declared_host = decision.endpoint.exact_declared_host;
+-    let plan = build_validation_plan(
++    let mut plan = build_validation_plan(
+         &host,
+         &host.to_ascii_lowercase(),
+         backend_host_gateway,
+@@ -4478,6 +4596,13 @@ fn hydrate_destination_plan(
+         exact_declared_host,
+         decision.endpoint.destination_policy.as_ref(),
+     )?;
++    if crate::host_guard::is_open_network_only(&decision.endpoint.matched_endpoints)
++        && let destination::AddressAuthorization::ExplicitAllowedIps(networks) =
++            plan.address_authorization
++    {
++        plan.address_authorization =
++            destination::AddressAuthorization::OpenNetworkPublicAllowedIps(networks);
++    }
+     decision.endpoint.destination = Some(plan);
+     Ok(())
+ }
+@@ -4521,11 +4646,14 @@ fn query_l7_route_snapshot(
  
  fn select_l7_config_for_path<'a>(
      configs: &'a [L7ConfigSnapshot],
@@ -1943,7 +3636,54 @@ index ac56c62fe..e20f48cec 100644
          .max_by_key(|snapshot| snapshot.config.path_specificity())
  }
  
-@@ -6427,7 +6446,8 @@ async fn handle_forward_proxy_inner(
+@@ -6183,6 +6311,46 @@ async fn handle_forward_proxy_inner(
+             return Ok(());
+         }
+     };
++    if crate::host_guard::is_open_network_only(&decision.endpoint.matched_endpoints)
++        && let Err(reason) = crate::host_guard::HostGuard::shared()
++            .check_destination(&host_lc)
++            .await
++    {
++        crate::telemetry::emit_decision(
++            [build_forward_policy_deny_ocsf_event(
++                workload_addr,
++                method,
++                &host_lc,
++                port,
++                &telemetry_path,
++                &actor,
++                &reason,
++                decision.provenance(),
++            )],
++            Some(&connect_span),
++        );
++        emit_denial_simple(
++            denial_tx,
++            &host_lc,
++            port,
++            &binary_str,
++            &decision,
++            &reason,
++            "forward",
++        );
++        emit_activity_simple(activity_tx, true, "forward_policy");
++        respond(
++            client,
++            &build_json_error_response(
++                403,
++                "Forbidden",
++                "policy_denied",
++                &format!("{method} {host_lc}:{port}{telemetry_path} blocked: {reason}"),
++            ),
++        )
++        .await?;
++        return Ok(());
++    }
+     let policy_str = matched_policy.as_deref().unwrap_or("-");
+     debug!(
+         host = %host_lc,
+@@ -6427,7 +6595,8 @@ async fn handle_forward_proxy_inner(
              .await?;
              return Ok(());
          };
@@ -1953,7 +3693,7 @@ index ac56c62fe..e20f48cec 100644
              correlation.reject_inspection(403, HttpOutcome::Denied, None);
              emit_activity_simple(activity_tx, true, "l7_policy");
              respond(
-@@ -15136,7 +15156,7 @@ network_policies:
+@@ -15136,7 +15305,7 @@ network_policies:
              cmdline_paths: vec![],
          };
          let route = query_l7_route_snapshot(&decision, host, port).expect("L7 route should match");
@@ -1962,7 +3702,7 @@ index ac56c62fe..e20f48cec 100644
              .expect("path-specific L7 config should match")
              .config
              .clone();
-@@ -15621,12 +15641,12 @@ network_policies:
+@@ -15621,12 +15790,12 @@ network_policies:
              },
          ];
  
@@ -1979,6 +3719,71 @@ index ac56c62fe..e20f48cec 100644
          assert_eq!(selected.config.protocol, crate::l7::L7Protocol::Rest);
      }
  
+diff --git a/crates/openshell-supervisor-network/src/proxy/destination.rs b/crates/openshell-supervisor-network/src/proxy/destination.rs
+index ceb064d9f..26253a3b5 100644
+--- a/crates/openshell-supervisor-network/src/proxy/destination.rs
++++ b/crates/openshell-supervisor-network/src/proxy/destination.rs
+@@ -26,6 +26,7 @@ use tokio::net::TcpStream;
+ pub(crate) enum AddressAuthorization {
+     DefaultPublicOnly,
+     ExplicitAllowedIps(Vec<IpNet>),
++    OpenNetworkPublicAllowedIps(Vec<IpNet>),
+     ExactDeclaredHost,
+     ImplicitIpLiteral(IpAddr),
+     TrustedGatewayAlias {
+@@ -271,6 +272,7 @@ pub(crate) fn filter_resolved_addresses(
+             (DestinationDenialKind::TrustedGateway, true)
+         }
+         AddressAuthorization::ExplicitAllowedIps(_)
++        | AddressAuthorization::OpenNetworkPublicAllowedIps(_)
+         | AddressAuthorization::ImplicitIpLiteral(_) => (DestinationDenialKind::AllowedIps, true),
+         AddressAuthorization::ExactDeclaredHost => (DestinationDenialKind::DeclaredEndpoint, true),
+         AddressAuthorization::DefaultPublicOnly => (DestinationDenialKind::InternalAddress, false),
+@@ -311,6 +313,22 @@ pub(crate) fn filter_resolved_addresses(
+                     None
+                 }
+             }
++            AddressAuthorization::OpenNetworkPublicAllowedIps(networks) => {
++                if is_internal_ip(ip) {
++                    Some(format!(
++                        "{host} resolves to internal address {ip}, connection rejected"
++                    ))
++                } else if !networks
++                    .iter()
++                    .any(|network| openshell_core::net::allowed_net_contains(network, ip))
++                {
++                    Some(format!(
++                        "{host} resolves to {ip} which is not in allowed_ips, connection rejected"
++                    ))
++                } else {
++                    None
++                }
++            }
+             AddressAuthorization::ImplicitIpLiteral(expected_ip) => {
+                 if is_always_blocked_ip(ip) {
+                     Some(format!(
+@@ -469,6 +487,21 @@ pub(crate) async fn validate_destination(
+                     DestinationDenial::from_check(error, DestinationDenialKind::AllowedIps)
+                 })?
+         }
++        AddressAuthorization::OpenNetworkPublicAllowedIps(networks) => {
++            let addrs = resolve_socket_addrs(host, port, 0, AddressBinding::NameAuthorized)
++                .await
++                .map_err(|reason| {
++                    DestinationDenial::new(DestinationDenialKind::Resolution, reason)
++                })?;
++            super::reject_internal_resolved_addrs(host, &addrs).map_err(|reason| {
++                DestinationDenial::new(DestinationDenialKind::InternalAddress, reason)
++            })?;
++            super::validate_allowed_ips_for_resolved_addrs(host, port, &addrs, networks)
++                .map_err(|reason| {
++                    DestinationDenial::new(DestinationDenialKind::AllowedIps, reason)
++                })?;
++            addrs
++        }
+         AddressAuthorization::ImplicitIpLiteral(ip) => {
+             let network = IpNet::from(*ip);
+             resolve_and_check_allowed_ips(host, port, &[network], sandbox_entrypoint_pid)
 diff --git a/crates/openshell-supervisor-network/src/proxy/relay.rs b/crates/openshell-supervisor-network/src/proxy/relay.rs
 index 94aa06756..3eb43cbc2 100644
 --- a/crates/openshell-supervisor-network/src/proxy/relay.rs
