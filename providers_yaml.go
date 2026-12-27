@@ -261,6 +261,9 @@ func (d profileDoc) proto() (*pb.ProviderProfile, error) {
 		p.Credentials = append(p.Credentials, pc)
 	}
 	for i, e := range d.Endpoints {
+		if e.Host == "" {
+			return nil, fmt.Errorf("endpoints[%d]: missing field host", i)
+		}
 		pe, err := e.proto()
 		if err != nil {
 			return nil, fmt.Errorf("endpoints[%d]: %w", i, err)
@@ -339,7 +342,7 @@ func (c credentialDoc) proto() (*pb.ProviderProfileCredential, error) {
 }
 
 func (e endpointDoc) proto() (*sb.NetworkEndpoint, error) {
-	if e.Host == "" {
+	if e.Host == "" && len(e.AllowedIPs) == 0 {
 		return nil, errors.New("missing field host")
 	}
 	tls, ok := tlsModes[e.TLS]

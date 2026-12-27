@@ -135,7 +135,9 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 		defer cancel()
 		v, e := rt.Proposals(ctx, sb)
 		if e != nil {
-			v = ProposalView{Error: safeCLIError(e), Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}
+			var ce *codedError
+			notCreated := errors.As(e, &ce) && ce.code == "sandbox_missing"
+			v = ProposalView{Error: safeCLIError(e), NotCreated: notCreated, Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}
 		}
 		providers := map[string]RuleProvider{}
 		var list []ProviderInfo
@@ -151,6 +153,11 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 		nameProviderRules(v.Policy, providers)
 		namePresetRules(v.Policy, sb.Presets)
 		offerBindings(v.Policy, list, attached)
+		if v.Policy != nil {
+			v.OpenNetwork = hasOpenNetworkPolicy(v.Policy)
+		} else {
+			v.OpenNetwork = sb.OpenNetwork
+		}
 		for i := range v.Pending {
 			if p := v.Pending[i].plan; p != nil {
 				v.Pending[i].Offer = credentialOffers(*p, list, attached)
@@ -491,6 +498,10 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		s.handlePolicyYAML(w, r, parts)
 		return
 	}
+	if len(parts) == 3 && parts[2] == "open-network" {
+		s.handleOpenNetwork(w, r, parts)
+		return
+	}
 	if len(parts) >= 3 && (parts[2] == "store" || parts[2] == "commits" || parts[2] == "binding") {
 		s.handlePolicyStore(w, r, parts)
 		return
@@ -565,6 +576,10 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 	defer cancel()
 	ctx = refuseDrift(withGatewayReads(ctx))
 	defer s.lockPolicy(sb.Name)()
+	if edit.Op == "add" && isOpenNetworkRule(edit.Rule) {
+		fail(w, 400, "規則 iwato_open_network は原則許可モードの予約名です")
+		return
+	}
 	// A rule by hand without inspection, to where an attached provider's
 	// credential goes: OpenShell refuses it.
 	if edit.Op == "add" && edit.Access == "" && len(edit.Rules) == 0 {
@@ -596,6 +611,9 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)
+	if isOpenNetworkRule(edit.Rule) {
+		s.syncSandboxOpenNetwork(ctx, sb)
+	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version})
 }
 

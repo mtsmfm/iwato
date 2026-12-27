@@ -169,6 +169,8 @@ func policyView(st *v1.PolicyStatusResult, rules map[string]v1.NetworkPolicyRule
 		r := PolicyRuleView{Name: name, Binaries: []string{}, Endpoints: []EndpointView{}, Source: "hand"}
 		if isProviderRule(name) {
 			r.Source = "provider"
+		} else if isCanonicalOpenNetworkRule(name, rule) {
+			r.Source = "open-network"
 		}
 		for _, b := range rule.Binaries {
 			r.Binaries = append(r.Binaries, b.Path)
@@ -195,11 +197,21 @@ func policyView(st *v1.PolicyStatusResult, rules map[string]v1.NetworkPolicyRule
 		}
 		p.Rules = append(p.Rules, r)
 	}
-	// The sandbox's own rules first, then the providers'.
+	// Open-network first, then the sandbox's own rules, then the providers'.
+	order := func(src string) int {
+		switch src {
+		case "open-network":
+			return 0
+		case "provider":
+			return 2
+		default:
+			return 1
+		}
+	}
 	sort.Slice(p.Rules, func(i, j int) bool {
 		a, b := p.Rules[i], p.Rules[j]
-		if (a.Source == "provider") != (b.Source == "provider") {
-			return b.Source == "provider"
+		if oa, ob := order(a.Source), order(b.Source); oa != ob {
+			return oa < ob
 		}
 		return a.Name < b.Name
 	})

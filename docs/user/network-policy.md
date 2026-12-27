@@ -95,4 +95,14 @@ network_policies:
     binaries: ["/**"]
 ```
 
-When you save, Iwato checks that the preset does not conflict with the providers' rules. A preset that allows every host cannot be made: OpenShell refuses `*` and `**` as a host, and a rule with `allowed_ips` but no host would conflict with other rules and providers on the same port.
+When you save, Iwato checks that the preset does not conflict with the providers' rules. A custom preset that allows every host cannot be made: use **Open network mode** below instead.
+
+## Open network mode
+
+Instead of default-deny, a sandbox can use **Open network mode** ([ADR 0051](../adr/0051-open-network-mode-with-host-guard.md)) — chosen when creating the sandbox or toggled anytime in its **Policy** tab.
+
+- **Public TCP 80/443 allowed**: connections to public domains on ports 80 and 443 (`tls: skip`) go through without per-host approval (backed by the reserved `iwato_open_network` policy rule)
+- **Credentials stay bound**: provider tokens are still sent only to endpoints explicitly bound to a provider, and attached providers' L7 rules keep precedence over `iwato_open_network`
+- **Malware and newly registered domains blocked**: before resolving or connecting on `iwato_open_network`, the supervisor checks the registrable domain (and full hostname for subdomains) against Cloudflare's filtering resolver (`1.1.1.2`) and the registrable domain's RDAP registration date, refusing malware/phishing domains and domains registered less than 30 days ago. Direct IP literals (including non-canonical IPv4 forms), private/loopback/CGNAT/link-local/metadata/6to4/Teredo addresses, and internal names (`.local`, `.internal`, etc.) remain blocked
+- **Known limits**: TLDs without a public RDAP server (such as `.jp` and `.de`) skip the age check while still checked by `1.1.1.2`; temporary `1.1.1.2`/RDAP lookup outages fail open with a short retry window (60 seconds); global-unicast IPv6 hosts on a local LAN cannot be distinguished by CIDR alone; and because `iwato_open_network` does not terminate TLS, this mode is a safety guardrail rather than a hard boundary against adversarial CDN domain fronting
+- **Explicit overrides**: approving or adding a host-naming rule for a domain overrides the open-network guard for that domain and port

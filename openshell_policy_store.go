@@ -774,8 +774,10 @@ func bindingRequired(plan v1.NetworkPolicyRule, rules map[string]v1.NetworkPolic
 func freeRuleName(rules map[string]v1.NetworkPolicyRule, name string) string {
 	out := name
 	for i := 2; ; i++ {
-		if _, ok := rules[out]; !ok {
-			return out
+		if !isOpenNetworkRule(out) {
+			if _, ok := rules[out]; !ok {
+				return out
+			}
 		}
 		out = fmt.Sprintf("%s_%d", name, i)
 	}

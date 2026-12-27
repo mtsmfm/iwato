@@ -19,7 +19,7 @@ ARG OPENSHELL_TAG=v0.1.14
 ARG OPENSHELL_PATCH=patched
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl socat openssh-client \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl socat openssh-client publicsuffix \
     && rm -rf /var/lib/apt/lists/*
 
 FROM base AS fetch
@@ -70,10 +70,11 @@ FROM fetch AS supervisor-release
 # rustup-init is pinned by SHA-256 per architecture; rustup checks the
 # toolchain itself.
 # openshell.patch is the diff of the iwato/v0.1.14 branch of
-# github.com/mtsmfm/openshell (bad154a86711) from v0.1.14, regenerated with
-#   git diff v0.1.14 bad154a86711c2f6d2ab34510e661e2bcffbe5f0
+# github.com/mtsmfm/openshell (2929398f3198) from v0.1.14, regenerated with
+#   git diff v0.1.14 2929398f3198642ec7164ab49758c7d276f78200
 # (HTTP/2 for opted-in endpoints, routing by method beside WebSocket
-# endpoints, a 64 MiB gRPC receive limit in the supervisor's client).
+# endpoints, a 64 MiB gRPC receive limit in the supervisor's client, and
+# the host guard for iwato_open_network).
 FROM base AS supervisor-patched
 ARG OPENSHELL_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential clang cmake pkg-config \
@@ -116,6 +117,8 @@ USER 65532:65532
 ENTRYPOINT ["/openshell-sandbox"]
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS supervisor
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=base /usr/share/publicsuffix/public_suffix_list.dat /usr/share/publicsuffix/public_suffix_list.dat
 COPY --from=supervisor-bin --chmod=0555 /out/openshell-supervisor /openshell-supervisor
 USER 65534:65534
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

@@ -356,6 +356,10 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 					fmt.Sprintf("規則 %s endpoints[%d]: プリセットに credential_binding は書けません。トークンはポリシーのほうで付けてください", key, i),
 					fmt.Sprintf("rule %s endpoints[%d]: a preset cannot have credential_binding; attach the token in the policy", key, i), nil)
 			}
+			if e.Host == "" {
+				return nil, errCodeEn("preset_endpoint_invalid", map[string]any{"rule": key, "index": i, "detail": "missing field host"},
+					fmt.Sprintf("規則 %s endpoints[%d]: missing field host", key, i), fmt.Sprintf("rule %s endpoints[%d]: missing field host", key, i), nil)
+			}
 			pe, err := e.proto()
 			if err != nil {
 				return nil, errCodeEn("preset_endpoint_invalid", map[string]any{"rule": key, "index": i, "detail": err.Error()},

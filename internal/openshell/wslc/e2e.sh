@@ -397,6 +397,12 @@ if [ "$MODE" = tls ] && part 2; then
   free_dns
   gotest TestOpenShellPresetsE2E
   TAIL=30 passed "the gateway takes iwato's network presets with the GitHub provider"
+  # Open network mode: iwato_open_network composes with all presets and a
+  # provider, and toggles off and back on through Iwato's API.
+  section TestOpenShellOpenNetworkE2E
+  free_dns
+  gotest TestOpenShellOpenNetworkE2E
+  TAIL=30 passed "the gateway takes iwato_open_network with presets and a provider"
   # The policy tab's YAML editor: a whole policy replaced, its fixed parts kept.
   section TestOpenShellPolicyYAMLE2E
   free_dns

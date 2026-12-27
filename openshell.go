@@ -483,7 +483,7 @@ func sandboxPolicy(w Sandbox) *v1.SandboxPolicy {
 			ReadWrite:      append([]string{"/tmp", "/var/tmp", "/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts", "/dev/shm"}, w.volumePaths()...),
 		},
 		Landlock:        &v1.LandlockPolicy{Compatibility: "best_effort"},
-		NetworkPolicies: presetRules(w.Presets),
+		NetworkPolicies: initialNetworkPolicies(w),
 	}
 	return p
 }

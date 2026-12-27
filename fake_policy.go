@@ -704,7 +704,7 @@ func (d *Fake) created(w Sandbox) bool {
 func (d *Fake) Proposals(ctx context.Context, w Sandbox) (ProposalView, error) {
 	// As OpenShell: a sandbox has a policy once it is made, running or not.
 	if !d.created(w) {
-		return ProposalView{Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}, errors.New("サンドボックスがありません")
+		return ProposalView{Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}, errCode("sandbox_missing", nil, "サンドボックスがありません")
 	}
 	return d.openShell().Proposals(ctx, w)
 }
