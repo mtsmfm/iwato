@@ -3,13 +3,13 @@
 # checksums together. mise lives in a directory dev owns, so `mise
 # self-update` works without sudo (until the sandbox is created again).
 set -eu
-MISE_VERSION=2026.12.2
-STARSHIP_VERSION=1.27.0
+MISE_VERSION=2026.12.14
+STARSHIP_VERSION=1.28.1
 case "$(uname -m)" in
-  x86_64) mt=x64; ms=7eda4e5dbf03d08c435a2dc1bc95c70a2f1e03575584bf3e6faa92afcfdf0fd4
-          st=x86_64; ss=10c8eb4cb3b761d9bf59ea828444c2dab36c900b7d69a69e08814b286969df89 ;;
-  aarch64) mt=arm64; ms=d39df3a7e7f1afca7200fb930144022e44ba6b5b2cbe29eda18e240877ce4c3f
-          st=aarch64; ss=341f5cbf24699fa0b27ec88965ad25f862ea09e15d35a543fd6ffdff1d2aa00d ;;
+  x86_64) mt=x64; ms=46491100ac629d2f9c1419c19c54384d0cc6e1b432a93cca792591dbc7c210a0
+          st=x86_64; ss=e37c84a07c3ed34da273934c2474380ddac1f1c67a6593051e8a938b04e3e168 ;;
+  aarch64) mt=arm64; ms=c6d5b49b9b11d80c833deb0e41d1230d9d489c6a65d32ea8d988d0c70392d132
+          st=aarch64; ss=d75976c3c9dc52da148657e7615ac04f7aa93ae0c87e5c67cd938e252812bdb4 ;;
   *) echo "unsupported architecture" >&2; exit 1 ;;
 esac
 # fetch FILE URL. On failure it prints the responses' headers: GitHub's

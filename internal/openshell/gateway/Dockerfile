@@ -18,7 +18,7 @@
 ARG OPENSHELL_TAG=v0.1.14
 ARG OPENSHELL_PATCH=patched
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl socat openssh-client publicsuffix \
     && rm -rf /var/lib/apt/lists/*
 
@@ -116,7 +116,7 @@ COPY --from=fetch --chmod=0555 /out/openshell-sandbox /openshell-sandbox
 USER 65532:65532
 ENTRYPOINT ["/openshell-sandbox"]
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS supervisor
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS supervisor
 COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=base /usr/share/publicsuffix/public_suffix_list.dat /usr/share/publicsuffix/public_suffix_list.dat
 COPY --from=supervisor-bin --chmod=0555 /out/openshell-supervisor /openshell-supervisor
