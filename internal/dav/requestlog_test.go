@@ -28,19 +28,22 @@ func TestTrack(t *testing.T) {
 	var logs syncBuffer
 	defer log.SetOutput(log.Writer())
 	log.SetOutput(&logs)
-	defer func(s time.Duration) { stallAfter = s }(stallAfter)
+	origStall := stallAfter
+	defer func() { stallAfter = origStall }()
 	stallAfter = 20 * time.Millisecond
 
 	secret := strings.Repeat("a", 52)
 	r := httptest.NewRequest("PROPFIND", "/dav/"+secret+"/dev/x", nil)
 	r.Header.Set("Depth", "1")
 	Track(httptest.NewRecorder(), r, func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(60 * time.Millisecond)
+		for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), "still running") && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		}
 		w.WriteHeader(http.StatusMultiStatus)
 	})
 	if got := logs.String(); !strings.Contains(got, "1234 PROPFIND /dav/<secret>/dev/x depth=1 still running") || strings.Contains(got, secret) {
 		t.Fatalf("a stalled request: %q", got)
 	}
+	stallAfter = origStall
 	serve := func(path string, status int) string {
 		var b syncBuffer
 		log.SetOutput(&b)

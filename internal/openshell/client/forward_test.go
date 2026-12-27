@@ -23,7 +23,7 @@ import (
 // fakeGateway relays ForwardTcp as v0.1.2's gateway does (v0.1.4 too when
 // a token is sent): a token is required and counted (3 at a time,
 // perSandbox in all when set), the headers go out once the slots are
-// taken, a slot is given back lag after the stream ends, port 7 echoes,
+// taken, a slot stays held until hold closes when set, port 7 echoes,
 // others refuse.
 type fakeGateway struct {
 	pb.UnimplementedOpenShellServer
@@ -32,7 +32,7 @@ type fakeGateway struct {
 	revoked    []string
 	inUse      map[string]int
 	max        int
-	lag        time.Duration
+	hold       chan struct{}
 	perSandbox int
 }
 
@@ -78,9 +78,16 @@ func (g *fakeGateway) ForwardTcp(s grpc.BidiStreamingServer[pb.TcpForwardFrame, 
 	}
 	g.inUse[tok]++
 	g.max = max(g.max, total+1)
-	lag := g.lag
+	hold := g.hold
 	g.mu.Unlock()
-	defer time.AfterFunc(lag, func() { g.mu.Lock(); g.inUse[tok]--; g.mu.Unlock() })
+	defer func() {
+		release := func() { g.mu.Lock(); g.inUse[tok]--; g.mu.Unlock() }
+		if hold == nil {
+			release()
+			return
+		}
+		go func() { <-hold; release() }()
+	}()
 	if err := s.SendHeader(metadata.MD{}); err != nil {
 		return err
 	}
@@ -141,12 +148,16 @@ func TestForwarderSharesAndRevokesTokens(t *testing.T) {
 	for _, c := range conns {
 		c.Close()
 	}
-	time.Sleep(200 * time.Millisecond)
-	g.mu.Lock()
-	revoked := len(g.revoked)
-	g.mu.Unlock()
-	if revoked != 3 || f.Tokens("dev") != 0 {
-		t.Fatalf("revoked %d, kept %d", revoked, f.Tokens("dev"))
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		g.mu.Lock()
+		revoked := len(g.revoked)
+		g.mu.Unlock()
+		if revoked == 3 && f.Tokens("dev") == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("revoked %d, kept %d", revoked, f.Tokens("dev"))
+		}
 	}
 }
 
@@ -185,7 +196,9 @@ func TestForwarderErrors(t *testing.T) {
 // ErrSandboxBusy, not tried again.
 func TestForwarderRetriesFullToken(t *testing.T) {
 	f, g := newForwarder(t)
-	g.lag = 300 * time.Millisecond
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	g.hold = hold
 	ctx := context.Background()
 	echo := func(c net.Conn) {
 		t.Helper()
@@ -205,7 +218,17 @@ func TestForwarderRetriesFullToken(t *testing.T) {
 		conns = append(conns, c)
 	}
 	conns[0].Close()
-	time.Sleep(20 * time.Millisecond) // past Linger, within the gateway's lag
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		users := f.tokens["dev"][0].users
+		f.mu.Unlock()
+		if users < usesPerToken {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("linger did not release token (%d users)", users)
+		}
+	}
 	c, err := f.Dial(ctx, "dev", "127.0.0.1", 7)
 	if err != nil {
 		t.Fatal(err)

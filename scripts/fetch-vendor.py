@@ -5,6 +5,7 @@ subsets with scripts/fonts/subset.mjs, and checks every archive, source TTF
 and WOFF2 file against the recorded hashes. The repository keeps the manifest,
 the licenses and the built codemirror.js, not the fonts."""
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -59,8 +62,20 @@ def fonts_up_to_date():
 
 
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=120) as r:
-        return r.read()
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as exc:
+            if (400 <= exc.code < 500 and exc.code not in (408, 429)) or attempt == 4:
+                raise
+            print(f"fetch {url} failed ({exc}); retrying...", file=sys.stderr)
+            time.sleep(2 ** attempt)
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+            if attempt == 4:
+                raise
+            print(f"fetch {url} failed ({exc}); retrying...", file=sys.stderr)
+            time.sleep(2 ** attempt)
 
 
 if fonts_up_to_date():

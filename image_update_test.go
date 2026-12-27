@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -24,9 +25,12 @@ func fakeImageEngine(t *testing.T, id *string, next string) (e *Engine, pulls fu
 		data, _ := os.ReadFile(log)
 		return strings.Count(string(data), "image pull")
 	}
+	var mu sync.Mutex
 	seen := 0
 	e = &Engine{config: testConfig(), exe: script}
 	e.run = func(_ context.Context, a ...string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		if n := pulls(); n > seen {
 			seen, *id = n, next
 		}
