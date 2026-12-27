@@ -553,19 +553,20 @@ func (e *Engine) removeOwnImages(ctx context.Context, dir string) []resetWarn {
 	e.cleanupMu.Lock()
 	defer e.cleanupMu.Unlock()
 	var warnings []resetWarn
-	e.forgetImage(sandboxImage)
-	defer e.forgetImage(sandboxImage)
-	rec := readImageRecords(dir)[sandboxImage]
-	d, err := e.inspect(ctx, "image", sandboxImage)
+	img := sandboxImage()
+	e.forgetImage(img)
+	defer e.forgetImage(img)
+	rec := readImageRecords(dir)[img]
+	d, err := e.inspect(ctx, "image", img)
 	switch {
 	case err != nil:
-		warnings = append(warnings, failedTo("image_inspect", map[string]any{"image": sandboxImage}, "could not inspect "+sandboxImage, err)...)
+		warnings = append(warnings, failedTo("image_inspect", map[string]any{"image": img}, "could not inspect "+img, err)...)
 	case d == nil:
 	case rec.ID == "" || rec.ID != val(d["Id"]):
-		warnings = append(warnings, resetWarning("image_not_ours", map[string]any{"image": sandboxImage}, sandboxImage+" was kept: it is not the image Iwato made"))
+		warnings = append(warnings, resetWarning("image_not_ours", map[string]any{"image": img}, img+" was kept: it is not the image Iwato made"))
 	default:
-		if _, err := e.run(ctx, "image", "remove", sandboxImage); err != nil {
-			warnings = append(warnings, failedTo("image", map[string]any{"image": sandboxImage}, "could not delete "+sandboxImage+" (does another container use it?)", err)...)
+		if _, err := e.run(ctx, "image", "remove", img); err != nil {
+			warnings = append(warnings, failedTo("image", map[string]any{"image": img}, "could not delete "+img+" (does another container use it?)", err)...)
 		}
 	}
 	for _, id := range readStaleImages(dir) {

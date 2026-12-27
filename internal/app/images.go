@@ -18,8 +18,9 @@ import (
 )
 
 // sandboxImage is Iwato's image for sandboxes (sandboximage/, published by
-// image.yml), pulled.
-var sandboxImage = imageRef("iwato-sandbox")
+// image.yml), pulled. Computed on demand so SetBuildVars from main.init takes
+// effect.
+func sandboxImage() string { return imageRef("iwato-sandbox") }
 
 // daemonLabel is the image convention's label (docs/adr/0005): an image
 // that carries Iwato's daemon names its path (termd.Path) in it. Sandboxes
@@ -113,8 +114,9 @@ func (e *Engine) EnsureImage(ctx context.Context, dir string, report func(ImageS
 	st := prepState("checking", "sandbox", "images_checking", nil, "イメージを確認しています…")
 	st.Log = logPath
 	report(st)
-	e.forgetImage(sandboxImage)
-	if e.imageID(ctx, sandboxImage) != "" {
+	img := sandboxImage()
+	e.forgetImage(img)
+	if e.imageID(ctx, img) != "" {
 		return nil
 	}
 	st = prepState("building", "sandbox", "images_pulling", nil, "イメージを取得しています… 初回は数分かかります")
@@ -122,17 +124,17 @@ func (e *Engine) EnsureImage(ctx context.Context, dir string, report func(ImageS
 	report(st)
 	pctx, cancel := context.WithTimeout(ctx, firstPullTimeout)
 	defer cancel()
-	if err := e.stream(pctx, logPath, "pull "+sandboxImage, "image", "pull", sandboxImage); err != nil {
-		return fmt.Errorf("pulling %s failed (see %s): %w", sandboxImage, logPath, err)
+	if err := e.stream(pctx, logPath, "pull "+img, "image", "pull", img); err != nil {
+		return fmt.Errorf("pulling %s failed (see %s): %w", img, logPath, err)
 	}
-	e.forgetImage(sandboxImage)
-	return recordImage(dir, readImageRecords(dir), imageRecord{ID: e.imageID(ctx, sandboxImage)})
+	e.forgetImage(img)
+	return recordImage(dir, readImageRecords(dir), imageRecord{ID: e.imageID(ctx, img)})
 }
 
 // recordImage notes in images.json that the sandbox image was just pulled.
 func recordImage(dir string, records map[string]imageRecord, rec imageRecord) error {
 	rec.At = time.Now().UTC()
-	records[sandboxImage] = rec
+	records[sandboxImage()] = rec
 	data, _ := json.MarshalIndent(records, "", "  ")
 	return os.WriteFile(filepath.Join(dir, "images.json"), append(data, '\n'), 0600)
 }
@@ -165,25 +167,26 @@ const (
 // pull is complete. The caller runs one at a time (imageUpdates).
 func (e *Engine) UpdateImage(ctx context.Context, dir string) (bool, error) {
 	logPath := filepath.Join(dir, "image-build.log")
-	e.forgetImage(sandboxImage)
-	old := e.imageID(ctx, sandboxImage)
+	img := sandboxImage()
+	e.forgetImage(img)
+	old := e.imageID(ctx, img)
 	pctx, cancel := context.WithTimeout(ctx, updatePullTimeout)
 	defer cancel()
-	if err := e.stream(pctx, logPath, "pull "+sandboxImage+" (update)", "image", "pull", sandboxImage); err != nil {
-		return false, fmt.Errorf("pulling %s failed (see %s): %w", sandboxImage, logPath, err)
+	if err := e.stream(pctx, logPath, "pull "+img+" (update)", "image", "pull", img); err != nil {
+		return false, fmt.Errorf("pulling %s failed (see %s): %w", img, logPath, err)
 	}
-	e.forgetImage(sandboxImage)
-	id := e.imageID(ctx, sandboxImage)
+	e.forgetImage(img)
+	id := e.imageID(ctx, img)
 	// The tag has moved once the pull ends: failing to keep the records
 	// only loses the pull time or a later cleanup, so it is logged, not
 	// reported as a failed update.
 	if err := recordImage(dir, readImageRecords(dir), imageRecord{ID: id}); err != nil {
-		stdlog.Printf("recording the pull of %s: %v", sandboxImage, english(err))
+		stdlog.Printf("recording the pull of %s: %v", img, english(err))
 	}
 	if id == "" || id == old {
 		return false, nil
 	}
-	stdlog.Printf("%s updated (%s -> %s)", sandboxImage, old, id)
+	stdlog.Printf("%s updated (%s -> %s)", img, old, id)
 	if err := e.addStaleImage(dir, old); err != nil {
 		stdlog.Printf("registering %s for cleanup: %v", old, english(err))
 	}

@@ -191,7 +191,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 	w.add("network", "iwato-personal", nil, nil)
 	w.add("network", "bridge", nil, nil)
 	sandboxID, staleID := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("c", 64)
-	w.add("image", sandboxImage, nil, map[string]any{"Id": sandboxID})
+	w.add("image", sandboxImage(), nil, map[string]any{"Id": sandboxID})
 	w.add("image", staleID, nil, map[string]any{"Id": staleID})
 	w.add("image", "iwato-personal-gateway:old", nil, nil)
 	w.add("image", "ubuntu:24.04", nil, map[string]any{"RepoTags": []any{"ubuntu:24.04"}})
@@ -209,7 +209,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 		"ingress/tailscale/gone/tailscaled.state", "presets/mine.yaml", "profiles/mine.yaml", "iwato.log"} {
 		write(f, "x")
 	}
-	write("images.json", `{"`+sandboxImage+`":{"source":"s","id":"`+sandboxID+`"}}`)
+	write("images.json", `{"`+sandboxImage()+`":{"source":"s","id":"`+sandboxID+`"}}`)
 	write(staleImagesFile, `["`+staleID+`"]`)
 	configPath := filepath.Join(dir, "iwato.json")
 	if err := writeConfig(configPath, c); err != nil {

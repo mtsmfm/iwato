@@ -104,7 +104,7 @@ func (o *OpenShell) imageOutdated(ctx context.Context, id string) bool {
 		return false
 	}
 	created := wslc.CreatedImage(filepath.Join(o.dir, "sandboxes"), o.e.config.Namespace, id)
-	current := o.e.imageID(ctx, sandboxImage)
+	current := o.e.imageID(ctx, sandboxImage())
 	return created != "" && current != "" && created != current
 }
 

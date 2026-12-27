@@ -237,7 +237,7 @@ func TestOpenShellFilesE2E(t *testing.T) {
 	policy.Filesystem.ReadWrite = slices.DeleteFunc(policy.Filesystem.ReadWrite, func(p string) bool { return p == homeDir })
 	policy.Filesystem.ReadOnly = append(policy.Filesystem.ReadOnly, homeDir)
 	if _, err := api.Create(ctx, openshellWorkspace, ro.Name, &v1.SandboxSpec{
-		Template:    &v1.SandboxTemplate{Image: sandboxImage, DriverConfig: map[string]any{"wslc": map[string]any{"mounts": o.sandboxMounts(ro)}}},
+		Template:    &v1.SandboxTemplate{Image: sandboxImage(), DriverConfig: map[string]any{"wslc": map[string]any{"mounts": o.sandboxMounts(ro)}}},
 		Environment: sandboxEnv(ro),
 		Policy:      policy,
 		TTY:         true,
