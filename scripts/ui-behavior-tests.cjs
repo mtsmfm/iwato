@@ -4153,6 +4153,19 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(store.history.get('comfy').length, 2, 'the history grows per new sample');
   store.update(data({comfy: {running: true, at: 5000 + 11 * 60000, cpu: 50, memory: {used: G, current: G, cache: 0, limit: 16 * G}}}), 5000 + 11 * 60000);
   assert.equal(store.history.get('comfy').length, 1, 'and keeps 10 minutes');
+  // Subscription usage pace severity and compact duration.
+  const nowMs = Date.parse('2026-12-27T12:00:00Z');
+  const win = (over) => ({kind: '7d', hours: 168, used: 30, resetsAt: new Date(nowMs + 4 * 24 * 3600e3).toISOString(), forecast: {atReset: 90, fullAt: ''}, ...over});
+  assert.equal(R.shortDuration(96), '4日'); assert.equal(R.shortDuration(36), '1日'); assert.equal(R.shortDuration(14.9), '14時間'); assert.equal(R.shortDuration(0.5), '30分');
+  assert.equal(R.usageSeverity(win({used: 4, forecast: {atReset: 140, fullAt: new Date(nowMs + 50 * 3600e3).toISOString()}}), nowMs), '', '<5% early-window blip stays green');
+  assert.equal(R.usageSeverity(win({used: 35, forecast: {atReset: 135, fullAt: new Date(nowMs + 72 * 3600e3).toISOString()}}), nowMs), 'warn', '1.35x pace is amber');
+  assert.equal(R.usageSeverity(win({used: 30, forecast: {atReset: 240, fullAt: new Date(nowMs + 40 * 3600e3).toISOString()}}), nowMs), 'crit', '2.4x pace is red');
+  assert.equal(R.usageSeverity(win({used: 20, forecast: {atReset: 110, fullAt: new Date(nowMs - 3600e3).toISOString()}}), nowMs), 'warn', 'past fullAt does not trigger crit');
+  assert.equal(R.usageSeverity(win({used: 88, forecast: {atReset: 95, fullAt: ''}}), nowMs), 'warn', '88% is amber even at safe pace');
+  assert.equal(R.paceSeverity(win({used: 88, forecast: {atReset: 95, fullAt: ''}}), nowMs), '', 'pace itself stays unhighlighted at 0.95x');
+  assert.equal(R.usageSeverity(win({kind: '5h', hours: 5, used: 72, forecast: {atReset: 180, fullAt: new Date(nowMs + 3600e3).toISOString()}}), nowMs), '', '5h window ignores forecast pace below 80%');
+  assert.equal(R.usageSeverity(win({kind: '5h', hours: 5, used: 82, forecast: null}), nowMs), 'warn');
+  assert.equal(R.usageSeverity(win({kind: '5h', hours: 5, used: 96, forecast: null}), nowMs), 'crit');
   ok('resources: header values and short values, levels, totals, history');
 
   // In the page: the header row, the sidebar line and totals; the row opens the tab.

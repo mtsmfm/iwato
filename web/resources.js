@@ -161,6 +161,37 @@
     return t('usage.dur.m', { m: mm });
   }
 
+  // Compact 1-unit remaining duration for the sidebar (floored so it never overstates).
+  function shortDuration(hours) {
+    const m = Math.max(1, Math.floor(hours * 60));
+    if (m >= 1440) return t('usage.dur.d', { d: Math.floor(m / 1440) });
+    if (m >= 60) return t('usage.dur.h', { h: Math.floor(m / 60) });
+    return t('usage.dur.m', { m });
+  }
+
+  // Pace severity for a >=24h window from its forecast, suppressing <5% early-window noise.
+  // Short (<24h) windows are intentionally judged by usage level alone (bursts are non-linear).
+  function paceSeverity(w, now) {
+    if (w.resetsAt && Date.parse(w.resetsAt) <= now) return '';
+    if (w.used >= 100) return 'crit';
+    if (w.hours < 24 || !w.forecast) return '';
+    const ratio = w.forecast.atReset / 100;
+    const left = w.resetsAt ? (Date.parse(w.resetsAt) - now) / 3600e3 : 0;
+    const fullIn = w.forecast.fullAt ? (Date.parse(w.forecast.fullAt) - now) / 3600e3 : Infinity;
+    if (w.used >= 10 && (ratio >= 2.0 || (fullIn >= 0 && fullIn <= 24 && left - fullIn >= 6))) return 'crit';
+    if (w.used >= 5 && (ratio >= 1.15 || (w.forecast.fullAt && w.used >= 15))) return 'warn';
+    return '';
+  }
+
+  function usageSeverity(w, now) {
+    if (w.resetsAt && Date.parse(w.resetsAt) <= now) return '';
+    const lv = level(w.used / 100);
+    const ps = paceSeverity(w, now);
+    if (lv === 'crit' || ps === 'crit') return 'crit';
+    if (lv === 'warn' || ps === 'warn') return 'warn';
+    return '';
+  }
+
   function make({ element, button, panelHeader, api, onAuth }) {
     const bar = (ratio, lvl, className = 'res-bar') => {
       const b = element('span', className);
@@ -351,13 +382,12 @@
       }
     }
 
-    // The subscriptions' usage under the totals: a row per service, its
-    // 5-hour and weekly windows as bars in columns, and below it a row per
-    // model's or group's window (Fable's week), in the column of its length.
-    // No numbers (the title has them): a mark where an even pace would be
-    // now (windows of a day or more), amber when the pace runs it out
-    // before the reset. A click opens the history (UsageHistory); an older
-    // reading is dimmed, with why in the title.
+    // The subscriptions' usage under the totals: grouped by service, showing
+    // only the windows each service actually has (no empty 5h columns). Each
+    // row displays the window tag, %, remaining time, a full-width bar with an
+    // even-pace mark (>=24h), and the projected pace ratio (e.g. 1.4×, 2.5×).
+    // A click opens the history (UsageHistory) directly on that window; an
+    // older reading is dimmed, with why in the title.
     class Usage {
       constructor(root) {
         this.root = root;
@@ -369,6 +399,7 @@
         if (!services.length) return;
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
         const label = (w) => windowLabel(w);
+        const tagOf = (w) => w.hours === 168 ? t('usage.tag.7d') : w.hours >= 24 ? t('usage.dur.d', { d: Math.round(w.hours / 24) }) : w.hours === 5 ? t('usage.tag.5h') : (w.hours ? w.hours + 'h' : w.kind);
         const time = (v) => window.IwatoI18n.date(v, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         // A group's 5-hour and weekly lines (Gemini's Claude) say which is which.
         const line = (w, ws) => {
@@ -380,46 +411,83 @@
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
           return text;
         };
-        const cell = (w) => {
-          if (!w) return element('span');
-          if (passed(w)) return bar(0, '', 'res-bar usage-bar');
-          const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
+        const meter = (w) => {
+          const wrap = element('span', 'usage-meter');
           const p = pace(w, now);
-          if (p != null && w.hours >= 24) {
+          const sev = usageSeverity(w, now);
+          const b = passed(w) ? bar(0, '', 'res-bar usage-bar') : bar(w.used / 100, sev, 'res-bar usage-bar');
+          if (!passed(w) && p != null && w.hours >= 24) {
             const mark = element('span', 'usage-pace');
             mark.style.left = (p * 100).toFixed(1) + '%';
             b.append(mark);
           }
-          return b;
+          const rate = element('span', 'usage-rate');
+          if (!passed(w)) {
+            const pSev = paceSeverity(w, now);
+            if (pSev) rate.classList.add(pSev);
+            if (w.used >= 100) rate.textContent = t('usage.full');
+            else if (w.hours >= 24 && w.used >= 5 && w.forecast && w.forecast.atReset > 0) {
+              const r = w.forecast.atReset / 100;
+              rate.textContent = r >= 10 ? '9.9×+' : r.toFixed(1) + '×';
+            }
+          }
+          wrap.append(b, rate);
+          return wrap;
         };
-        const head = element('div', 'usage-row usage-columns');
-        head.append(element('span'), element('span', '', t('usage.window.5h')), element('span', '', t('usage.window.7d')));
-        const rows = [element('h3', 'res-totals-head', t('usage.title')), head];
+        const nodes = [element('h3', 'res-totals-head', t('usage.title'))];
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { cli: s.cli }) : '');
           const title = [s.name, ...s.windows.map((w) => line(w, s.windows)), why, t('usage.open')].filter(Boolean).join('\n');
-          const row = (name, five, week, sub, w) => {
-            const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
+          const group = element('div', 'usage-group' + (stale ? ' usage-stale' : ''));
+          const row = (name, w, sub, cont, ownerLabel) => {
+            const r = element('button', 'usage-service' + (sub ? ' usage-sub' : '') + (cont ? ' usage-cont' : ''));
             r.type = 'button';
             r.classList.toggle('usage-stale', !!stale);
             r.title = title;
             r.setAttribute('aria-haspopup', 'dialog');
-            r.append(element('strong', '', name), cell(five), cell(week));
+            const head = element('span', 'usage-head');
+            const left = element('span', 'usage-label');
+            if (name) left.append(element('strong', '', name));
+            if (w) left.append(element('span', 'usage-tag', tagOf(w)));
+            const nums = element('span', 'usage-nums');
+            let pctText = '—', leftText = '';
+            if (!w || passed(w)) {
+              nums.append(element('span', 'usage-left', '—'));
+            } else {
+              const sev = usageSeverity(w, now);
+              pctText = Math.round(w.used) + '%';
+              nums.append(element('span', 'usage-pct' + (sev ? ' ' + sev : ''), pctText));
+              if (w.resetsAt) {
+                const leftH = (Date.parse(w.resetsAt) - now) / 3600e3;
+                if (leftH > 0) {
+                  leftText = t('usage.left', { left: shortDuration(leftH) });
+                  nums.append(element('span', 'usage-left', leftText));
+                }
+              }
+            }
+            if (cont || sub) r.setAttribute('aria-label', [ownerLabel, w ? tagOf(w) : '', pctText, leftText].filter(Boolean).join(' '));
+            head.append(left, nums);
+            r.append(head);
+            if (w) r.append(meter(w));
             r.addEventListener('click', () => openHistory(s, w));
             return r;
           };
-          const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
-          rows.push(row(s.name, five, week, false, five || week));
-          // A model's or group's windows share a row (Gemini's Claude and GPT models: 5 hours and the week).
-          const subs = s.windows.filter((w) => /^(5h|7d)-/.test(w.kind));
-          for (const key of new Set(subs.map((w) => w.model || w.kind))) {
-            const own = subs.filter((w) => (w.model || w.kind) === key);
-            const f = own.find((w) => w.kind.startsWith('5h')) || null, k = own.find((w) => w.kind.startsWith('7d')) || null;
-            rows.push(row(label(f || k), f, k, true, f || k));
+          const plans = s.windows.filter((w) => !w.model && !/^(5h|7d)-/.test(w.kind));
+          const subs = s.windows.filter((w) => w.model || /^(5h|7d)-/.test(w.kind));
+          if (!plans.length && !subs.length) {
+            group.append(row(s.name, null, false, false, s.name));
+          } else {
+            if (!plans.length) group.append(element('div', 'usage-group-name', s.name));
+            plans.forEach((w, i) => group.append(row(i === 0 ? s.name : '', w, false, i > 0, s.name)));
+            for (const key of new Set(subs.map((w) => w.model || w.kind))) {
+              const own = subs.filter((w) => (w.model || w.kind) === key);
+              own.forEach((w, i) => group.append(row(i === 0 ? label(w) : '', w, true, i > 0, s.name + ' ' + label(w))));
+            }
           }
+          nodes.push(group);
         }
-        this.root.replaceChildren(...rows);
+        this.root.replaceChildren(...nodes);
       }
     }
 
@@ -626,5 +694,5 @@
     return { Row, Panel, Totals, Usage, Settings };
   }
 
-  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, make };
+  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, paceSeverity, usageSeverity, shortDuration, make };
 })();
