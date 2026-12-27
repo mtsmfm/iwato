@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index ffe1108f0..4ef9991d8 100644
+index 074c3418f..98ccd81e6 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -5503,6 +5503,7 @@ dependencies = [
+@@ -5540,6 +5540,7 @@ dependencies = [
   "flate2",
   "futures",
   "glob",
@@ -11,12 +11,12 @@ index ffe1108f0..4ef9991d8 100644
   "hickory-proto",
   "http 1.4.0",
 diff --git a/crates/openshell-core/src/grpc_client.rs b/crates/openshell-core/src/grpc_client.rs
-index cbcf54193..a46d391c6 100644
+index b985b7608..e1b5876fe 100644
 --- a/crates/openshell-core/src/grpc_client.rs
 +++ b/crates/openshell-core/src/grpc_client.rs
-@@ -63,6 +63,11 @@ pub type AuthedChannel = InterceptedService<Channel, AuthInterceptor>;
- /// stream. The gateway keeps configuration updates below it.
- pub const MAX_SUPERVISOR_STREAM_MESSAGE_BYTES: usize = 9 * 1024 * 1024;
+@@ -69,6 +69,11 @@ pub const MAX_SUPERVISOR_STREAM_MESSAGE_BYTES: usize = 9 * 1024 * 1024;
+ pub const APPLICATION_ENDPOINT_REGISTERED_HEADER: &str =
+     "x-openshell-application-endpoint-registered";
  
 +/// Largest unary gateway response the supervisor's client accepts. Draft
 +/// policy listings include decided chunks, which the gateway keeps, so they
@@ -26,7 +26,7 @@ index cbcf54193..a46d391c6 100644
  /// Shared, refreshable Bearer header. All [`AuthInterceptor`] clones read
  /// the same slot, so the renewal task can replace the token in place without
  /// rebuilding the channel. `None` means the owning sandbox instance revoked it.
-@@ -1218,7 +1223,7 @@ mod workspace_tests {
+@@ -1308,7 +1313,7 @@ mod workspace_tests {
  /// Connect to the `OpenShell` server with one sandbox instance's credentials.
  async fn connect(gateway: &GatewayEndpoint) -> Result<OpenShellClient<AuthedChannel>> {
      let channel = connect_channel(gateway).await?;
@@ -87,13 +87,13 @@ index 6279f397d..540f71351 100644
                  );
                  Ok(selected.map_or(Value::Undefined, |config| Value::from(config.0.as_str())))
 diff --git a/crates/openshell-supervisor-network/Cargo.toml b/crates/openshell-supervisor-network/Cargo.toml
-index c249a161f..5cefc733a 100644
+index 4a44332c9..812856b2f 100644
 --- a/crates/openshell-supervisor-network/Cargo.toml
 +++ b/crates/openshell-supervisor-network/Cargo.toml
-@@ -31,6 +31,7 @@ aws-sigv4 = { version = "1", features = ["sign-http", "http1"] }
- aws-credential-types = { version = "1", features = ["hardcoded-credentials"] }
+@@ -32,6 +32,7 @@ aws-credential-types = { version = "1", features = ["hardcoded-credentials"] }
  aws-smithy-runtime-api = { version = "1", features = ["client"] }
  http = { workspace = true }
+ http-body-util = { workspace = true }
 +h2 = { workspace = true }
  base64 = { workspace = true }
  bytes = { workspace = true }
@@ -1436,7 +1436,7 @@ index 84cfe273a..af233c011 100644
  pub mod jsonrpc;
  pub(crate) mod mcp;
 diff --git a/crates/openshell-supervisor-network/src/l7/relay.rs b/crates/openshell-supervisor-network/src/l7/relay.rs
-index dab466f44..d2b950958 100644
+index 5db3ec90b..bd1237200 100644
 --- a/crates/openshell-supervisor-network/src/l7/relay.rs
 +++ b/crates/openshell-supervisor-network/src/l7/relay.rs
 @@ -172,7 +172,7 @@ fn scoped_context_for_request(
@@ -1702,7 +1702,7 @@ index dab466f44..d2b950958 100644
              );
          }
 diff --git a/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs b/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
-index 906fdf000..b135e5a78 100644
+index d6c032e1b..c46017b1c 100644
 --- a/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
 +++ b/crates/openshell-supervisor-network/src/l7/relay/token_grant_ownership_tests.rs
 @@ -1419,7 +1419,7 @@ fn body_protocol_context(
@@ -1715,7 +1715,7 @@ index 906fdf000..b135e5a78 100644
          .clone();
      let tunnel = engine
 diff --git a/crates/openshell-supervisor-network/src/l7/rest.rs b/crates/openshell-supervisor-network/src/l7/rest.rs
-index b296f6deb..2c0845994 100644
+index 3790ab2fc..c0d0b01cd 100644
 --- a/crates/openshell-supervisor-network/src/l7/rest.rs
 +++ b/crates/openshell-supervisor-network/src/l7/rest.rs
 @@ -349,6 +349,16 @@ async fn parse_http_request_with_receipt_protection<C: AsyncRead + Unpin>(
@@ -1736,7 +1736,7 @@ index b296f6deb..2c0845994 100644
  ///
  /// The forward proxy needs this after it has consumed the incoming HTTP/1
 diff --git a/crates/openshell-supervisor-network/src/l7/tls.rs b/crates/openshell-supervisor-network/src/l7/tls.rs
-index df2b5c678..a7bdf7f0c 100644
+index e90b51a97..207f902ad 100644
 --- a/crates/openshell-supervisor-network/src/l7/tls.rs
 +++ b/crates/openshell-supervisor-network/src/l7/tls.rs
 @@ -209,19 +209,33 @@ impl CertCache {
@@ -1878,10 +1878,10 @@ index 74b732142..63e8d00c1 100644
                  Ok(protocol.map_or(regorus::Value::Undefined, regorus::Value::from))
              }),
 diff --git a/crates/openshell-supervisor-network/src/proxy.rs b/crates/openshell-supervisor-network/src/proxy.rs
-index 6541a1481..80ef1a32e 100644
+index ac56c62fe..e20f48cec 100644
 --- a/crates/openshell-supervisor-network/src/proxy.rs
 +++ b/crates/openshell-supervisor-network/src/proxy.rs
-@@ -3592,18 +3592,26 @@ async fn handle_mediated_connection(
+@@ -3609,18 +3609,26 @@ async fn handle_mediated_connection(
              // Complete the client handshake before observing the upstream
              // connection. A malformed client handshake provides no evidence
              // of an endpoint network failure.
@@ -1912,7 +1912,7 @@ index 6541a1481..80ef1a32e 100644
              )
              .await
              {
-@@ -3630,6 +3638,14 @@ async fn handle_mediated_connection(
+@@ -3647,6 +3655,14 @@ async fn handle_mediated_connection(
                      return Ok(());
                  };
  
@@ -1927,7 +1927,7 @@ index 6541a1481..80ef1a32e 100644
                  relay::relay_http_stream(&mut tls_client, &mut tls_upstream, relay_context).await
              };
              if let Err(e) = Box::pin(tls_result).await {
-@@ -4504,11 +4520,14 @@ fn query_l7_route_snapshot(
+@@ -4521,11 +4537,14 @@ fn query_l7_route_snapshot(
  
  fn select_l7_config_for_path<'a>(
      configs: &'a [L7ConfigSnapshot],
@@ -1943,7 +1943,7 @@ index 6541a1481..80ef1a32e 100644
          .max_by_key(|snapshot| snapshot.config.path_specificity())
  }
  
-@@ -6401,7 +6420,8 @@ async fn handle_forward_proxy_inner(
+@@ -6427,7 +6446,8 @@ async fn handle_forward_proxy_inner(
              .await?;
              return Ok(());
          };
@@ -1953,7 +1953,7 @@ index 6541a1481..80ef1a32e 100644
              correlation.reject_inspection(403, HttpOutcome::Denied, None);
              emit_activity_simple(activity_tx, true, "l7_policy");
              respond(
-@@ -14866,7 +14886,7 @@ network_policies:
+@@ -15136,7 +15156,7 @@ network_policies:
              cmdline_paths: vec![],
          };
          let route = query_l7_route_snapshot(&decision, host, port).expect("L7 route should match");
@@ -1962,7 +1962,7 @@ index 6541a1481..80ef1a32e 100644
              .expect("path-specific L7 config should match")
              .config
              .clone();
-@@ -15351,12 +15371,12 @@ network_policies:
+@@ -15621,12 +15641,12 @@ network_policies:
              },
          ];
  
