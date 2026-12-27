@@ -114,7 +114,7 @@ GO=$(cd "$ROOT" && go env GOROOT)/bin/go
 (cd "$ROOT" && "$GO" build -o "$WORK/" ./cmd/openshell-driver-wslc ./internal/openshell/wslc/fakewslc ./internal/openshell/wslc/e2eprobe &&
   mv "$WORK/openshell-driver-wslc" "$WORK/drv" && mv "$WORK/e2eprobe" "$WORK/probe" &&
   CGO_ENABLED=0 "$GO" build -o "$WORK/iwato-entrypoint" ./cmd/iwato-entrypoint &&
-  "$GO" test -c -o "$WORK/iwato.test" .) || exit 1
+  "$GO" test -c -o "$WORK/iwato.test" ./internal/app) || exit 1
 mkdir -p "$WORK/fake" "$WORK/state" "$WORK/db" "$WORK/home"
 # The image's daemon at its path, and at the legacy path, where an older
 # driver put it in the sandboxes it made (the driver now places it there on
