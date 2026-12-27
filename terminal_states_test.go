@@ -250,7 +250,7 @@ func TestSandboxesETag(t *testing.T) {
 
 	// Large payload compresses via writeJSONBytes and answers 304 on the next gzip poll.
 	for i := 0; i < 6; i++ {
-		if c := reviewRequest(s, "POST", "/api/sandboxes", `{"name":"sb-`+strconv.Itoa(i)+`","cpus":4,"memoryGiB":8}`, s.origin, "same-origin", s.host, cookie, csrf).Code; c != http.StatusOK {
+		if c := reviewRequest(s, "POST", "/api/sandboxes", `{"name":"sb-`+strconv.Itoa(i)+`","cpus":1,"memoryGiB":8}`, s.origin, "same-origin", s.host, cookie, csrf).Code; c != http.StatusOK {
 			t.Fatalf("create sb-%d: code=%d", i, c)
 		}
 	}
