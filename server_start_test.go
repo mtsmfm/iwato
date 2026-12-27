@@ -61,7 +61,7 @@ func newSlowServer(t *testing.T) (*Server, *slowRuntime, func(method, path, body
 // A second start while one is in progress waits for that one's result
 // instead of failing; every page sees the sandbox starting meanwhile.
 func TestSecondStartJoinsTheOneInProgress(t *testing.T) {
-	_, rt, do := newSlowServer(t)
+	s, rt, do := newSlowServer(t)
 	first, second := make(chan int), make(chan int)
 	go func() { first <- do("POST", "/api/sandboxes/dev/start", "").Code }()
 	<-rt.started
@@ -71,10 +71,26 @@ func TestSecondStartJoinsTheOneInProgress(t *testing.T) {
 	if len(list.Sandboxes) != 1 || list.Sandboxes[0].State != "starting" || list.Sandboxes[0].Detail != "Provisioning…" {
 		t.Fatalf("%+v", list.Sandboxes)
 	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		select {
+		case c := <-second:
+			t.Fatal("the second start did not wait", c)
+		default:
+		}
+		s.mu.Lock()
+		joined := s.ops["dev"] != nil && s.ops["dev"].joined > 0
+		s.mu.Unlock()
+		if joined {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second start did not join")
+		}
+	}
 	select {
 	case c := <-second:
 		t.Fatal("the second start did not wait", c)
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(20 * time.Millisecond):
 	}
 	close(rt.release)
 	if a, b := <-first, <-second; a != 200 || b != 200 {

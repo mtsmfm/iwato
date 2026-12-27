@@ -200,6 +200,8 @@ func TestOpenShellIngressE2E(t *testing.T) {
 		t.Fatalf("nothing on 18089: %d %q", code, body)
 	}
 	// Many requests at once share the sandbox's places (never more than 14).
+	// A transport per request: a shared one can dial a spare connection that
+	// sends nothing, which the ingress then relays as TCP, holding a place.
 	in := listen(18080)
 	var wg sync.WaitGroup
 	errs := make(chan error, 30)
@@ -207,13 +209,22 @@ func TestOpenShellIngressE2E(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := http.Get("http://" + in + "/ingress-e2e.txt")
+			req, err := http.NewRequestWithContext(ctx, "GET", "http://"+in+"/ingress-e2e.txt", nil)
 			if err != nil {
 				errs <- err
 				return
 			}
-			io.ReadAll(res.Body)
+			res, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, copyErr := io.Copy(io.Discard, res.Body)
 			res.Body.Close()
+			if copyErr != nil {
+				errs <- copyErr
+				return
+			}
 			if res.StatusCode != 200 {
 				errs <- fmt.Errorf("HTTP %d", res.StatusCode)
 			}

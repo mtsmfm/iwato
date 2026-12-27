@@ -593,6 +593,7 @@ type sandboxOp struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
+	joined int
 }
 
 // opBusy is the answer to an operation while another one runs.
@@ -659,11 +660,13 @@ func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, interrupted 
 			s.autoStop.cancel(name)
 			return op, nil, interrupted, ""
 		}
-		s.mu.Unlock()
-		switch {
-		case kind == "start" && cur.kind == "start":
+		if kind == "start" && cur.kind == "start" {
+			cur.joined++
+			s.mu.Unlock()
 			return nil, cur, false, ""
-		case kind == "start" || kind == "restart" || cur.kind != "start":
+		}
+		s.mu.Unlock()
+		if kind == "start" || kind == "restart" || cur.kind != "start" {
 			return nil, nil, false, opBusy[cur.kind]
 		}
 		cur.cancel()
