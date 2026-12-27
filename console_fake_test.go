@@ -13,8 +13,9 @@ import (
 // fakePreparer is a runtime whose preparation the test moves along.
 type fakePreparer struct {
 	*Fake
-	mu sync.Mutex
-	st ImageState
+	mu   sync.Mutex
+	st   ImageState
+	seen map[string]int
 }
 
 // The login block is printed again once the image and the gateway are
@@ -34,9 +35,8 @@ func TestLoginBlockAfterPreparation(t *testing.T) {
 	defer cancel()
 	var out syncBuffer
 	go s.announcePreparation(ctx, &out, 5*time.Millisecond)
-	time.Sleep(30 * time.Millisecond)
 	s.images.set(ImageState{Phase: "ready"})
-	time.Sleep(30 * time.Millisecond)
+	rt.waitPolled(t, "building", 2)
 	if out.String() != "" {
 		t.Fatalf("announced before the gateway: %q", out.String())
 	}
@@ -46,7 +46,8 @@ func TestLoginBlockAfterPreparation(t *testing.T) {
 	if !strings.Contains(got, "http://127.0.0.1:29999/#token="+token+"\n") || !strings.Contains(got, "https://pc.example.ts.net/#token="+token) || !strings.Contains(got, "another device") || !strings.Contains(got, "10 minutes") {
 		t.Fatalf("%q", got)
 	}
-	time.Sleep(30 * time.Millisecond)
+	before := rt.polls("ready")
+	rt.waitPolled(t, "ready", before+2)
 	if strings.Count(out.String(), "==") != 2 {
 		t.Fatalf("announced more than once: %q", out.String())
 	}
@@ -55,8 +56,9 @@ func TestLoginBlockAfterPreparation(t *testing.T) {
 	s.mu.Lock()
 	s.bootstrapUntil = time.Now().Add(-time.Second)
 	s.mu.Unlock()
+	before = rt.polls("building")
 	rt.set(ImageState{Phase: "building"})
-	time.Sleep(30 * time.Millisecond)
+	rt.waitPolled(t, "building", before+2)
 	rt.set(ImageState{Phase: "failed", Message: "OpenShell を準備できませんでした:\nport 17670 in use"})
 	got = waitFor(t, &out, "== Iwato could not be prepared ==")
 	s.mu.Lock()
@@ -79,7 +81,26 @@ func (p *fakePreparer) set(st ImageState) { p.mu.Lock(); p.st = st; p.mu.Unlock(
 func (p *fakePreparer) Preparation() ImageState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.seen == nil {
+		p.seen = map[string]int{}
+	}
+	p.seen[p.st.Phase]++
 	return p.st
+}
+
+func (p *fakePreparer) polls(phase string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seen[phase]
+}
+
+func (p *fakePreparer) waitPolled(t *testing.T, phase string, want int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); p.polls(phase) < want; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("announcePreparation did not observe %q %d times (saw %d)", phase, want, p.polls(phase))
+		}
+	}
 }
 
 func (p *fakePreparer) RetryPreparation(context.Context) bool { return false }

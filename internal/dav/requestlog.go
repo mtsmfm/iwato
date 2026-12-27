@@ -69,8 +69,9 @@ func Track(w http.ResponseWriter, r *http.Request, next func(http.ResponseWriter
 		}
 		return c
 	}, req)
-	stall := time.AfterFunc(stallAfter, func() {
-		log.Printf("files: %s still running after %s", req, stallAfter)
+	after := stallAfter
+	stall := time.AfterFunc(after, func() {
+		log.Printf("files: %s still running after %s", req, after)
 	})
 	sw := &statusWriter{ResponseWriter: w}
 	defer func() {
