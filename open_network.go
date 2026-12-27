@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -273,6 +274,10 @@ func (s *Server) setSandboxOpenNetwork(name string, enabled bool) error {
 	})
 }
 
+type supervisorOutdatedRuntime interface {
+	SupervisorOutdated(context.Context, Sandbox) bool
+}
+
 func (s *Server) syncSandboxOpenNetwork(ctx context.Context, sb Sandbox) {
 	rt, ok := s.rt.(presetRuntime)
 	if !ok {
@@ -280,9 +285,12 @@ func (s *Server) syncSandboxOpenNetwork(ctx context.Context, sb Sandbox) {
 	}
 	base, _, err := rt.PolicyLayers(ctx, sb)
 	if err != nil {
+		log.Printf("sandbox %s: read policy for open network sync: %v", sb.Name, err)
 		return
 	}
-	_ = s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(base))
+	if err := s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(base)); err != nil {
+		log.Printf("sandbox %s: save open network config: %v", sb.Name, err)
+	}
 }
 
 // handleOpenNetwork turns open network mode on or off for a sandbox:
@@ -331,6 +339,10 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		return
 	}
 	if body.Enabled {
+		if srt, ok := s.rt.(supervisorOutdatedRuntime); ok && srt.SupervisorOutdated(ctx, sb) {
+			failCode(w, 409, "open_network_needs_recreate", nil, "このサンドボックスは古いスーパーバイザーで動いているため、原則許可モードを有効にできません。先に「作り直す」で更新してください（ホームは残ります）")
+			return
+		}
 		if hasOpenNetworkRule(before) {
 			if err := s.setSandboxOpenNetwork(sb.Name, true); err != nil {
 				failErr(w, 409, err)

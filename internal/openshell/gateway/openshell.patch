@@ -137,10 +137,10 @@ index b38e1824e..4de2ded63 100644
  	every port in ports {
 diff --git a/crates/openshell-supervisor-network/src/host_guard.rs b/crates/openshell-supervisor-network/src/host_guard.rs
 new file mode 100644
-index 000000000..f0227da83
+index 000000000..293d8f2f6
 --- /dev/null
 +++ b/crates/openshell-supervisor-network/src/host_guard.rs
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1232 @@
 +// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +// SPDX-License-Identifier: Apache-2.0
 +
@@ -388,15 +388,24 @@ index 000000000..f0227da83
 +                "host '{host}' has no public registrable domain; add an explicit rule"
 +            ));
 +        };
-+        if let DomainVerdict::Block(reason) = self.check_domain(&domain).await {
-+            return Err(reason);
++        let lookup = async {
++            if let DomainVerdict::Block(reason) = self.check_domain(&domain).await {
++                return Err(reason);
++            }
++            if host != domain
++                && let DomainVerdict::Block(reason) = self.check_host_doh(&host).await
++            {
++                return Err(reason);
++            }
++            Ok(())
++        };
++        match tokio::time::timeout(self.config.timeout, lookup).await {
++            Ok(result) => result,
++            Err(_) => {
++                debug!(host, domain, "HostGuard lookup timed out; failing open");
++                Ok(())
++            }
 +        }
-+        if host != domain
-+            && let DomainVerdict::Block(reason) = self.check_host_doh(&host).await
-+        {
-+            return Err(reason);
-+        }
-+        Ok(())
 +    }
 +
 +    async fn acquire_in_flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -969,10 +978,9 @@ index 000000000..f0227da83
 +            if !in_icann || line.is_empty() || line.starts_with("//") {
 +                continue;
 +            }
-+            if !line.is_ascii() {
-+                continue;
++            if let Some(ascii_rule) = psl_rule_to_ascii(line) {
++                list.insert_rule(&ascii_rule);
 +            }
-+            list.insert_rule(&line.to_ascii_lowercase());
 +        }
 +        if !saw_markers || list.rules.is_empty() {
 +            return Self::fallback();
@@ -1042,7 +1050,13 @@ index 000000000..f0227da83
 +        }
 +        let suffix_labels = match matched_suffix_labels {
 +            Some(n) => n,
-+            None if self.strict_icann => return None,
++            None if self.strict_icann => {
++                if tld.starts_with("xn--") {
++                    1
++                } else {
++                    return None;
++                }
++            }
 +            None => 1,
 +        };
 +        if suffix_labels == 0 || suffix_labels >= labels.len() {
@@ -1050,6 +1064,24 @@ index 000000000..f0227da83
 +        }
 +        Some(labels[labels.len() - suffix_labels - 1..].join("."))
 +    }
++}
++
++/// Normalizes a PSL entry (including Unicode IDN rules and `!` / `*.` prefixes)
++/// to lowercase ASCII / Punycode.
++fn psl_rule_to_ascii(rule: &str) -> Option<String> {
++    let (prefix, rest) = if let Some(r) = rule.strip_prefix('!') {
++        ("!", r)
++    } else if let Some(r) = rule.strip_prefix("*.") {
++        ("*.", r)
++    } else {
++        ("", rule)
++    };
++    if rest.is_ascii() {
++        return Some(format!("{prefix}{}", rest.to_ascii_lowercase()));
++    }
++    let parsed = reqwest::Url::parse(&format!("http://{rest}")).ok()?;
++    let host = parsed.host_str()?;
++    Some(format!("{prefix}{}", host.to_ascii_lowercase()))
 +}
 +
 +const FALLBACK_MULTI_LABEL_ICANN_SUFFIXES: &[&str] = &[
@@ -1133,6 +1165,7 @@ index 000000000..f0227da83
 +co.jp
 +*.ck
 +!www.ck
++рф
 +// ===END ICANN DOMAINS===
 +// ===BEGIN PRIVATE DOMAINS===
 +github.io
@@ -1154,6 +1187,10 @@ index 000000000..f0227da83
 +        assert_eq!(
 +            psl.registrable_domain("sub.www.ck"),
 +            Some("www.ck".to_string())
++        );
++        assert_eq!(
++            psl.registrable_domain("sub.example.xn--p1ai"),
++            Some("example.xn--p1ai".to_string())
 +        );
 +        // Private suffixes are excluded so the ICANN apex is returned for RDAP.
 +        assert_eq!(
@@ -3115,7 +3152,7 @@ index 74b732142..63e8d00c1 100644
                  Ok(protocol.map_or(regorus::Value::Undefined, regorus::Value::from))
              }),
 diff --git a/crates/openshell-supervisor-network/src/policy_dns/mod.rs b/crates/openshell-supervisor-network/src/policy_dns/mod.rs
-index ad528588f..8e25c99db 100644
+index ad528588f..d8316aa87 100644
 --- a/crates/openshell-supervisor-network/src/policy_dns/mod.rs
 +++ b/crates/openshell-supervisor-network/src/policy_dns/mod.rs
 @@ -96,6 +96,7 @@ pub(crate) struct PolicyDnsService<R = SocketTrustedResolver> {
@@ -3148,7 +3185,7 @@ index ad528588f..8e25c99db 100644
      /// Answer `openshell.local` while `switch` is on. Without this the name
      /// is never answered.
      #[must_use]
-@@ -249,11 +262,57 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
+@@ -249,11 +262,59 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
              .policy
              .policy_dns_eligibility_snapshot()
              .map_err(|error| PolicyDnsError::Policy(error.to_string()))?;
@@ -3158,34 +3195,22 @@ index ad528588f..8e25c99db 100644
 +            &normalized_name,
 +            self.trusted_host_gateway,
 +        )?;
-+        let mut open_network_matched = false;
 +        let open_eligible = open_network_eligible_endpoints(
              &snapshot.endpoints,
              &normalized_name,
              self.trusted_host_gateway,
          )?;
-+        let uncovered_open: Vec<_> = if eligible.is_empty() {
-+            open_eligible
-+        } else {
-+            let covered_ports: std::collections::HashSet<u16> =
-+                eligible.iter().flat_map(|ep| ep.ports.iter().copied()).collect();
-+            open_eligible
-+                .into_iter()
-+                .filter(|ep| ep.ports.iter().any(|p| !covered_ports.contains(p)))
-+                .collect()
-+        };
-+        if !uncovered_open.is_empty() && observation_eligible(&normalized_name) {
-+            match self
-+                .host_guard
-+                .check_destination(normalized_name.as_str())
-+                .await
-+            {
-+                Ok(()) => {
-+                    open_network_matched = eligible.is_empty();
-+                    eligible.extend(uncovered_open);
-+                }
-+                Err(reason) => {
-+                    if eligible.is_empty() {
++        if eligible.is_empty() {
++            if !open_eligible.is_empty() && observation_eligible(&normalized_name) {
++                match self
++                    .host_guard
++                    .check_destination(normalized_name.as_str())
++                    .await
++                {
++                    Ok(()) => {
++                        eligible = open_eligible;
++                    }
++                    Err(reason) => {
 +                        emit_dns_denial(
 +                            &normalized_name,
 +                            "policy_dns_host_guard_blocked",
@@ -3203,32 +3228,25 @@ index ad528588f..8e25c99db 100644
 +                    }
 +                }
 +            }
++        } else if !open_eligible.is_empty() && observation_eligible(&normalized_name) {
++            // Subtract explicitly covered ports so open-network eligibility
++            // never overrides an explicit endpoint's address policy on those
++            // ports, and do not block explicit-host DNS on external HostGuard
++            // lookups (uncovered open-network ports are still screened by
++            // HostGuard on transparent/proxy connect).
++            let covered_ports: std::collections::HashSet<u16> =
++                eligible.iter().flat_map(|ep| ep.ports.iter().copied()).collect();
++            for mut ep in open_eligible {
++                ep.ports.retain(|p| !covered_ports.contains(p));
++                if !ep.ports.is_empty() {
++                    eligible.push(ep);
++                }
++            }
 +        }
          if eligible.is_empty() {
              emit_dns_denial(
                  &normalized_name,
-@@ -316,8 +375,18 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
-                     continue;
-                 };
-                 if !addresses.is_empty() {
--                    permitted.extend(addresses);
--                    ports.insert(port);
-+                    let filtered = if open_network_matched {
-+                        addresses
-+                            .into_iter()
-+                            .filter(|address| !openshell_core::net::is_internal_ip(*address))
-+                            .collect::<Vec<_>>()
-+                    } else {
-+                        addresses
-+                    };
-+                    if !filtered.is_empty() {
-+                        permitted.extend(filtered);
-+                        ports.insert(port);
-+                    }
-                 }
-             }
-         }
-@@ -524,6 +593,48 @@ fn eligible_endpoints(
+@@ -524,6 +585,56 @@ fn eligible_endpoints(
      Ok(eligible)
  }
  
@@ -3249,7 +3267,7 @@ index ad528588f..8e25c99db 100644
 +        if ports.is_empty() {
 +            continue;
 +        }
-+        let destination_plan = match build_validation_plan(
++        let mut destination_plan = match build_validation_plan(
 +            name.as_str(),
 +            name.as_str(),
 +            trusted_host_gateway,
@@ -3262,6 +3280,14 @@ index ad528588f..8e25c99db 100644
 +            Err(error) if error.kind == DestinationDenialKind::InternalAddress => continue,
 +            Err(error) => return Err(PolicyDnsError::Policy(error.reason)),
 +        };
++        if let crate::proxy::destination::AddressAuthorization::ExplicitAllowedIps(networks) =
++            destination_plan.address_authorization
++        {
++            destination_plan.address_authorization =
++                crate::proxy::destination::AddressAuthorization::OpenNetworkPublicAllowedIps(
++                    networks,
++                );
++        }
 +        eligible.push(EligibleEndpoint {
 +            endpoint_id: PolicyEndpointId {
 +                policy_name: endpoint.policy_name.clone(),

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"reflect"
@@ -683,7 +684,9 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 		change.Rule = touched[0]
 	}
 	s.recordPolicyChange(sb.Name, change)
-	_ = s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(rules))
+	if err := s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(rules)); err != nil {
+		log.Printf("sandbox %s: save open network config after YAML apply: %v", sb.Name, err)
+	}
 	resp := map[string]any{"ok": true, "version": change.Version, "diff": diff}
 	// Another change (made outside Iwato) between the version check and
 	// the update was replaced by this one.

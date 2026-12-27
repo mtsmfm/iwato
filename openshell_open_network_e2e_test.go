@@ -57,7 +57,7 @@ func TestOpenShellOpenNetworkE2E(t *testing.T) {
 	}
 	defer o.DeleteProvider(context.Background(), "github-open")
 
-	w := newSandbox("iwato-open-network-e2e")
+	w := newSandbox("iwato-opennet-e2e")
 	w.Presets = allBuiltinPresets()
 	w.OpenNetwork = true
 	w.Providers = []string{"github-open"}

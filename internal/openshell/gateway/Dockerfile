@@ -70,8 +70,8 @@ FROM fetch AS supervisor-release
 # rustup-init is pinned by SHA-256 per architecture; rustup checks the
 # toolchain itself.
 # openshell.patch is the diff of the iwato/v0.1.14 branch of
-# github.com/mtsmfm/openshell (2929398f3198) from v0.1.14, regenerated with
-#   git diff v0.1.14 2929398f3198642ec7164ab49758c7d276f78200
+# github.com/mtsmfm/openshell (09ea4f018ea7) from v0.1.14, regenerated with
+#   git diff v0.1.14 09ea4f018ea7b3c1b495415e4e34648ae14eac2f
 # (HTTP/2 for opted-in endpoints, routing by method beside WebSocket
 # endpoints, a 64 MiB gRPC receive limit in the supervisor's client, and
 # the host guard for iwato_open_network).
