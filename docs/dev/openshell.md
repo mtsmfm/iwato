@@ -58,5 +58,5 @@ The patch is the diff of the `iwato/vX.Y.Z` branch of Iwato's fork (github.com/m
 
 ## The Docker driver is v0.1.12's (ai-openshell/openshell#6705)
 
-Since v0.1.13 the release publishes no compute drivers: they moved to ai-openshell/desktop, which has published none yet (#5200, #6042). The gateway image keeps v0.1.12's `openshell-driver-docker` under the v0.1.14 gateway, as upstream suggests in the meantime (#6705; unsupported, upstream asks to upgrade both together). Between v0.1.12 and v0.1.14 the compute driver and launch protos only gained fields and lost the experimental `ComputeDriverAppEndpoints`, and the crates that write the bootstrap did not change. Replace it with desktop's driver once one is published.
+Since v0.1.13 the release publishes no compute drivers: they moved to ai-openshell/desktop, which has published none yet (#5200, #6042). The gateway image keeps v0.1.12's `openshell-driver-docker` under the v0.1.14 gateway, as upstream suggests in the meantime (#6705; unsupported, upstream asks to upgrade both together). Between v0.1.12 and v0.1.14 the compute driver and launch protos only gained optional fields (and lost the experimental `ComputeDriverAppEndpoints`), and the bootstrap config only gained an optional `protected_ports` field (default empty). Replace it with desktop's driver once one is published.
 
