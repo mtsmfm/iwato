@@ -1,0 +1,428 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"iwato/internal/netd"
+	"iwato/internal/policy"
+)
+
+// keptProvider is a provider with its values. An OAuth grant's tokens are
+// netd's, and Iwato keeps only the grant's ID.
+type keptProvider struct {
+	Profile   string            `json:"profile"`
+	Values    map[string]string `json:"values"` // by variable
+	Config    map[string]string `json:"config,omitempty"`
+	Grants    map[string]string `json:"grants,omitempty"` // by variable
+	CreatedAt time.Time         `json:"created_at"`
+}
+
+// credentials are the profile's; none when Iwato does not know the profile.
+func (p keptProvider) credentials() []policy.ProfileCredential {
+	prof, ok := profileByID(p.Profile)
+	if !ok {
+		return nil
+	}
+	parsed, err := policy.ParseProfileYAML(prof.yaml)
+	if err != nil {
+		log.Printf("the provider profile %s: %v", p.Profile, err)
+		return nil
+	}
+	return parsed.Credentials
+}
+
+// attachments are what netd replaces id's handles by.
+func (k *kept) attachments(id identity) []netd.AttachmentState {
+	var out []netd.AttachmentState
+	for _, name := range slices.Sorted(maps.Keys(id.Attached)) {
+		p, ok := k.Providers[name]
+		if !ok {
+			continue
+		}
+		a := netd.AttachmentState{ID: id.Attached[name], Provider: name, Credentials: p.credentials(), Secrets: map[string]string{}, Grants: map[string]string{}}
+		for _, c := range a.Credentials {
+			for _, v := range c.EnvVars {
+				if g := p.Grants[v]; g != "" {
+					a.Grants[c.Name] = g
+				} else if p.Values[v] != "" {
+					a.Secrets[c.Name] = p.Values[v]
+				}
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// env are the variables the sandbox's programs get: handles of its providers'
+// credentials.
+func (k *kept) env(id identity) map[string]string {
+	var as []policy.Attachment
+	for _, a := range k.attachments(id) {
+		as = append(as, policy.Attachment{AttachmentID: a.ID, Provider: a.Provider, Profile: &policy.Profile{Credentials: a.Credentials}})
+	}
+	_, vars := policy.BuildCredentialTable(k.HandleKey, as)
+	return vars
+}
+
+// changeKept has netd take a change of what is kept before it is saved.
+func (n *Native) changeKept(ctx context.Context, f func(*kept) error) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.changeLocked(ctx, f)
+}
+
+func (n *Native) changeLocked(ctx context.Context, f func(*kept) error) error {
+	cur, err := n.rec.get()
+	if err != nil {
+		return err
+	}
+	next := cur.copy()
+	if err := f(next); err != nil {
+		return err
+	}
+	if err := n.send(ctx, nil, next); err != nil {
+		return err
+	}
+	if err := n.rec.change(func(k *kept) error {
+		for name, id := range next.Sandboxes {
+			if id.ID != "" { // it can have got one meanwhile
+				k.Sandboxes[name] = id
+			}
+		}
+		k.Providers = next.Providers
+		return nil
+	}); err != nil {
+		return err
+	}
+	n.behind = false
+	return nil
+}
+
+func (k *kept) provider(name string) (keptProvider, error) {
+	p, ok := k.Providers[name]
+	if !ok {
+		return p, fmt.Errorf("provider %s not found", name)
+	}
+	p.Values, p.Config, p.Grants = maps.Clone(p.Values), maps.Clone(p.Config), maps.Clone(p.Grants)
+	return p, nil
+}
+
+func (n *Native) ListProviders(context.Context) ([]ProviderInfo, map[string][]string, error) {
+	k, err := n.rec.get()
+	if err != nil {
+		return nil, nil, err
+	}
+	var list []ProviderInfo
+	for _, name := range slices.Sorted(maps.Keys(k.Providers)) {
+		p := k.Providers[name]
+		keys := slices.AppendSeq(slices.Collect(maps.Keys(p.Values)), maps.Keys(p.Grants))
+		slices.Sort(keys)
+		list = append(list, ProviderInfo{Name: name, Profile: p.Profile, Keys: slices.Compact(keys), Config: maps.Clone(p.Config), CreatedAt: p.CreatedAt})
+	}
+	attached := map[string][]string{}
+	for name, id := range k.Sandboxes {
+		if id.Attached != nil {
+			attached[name] = slices.Sorted(maps.Keys(id.Attached))
+		}
+	}
+	return list, attached, nil
+}
+
+func (n *Native) CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error {
+	return n.changeKept(ctx, func(k *kept) error {
+		if _, ok := k.Providers[name]; ok {
+			return fmt.Errorf("provider %s already exists", name)
+		}
+		k.Providers[name] = keptProvider{Profile: profile, Values: maps.Clone(credentials), Config: maps.Clone(config), CreatedAt: time.Now().UTC()}
+		return nil
+	})
+}
+
+func (n *Native) UpdateProvider(ctx context.Context, name string, credentials, config map[string]string) error {
+	return n.changeKept(ctx, func(k *kept) error {
+		p, err := k.provider(name)
+		if err != nil {
+			return err
+		}
+		merge := func(to *map[string]string, from map[string]string) {
+			if *to == nil {
+				*to = map[string]string{}
+			}
+			maps.Copy(*to, from)
+		}
+		merge(&p.Values, credentials)
+		merge(&p.Config, config)
+		k.Providers[name] = p
+		return nil
+	})
+}
+
+func (n *Native) DeleteProvider(ctx context.Context, name string) error {
+	var gone []string
+	err := n.changeKept(ctx, func(k *kept) error {
+		for sandbox, id := range k.Sandboxes {
+			if id.Attached[name] != "" {
+				return fmt.Errorf("provider %s is attached to %s", name, sandbox)
+			}
+		}
+		gone = slices.Collect(maps.Values(k.Providers[name].Grants))
+		delete(k.Providers, name)
+		return nil
+	})
+	if err == nil {
+		n.forgetGrants(ctx, gone)
+	}
+	return err
+}
+
+// forgetGrants deletes grants that no provider has. What fails is left to the
+// next Sync.
+func (n *Native) forgetGrants(ctx context.Context, ids []string) {
+	for _, id := range ids {
+		if _, err := n.insist(ctx, netd.Request{Forget: id}); err != nil {
+			n.unused.Store(true)
+			log.Printf("deleting a provider's grant: %v", err)
+		}
+	}
+}
+
+// dropGrants deletes the grants netd still has of no provider, under mu.
+func (n *Native) dropGrants(ctx context.Context) {
+	k, err := n.rec.get()
+	if err != nil {
+		return
+	}
+	a, err := n.rt.Ask(ctx, netd.Request{})
+	if err != nil || !a.KeepsGrants {
+		return
+	}
+	for _, p := range k.Providers {
+		for _, id := range p.Grants {
+			delete(a.Grants, id)
+		}
+	}
+	n.unused.Store(false)
+	n.forgetGrants(ctx, slices.Collect(maps.Keys(a.Grants)))
+}
+
+// AttachProvider and DetachProvider are in effect when they return, so they have
+// no receipt. false: the sandbox has not been made yet.
+func (n *Native) AttachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+	return n.changeAttached(ctx, sandbox, func(k *kept, attached map[string]string) error {
+		if _, err := k.provider(provider); err != nil {
+			return err
+		}
+		if attached[provider] == "" {
+			attached[provider] = rand.Text()
+		}
+		return nil
+	})
+}
+
+func (n *Native) DetachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+	return n.changeAttached(ctx, sandbox, func(_ *kept, attached map[string]string) error {
+		delete(attached, provider)
+		return nil
+	})
+}
+
+var errNotMade = errors.New("the sandbox has not been made yet")
+
+func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kept, map[string]string) error) (bool, string, error) {
+	err := n.changeKept(ctx, func(k *kept) error {
+		id := k.Sandboxes[sandbox]
+		if id.Attached == nil {
+			return errNotMade
+		}
+		id.Attached = maps.Clone(id.Attached)
+		k.Sandboxes[sandbox] = id
+		return f(k, id.Attached)
+	})
+	if errors.Is(err, errNotMade) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	n.giveEnv(ctx, sandbox)
+	return true, "", nil
+}
+
+// giveEnv gives a running sandbox's next programs its variables. A start gives
+// them too.
+func (n *Native) giveEnv(ctx context.Context, sandbox string) {
+	box, err := n.rt.Box(ctx, sandbox)
+	if err == nil && !box.Running {
+		return
+	}
+	var k *kept
+	if err == nil {
+		k, err = n.rec.get()
+	}
+	if err == nil {
+		err = n.rt.SetEnv(ctx, sandbox, k.env(k.Sandboxes[sandbox]))
+	}
+	if err != nil {
+		log.Printf("sandbox %s: its providers' variables: %v", sandbox, english(err))
+	}
+}
+
+func (n *Native) ProviderReadiness(context.Context, string, string, string) (string, string, error) {
+	return "ready", "", nil
+}
+
+// ConfigureRefresh hands a grant to netd. Its handles are new ones: it can be of
+// another account.
+func (n *Native) ConfigureRefresh(ctx context.Context, provider, key string, material map[string]string, _ []string, expiresAt time.Time) error {
+	var using []string
+	err := func() error {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		k, err := n.rec.get()
+		if err != nil {
+			return err
+		}
+		p, err := k.provider(provider)
+		if err != nil {
+			return err
+		}
+		creds := p.credentials()
+		i := slices.IndexFunc(creds, func(c policy.ProfileCredential) bool { return c.Refresh != nil && slices.Contains(c.EnvVars, key) })
+		if i < 0 {
+			return fmt.Errorf("provider %s has no credential %s that is refreshed", provider, key)
+		}
+		spec := creds[i].Refresh
+		g := &netd.Grant{ID: rand.Text(), TokenURL: spec.TokenURL, ClientID: material["client_id"], ClientSecret: material["client_secret"],
+			BasicAuth: material["token_endpoint_auth_method"] == "client_secret_basic", Form: map[string]string{},
+			RefreshToken: material["refresh_token"], AccessToken: p.Values[key], ExpiresAt: expiresAt,
+			RefreshBefore: int(spec.RefreshBefore / time.Second), MaxLifetime: int(spec.MaxLifetime / time.Second)}
+		if len(spec.Scopes) > 0 {
+			g.Form["scope"] = strings.Join(spec.Scopes, " ")
+		}
+		if r := material["resource"]; r != "" {
+			g.Form["resource"] = r
+		}
+		if _, err := n.insist(ctx, netd.Request{Grant: g}); err != nil {
+			n.unused.Store(true)
+			return err
+		}
+		old := p.Grants[key]
+		err = n.changeLocked(ctx, func(k *kept) error {
+			if p.Grants == nil {
+				p.Grants = map[string]string{}
+			}
+			p.Grants[key] = g.ID
+			delete(p.Values, key)
+			k.Providers[provider] = p
+			for name, id := range k.Sandboxes {
+				if id.Attached[provider] != "" {
+					id.Attached = maps.Clone(id.Attached)
+					id.Attached[provider] = rand.Text()
+					k.Sandboxes[name] = id
+					using = append(using, name)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			old = g.ID
+		}
+		if old != "" {
+			n.forgetGrants(ctx, []string{old})
+		}
+		return err
+	}()
+	if err != nil {
+		return err
+	}
+	for _, name := range using {
+		n.giveEnv(ctx, name)
+	}
+	return nil
+}
+
+func (n *Native) DeleteRefresh(ctx context.Context, provider, key string) error {
+	gone := ""
+	err := n.changeKept(ctx, func(k *kept) error {
+		p, err := k.provider(provider)
+		if err != nil {
+			return err
+		}
+		gone = p.Grants[key]
+		delete(p.Grants, key)
+		k.Providers[provider] = p
+		return nil
+	})
+	if err == nil && gone != "" {
+		n.forgetGrants(ctx, []string{gone})
+	}
+	return err
+}
+
+func (n *Native) grantOf(provider, key string) (string, error) {
+	k, err := n.rec.get()
+	if err != nil {
+		return "", err
+	}
+	return k.Providers[provider].Grants[key], nil
+}
+
+func (n *Native) RotateRefresh(ctx context.Context, provider, key string) (RefreshInfo, error) {
+	id, err := n.grantOf(provider, key)
+	if err != nil {
+		return RefreshInfo{}, err
+	}
+	if id == "" {
+		return RefreshInfo{}, errors.New("provider refresh state not found")
+	}
+	a, err := n.insist(ctx, netd.Request{Refresh: id})
+	if err != nil {
+		return RefreshInfo{}, err
+	}
+	return grantInfo(a, id), nil
+}
+
+func (n *Native) RefreshStatus(ctx context.Context, provider, key string) (RefreshInfo, error) {
+	id, err := n.grantOf(provider, key)
+	if err != nil {
+		return RefreshInfo{}, err
+	}
+	if id == "" {
+		return RefreshInfo{Status: "not_configured"}, nil
+	}
+	a, err := n.rt.Ask(ctx, netd.Request{})
+	if err == nil && a.Locked {
+		err = errors.New("iwato-netd is starting")
+	}
+	if err != nil {
+		return RefreshInfo{}, err
+	}
+	return grantInfo(a, id), nil
+}
+
+// grantInfo is a grant's state in an answer. One that is missing went with netd's
+// files.
+func grantInfo(a netd.Answer, id string) RefreshInfo {
+	g, ok := a.Grants[id]
+	i := RefreshInfo{Status: "configured", ExpiresAt: g.ExpiresAt, LastRefreshAt: g.RefreshedAt, LastError: g.Failure}
+	switch {
+	case !ok:
+		i.Status, i.Recovery, i.FailureCode = "reauthorization_required", "reauthorize", "grant_missing"
+	case g.Reauthorize:
+		i.Status, i.Recovery, i.FailureCode = "reauthorization_required", "reauthorize", "oauth_invalid_grant"
+	case g.Failure != "":
+		i.Status, i.Recovery, i.NextRefreshAt = "error", "retry", g.RetryAt
+	case !g.RefreshedAt.IsZero():
+		i.Status = "refreshed"
+	}
+	return i
+}

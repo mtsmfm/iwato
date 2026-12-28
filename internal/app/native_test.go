@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"iwato/internal/native"
 	"iwato/internal/netd"
 	"iwato/internal/policy"
 )
@@ -20,6 +21,20 @@ type fakeNetd struct {
 	fail      error
 	undecided error
 	sets      int
+	grants    map[string]netd.Grant
+	kept      error // of a request to forget one
+	locked    bool
+	env       map[string]string // the last one given
+	running   bool
+}
+
+func (f *fakeNetd) Box(context.Context, string) (native.BoxState, error) {
+	return native.BoxState{ID: "x", Running: f.running}, nil
+}
+
+func (f *fakeNetd) SetEnv(_ context.Context, _ string, vars map[string]string) error {
+	f.env = vars
+	return nil
 }
 
 func (f *fakeNetd) Ask(_ context.Context, q netd.Request) (netd.Answer, error) {
@@ -28,6 +43,16 @@ func (f *fakeNetd) Ask(_ context.Context, q netd.Request) (netd.Answer, error) {
 		return a, f.fail
 	}
 	switch {
+	case q.Grant != nil:
+		f.grants[q.Grant.ID] = *q.Grant
+	case q.Forget != "" && f.kept != nil:
+		return a, f.kept
+	case q.Forget != "":
+		delete(f.grants, q.Forget)
+	case q.Refresh != "":
+		g := f.grants[q.Refresh]
+		g.ExpiresAt = time.Now().Add(time.Hour)
+		f.grants[q.Refresh] = g
 	case q.Set != nil:
 		f.state, f.sets = *q.Set, f.sets+1
 	case q.Asked != "":
@@ -48,12 +73,19 @@ func (f *fakeNetd) Ask(_ context.Context, q netd.Request) (netd.Answer, error) {
 			p.Status = "rejected"
 		}
 	}
+	if f.locked {
+		return netd.Answer{Locked: true}, nil
+	}
+	a.Grants = map[string]netd.GrantStatus{}
+	for id, g := range f.grants {
+		a.Grants[id] = netd.GrantStatus{ExpiresAt: g.ExpiresAt, RefreshedAt: time.Now()}
+	}
 	return a, nil
 }
 
 func (f *fakeNetd) rules(t *testing.T, n *Native, sandbox string) map[string]policy.Rule {
 	t.Helper()
-	id, err := n.ids.of(sandbox)
+	id, err := n.rec.of(sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,8 +104,8 @@ func (f *fakeNetd) propose(id, name, host, path string) {
 }
 
 func newNative(t *testing.T) (*Native, *fakeNetd) {
-	f := &fakeNetd{}
-	return &Native{rt: f, store: &policyStore{}, ids: newIdentities(t.TempDir()), sandboxes: func() []Sandbox { return []Sandbox{newSandbox("dev"), newSandbox("other")} }}, f
+	f := &fakeNetd{grants: map[string]netd.Grant{}}
+	return &Native{rt: f, store: &policyStore{}, rec: newRecords(t.TempDir()), sandboxes: func() []Sandbox { return []Sandbox{newSandbox("dev"), newSandbox("other")} }}, f
 }
 
 // TestNativePolicy: each change is one version, which netd has before it counts.
@@ -182,9 +214,9 @@ func TestNativePolicy(t *testing.T) {
 	}
 
 	// Another start of Iwato knows the same sandboxes.
-	id, _ := n.ids.of("dev")
-	again := &identities{path: n.ids.path}
-	if x, err := again.of("dev"); err != nil || x != id {
+	id, _ := n.rec.of("dev")
+	again := &records{path: n.rec.path}
+	if x, err := again.of("dev"); err != nil || x.ID != id.ID || x.CAKey != id.CAKey {
 		t.Error("another identity:", err)
 	}
 	if o, _ := again.of("other"); o.UID == id.UID || o.ID == id.ID {
@@ -193,7 +225,7 @@ func TestNativePolicy(t *testing.T) {
 	if err := n.ForgetPolicyStore("dev"); err != nil {
 		t.Error(err)
 	}
-	if x, _ := n.ids.of("dev"); x.ID == id.ID || x.UID != id.UID {
+	if x, _ := n.rec.of("dev"); x.ID == id.ID || x.UID != id.UID {
 		t.Errorf("a deleted sandbox made again: %+v", x)
 	}
 	if rules, _ := n.PolicyRules(ctx, w); rules != nil {
