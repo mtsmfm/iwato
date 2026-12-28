@@ -21,7 +21,7 @@ import (
 // and one that cannot be told apart is refused with the whole state.
 func TestApplyCredentials(t *testing.T) {
 	key := []byte(strings.Repeat("k", 32))
-	at := AttachmentState{ID: "1", Provider: "corp", Credentials: []policy.ProfileCredential{{Name: "token"}}, Secrets: map[string]string{"token": "secret"}}
+	at := AttachmentState{ID: "1", Provider: "corp", Credentials: []policy.ProfileCredential{{Name: "token"}, {Name: "live", HeaderName: "x-live"}}, Secrets: map[string]string{"token": "secret"}, Grants: map[string]string{"live": "g"}}
 	state := func(key []byte, ats ...AttachmentState) State {
 		b, err := json.Marshal(State{HandleKey: key, Sandboxes: []SandboxState{{ID: "box", Secret: "sesame", Attachments: ats}}})
 		if err != nil {
@@ -33,14 +33,21 @@ func TestApplyCredentials(t *testing.T) {
 		}
 		return s
 	}
-	a := admin{server: NewServer()}
+	a := admin{server: NewServer(), grants: newGrants(t.TempDir())}
 	if err := a.apply(state(key, at)); err != nil {
 		t.Fatal(err)
 	}
-	h := http.Header{"Authorization": {"Bearer " + policy.DeriveHandle(key, "1", "token")}}
+	a.grants.setOwner(true)
+	if err := a.grants.add(Grant{ID: "g", TokenURL: "https://a.example", ClientID: "c", RefreshToken: "r", AccessToken: "granted", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	h := http.Header{"Authorization": {"Bearer " + policy.DeriveHandle(key, "1", "token")}, "X-Live": {policy.DeriveHandle(key, "1", "live")}}
 	d := policy.RequestDecision{CredentialMode: policy.CredentialModeExplicit, BoundProvider: "corp"}
-	if _, _, err := a.server.boxes["box"].creds.SubstituteRequest(d, h, "", nil); err != nil || h.Get("Authorization") != "Bearer secret" {
+	if _, _, err := a.server.boxes["box"].creds.SubstituteRequest(d, h, "", nil); err != nil || h.Get("Authorization") != "Bearer secret" || h.Get("X-Live") != "granted" {
 		t.Error(h, err)
+	}
+	if both := (Request{Set: &State{}, Forget: "g"}); a.do(both) == nil || len(a.ids) != 1 || a.grants.token("g") != "granted" {
+		t.Error("two things in a request")
 	}
 	for _, s := range []State{state(nil, at), state(key, at, at)} {
 		if a.apply(s) == nil {

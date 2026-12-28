@@ -42,7 +42,8 @@ type Attachment struct {
 	AttachmentID string
 	Provider     string
 	Profile      *Profile
-	Secrets      map[string]string // credential name -> current real secret value
+	Secrets      map[string]string        // credential name -> current real secret value
+	Live         map[string]func() string // the same for those that change
 }
 
 // DeriveHandle computes the deterministic opaque handle for (handleKey, attachmentID, credName)
@@ -61,7 +62,7 @@ type handleRecord struct {
 	provider     string
 	attachmentID string
 	credName     string
-	secret       string
+	secret       func() string
 	headerName   string // lowercase HTTP header name
 	queryParam   string
 }
@@ -111,12 +112,17 @@ func BuildCredentialTable(instanceKey []byte, attachments []Attachment) (*Creden
 			if cred.QueryParam != "" {
 				ct.declaredQuery[cred.QueryParam] = true
 			}
+			secret := att.Live[cred.Name]
+			if secret == nil {
+				value := att.Secrets[cred.Name]
+				secret = func() string { return value }
+			}
 			ct.byHandle[h] = handleRecord{
 				handle:       h,
 				provider:     att.Provider,
 				attachmentID: att.AttachmentID,
 				credName:     cred.Name,
-				secret:       att.Secrets[cred.Name],
+				secret:       secret,
 				headerName:   hdr,
 				queryParam:   cred.QueryParam,
 			}
@@ -157,10 +163,12 @@ func (ct *CredentialTable) SubstituteRequest(dec RequestDecision, headers http.H
 			return "", fmt.Errorf("%w: handle for provider %q is not bound to this endpoint (bound=%q)", ErrCredentialForbidden, rec.provider, dec.BoundProvider)
 		case !inSlot:
 			return "", fmt.Errorf("%w: %s.%s is not declared for this slot", ErrCredentialForbidden, rec.provider, rec.credName)
-		case rec.secret == "" || strings.ContainsFunc(rec.secret, unicode.IsControl):
+		}
+		secret := rec.secret()
+		if secret == "" || strings.ContainsFunc(secret, unicode.IsControl) {
 			return "", fmt.Errorf("%w: %s.%s", ErrCredentialMissing, rec.provider, rec.credName)
 		}
-		return rec.secret, nil
+		return secret, nil
 	}
 
 	// 1. Declared HTTP headers (Bearer, Basic base64("user:pass"), and custom headers).
