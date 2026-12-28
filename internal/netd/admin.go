@@ -3,6 +3,7 @@
 package netd
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,9 @@ type SandboxState struct {
 // admin` exec: JSON values, an answer to each request in order. A request asks
 // for one thing at most.
 type Request struct {
+	// Unlock is the 32-byte key of netd's files, always the same one. netd does
+	// nothing before it has it, and keeps it in memory only.
+	Unlock  []byte    `json:"unlock,omitempty"`
 	Set     *State    `json:"set,omitempty"`
 	Grant   *Grant    `json:"grant,omitempty"`   // to keep refreshed from now on
 	Refresh string    `json:"refresh,omitempty"` // the ID of one to refresh at once
@@ -66,6 +70,8 @@ type Request struct {
 
 type Answer struct {
 	Error string `json:"error,omitempty"`
+	// Locked: this netd waits for Unlock.
+	Locked bool `json:"locked,omitempty"`
 	// Dropped are the parts of each sandbox's policy that are not supported.
 	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
 	Connections map[string]int              `json:"connections"` // open, by sandbox
@@ -85,6 +91,8 @@ type Answer struct {
 // Iwato too.
 type admin struct {
 	mu      sync.Mutex
+	vault   *vault        // nil until unlocked
+	opened  chan struct{} // closed then
 	server  *Server
 	file    string
 	grants  *grants
@@ -92,21 +100,45 @@ type admin struct {
 	dropped map[string][]policy.Dropped
 }
 
-// load applies the state an earlier netd kept.
-func (a *admin) load() error {
-	f, err := os.Open(a.file)
+func (a *admin) unlock(key []byte) error {
+	v, err := newVault(key)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault != nil {
+		return nil
+	}
+	if err := a.load(v); err != nil {
+		return err
+	}
+	a.vault, a.grants.vault = v, v
+	close(a.opened)
+	return nil
+}
+
+// load applies the state an earlier netd kept, and fails when v does not open it.
+func (a *admin) load(v *vault) error {
+	b, err := os.ReadFile(a.file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	var s State
-	if err := decoder(f).Decode(&s); err != nil {
-		return fmt.Errorf("%s: %w", a.file, err)
+	if b, err = v.open("state", b); err != nil {
+		return fmt.Errorf("the kept state: %w", err)
 	}
-	return a.apply(s)
+	var s State
+	if err = decoder(bytes.NewReader(b)).Decode(&s); err == nil {
+		err = a.apply(s)
+	}
+	if err != nil {
+		// Iwato sends it again; until then no sandbox has a network.
+		log.Printf("the kept state: %v", err)
+	}
+	return nil
 }
 
 func (a *admin) set(s State) error {
@@ -119,7 +151,7 @@ func (a *admin) set(s State) error {
 	if err != nil {
 		return err
 	}
-	return save(a.file, b)
+	return save(a.file, a.vault.seal("state", b))
 }
 
 // apply takes s as a whole or not at all.
@@ -173,7 +205,7 @@ func (a *admin) apply(s State) error {
 
 func (a *admin) do(q Request) error {
 	n := 0
-	for _, is := range []bool{q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != "", q.Asked != "", q.Decide != nil} {
+	for _, is := range []bool{q.Unlock != nil, q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != "", q.Asked != "", q.Decide != nil} {
 		if is {
 			n++
 		}
@@ -181,6 +213,10 @@ func (a *admin) do(q Request) error {
 	switch {
 	case n > 1:
 		return errors.New("more than one thing in a request")
+	case q.Unlock != nil:
+		return a.unlock(q.Unlock)
+	case n > 0 && a.locked():
+		return errors.New("netd is locked")
 	case q.Set != nil:
 		return a.set(*q.Set)
 	case q.Grant != nil:
@@ -195,9 +231,22 @@ func (a *admin) do(q Request) error {
 	return nil
 }
 
+func (a *admin) locked() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.vault == nil
+}
+
 func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.vault == nil {
+		r := Answer{Locked: true}
+		if err != nil {
+			r.Error = err.Error()
+		}
+		return r
+	}
 	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner()}
 	r.Waiting = map[string]int{}
 	for id := range a.ids {

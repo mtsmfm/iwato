@@ -89,7 +89,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - Not supported, as no provider of Iwato's uses them: credentials in the URL path (`auth_style: path`), inside WebSocket messages, and `credential_signing` (SigV4)
 - Limit: a program that speaks plain HTTP to an endpoint bound to a provider has its credential sent unencrypted, except to port 443
-- [ ] `iwato-netd` keeps credentials and refresh tokens in its volume in plain text (0600); ADR 0052 has them encrypted. Before the cutover
+- [ ] Keep the key of `iwato-netd`'s files with `internal/protect` and unlock each netd that starts; with the cutover
 - [ ] Show the parts of a sandbox's policy the native runtime drops (`policy.Dropped`), so that the owner can allow them again; with the cutover
 - [ ] While an old `iwato-netd` finishes its connections, send it each new state too, and remove it when it refuses one: its connections must not outlive the policy; with the cutover
 - [ ] Rules for some programs only allow nothing: `iwato-netd` does not know a connection's program. Show them with the dropped parts

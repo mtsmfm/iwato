@@ -74,11 +74,11 @@ func TestGrants(t *testing.T) {
 	at := &clock{t: time.Now()}
 	dir := t.TempDir()
 	open := func() *grants { // a netd's
-		g := newGrants(dir)
+		g := testGrants(dir)
 		g.client, g.now = ts.Client(), at.now
 		return g
 	}
-	if n := newGrants(dir).now(); n != n.Round(0) {
+	if n := testGrants(dir).now(); n != n.Round(0) {
 		t.Error("the clock stands still while the PC sleeps")
 	}
 	a, b := open(), open() // b only reads
@@ -183,7 +183,7 @@ func TestGrantsHandedOver(t *testing.T) {
 	ts := newTokenServer(t)
 	dir := t.TempDir()
 	begin := func() (g *grants, stop func()) {
-		g = newGrants(dir)
+		g = testGrants(dir)
 		g.client = ts.Client() // httptest's servers share their certificate
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan bool)
@@ -254,7 +254,7 @@ func TestGrantsBadDisk(t *testing.T) {
 		}
 	}
 	mode(0o500)
-	g := newGrants(dir)
+	g := testGrants(dir)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan bool)
 	go func() {
@@ -280,7 +280,7 @@ func TestGrantsBadDisk(t *testing.T) {
 	if err := g.add(n); err != nil {
 		t.Error(err)
 	}
-	if k, err := newGrants(dir).current("g"); err != nil || k == nil || k.RefreshToken != "r" {
+	if k, err := testGrants(dir).current("g"); err != nil || k == nil || k.RefreshToken != "r" {
 		t.Error(k, err)
 	}
 	stop()
@@ -290,7 +290,7 @@ func TestGrantsBadDisk(t *testing.T) {
 func TestGrantClientSecret(t *testing.T) {
 	for _, basic := range []bool{false, true} {
 		ts := newTokenServer(t)
-		g := newGrants(t.TempDir())
+		g := testGrants(t.TempDir())
 		g.client = ts.Client()
 		g.setOwner(true)
 		if err := g.add(Grant{ID: "g", TokenURL: ts.URL, ClientID: "c", ClientSecret: "s:/", BasicAuth: basic, RefreshToken: "refresh-0"}); err != nil {
@@ -303,7 +303,30 @@ func TestGrantClientSecret(t *testing.T) {
 			t.Error(basic, ts.basic, ts.form)
 		}
 	}
-	if err := newGrants(t.TempDir()).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil || errors.Is(err, errNotOwner) {
+	if err := testGrants(t.TempDir()).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil || errors.Is(err, errNotOwner) {
 		t.Error("a token URL without TLS")
+	}
+}
+
+func testGrants(dir string) *grants {
+	g := newGrants(dir)
+	g.vault = testVault()
+	return g
+}
+
+// TestGrantsSealed: a volume shows no token, and says so when the key is another.
+func TestGrantsSealed(t *testing.T) {
+	g := testGrants(t.TempDir())
+	g.setOwner(true)
+	if err := g.add(Grant{ID: "g", TokenURL: "https://a.example", ClientID: "c", RefreshToken: "long-lived"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(g.path("g")); err != nil || strings.Contains(string(b), "long-lived") {
+		t.Errorf("%s %v", b, err)
+	}
+	other := newGrants(g.dir)
+	other.vault, _ = newVault([]byte(strings.Repeat("w", 32)))
+	if k, err := other.current("g"); k != nil || err == nil {
+		t.Error(k, err)
 	}
 }

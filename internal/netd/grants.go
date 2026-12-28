@@ -83,6 +83,7 @@ func (g keptGrant) due(now time.Time) bool {
 // another reads.
 type grants struct {
 	dir    string
+	vault  *vault
 	client *http.Client
 	now    func() time.Time
 	owned  func(bool) // told while it has the lock, when not nil
@@ -146,8 +147,11 @@ func (g *grants) current(id string) (*keptGrant, error) {
 		return h.k, nil
 	}
 	b, err := os.ReadFile(g.path(id))
+	if err == nil {
+		b, err = g.vault.open("grant "+id, b)
+	}
 	if err != nil {
-		return h.k, err
+		return h.k, fmt.Errorf("the file of grant %s: %w", id, err)
 	}
 	var k keptGrant
 	if err := json.Unmarshal(b, &k); err != nil {
@@ -202,7 +206,7 @@ func (g *grants) store(id string, h *heldGrant, k *keptGrant) error {
 	if err != nil {
 		return err
 	}
-	if err := save(g.path(id), b); err != nil {
+	if err := save(g.path(id), g.vault.seal("grant "+id, b)); err != nil {
 		return err
 	}
 	h.read, h.unsaved = nil, false // read again when needed
