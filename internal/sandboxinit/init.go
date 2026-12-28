@@ -160,8 +160,8 @@ func boot(args []string) error {
 		return err
 	}
 	for _, p := range o.writable {
-		if err := o.id.own(p); err != nil {
-			return err
+		if err := o.id.own(p); err != nil { // it may only not be writable
+			fmt.Fprintln(os.Stderr, "iwato-init:", err)
 		}
 	}
 	if err := makeRunDir(o.id, self); err != nil {

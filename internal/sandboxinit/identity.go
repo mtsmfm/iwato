@@ -142,18 +142,15 @@ func (id Identity) ensureHome() error {
 	})
 }
 
-// own gives the user a folder that is root's, as a new volume is.
+// own gives the user a folder that is root's, as a new volume is. Anything
+// else (a link, a file) stays as it is.
 func (id Identity) own(path string) error {
-	err := withFolder(path, func(fd int, st *unix.Stat_t) error {
+	return withFolder(path, func(fd int, st *unix.Stat_t) error {
 		if st.Uid != 0 {
 			return nil
 		}
 		return unix.Fchown(fd, id.UID, id.GID)
 	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 func withFolder(path string, f func(int, *unix.Stat_t) error) error {

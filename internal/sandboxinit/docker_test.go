@@ -88,7 +88,7 @@ func TestDocker(t *testing.T) {
 			must("create", "--name", name, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
 				"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
 				"-v", volume+":/.iwato:ro", "-v", name+"-home:/home/dev", "-v", "/data",
-				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data")
+				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data", "-writable", "/etc/hostname", "-writable", "/absent")
 
 			must("start", name)
 			b := openBridge(t, name)

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 const (
@@ -29,6 +30,9 @@ const (
 	window = 256 << 10
 	// maxStreams bounds what a client may open at once.
 	maxStreams = 1024
+	// drainWait is how long what was received last has to go out once the pipe
+	// ended.
+	drainWait = 15 * time.Second
 )
 
 var (
@@ -58,13 +62,18 @@ func Client(rw io.ReadWriteCloser) *Session {
 }
 
 // Serve calls handle, in a goroutine of its own, for each stream the client
-// opens, until the pipe ends and every handle has returned. The stream is
-// closed when handle returns.
+// opens, until the pipe ends and every handle has returned, or drainWait after
+// it. The stream is closed when handle returns.
 func Serve(rw io.ReadWriteCloser, handle func(*Stream)) error {
 	s := newSession(rw)
 	s.handle = handle
 	s.read()
-	s.handlers.Wait()
+	drained := make(chan struct{})
+	go func() { s.handlers.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(drainWait):
+	}
 	if errors.Is(s.err, io.EOF) {
 		return nil
 	}
