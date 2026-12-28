@@ -90,7 +90,7 @@ func boot() error {
 // run serves until stop, and then the connections it has until they end.
 func run(stop context.Context, dir, state, adminPath string) error {
 	s := NewServer()
-	a := &admin{server: s, file: state}
+	a := &admin{server: s, file: state, grants: newGrants(filepath.Join(filepath.Dir(state), "grants.json"))}
 	if err := a.load(); err != nil {
 		// Iwato sends it again; until then no sandbox has a network.
 		log.Printf("the kept state: %v", err)
@@ -111,6 +111,7 @@ func run(stop context.Context, dir, state, adminPath string) error {
 		return err
 	}
 	context.AfterFunc(stop, func() { ln.Close() })
+	go a.grants.keep(stop)
 	log.Print("serving")
 	if err := s.Serve(ln); err != nil {
 		return err

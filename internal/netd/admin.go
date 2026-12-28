@@ -33,7 +33,8 @@ type AttachmentState struct {
 	ID          string                     `json:"id"`
 	Provider    string                     `json:"provider"`
 	Credentials []policy.ProfileCredential `json:"credentials"`
-	Secrets     map[string]string          `json:"secrets"` // by the credential's name
+	Secrets     map[string]string          `json:"secrets"`          // by the credential's name
+	Grants      map[string]string          `json:"grants,omitempty"` // the IDs of the grants whose access tokens the others are
 }
 
 type SandboxState struct {
@@ -52,7 +53,10 @@ type SandboxState struct {
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
 // admin` exec: JSON values, an answer to each request in order.
 type Request struct {
-	Set *State `json:"set,omitempty"` // without it, only the answer
+	Set     *State `json:"set,omitempty"`
+	Grant   *Grant `json:"grant,omitempty"`   // to keep refreshed from now on
+	Refresh string `json:"refresh,omitempty"` // the ID of one to refresh at once
+	Forget  string `json:"forget,omitempty"`  // the ID of one to delete
 }
 
 type Answer struct {
@@ -60,6 +64,7 @@ type Answer struct {
 	// Dropped are the parts of each sandbox's policy that are not supported.
 	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
 	Connections map[string]int              `json:"connections"` // open, by sandbox
+	Grants      map[string]GrantStatus      `json:"grants,omitempty"`
 }
 
 // admin applies states and keeps the last one in file: netd restarts without
@@ -68,6 +73,7 @@ type admin struct {
 	mu      sync.Mutex
 	server  *Server
 	file    string
+	grants  *grants
 	ids     map[string]bool
 	dropped map[string][]policy.Dropped
 }
@@ -129,7 +135,11 @@ func (a *admin) apply(s State) error {
 				return fmt.Errorf("sandbox %q: provider %q has no id or handle key, or is there twice", b.ID, at.Provider)
 			}
 			providers[at.Provider] = true
-			attached = append(attached, policy.Attachment{AttachmentID: at.ID, Provider: at.Provider, Profile: &policy.Profile{Credentials: at.Credentials}, Secrets: at.Secrets})
+			live := map[string]func() string{}
+			for name, id := range at.Grants {
+				live[name] = func() string { return a.grants.token(id) }
+			}
+			attached = append(attached, policy.Attachment{Live: live, AttachmentID: at.ID, Provider: at.Provider, Profile: &policy.Profile{Credentials: at.Credentials}, Secrets: at.Secrets})
 		}
 		box.creds, _ = policy.BuildCredentialTable(s.HandleKey, attached)
 		boxes = append(boxes, box)
@@ -149,7 +159,7 @@ func (a *admin) apply(s State) error {
 func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := Answer{Dropped: a.dropped, Connections: a.server.connections()}
+	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status()}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -180,8 +190,17 @@ func (a *admin) serve(ln net.Listener) {
 					_ = out.Encode(a.answer(err))
 					return
 				}
-				if q.Set != nil {
+				if q.Grant != nil {
+					err = a.grants.add(*q.Grant)
+				}
+				if err == nil && q.Set != nil {
 					err = a.set(*q.Set)
+				}
+				if err == nil && q.Refresh != "" {
+					err = a.grants.refresh(q.Refresh, true)
+				}
+				if err == nil && q.Forget != "" {
+					err = a.grants.forget(q.Forget)
 				}
 				if out.Encode(a.answer(err)) != nil {
 					return
@@ -210,5 +229,13 @@ func save(path string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
