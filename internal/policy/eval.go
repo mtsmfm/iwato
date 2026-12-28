@@ -253,10 +253,11 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	// 2. Any endpoint may allow the request, but an uninspected one adds nothing
 	// where an inspected one covers the path (ADR 0051), nor a REST one where a
 	// more specific one inspects the body. Of those that allow it, the most
-	// specific one alone decides everything else (ADR 0022).
+	// specific one alone decides the credential and its rewriting (ADR 0022).
 	var chosen *compiledEndpoint
 	reason := "path_not_permitted"
 	conflict := false
+	var allowedIPs []netip.Prefix // the address belongs to the host: any allowing endpoint grants it
 	for i := range onPath {
 		ce := &onPath[i]
 		if ce.protocol == ProtoNone && inspected || !ce.inspectsBody() && ce.specificity < bodySpecificity {
@@ -266,6 +267,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 			reason = why
 			continue
 		}
+		allowedIPs = append(allowedIPs, ce.explicitAllowedIPs...)
 		switch {
 		case chosen == nil || ce.specificity > chosen.specificity:
 			chosen, conflict = ce, false
@@ -285,7 +287,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 		return base
 	}
 	if isIP {
-		if err := CheckDestinationIP(ipAddr, in.Port, chosen.explicitAllowedIPs, s.forbiddenAddrs); err != nil {
+		if err := CheckDestinationIP(ipAddr, in.Port, allowedIPs, s.forbiddenAddrs); err != nil {
 			base.Reason = "blocked_ip: " + err.Error()
 			return base
 		}
@@ -297,7 +299,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	base.MatchedRule = chosen.ruleName
 	base.WebsocketCredentialRewrite = chosen.websocketCredentialRewrite
 	base.RequestBodyCredentialRewrite = chosen.requestBodyCredentialRewrite
-	base.ExplicitAllowedIPs = slices.Clone(chosen.explicitAllowedIPs)
+	base.ExplicitAllowedIPs = allowedIPs
 	return base
 }
 

@@ -783,6 +783,7 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		{"MCP params alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a","Name":"delete_a"}}`), false},
 		{"named host on another port, open network", []Endpoint{readOnly}, RequestInput{Method: "GET", RawPath: "/", Port: 80}, false},
 		{"L4 rule adds nothing to an inspected host", []Endpoint{readOnly, l4}, RequestInput{Method: "PUT", RawPath: "/"}, false},
+		{"rules narrow access", []Endpoint{with(oneLevel, func(e *Endpoint) { e.Access = AccessFull })}, RequestInput{Method: "DELETE", RawPath: "/admin"}, false},
 		{"L4 rule alone", []Endpoint{l4}, RequestInput{Method: "PUT", RawPath: "/"}, true},
 		{"encoded slash does not leave MCP", []Endpoint{mcpInit, slashREST}, post("/mcp/%2F", "", call("events/stream", "{}")), false},
 		{"MCP without options: core method", []Endpoint{mcpInit}, post("/mcp", "", call("resources/read", "{}")), false},
@@ -906,6 +907,13 @@ func TestPrivateDestinations(t *testing.T) {
 			t.Errorf("%s: %+v", tc.name, d)
 		}
 	}
+	owner := Endpoint{Host: "192.168.1.5", Port: 8080, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly}
+	approved := owner
+	approved.Path, approved.AdvisorProposed = "/api/**", true
+	snap, _ := CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{owner, approved}}}, SnapshotOptions{})
+	if d := snap.EvaluateRequest(RequestInput{Host: "192.168.1.5", Port: 8080, Method: "GET", RawPath: "/api/x"}); !d.Allowed {
+		t.Errorf("an approval took away the owner's grant: %+v", d)
+	}
 	any4 := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	own := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:46464")}
 	if CheckDestinationIP(netip.MustParseAddr("0.0.0.0"), 46464, any4, own) == nil {
@@ -936,6 +944,8 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 		{"deny with an MCP method glob", func(e *Endpoint) {
 			e.Protocol, e.Access, e.DenyRules = "mcp", AccessFull, []L7DenyRule{{Method: "resources/*"}}
 		}, true},
+		{"deny on a brace host", func(e *Endpoint) { e.Host, e.DenyRules = "{x,y}.example", []L7DenyRule{{Method: "PUT"}} }, true},
+		{"access beside a rule left out", func(e *Endpoint) { e.Access, e.Rules = AccessFull, []L7Rule{{Allow: &L7Allow{Command: "ls"}}} }, false},
 		{"json-rpc", func(e *Endpoint) { e.Protocol, e.Access = "json-rpc", AccessFull }, true},
 		{"hostless", func(e *Endpoint) { e.Host, e.AllowedIPs = "", []string{"10.0.0.0/8"} }, false},
 		{"hostless with a deny", func(e *Endpoint) { e.Host, e.DenyRules = "", []L7DenyRule{{Method: "PUT"}} }, true},

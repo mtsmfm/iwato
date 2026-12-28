@@ -101,8 +101,8 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 			if err != nil {
 				drop(true, err)
 				host := e.Host
-				if host == "" {
-					host = "**"
+				if host == "" || oddHost(host) {
+					host = "**" // which hosts it meant is not known
 				}
 				ce = compiledEndpoint{blocked: true, anyBinary: true, host: CompileHostGlob(host), ports: EffectivePorts(e), path: PathMatcher{matchAll: true}}
 				if p, perr := CompileEndpointPath(e.Path); perr == nil {
@@ -148,6 +148,12 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 	}
 	if e.Host == "" {
 		return ce, errors.New("a rule without a host is not supported")
+	}
+	if oddHost(e.Host) {
+		return ce, fmt.Errorf("host %q: only * and ** are supported", e.Host)
+	}
+	if len(e.Rules) > 0 {
+		ce.access = AccessUnspecified // the rules narrow it, also those left out below
 	}
 	var err error
 	if ce.protocol, err = parseInspectProtocol(e.Protocol); err != nil {
@@ -207,6 +213,13 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 		ce.denies = append(ce.denies, cr)
 	}
 	return ce, nil
+}
+
+// oddHost: glob characters a host pattern would take literally, so that a deny
+// would miss. An IPv6 address may have its brackets.
+func oddHost(h string) bool {
+	_, isIP, _, _ := NormalizeHost(h)
+	return !isIP && strings.ContainsAny(h, `{}[]?\`)
 }
 
 func parseInspectProtocol(raw string) (InspectProtocol, error) {
