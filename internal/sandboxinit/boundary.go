@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -60,7 +61,11 @@ func checkSelf(uid, gid int, filtered bool) error {
 	for l := range strings.Lines(string(b)) {
 		name, value, _ := strings.Cut(l, ":")
 		if w, ok := want[name]; ok {
-			if value = strings.Join(strings.Fields(value), " "); value != strings.TrimSpace(w) {
+			value = strings.Join(strings.Fields(value), " ")
+			if name == "Groups" && value == strconv.Itoa(gid) {
+				value = "" // the engine's exec lists the user's own group
+			}
+			if value != strings.TrimSpace(w) {
 				return fmt.Errorf("the boundary is not in place: %s is %q", name, value)
 			}
 			delete(want, name)
