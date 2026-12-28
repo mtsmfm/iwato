@@ -33,7 +33,7 @@ func TestApplyCredentials(t *testing.T) {
 		}
 		return s
 	}
-	a := admin{server: NewServer(), grants: newGrants(filepath.Join(t.TempDir(), "grants.json"))}
+	a := admin{server: NewServer(), grants: newGrants(t.TempDir())}
 	if err := a.apply(state(key, at)); err != nil {
 		t.Fatal(err)
 	}

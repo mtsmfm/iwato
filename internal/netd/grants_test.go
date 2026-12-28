@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -71,11 +70,14 @@ func (c *clock) pass(d time.Duration) {
 func TestGrants(t *testing.T) {
 	ts := newTokenServer(t)
 	at := &clock{t: time.Now()}
-	file := filepath.Join(t.TempDir(), "grants.json")
+	dir := t.TempDir()
 	open := func() *grants { // a netd's
-		g := newGrants(file)
+		g := newGrants(dir)
 		g.client, g.now = ts.Client(), at.now
 		return g
+	}
+	if n := newGrants(dir).now(); n != n.Round(0) {
+		t.Error("the clock stands still while the PC sleeps")
 	}
 	a, b := open(), open()
 	first := Grant{ID: "g", TokenURL: ts.URL, ClientID: "c", RefreshToken: "refresh-0", AccessToken: "access-0", ExpiresAt: at.now().Add(time.Hour), RefreshBefore: 300, MaxLifetime: 7200, Form: map[string]string{"resource": "r"}}
@@ -128,8 +130,8 @@ func TestGrants(t *testing.T) {
 		t.Error(got, a.status())
 	}
 
-	// The new tokens are used when they cannot be saved, and saved later.
-	dir := filepath.Dir(file)
+	// The new tokens are used when they cannot be saved, also after another netd
+	// wrote, and saved later.
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +141,11 @@ func TestGrants(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.change(func(map[string]keptGrant) bool { return false }); err != nil || b.token("g") != "access-4" {
-		t.Error(err, b.token("g"))
+	if err := b.refresh("g", true); err == nil || a.token("g") != "access-4" { // with the used token
+		t.Error(err, a.token("g"))
+	}
+	if a.settle(); b.token("g") != "access-4" {
+		t.Error(b.token("g"))
 	}
 
 	// Ended by the owner at the service.
@@ -161,10 +166,51 @@ func TestGrants(t *testing.T) {
 	}
 }
 
+// TestGrantsApart: a token server that does not answer holds up its own grant
+// only, and a netd that stops waits for the answer and saves it.
+func TestGrantsApart(t *testing.T) {
+	asked, answer := make(chan bool), make(chan bool)
+	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- true
+		<-answer
+		fmt.Fprint(w, `{"access_token":"late","refresh_token":"new","expires_in":"3600"}`)
+	}))
+	defer slow.Close()
+	ts := newTokenServer(t)
+	dir := t.TempDir()
+	g := newGrants(dir)
+	g.client = ts.Client() // httptest's servers share their certificate
+	for id, u := range map[string]string{"slow": slow.URL, "g": ts.URL} {
+		if err := g.add(Grant{ID: id, TokenURL: u, ClientID: "c", RefreshToken: "refresh-0"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	go g.token("slow")
+	<-asked
+	if got := g.token("g"); got != "access-1" {
+		t.Error(got)
+	}
+	settled := make(chan bool)
+	go func() {
+		g.settle()
+		close(settled)
+	}()
+	select {
+	case <-settled:
+		t.Error("did not wait")
+	case <-time.After(100 * time.Millisecond):
+	}
+	answer <- true
+	<-settled
+	if k, err := newGrants(dir).current("slow"); err != nil || k.RefreshToken != "new" || k.ExpiresAt.Sub(k.IssuedAt) != time.Hour {
+		t.Error(k, err)
+	}
+}
+
 func TestGrantClientSecret(t *testing.T) {
 	for _, basic := range []bool{false, true} {
 		ts := newTokenServer(t)
-		g := newGrants(filepath.Join(t.TempDir(), "grants.json"))
+		g := newGrants(t.TempDir())
 		g.client = ts.Client()
 		if err := g.add(Grant{ID: "g", TokenURL: ts.URL, ClientID: "c", ClientSecret: "s:/", BasicAuth: basic, RefreshToken: "refresh-0"}); err != nil {
 			t.Fatal(err)
@@ -176,7 +222,7 @@ func TestGrantClientSecret(t *testing.T) {
 			t.Error(basic, ts.basic, ts.form)
 		}
 	}
-	if err := newGrants(filepath.Join(t.TempDir(), "g")).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil {
+	if err := newGrants(t.TempDir()).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil {
 		t.Error("a token URL without TLS")
 	}
 }

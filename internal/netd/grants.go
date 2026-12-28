@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,61 +79,84 @@ func (g keptGrant) due(now time.Time) bool {
 	return !g.Reauthorize && !now.Before(g.RetryAt) && !now.Before(g.ExpiresAt.Add(-early))
 }
 
-// grants are kept in a file of their own that all netds running share: a
-// change is made under its lock and from what it has then, so that a refresh
-// token is used once.
+// grants keeps each grant in a file of its own that all netds running share: a
+// change is made under the grant's lock and from what the file has then, so
+// that a refresh token is used once.
 type grants struct {
-	file   string
+	dir    string
 	client *http.Client
 	now    func() time.Time
 
-	changing sync.Mutex // before the lock, which takes a thread while waiting
+	mu  sync.Mutex
+	all map[string]*heldGrant
+}
 
-	mu      sync.Mutex
-	byID    map[string]keptGrant // replaced, not changed
-	read    fs.FileInfo          // the file byID is from
+type heldGrant struct {
+	changing sync.Mutex // before the file's lock, which takes a thread while waiting
+
+	// Under grants.mu:
+	k       *keptGrant  // nil: none; replaced, not changed
+	read    fs.FileInfo // of the file k is from
 	unsaved bool
 }
 
-func newGrants(file string) *grants {
-	return &grants{file: file, now: time.Now, client: &http.Client{
-		Timeout:       refreshWait,
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{}, ForceAttemptHTTP2: true, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+func newGrants(dir string) *grants {
+	return &grants{dir: dir, all: map[string]*heldGrant{},
+		now: func() time.Time { return time.Now().Round(0) }, // the monotonic clock stands still while the PC sleeps
+		client: &http.Client{
+			Timeout:       refreshWait,
+			Transport:     &http.Transport{TLSClientConfig: &tls.Config{}, ForceAttemptHTTP2: true, DisableKeepAlives: true},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}}
 }
 
-// current is the grants as the file has them.
-func (g *grants) current() (map[string]keptGrant, error) {
+func (g *grants) path(id string) string { return filepath.Join(g.dir, id+".json") }
+
+func (g *grants) held(id string) *heldGrant {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	info, err := os.Stat(g.file)
-	if errors.Is(err, fs.ErrNotExist) && g.read == nil {
-		return g.byID, nil
+	h := g.all[id]
+	if h == nil {
+		h = &heldGrant{}
+		g.all[id] = h
 	}
-	if err != nil {
-		return g.byID, err
-	}
-	if g.read != nil && os.SameFile(info, g.read) && info.ModTime().Equal(g.read.ModTime()) {
-		return g.byID, nil
-	}
-	b, err := os.ReadFile(g.file)
-	if err != nil {
-		return g.byID, err
-	}
-	var byID map[string]keptGrant
-	if err := json.Unmarshal(b, &byID); err != nil {
-		return g.byID, fmt.Errorf("%s is damaged", g.file) // the error could quote it
-	}
-	g.byID, g.read, g.unsaved = byID, info, false
-	return byID, nil
+	return h
 }
 
-// change lets f change a copy of the grants and keeps that when f says so.
-func (g *grants) change(f func(map[string]keptGrant) bool) error {
-	g.changing.Lock()
-	defer g.changing.Unlock()
-	lock, err := os.OpenFile(filepath.Join(filepath.Dir(g.file), "grants.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+// current is a grant as its file has it, nil when there is none.
+func (g *grants) current(id string) (*keptGrant, error) {
+	h := g.held(id)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	info, err := os.Stat(g.path(id))
+	if errors.Is(err, fs.ErrNotExist) && (h.read != nil || !h.unsaved) {
+		h.k, h.read, h.unsaved = nil, nil, false // another netd may have deleted it
+		return nil, nil
+	}
+	if h.unsaved || err == nil && h.read != nil && os.SameFile(info, h.read) && info.ModTime().Equal(h.read.ModTime()) {
+		return h.k, nil
+	}
+	if err != nil {
+		return h.k, err
+	}
+	b, err := os.ReadFile(g.path(id))
+	if err != nil {
+		return h.k, err
+	}
+	var k keptGrant
+	if err := json.Unmarshal(b, &k); err != nil {
+		return h.k, fmt.Errorf("the file of grant %s is damaged", id) // the error could quote it
+	}
+	h.k, h.read = &k, info
+	return h.k, nil
+}
+
+// change keeps what f makes of a grant; nil deletes it, and the same leaves it.
+func (g *grants) change(id string, f func(*keptGrant) *keptGrant) error {
+	h := g.held(id)
+	h.changing.Lock()
+	defer h.changing.Unlock()
+	lock, err := os.OpenFile(filepath.Join(g.dir, id+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
@@ -142,34 +167,44 @@ func (g *grants) change(f func(map[string]keptGrant) bool) error {
 	if err != nil {
 		return err
 	}
-	byID, err := g.current()
+	was, err := g.current(id)
 	if err != nil {
 		return err
 	}
-	if byID = maps.Clone(byID); byID == nil {
-		byID = map[string]keptGrant{}
-	}
-	changed := f(byID)
+	k := f(was)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !changed && !g.unsaved {
+	if k == nil {
+		err := os.Remove(g.path(id))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		h.k, h.read, h.unsaved = nil, nil, false
+		_ = os.Remove(lock.Name()) // whoever waits for it finds no grant
 		return nil
 	}
-	// Used even when it cannot be saved: the server may have ended the old ones.
-	g.byID, g.unsaved = byID, true
-	b, err := json.Marshal(byID)
+	if k == was && !h.unsaved {
+		return nil
+	}
+	// Used even when it cannot be saved: the server may have ended the old one.
+	h.k, h.unsaved = k, true
+	b, err := json.Marshal(k)
 	if err != nil {
 		return err
 	}
-	if err := save(g.file, b); err != nil {
+	if err := save(g.path(id), b); err != nil {
 		return err
 	}
-	info, err := os.Stat(g.file)
+	info, err := os.Stat(g.path(id))
 	if err != nil {
 		return err
 	}
-	g.read, g.unsaved = info, false
+	h.read, h.unsaved = info, false
 	return nil
+}
+
+func isGrantID(s string) bool {
+	return s != "" && len(s) <= 64 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
 }
 
 // add keeps a new grant. One it has already may have been refreshed since.
@@ -178,50 +213,49 @@ func (g *grants) add(n Grant) error {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return errors.New("the grant's token URL is not an https one")
 	}
-	if n.ID == "" || n.ClientID == "" || !isToken(n.RefreshToken) || n.AccessToken != "" && !isToken(n.AccessToken) {
+	if !isGrantID(n.ID) || n.ClientID == "" || !isToken(n.RefreshToken) || n.AccessToken != "" && !isToken(n.AccessToken) {
 		return errors.New("the grant is not complete")
 	}
-	return g.change(func(all map[string]keptGrant) bool {
-		if _, ok := all[n.ID]; ok {
-			return false
+	return g.change(n.ID, func(k *keptGrant) *keptGrant {
+		if k == nil {
+			k = &keptGrant{Grant: n, IssuedAt: g.now()}
+			if n.AccessToken == "" || n.ExpiresAt.IsZero() {
+				k.ExpiresAt = k.IssuedAt
+			}
 		}
-		k := keptGrant{Grant: n, IssuedAt: g.now()}
-		if n.AccessToken == "" || n.ExpiresAt.IsZero() {
-			k.ExpiresAt = k.IssuedAt
-		}
-		all[n.ID] = k
-		return true
+		return k
 	})
 }
 
 func (g *grants) forget(id string) error {
-	return g.change(func(all map[string]keptGrant) bool {
-		_, ok := all[id]
-		delete(all, id)
-		return ok
-	})
+	if !isGrantID(id) {
+		return errors.New("no such grant")
+	}
+	return g.change(id, func(*keptGrant) *keptGrant { return nil })
 }
 
 // refresh gets a grant new tokens when it is due, or in any case.
 func (g *grants) refresh(id string, anyway bool) error {
+	if !isGrantID(id) {
+		return errors.New("no such grant")
+	}
 	var failed error
-	err := g.change(func(all map[string]keptGrant) bool {
-		k, ok := all[id]
-		if !ok {
+	err := g.change(id, func(was *keptGrant) *keptGrant {
+		if was == nil {
 			failed = errors.New("no such grant")
-			return false
+			return nil
 		}
-		if !anyway && !k.due(g.now()) {
-			return false
+		if !anyway && !was.due(g.now()) {
+			return was
 		}
+		k := *was
 		if failed = g.renew(&k); failed != nil {
 			k.Failure = failed.Error()
 			k.Failures++
 			k.RetryAt = g.now().Add(min(refreshRetry<<min(k.Failures-1, 10), refreshRetryMax))
 			log.Printf("refreshing grant %s: %v", id, failed)
 		}
-		all[id] = k
-		return true
+		return &k
 	})
 	return errors.Join(failed, err)
 }
@@ -254,10 +288,10 @@ func (g *grants) renew(k *keptGrant) error {
 	}
 	defer res.Body.Close()
 	var t struct {
-		AccessToken  string  `json:"access_token"`
-		RefreshToken string  `json:"refresh_token"`
-		ExpiresIn    float64 `json:"expires_in"`
-		Error        any     `json:"error"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    any    `json:"expires_in"` // some servers send a string
+		Error        any    `json:"error"`
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxTokenAnswer))
 	if err != nil {
@@ -279,8 +313,8 @@ func (g *grants) renew(k *keptGrant) error {
 		k.RefreshToken = t.RefreshToken
 	}
 	life := defaultLifetime
-	if t.ExpiresIn >= 1 {
-		life = time.Duration(min(t.ExpiresIn, 1e8)) * time.Second
+	if n, err := strconv.ParseFloat(fmt.Sprint(t.ExpiresIn), 64); err == nil && n >= 1 {
+		life = time.Duration(min(n, 1e8)) * time.Second
 	}
 	if k.MaxLifetime > 0 {
 		life = min(life, time.Duration(k.MaxLifetime)*time.Second)
@@ -296,21 +330,43 @@ func isToken(s string) bool { return s != "" && !strings.ContainsFunc(s, unicode
 // token is a grant's access token. One that has expired, as after the PC
 // slept, is refreshed first.
 func (g *grants) token(id string) string {
-	all, err := g.current()
-	if k, ok := all[id]; ok && !g.now().Before(k.ExpiresAt) && k.due(g.now()) {
+	if !isGrantID(id) {
+		return ""
+	}
+	k, err := g.current(id)
+	if k != nil && !g.now().Before(k.ExpiresAt) && k.due(g.now()) {
 		_ = g.refresh(id, false)
-		all, err = g.current()
+		k, err = g.current(id)
 	}
 	if err != nil {
 		log.Printf("the grants: %v", err)
 	}
-	return all[id].AccessToken
+	if k == nil {
+		return ""
+	}
+	return k.AccessToken
+}
+
+// list is all grants there are.
+func (g *grants) list() map[string]keptGrant {
+	files, _ := filepath.Glob(g.path("*"))
+	out := map[string]keptGrant{}
+	for _, f := range files {
+		id := strings.TrimSuffix(filepath.Base(f), ".json")
+		k, err := g.current(id)
+		if err != nil {
+			log.Printf("the grants: %v", err)
+		}
+		if k != nil {
+			out[id] = *k
+		}
+	}
+	return out
 }
 
 func (g *grants) status() map[string]GrantStatus {
-	all, _ := g.current()
 	out := map[string]GrantStatus{}
-	for id, k := range all {
+	for id, k := range g.list() {
 		out[id] = GrantStatus{ExpiresAt: k.ExpiresAt, RefreshedAt: k.RefreshedAt, RetryAt: k.RetryAt, Failure: k.Failure, Failures: k.Failures, Reauthorize: k.Reauthorize}
 	}
 	return out
@@ -318,28 +374,38 @@ func (g *grants) status() map[string]GrantStatus {
 
 // keep refreshes the grants that are due until ctx ends.
 func (g *grants) keep(ctx context.Context) {
-	for {
-		all, err := g.current()
-		if err != nil {
-			log.Printf("the grants: %v", err)
-		}
-		for id, k := range all {
-			if ctx.Err() == nil && k.due(g.now()) {
-				_ = g.refresh(id, false)
+	for ctx.Err() == nil {
+		var wg sync.WaitGroup // a server that does not answer holds up its own grants only
+		for id, k := range g.list() {
+			if k.due(g.now()) {
+				wg.Go(func() { _ = g.refresh(id, false) })
 			}
 		}
-		g.mu.Lock()
-		unsaved := g.unsaved
-		g.mu.Unlock()
-		if unsaved {
-			if err := g.change(func(map[string]keptGrant) bool { return false }); err != nil {
-				log.Printf("saving the grants: %v", err)
-			}
-		}
+		wg.Wait()
+		g.settle()
 		select {
 		case <-ctx.Done():
-			return
 		case <-time.After(refreshEvery):
+		}
+	}
+}
+
+// settle waits for the changes being made and saves what could not be.
+func (g *grants) settle() {
+	g.mu.Lock()
+	ids := slices.Collect(maps.Keys(g.all))
+	g.mu.Unlock()
+	for _, id := range ids {
+		h := g.held(id)
+		h.changing.Lock()
+		g.mu.Lock()
+		unsaved := h.unsaved
+		g.mu.Unlock()
+		h.changing.Unlock()
+		if unsaved {
+			if err := g.change(id, func(k *keptGrant) *keptGrant { return k }); err != nil {
+				log.Printf("saving grant %s: %v", id, err)
+			}
 		}
 	}
 }

@@ -90,7 +90,10 @@ func boot() error {
 // run serves until stop, and then the connections it has until they end.
 func run(stop context.Context, dir, state, adminPath string) error {
 	s := NewServer()
-	a := &admin{server: s, file: state, grants: newGrants(filepath.Join(filepath.Dir(state), "grants.json"))}
+	a := &admin{server: s, file: state, grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
+	if err := os.MkdirAll(a.grants.dir, 0o700); err != nil {
+		return err
+	}
 	if err := a.load(); err != nil {
 		// Iwato sends it again; until then no sandbox has a network.
 		log.Printf("the kept state: %v", err)
@@ -111,13 +114,20 @@ func run(stop context.Context, dir, state, adminPath string) error {
 		return err
 	}
 	context.AfterFunc(stop, func() { ln.Close() })
-	go a.grants.keep(stop)
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		a.grants.keep(stop)
+	}()
 	log.Print("serving")
 	if err := s.Serve(ln); err != nil {
 		return err
 	}
 	log.Print("stopping: waiting for the open connections")
 	s.Wait()
+	// A refresh that is not saved would cost the owner the authorization.
+	<-kept
+	a.grants.settle()
 	return nil
 }
 
