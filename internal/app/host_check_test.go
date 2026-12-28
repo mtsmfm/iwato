@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"iwato/internal/hostcheck"
 )
 
 func TestExfilService(t *testing.T) {
@@ -27,38 +29,6 @@ func TestExfilService(t *testing.T) {
 	}
 }
 
-func TestDOHVerdict(t *testing.T) {
-	for in, want := range map[string]string{
-		`{"Status":0,"Answer":[{"name":"x.top","type":1,"data":"0.0.0.0"}]}`:                       "blocked",
-		`{"Status":0,"Answer":[{"type":5,"data":"a.example."},{"type":1,"data":"93.184.215.14"}]}`: "clean",
-		`{"Status":3}`: "clean",
-		`{"Status":2}`: "unknown",
-		`{}`:           "unknown",
-		`<html>`:       "unknown",
-	} {
-		if got := dohVerdict([]byte(in)); got != want {
-			t.Errorf("%s: %s, want %s", in, got, want)
-		}
-	}
-}
-
-func TestRDAPRegistration(t *testing.T) {
-	got, ok := rdapRegistration([]byte(`{"events":[{"eventAction":"expiration","eventDate":"2030-01-01T00:00:00Z"},{"eventAction":"registration","eventDate":"2026-10-24T08:11:52.123Z"}]}`))
-	if !ok || !got.Equal(time.Date(2026, 10, 24, 8, 11, 52, 123e6, time.UTC)) {
-		t.Fatal(got, ok)
-	}
-	if got, ok := rdapRegistration([]byte(`{"events":[{"eventAction":"registration","eventDate":"1997-09-15T04:00:00"}]}`)); !ok || got.Year() != 1997 {
-		t.Fatal(got, ok)
-	}
-	if _, ok := rdapRegistration([]byte(`{"events":[{"eventAction":"last changed","eventDate":"2026-01-01T00:00:00Z"}]}`)); ok {
-		t.Fatal("no registration event")
-	}
-	m, err := rdapBootstrap([]byte(`{"services":[[["com","net"],["http://x/","https://rdap.verisign.com/com/v1/"]],[["top"],["https://rdap.nic.top/"]]]}`))
-	if err != nil || m["net"] != "https://rdap.verisign.com/com/v1/" || m["top"] != "https://rdap.nic.top/" {
-		t.Fatal(m, err)
-	}
-}
-
 // countingLookups counts the lookups per name; the two run at once.
 type countingLookups struct {
 	mu    sync.Mutex
@@ -76,14 +46,14 @@ func (c *countingLookups) asked(name string) {
 	c.names[name] = true
 }
 
-func (c *countingLookups) filter(_ context.Context, domain string) string {
+func (c *countingLookups) Filter(_ context.Context, domain string) string {
 	c.asked(domain)
 	return "unknown"
 }
 
-func (c *countingLookups) registered(_ context.Context, domain string) (time.Time, bool) {
+func (c *countingLookups) Registered(_ context.Context, domain string) (time.Time, error) {
 	c.asked(domain)
-	return time.Time{}, false
+	return time.Time{}, hostcheck.ErrNoDate
 }
 
 // Only the registrable domain is looked up (the rest of a name could carry

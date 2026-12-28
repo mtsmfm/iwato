@@ -59,11 +59,13 @@ type Server struct {
 	roots   *x509.CertPool // nil: the system's, or else Mozilla's
 	serving sync.WaitGroup
 	advisor *advisor
+	guard   *guard
 }
 
 type box struct {
 	Sandbox
 	streams map[*stream]bool
+	lookups chan struct{} // the guard's slots
 	// requests is how many are being served: HTTP/2 has many on a connection.
 	requests int
 }
@@ -77,13 +79,14 @@ type stream struct {
 
 	local     bool // to http://policy.local
 	inspected bool
+	guarded   bool // the guard has passed it, or is asked before it connects
 	requests  map[*inflight]bool
 }
 
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), advisor: newAdvisor("")}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), advisor: newAdvisor(""), guard: newGuard(nil)}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections
@@ -93,7 +96,7 @@ func (s *Server) Set(sb Sandbox) {
 	defer s.mu.Unlock()
 	b := s.boxes[sb.ID]
 	if b == nil {
-		b = &box{streams: map[*stream]bool{}}
+		b = &box{streams: map[*stream]bool{}, lookups: make(chan struct{}, guardLookups)}
 		s.boxes[sb.ID] = b
 	}
 	b.Sandbox = sb
@@ -102,7 +105,7 @@ func (s *Server) Set(sb Sandbox) {
 			continue
 		}
 		d, err := decide(b.Sandbox, st.host, st.port)
-		if err != nil || !st.inspected && (d.TerminateTLS || st.ip.IsValid() && !permits(sb.Policy, d, st.ip)) {
+		if err != nil || d.NeedsHostGuardCheck && !st.guarded || !st.inspected && (d.TerminateTLS || st.ip.IsValid() && !permits(sb.Policy, d, st.ip)) {
 			st.cancel(errRevoked)
 			continue
 		}
@@ -207,6 +210,23 @@ func (s *Server) serve(c *net.UnixConn) {
 
 // connect connects a stream that was admitted.
 func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream, p *policy.Snapshot, d policy.ConnectDecision) (*net.TCPConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+	if d.NeedsHostGuardCheck {
+		s.mu.Lock()
+		b := s.boxes[q.Sandbox]
+		s.mu.Unlock()
+		if b == nil {
+			return nil, denied(errRevoked.Error())
+		}
+		why, err := s.guard.check(ctx, b.lookups, d.Host)
+		if err != nil {
+			return nil, unlessRevoked(ctx, fmt.Errorf("checking %s: %w", d.Host, err))
+		}
+		if why != "" {
+			return nil, denied(why)
+		}
+	}
 	c, revoked, err := s.reach(ctx, p, d.Host, d.Port, d.ExplicitAllowedIPs, func(ip netip.Addr) bool {
 		// The policy may have changed meanwhile: Set checks the address of
 		// those that have one.
@@ -218,7 +238,7 @@ func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream, p 
 		}
 		d, err := decide(b.Sandbox, st.host, st.port)
 		st.ip = ip
-		return err == nil && !d.TerminateTLS && permits(b.Policy, d, ip)
+		return err == nil && !d.TerminateTLS && (st.guarded || !d.NeedsHostGuardCheck) && permits(b.Policy, d, ip)
 	})
 	if revoked {
 		return nil, denied(errRevoked.Error())
@@ -312,11 +332,12 @@ func (s *Server) begin(id string, st *stream, f *inflight) (d policy.RequestDeci
 	}
 }
 
-// decideRequest is the policy's answer for one request.
+// decideRequest is the policy's answer for one request. The open network has no
+// inspected ones: when a rule goes, Set ends its connection.
 func decideRequest(p *policy.Snapshot, in policy.RequestInput) policy.RequestDecision {
 	d := p.EvaluateRequest(in)
 	if d.Allowed && d.NeedsHostGuardCheck {
-		d.Allowed, d.Reason = false, "host_check_unavailable"
+		d.Allowed, d.Reason = false, "no_matching_rule"
 	}
 	return d
 }
@@ -344,7 +365,7 @@ func (s *Server) admit(q netproto.Request, st *stream) (Sandbox, policy.ConnectD
 	if len(b.streams) >= maxConns {
 		return Sandbox{}, d, &netproto.Reply{Code: netproto.CodeUnreachable, Message: "the sandbox has too many connections"}
 	}
-	st.inspected, st.requests = d.TerminateTLS, map[*inflight]bool{}
+	st.inspected, st.guarded, st.requests = d.TerminateTLS, d.NeedsHostGuardCheck, map[*inflight]bool{}
 	b.streams[st] = true
 	return b.Sandbox, d, nil
 }
@@ -357,8 +378,7 @@ func (s *Server) forget(id string, st *stream) {
 	}
 }
 
-// decide is the policy's answer for a connection. Those whose host it wants
-// looked up in the reputation lists are refused: nothing here does that.
+// decide is the policy's answer for a connection, but for the guard's.
 func decide(b Sandbox, host string, port uint16) (policy.ConnectDecision, error) {
 	if b.Policy == nil {
 		return policy.ConnectDecision{}, denied("no_policy")
@@ -369,8 +389,6 @@ func decide(b Sandbox, host string, port uint16) (policy.ConnectDecision, error)
 		return d, denied(d.Reason)
 	case d.TerminateTLS && b.ca == nil:
 		return d, denied("inspection_unavailable")
-	case d.NeedsHostGuardCheck:
-		return d, denied("host_check_unavailable")
 	}
 	return d, nil
 }
