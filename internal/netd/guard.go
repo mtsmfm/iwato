@@ -5,6 +5,7 @@ package netd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -16,6 +17,10 @@ const (
 	guardKeep    = 6 * time.Hour
 	guardRetry   = time.Minute // after a lookup that failed
 	guardEntries = 2000
+
+	guardLookup = 4 * time.Second // for one name
+	guardWait   = 6 * time.Second // for a host, which passes then
+
 	// guardLookups is how many lookups one sandbox has going on, so that it
 	// delays no other.
 	guardLookups = 16
@@ -49,10 +54,15 @@ func (g *guard) check(ctx context.Context, slots chan struct{}, host string) (st
 	if domain == "" || !public {
 		return "the open network has only hosts of public domains; propose a rule for " + host, nil
 	}
-	reason, err := g.ask(ctx, slots, domain, true)
+	limited, cancel := context.WithTimeout(ctx, guardWait)
+	defer cancel()
+	reason, err := g.ask(limited, slots, domain, true)
 	if err == nil && reason == "" && host != domain {
 		// Someone else's on a shared domain, as *.github.io.
-		reason, err = g.ask(ctx, slots, host, false)
+		reason, err = g.ask(limited, slots, host, false)
+	}
+	if err != nil && ctx.Err() == nil {
+		return "", nil
 	}
 	return reason, err
 }
@@ -114,6 +124,12 @@ func (g *guard) claim(name string) (v *verdict, mine bool) {
 		return v, false
 	}
 	if len(g.known) >= guardEntries {
+		g.drop(func(v *verdict) bool { return !time.Now().Before(v.until) })
+	}
+	if len(g.known) >= guardEntries {
+		g.drop(func(v *verdict) bool { return v.reason == "" })
+	}
+	if len(g.known) >= guardEntries {
 		clear(g.known)
 	}
 	v = &verdict{done: make(chan struct{})}
@@ -121,24 +137,46 @@ func (g *guard) claim(name string) (v *verdict, mine bool) {
 	return v, true
 }
 
+// drop forgets those looked up that which picks, under mu.
+func (g *guard) drop(which func(*verdict) bool) {
+	maps.DeleteFunc(g.known, func(_ string, v *verdict) bool {
+		select {
+		case <-v.done:
+			return which(v)
+		default:
+			return false
+		}
+	})
+}
+
 func (g *guard) lookUp(v *verdict, name string, registered bool) {
 	defer close(v.done)
-	ctx := context.Background() // each lookup has its own limit
-	var since time.Time
-	var err error
-	var both sync.WaitGroup
+	ctx, cancel := context.WithTimeout(context.Background(), guardLookup)
+	defer cancel()
+	type date struct {
+		since time.Time
+		err   error
+	}
+	dates := make(chan date, 1)
 	if registered {
-		both.Go(func() { since, err = g.look.Registered(ctx, name) })
+		go func() {
+			since, err := g.look.Registered(ctx, name)
+			dates <- date{since, err}
+		}()
+	} else {
+		dates <- date{err: hostcheck.ErrNoDate}
 	}
 	filter := g.look.Filter(ctx, name)
-	both.Wait()
+	if filter == hostcheck.Blocked { // however slow the registry is
+		v.reason, v.until = name+" is on Cloudflare's list of malware and phishing (1.1.1.2)", time.Now().Add(guardKeep)
+		return
+	}
+	d := <-dates
 	keep := guardKeep
 	switch {
-	case filter == hostcheck.Blocked:
-		v.reason = name + " is on Cloudflare's list of malware and phishing (1.1.1.2)"
-	case registered && err == nil && time.Since(since) < guardMinAge:
-		v.reason = fmt.Sprintf("%s was registered less than 30 days ago (%s)", name, since.Format(time.DateOnly))
-	case filter == hostcheck.Unknown || err != nil && err != hostcheck.ErrNoDate:
+	case d.err == nil && time.Since(d.since) < guardMinAge:
+		v.reason = fmt.Sprintf("%s was registered less than 30 days ago (%s)", name, d.since.Format(time.DateOnly))
+	case filter == hostcheck.Unknown || d.err != nil && d.err != hostcheck.ErrNoDate:
 		keep = guardRetry
 	}
 	v.until = time.Now().Add(keep)

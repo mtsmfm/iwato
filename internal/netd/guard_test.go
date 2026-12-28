@@ -110,6 +110,13 @@ func TestGuard(t *testing.T) {
 		if len(g.known) > guardEntries {
 			t.Error(len(g.known), "kept")
 		}
+		check("bad.github.io")
+		for i := range guardEntries + 1 {
+			check(fmt.Sprintf("i%d.com", i))
+		}
+		if v := g.find("bad.github.io"); v == nil || v.reason == "" {
+			t.Error("many hosts make it forget a bad one")
+		}
 	})
 }
 
@@ -152,6 +159,52 @@ func TestGuardSlow(t *testing.T) {
 		if l.count() != 6 {
 			t.Error(l.asked)
 		}
+	})
+}
+
+// hung is services that do not answer but that bad.com is bad.
+type hung struct{}
+
+func (hung) Filter(ctx context.Context, name string) string {
+	if name == "bad.com" {
+		return hostcheck.Blocked
+	}
+	<-ctx.Done()
+	return hostcheck.Unknown
+}
+
+func (hung) Registered(ctx context.Context, _ string) (time.Time, error) {
+	<-ctx.Done()
+	return time.Time{}, ctx.Err()
+}
+
+func TestGuardHung(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &guard{look: hung{}, known: map[string]*verdict{}}
+		slots := make(chan struct{}, guardLookups)
+		var all sync.WaitGroup
+		began := time.Now()
+		if why, _ := g.check(t.Context(), slots, "bad.com"); why == "" || time.Since(began) != 0 {
+			t.Error("waits for the registry, or passes a bad host", time.Since(began))
+		}
+		for i := range 100 {
+			all.Go(func() {
+				if why, err := g.check(t.Context(), slots, fmt.Sprintf("www.h%d.com", i)); why != "" || err != nil {
+					t.Error(why, err)
+				}
+			})
+		}
+		all.Wait()
+		if d := time.Since(began); d > guardWait {
+			t.Error("took", d)
+		}
+		time.Sleep(guardLookup) // the last lookups end
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := g.check(ctx, slots, "gone.com"); err == nil {
+			t.Error("passes for a connection that is gone")
+		}
+		time.Sleep(guardLookup)
 	})
 }
 
