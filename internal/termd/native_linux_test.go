@@ -1,0 +1,210 @@
+package termd
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+
+	"iwato/internal/rootsftp"
+)
+
+// The test binary is also the SFTP command.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "serve-sftp" {
+		if rootsftp.Serve(os.Args[2], nil, os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestServeListener(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	sock, envFile := filepath.Join(dir, "s"), filepath.Join(dir, "env.sh")
+	start := func(peer int, reserved ...uint16) (stop func()) {
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- ServeListener(ctx, ln, Options{PeerUID: peer, SFTP: []string{os.Args[0], "serve-sftp", home}, EnvFile: envFile,
+				Environ: []string{"PATH=" + os.Getenv("PATH"), "BASE=1"}, ReservedPorts: reserved})
+		}()
+		return func() {
+			t.Helper()
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the daemon does not stop")
+			}
+		}
+	}
+	dial := func() *net.UnixConn {
+		t.Helper()
+		c, err := DialSocket(sock, os.Getuid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		return c
+	}
+	code := func(err error) string {
+		var e *Error
+		if errors.As(err, &e) {
+			return e.Code
+		}
+		return ""
+	}
+
+	// Any other user, the workload included, is cut off; so is a socket that
+	// is not the owner's.
+	stop := start(os.Getuid() + 1)
+	c := dial()
+	_ = WriteMessage(c, KindList, nil)
+	if _, _, err := ReadMessage(c); err == nil {
+		t.Error("served another user")
+	}
+	if c, err := DialSocket(sock, os.Getuid()+1); err == nil {
+		c.Close()
+		t.Error("reached another user's socket")
+	}
+	stop()
+
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { // answers once the client has finished sending
+				defer c.Close()
+				b, _ := io.ReadAll(c)
+				_, _ = c.Write([]byte("got " + string(b)))
+			}()
+		}
+	}()
+	port := uint16(echo.Addr().(*net.TCPAddr).Port)
+	const reserved = 80
+	stop = start(os.Getuid(), reserved)
+
+	c = dial()
+	if err := OpenStream(c, KindDial, Forward{Port: port}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write([]byte("ping"))
+	_ = c.CloseWrite()
+	if b, err := io.ReadAll(c); err != nil || string(b) != "got ping" {
+		t.Errorf("forward: %q %v", b, err)
+	}
+	for _, p := range []uint16{0, reserved, 1} {
+		if err := OpenStream(dial(), KindDial, Forward{Port: p}); code(err) != ErrRefused {
+			t.Errorf("port %d: %v", p, err)
+		}
+	}
+
+	c = dial()
+	if err := OpenStream(c, KindSFTP, nil); err != nil {
+		t.Fatal(err)
+	}
+	files, err := sftp.NewClientPipe(c, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := files.Create("/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte("x"))
+	f.Close()
+	if b, err := os.ReadFile(filepath.Join(home, "a")); string(b) != "x" {
+		t.Errorf("sftp: %q %v", b, err)
+	}
+
+	// The variables reach new terminals and the file; a bad set changes nothing.
+	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"TOKEN": "h1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"A;id": "x"}}); code(err) != ErrInvalid {
+		t.Errorf("a bad name: %v", err)
+	}
+	if fi, err := os.Stat(envFile); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", fi, err)
+	}
+	c = dial()
+	_ = WriteJSON(c, KindOpen, Open{Name: "main", Cmd: []string{"/bin/sh", "-c", `echo "$BASE-$TOKEN-$OWN-$TERM"; sleep 20`}, Env: []string{"OWN=o"}})
+	r := bufio.NewReader(c)
+	k, p, err := ReadMessage(r)
+	var h Hello
+	if err != nil || k != KindHello || json.Unmarshal(p, &h) != nil || !Has(h.Version, h.Capabilities, CapForward) {
+		t.Fatalf("hello: %c %s %v", k, p, err)
+	}
+	for out := ""; !strings.Contains(out, "1-h1-o-xterm-256color"); {
+		k, p, err := ReadMessage(r)
+		if err != nil {
+			t.Fatalf("%v in %q", err, out)
+		}
+		if k == KindOutput {
+			out += string(p)
+		}
+	}
+	// Stopping ends the terminal and the SFTP process.
+	stop()
+	if _, err := files.Stat("/a"); err == nil {
+		t.Error("SFTP outlived the daemon")
+	}
+}
+
+// A shell started before a change follows it; the owner's own values stay.
+func TestEnvScript(t *testing.T) {
+	quote := `it's "$HOME" \ x`
+	v1 := Env{Vars: map[string]string{"KEPT": "1", "GONE": "1", "MINE": "1", "MINE_GONE": "1", "UNSET": "1", "BEFORE": "1"}}
+	v2 := Env{Vars: map[string]string{"KEPT": quote, "NEW": "2", "MINE": "2", "UNSET": "2", "BEFORE": "2"}}
+	dir := t.TempDir()
+	for name, e := range map[string]Env{"v1": v1, "v2": v2} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(EnvScript(e)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := `set -eu; . "$1/v1"; export MINE=own MINE_GONE=own; unset UNSET
+exec "$2" -c 'set -eu; . "$1/v2"; . "$1/v2"
+for v in KEPT GONE MINE MINE_GONE UNSET BEFORE NEW; do eval "printf \"%s=%s\\n\" $v \"\${$v-unset}\""; done; env | grep -c GONE' sh "$1"`
+	want := "KEPT=" + quote + "\nGONE=unset\nMINE=own\nMINE_GONE=own\nUNSET=unset\nBEFORE=own\nNEW=2\n1\n"
+	for _, sh := range []string{"sh", "bash", "zsh"} {
+		path, err := exec.LookPath(sh)
+		if err != nil {
+			continue
+		}
+		cmd := exec.Command(path, "-c", script, "sh", dir, path)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "BEFORE=own", "__iwato_vars=$(touch " + dir + "/pwned) x;id"}
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("%s: %v\n%s", sh, err, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+		t.Error("the index was run")
+	}
+}

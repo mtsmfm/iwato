@@ -3,6 +3,7 @@ package termd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,17 +105,24 @@ func Serve(key string, standby bool) error {
 		return err
 	}
 	ln.SetUnlinkOnClose(true)
-	d := &daemon{started: time.Now(), terms: map[string]*term{}}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	newDaemon(Capabilities).listen(ctx, ln, os.Getuid())
+	return nil
+}
+
+func newDaemon(caps []string) *daemon {
+	d := &daemon{started: time.Now(), caps: caps, terms: map[string]*term{}}
 	// Its path tells Iwato which binary serves the CLI's commands (the
 	// image's, or the one the WSLc driver placed in an older sandbox).
 	d.path, _ = os.Executable()
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	return d
+}
+
+// listen serves the clients of user peer until ctx ends, then ends the terminals.
+func (d *daemon) listen(ctx context.Context, ln *net.UnixListener, peer int) {
 	signal.Ignore(syscall.SIGHUP)
-	go func() {
-		<-sigs
-		ln.Close()
-	}()
+	defer context.AfterFunc(ctx, func() { ln.Close() })()
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
@@ -123,7 +131,7 @@ func Serve(key string, standby bool) error {
 			}
 			continue
 		}
-		if !sameUser(c) {
+		if !peerIs(c, peer) {
 			c.Close()
 			continue
 		}
@@ -137,11 +145,11 @@ func Serve(key string, standby bool) error {
 	case <-flushed:
 	case <-time.After(2 * time.Second):
 	}
-	return nil
 }
 
-// sameUser checks the peer's uid (SO_PEERCRED).
-func sameUser(c *net.UnixConn) bool {
+// peerIs checks the peer's uid (SO_PEERCRED: who connected, or, for a client,
+// who called listen).
+func peerIs(c *net.UnixConn, uid int) bool {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return false
@@ -149,7 +157,7 @@ func sameUser(c *net.UnixConn) bool {
 	ok := false
 	_ = raw.Control(func(fd uintptr) {
 		cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		ok = err == nil && int(cred.Uid) == os.Getuid()
+		ok = err == nil && int(cred.Uid) == uid
 	})
 	return ok
 }
@@ -157,6 +165,8 @@ func sameUser(c *net.UnixConn) bool {
 type daemon struct {
 	started time.Time
 	path    string
+	caps    []string
+	native  *native        // nil: OpenShell's sandbox (Serve)
 	writers sync.WaitGroup // the clients' writers
 	mu      sync.Mutex
 	terms   map[string]*term
@@ -251,6 +261,12 @@ func (d *daemon) serve(c *net.UnixConn) {
 			return
 		}
 		d.attach(c, r, o)
+	case KindSFTP, KindDial, KindEnv:
+		if d.native != nil {
+			d.native.serve(c, r, kind, p)
+			return
+		}
+		fallthrough
 	default:
 		_ = WriteJSON(c, KindError, Error{ErrInvalid, "unknown request"})
 		c.Close()
@@ -270,7 +286,7 @@ func (d *daemon) list() List {
 		ts = append(ts, t)
 	}
 	d.mu.Unlock()
-	l := List{Version: Version, Capabilities: Capabilities, Path: d.path, DaemonStarted: d.started.UnixMilli(), Terminals: []Terminal{}}
+	l := List{Version: Version, Capabilities: d.caps, Path: d.path, DaemonStarted: d.started.UnixMilli(), Terminals: []Terminal{}}
 	for _, t := range ts {
 		t.mu.Lock()
 		l.Terminals = append(l.Terminals, Terminal{Name: t.name, Started: t.started.UnixMilli(), Cols: t.cols, Rows: t.rows})
@@ -330,7 +346,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 	if created {
 		replayed = 0 // its first output: queries in it are for this attachment
 	}
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone, Program: t.program})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: d.caps, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone, Program: t.program})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -544,7 +560,11 @@ func (d *daemon) start(o Open) (*term, error) {
 	}
 	defer pts.Close()
 	cmd := exec.Command(o.Cmd[0], o.Cmd[1:]...)
-	cmd.Env = append(withoutKey(o.Env, "TERM"), "TERM=xterm-256color")
+	env := o.Env
+	if d.native != nil {
+		env = d.native.environ(o.Env)
+	}
+	cmd.Env = append(withoutKey(env, "TERM"), "TERM=xterm-256color")
 	if o.Dir != "" {
 		if fi, err := os.Stat(o.Dir); err == nil && fi.IsDir() {
 			cmd.Dir = o.Dir
@@ -792,7 +812,7 @@ func Dial(key string) (*net.UnixConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !sameUser(c) {
+	if !peerIs(c, os.Getuid()) {
 		c.Close()
 		return nil, errors.New("the terminal daemon's socket is another user's")
 	}
