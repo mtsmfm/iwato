@@ -2,14 +2,14 @@
 
 [日本語](ja/sandboxes.md)
 
-Each Iwato sandbox is one [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandbox (same name), running as containers in WSLc. Iwato runs OpenShell's gateway in WSLc and brings its own WSLc compute driver, which behaves like OpenShell's Docker driver.
+Each sandbox is a container in WSLc (or a Docker-compatible engine) without a network of its own: its traffic goes through one more container, `iwato-netd`, which applies the [network policy](network-policy.md) and puts in the [providers'](providers.md) credentials ([ADR 0052](../adr/0052-native-sandbox-runtime.md)).
 
 ## Create, start, stop
 
 Create a sandbox with **Create a sandbox** in the sidebar:
 
 - **Name**: a lowercase letter first, then lowercase letters, digits and hyphens, up to 32 characters. It also names the sandbox's published ports (`5173.NAME.localhost`), so a name that is not a valid DNS label gets no local port links ([publishing](publishing.md))
-- **Image**: empty for Iwato's standard image (below), or any image, as with `openshell sandbox create --from` (for example `ubuntu:24.04`)
+- **Image**: empty for Iwato's standard image (below), or any image (for example `ubuntu:24.04`)
 - **Use the GPU**: passes this PC's GPU into the sandbox (WSL's GPU; no choice of model or count). It can be changed later by **Recreate**, and appears only where a GPU is available. See [desktop and GPU](desktop.md)
 - **CPU limit**: a slider up to the CPUs the sandboxes' engine has: the most the sandbox may use, as `docker run --cpus`. All of them (the default) is no limit. It limits CPU time, so programs inside may still see all the CPUs (`nproc`). It can be changed later by **Recreate**
 - **Memory limit**: a slider up to the memory of the engine's VM, in GB: the most the sandbox may use, as `docker run --memory`. It starts at three quarters of the VM, so that a sandbox that fills its memory leaves the others room: past the limit, the kernel ends the largest program in that sandbox only. All of it is no limit. The slider shows once Iwato knows the VM's memory (from a running sandbox's resources, or Docker's `docker info`); until then sandboxes are created without a limit. It can be changed later by **Recreate**; a sandbox made without a limit keeps none until then
@@ -49,12 +49,11 @@ A sandbox stops as soon as its last terminal exits. Stopping also ends processes
 A sandbox keeps the image it was created from. To move it to a newer image (for example a new standard image), use **Recreate**: Iwato deletes it and creates it again with the same name and settings from the current image, then starts it. This takes a few minutes and ends running processes and terminals.
 
 - Kept: the home volume, the attached providers, the policy's rules and their history, and the creation settings (image, presets, GPU, CPU and memory limits, publishing settings)
-- Lost: files outside the home, and pending and rejected proposals (OpenShell keeps those per sandbox)
-- Rules OpenShell no longer accepts are not restored; Iwato tells you which
+- Lost: files outside the home, and pending and rejected proposals
+- Rules Iwato no longer accepts are not restored; Iwato tells you which
 - "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one), and "CPU limit" and "Memory limit" change its limits
 - Tick "Pull the latest image first" to fetch a newer standard image before recreating (development builds, see below)
-- On Windows a sandbox also keeps the OpenShell supervisor (its network checks) it was created with. When Iwato brings a new one, the card shows **Recreate to update** (↻ in the sidebar); click it to open Recreate
-- The same mark shows on Windows when a sandbox made from the standard image runs an older one than new sandboxes get: after an Iwato update that brings a new image, or **Update the standard image**. Its tooltip says which was updated
+- When a sandbox made from the standard image runs an older one than new sandboxes get (after an Iwato update that brings a new image, or **Update the standard image**), its card shows **Recreate to update** (↻ in the sidebar); click it to open Recreate
 
 ## The standard image
 
@@ -67,7 +66,6 @@ Iwato's standard image (`ghcr.io/mtsmfm/iwato-sandbox`, built from `sandboximage
 - The system libraries Playwright's Chromium and Firefox need (install the browsers themselves into the home, for example `npx playwright install chromium`). Chromium starts only with `--no-sandbox --no-zygote` (Playwright adds the first; add the second with `launchOptions: { args: ['--no-zygote'] }`): the sandbox refuses the user namespaces and the `capset` Chromium uses. They trust the CA the sandbox's TLS is inspected with: a new shell puts it into the home's NSS database (Chromium) and names a policy file (Playwright's Firefox, `PLAYWRIGHT_FIREFOX_POLICIES_JSON`)
 - A desktop (Xfce, Firefox, Selkies) and Mesa's d3d12 driver ([desktop and GPU](desktop.md))
 - `/AGENTS.md`: instructions for agents about the environment (network and proposals, what persists, placeholder credentials, git). See [agents](agents.md)
-- Iwato's sandbox convention (below)
 
 No language runtimes (Node, Python, Go, Ruby, Java, …) and no agent CLIs are included: install them in the sandbox with mise ([agents](agents.md)).
 
@@ -95,12 +93,6 @@ Against malicious package releases, the image sets defaults for the package mana
 - An exe you build yourself from main pulls the `edge` tag, which every merge to main publishes, but only when it has no copy. A newer `edge` is pulled only when you ask: **Update the standard image** in the settings, or the recreate dialog's **Pull the latest image first**. New and recreated sandboxes then use it; an old image is removed once no sandbox uses it, and when a pull fails the local image stays in use
 - The settings show when the local image was created and pulled
 
-## Your own images and the sandbox convention
+## Your own images
 
-Any image works. To get all of Iwato's features, an image follows Iwato's sandbox convention ([ADR 0005](../adr/0005-sandbox-image-convention.md)), as the standard image does:
-
-- Iwato's daemon at `/usr/local/lib/iwato/iwato-entrypoint`, named by the image label `iwato.entrypoint` (built from the same commit as Iwato; it serves the terminals and SFTP of the home)
-- The Policy Advisor guide in `/etc/openshell/skills/` and `/AGENTS.md`
-- `WORKDIR` outside the home (`/sandbox`) and the user's home at `/home/dev`
-
-In an image without the daemon, the main terminal is the sandbox's first process and extra terminals end when Iwato exits; the network drive uses OpenShell's SFTP, which shows the working directory instead of `/`, and the Files tab and image paste are not available. When the image's daemon is older than Iwato, what it supports keeps working and the rest falls back the same way; recreating the sandbox brings the new daemon.
+Any Linux image works, with terminals, files and published ports: Iwato brings its own programs into the container. Programs run as the user `dev` with the home `/home/dev`, whatever the image's user and `WORKDIR`. To tell agents how the sandbox works, as the standard image does, give the image an `/AGENTS.md`.

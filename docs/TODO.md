@@ -5,17 +5,23 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Native sandboxes (ADR 0052)
 
 - A sandbox's first start saves its attached providers and then its first policy. When that fails in between and a provider is attached before the next start, the sandbox has only that provider's rules (`Native.make`). Save both at once
+- Not supported, as no provider of Iwato's uses them: credentials in the URL path (`auth_style: path`), inside WebSocket messages, and `credential_signing` (SigV4)
+- Limit: a program that speaks plain HTTP to an endpoint bound to a provider has its credential sent unencrypted, except to port 443
+- Limit: the blocked traffic listed in the policy tab is forgotten when `iwato-netd` restarts
+- Limit: when `iwato-netd` restarts while Iwato is closed, the sandboxes have no network until Iwato runs again
+- [ ] Verify on real hardware (Windows): the takeover from OpenShell, a GPU, the agents with real providers (substitution, refresh while Iwato is closed), Firefox and Chromium with the sandbox's CA
+- [ ] Chromium without `--no-zygote`: `iwato-init` does not refuse `capset`, which OpenShell did. Once checked, drop the flag from the image's `install.md` and the user docs
 
 ## Subscription usage (ADR 0050)
 
-- [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the gateway's refresh
+- [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the refresh
 
 ## macOS (ADR 0002)
 
 - [ ] Release asset and a Homebrew tap (unsigned; `docs/user/getting-started.md` explains removing the quarantine attribute)
-- [ ] Try it on a real Mac with Colima, Docker Desktop (host networking on) and OrbStack: the gateway's port reaching the Mac, `/var/run/docker.sock` in each VM, the Keychain prompt-free, sandboxes, terminals, files, ingress
+- [ ] Try it on a real Mac with Colima, Docker Desktop and OrbStack: the Keychain prompt-free, sandboxes, terminals, files, ingress
 - [ ] Consider stopping the engine's VM (or telling the owner) when all sandboxes are stopped; the startup checks show the VM's CPUs and memory
-- [ ] Podman (upstream's `openshell-driver-podman`) as another engine
+- [ ] Podman as another engine
 
 ## Windows resources (ADR 0002)
 
@@ -23,11 +29,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] If the VHDX does not shrink, consider documenting how to shrink it (WSLc session settings, or Optimize-VHD etc.)
 - [ ] Verify on real hardware (ADR 0037): a new home's VHDX size right after creation and after an hour (ext4's background inode-table init); the image's home is copied in and owned by the sandbox user; the volumes screen lists it; the session's start time with many homes
 - [ ] Verify on real hardware: a sandbox with a memory limit (`--memory`) that fills it has its largest program ended while the other sandboxes keep running, and whether WSLc gives it swap besides, as Docker does (as much again)
-- [ ] The memory limit's slider (and its default of three quarters of the VM) shows only once a running sandbox's resources were read: read the VM's memory another way (the gateway container's `/proc/meminfo`) if creating the first sandbox without a limit matters
-
-## Image convention (ADR 0005)
-
-- [ ] Verify on real hardware: an existing sandbox (old image) keeps starting and attaching after the update, then recreate it; `wslc image inspect` shows the `iwato.entrypoint` label (Config.Labels) so new sandboxes run the daemon
+- [ ] The memory limit's slider (and its default of three quarters of the VM) shows only once a running sandbox's resources were read: read the VM's memory another way (`iwato-netd`'s `/proc/meminfo`) if creating the first sandbox without a limit matters
 
 ## Publishing (ADR 0003)
 
@@ -39,12 +41,11 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Import user presets from a URL
 - [ ] Still unverified against real traffic: pip/uv, `gem install`, `uv python install` through `releases.astral.sh` (where it redirects). yarn's `registry.yarnpkg.com` is in no preset
 - [ ] Taking a preset out of a sandbox created before an update keeps each rule the update changed (`presetRemoval` reports it as kept). The Playwright rules changed the shared `preset_storage_googleapis_com`, so this hits packages, tools and agents alike
-- [ ] A preset with the shared `preset_storage_googleapis_com` (packages, tools, agents; Antigravity CLI through tools) cannot be added to a sandbox that lacks that rule but has another rule with the same storage.googleapis.com:443 endpoint (no path, as an approved host-wide proposal has): OpenShell would fold it there, so Iwato refuses with `preset_would_fold` until that rule is taken out. Tools got it with Playwright's bucket
+- [ ] A preset with the shared `preset_storage_googleapis_com` (packages, tools, agents; Antigravity CLI through tools) cannot be added to a sandbox that lacks that rule but has another rule with the same storage.googleapis.com:443 endpoint (no path, as an approved host-wide proposal has): it would be folded there, so Iwato refuses with `preset_would_fold` until that rule is taken out. Tools got it with Playwright's bucket
 
 ## Providers
 
-- [ ] Codex's Responses WebSocket relies on the patched supervisor's routing by method (ADR 0042). Drop that part of `openshell.patch` once upstream ships it (ai-openshell/openshell#6787).
-- [ ] Claude Code sign-in (`iwato-claude-subscription`): on real hardware, check that Anthropic takes the sign-in without `org:create_api_key` and the gateway's refresh (a form body; Claude Code sends JSON), and the access token's lifetime; review the type against Anthropic's legal and compliance page on subscription OAuth tokens
+- [ ] Claude Code sign-in (`iwato-claude-subscription`): on real hardware, check that Anthropic takes the sign-in without `org:create_api_key` and the refresh (a form body; Claude Code sends JSON), and the access token's lifetime; review the type against Anthropic's legal and compliance page on subscription OAuth tokens
 
 ## MCP servers by URL (ADR 0036)
 
@@ -55,14 +56,11 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Listing the tools shares the sign-in's 2 minutes: a server slow enough to use them up loses the grant (start over)
 - [ ] A reconnect that fails after its profile was made keeps the new profile and record: if the server changed its token endpoint or client type meanwhile, the old grant no longer refreshes (reconnect again)
 - [ ] The tool lists of attached sandboxes follow a reconnect only after a detach and attach
-- [ ] Two providers of the same server cannot be attached to one sandbox (OpenShell refuses one endpoint bound to two providers)
-- [ ] MCP proposals for an MCP server's host are refused when submitted (ADR 0039: one MCP contract per host and port, none in `policy.local`'s proposals; REST ones pass, ADR 0045). Follow OpenShell PR #4736 (keeps `mcp.versions`, refuses `allow_all_known_mcp_methods`): once it is in, write the provider's rule without `allow_all_known_mcp_methods` (the core methods listed), so that a proposal with the same versions matches
-- [ ] The rule `provider_NAME_blocked` (ADR 0045) works around OpenShell comparing inspection contracts per host and port, not per path. Report it upstream, and drop the rule once fixed
+- [ ] Two providers of the same server cannot be attached to one sandbox (one endpoint is bound to one provider)
 
 ## Images (ADR 0004)
 
 - [ ] Verify the arm64 image (for macOS)
-- [ ] OpenShell's seccomp denies `capset`, so Chromium 160 starts only with `--no-zygote` (141 starts without it). The browser checks call `chromium.launch()` without it and break once `~/.cache/iwato-browser`'s Playwright is updated. Upstream: allow a `capset` that raises nothing
 
 ## Windows app (ADR 0025) and phone access (ADR 0023)
 
@@ -81,21 +79,6 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 ## Distribution
 
 - [ ] Distribute the Windows exe unsigned through winget and/or scoop (no code-signing certificate)
-
-## OpenShell
-
-- [ ] The gateway image runs v0.1.12's Docker driver under the v0.1.14 gateway: releases since v0.1.13 publish no drivers (moved to ai-openshell/desktop, no release yet; #6042, #6705). Take desktop's driver (or its gateway image, ai-openshell/packages#29) once published
-- [ ] Bump `github.com/ai-openshell/sdk-go` from v0.1.13 to v0.1.14 once published (`v0.1.14`'s `sandbox.proto` only added the experimental `child_sandboxes_enabled`, so `v0.1.13` stays wire-compatible meanwhile)
-- [ ] Since v0.1.12 an L7 log line names only the policy that decided the request (`[policy:- engine:l7]` for a request no rule allows, and for an audited one); `parseLogged` takes the rule of the last allowed CONNECT to the host and port. A denial on the plain-HTTP forward proxy has no CONNECT before it, so it shows on no rule; with two rules on one host and port and their connections overlapping, a request can show on the other rule. The CONNECT names the first rule by name, so with rules for different paths of a host (an MCP server's and a REST one beside it, ADR 0045) a denial outside that rule's paths shows nowhere; and `endpointFor` does not match `/mcp` with `/mcp/**`, so a denied tool shows nowhere either
-- [ ] Since v0.1.11 OpenShell keeps a connection open across a policy reload only when the whole matched endpoint (its L7 rules included), its middleware and the credentials it used are unchanged (#5361). Iwato's patch, dropped in v0.1.12, kept it open whenever the connection-level admission was: approving a path on an inspected endpoint now closes that endpoint's open connections. Bring a readmission back only if this cuts streams in practice
-
-## Native runtime (ADR 0052)
-
-- Not supported, as no provider of Iwato's uses them: credentials in the URL path (`auth_style: path`), inside WebSocket messages, and `credential_signing` (SigV4)
-- Limit: a program that speaks plain HTTP to an endpoint bound to a provider has its credential sent unencrypted, except to port 443
-- [ ] Show the parts of a sandbox's policy the native runtime drops (`ProposalView.Dropped`) and what it blocked (`ProposalView.Blocked`), so that the owner can allow them again; with the cutover
-- [ ] Rules for some programs only allow nothing: `iwato-netd` does not know a connection's program. Show them with the dropped parts
-- [ ] Firefox and Chromium keep CAs of their own (NSS): add the sandbox's; with the cutover
 
 ## On hold
 
