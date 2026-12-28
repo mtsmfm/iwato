@@ -17,32 +17,16 @@ import (
 // internal/policy or are deleted with OpenShell.
 var legacySDKGoAppFiles = []string{
 	"internal/app/credential_conflicts.go",
-	"internal/app/endpoint_ambiguity.go",
-	"internal/app/fake.go",
-	"internal/app/fake_policy.go",
-	"internal/app/fake_providers.go",
-	"internal/app/open_network.go",
-	"internal/app/openshell.go",
-	"internal/app/openshell_audit.go",
-	"internal/app/openshell_draft.go",
 	"internal/app/openshell_policy.go",
-	"internal/app/openshell_policy_lists.go",
 	"internal/app/openshell_policy_store.go",
-	"internal/app/openshell_proposals.go",
-	"internal/app/openshell_providers.go",
 	"internal/app/policy_prediction.go",
 	"internal/app/policy_reads.go",
 	"internal/app/policy_yaml.go",
-	"internal/app/presets_apply.go",
-	"internal/app/proposal_guard.go",
-	"internal/app/providers.go",
 	"internal/app/providers_custom.go",
 	"internal/app/providers_names.go",
 	"internal/app/providers_profiles.go",
 	"internal/app/providers_registry.go",
 	"internal/app/providers_yaml.go",
-	"internal/app/recreate.go",
-	"internal/app/term_env.go",
 }
 
 func TestSDKGoImportRatchet(t *testing.T) {
@@ -74,7 +58,7 @@ func TestSDKGoImportRatchet(t *testing.T) {
 		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
-		if strings.HasPrefix(rel, "internal/openshell/") || rel == "internal/policy/types.go" {
+		if rel == "internal/policy/types.go" {
 			return nil
 		}
 		af, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)

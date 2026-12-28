@@ -1,10 +1,9 @@
 #!/bin/sh
 # Writes dist/iwato-build.json for a published build (update.go reads it):
 # the version, commit and channel, the image digests the exes pin, and the
-# SHA-256 of each binary under its release asset name. Without the gateway, which
-# only builds with OpenShell have. pr-N: pull request
+# SHA-256 of each binary under its release asset name. pr-N: pull request
 # N's build (channel pr), titled $PR_TITLE.
-# Usage: scripts/build-meta.sh edge|release|pr-N iwato-gateway=sha256:...,iwato-sandbox=sha256:...
+# Usage: scripts/build-meta.sh edge|release|pr-N iwato-sandbox=sha256:...
 set -eu
 [ $# -eq 2 ] || { echo "usage: $0 edge|release|pr-N DIGESTS" >&2; exit 2; }
 echo "$1" | grep -Eqx 'edge|release|pr-[1-9][0-9]{0,8}' || { echo "bad channel: $1" >&2; exit 2; }

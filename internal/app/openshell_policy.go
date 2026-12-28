@@ -1,14 +1,13 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
@@ -27,12 +26,9 @@ type CurrentPolicy struct {
 	Loaded    bool             `json:"loaded"`
 	LoadError string           `json:"loadError,omitempty"`
 	Rules     []PolicyRuleView `json:"rules"`
-	// composeError says why the providers' rules are missing (the
-	// revision's rules shown instead).
-	composeError string
 	// base and effective are the revision's rules and the effective
 	// ones (nil when the gateway could not compose them).
-	base, effective map[string]v1.NetworkPolicyRule
+	base, effective map[string]policy.Rule
 }
 
 // PolicyRuleView is one named network rule: which programs may reach which
@@ -95,71 +91,11 @@ type EndpointView struct {
 	Offer      string `json:"offer,omitempty"`
 }
 
-var accessNames = map[v1.NetworkAccessPreset]string{v1.NetworkAccessPresetReadOnly: "read-only", v1.NetworkAccessPresetReadWrite: "read-write", v1.NetworkAccessPresetFull: "full"}
-
-// latestPolicy reads the sandbox's latest policy revision.
-func (o *OpenShell) latestPolicy(ctx context.Context, w Sandbox, opts ...v1.GetStatusOption) (*v1.PolicyStatusResult, error) {
-	read := func() (*v1.PolicyStatusResult, error) {
-		pol, err := o.policy(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return pol.GetStatus(ctx, openshellWorkspace, w.Name, opts...)
-	}
-	if len(opts) > 0 {
-		return read()
-	}
-	return readOnce(ctx, func(r *gatewayReads) map[string]*v1.PolicyStatusResult { return r.status }, w.Name, read)
-}
-
-// effectivePolicy reads the policy the sandbox gets: GetSandboxConfig,
-// which composes the latest revision with the attached providers' rules
-// (openshell-server grpc/policy.rs load_sandbox_config,
-// compose_effective_policy).
-func (o *OpenShell) effectivePolicy(ctx context.Context, w Sandbox) (*v1.SandboxConfig, error) {
-	return readOnce(ctx, func(r *gatewayReads) map[string]*v1.SandboxConfig { return r.config }, w.Name, func() (*v1.SandboxConfig, error) {
-		if o.sandboxConfig != nil {
-			return o.sandboxConfig(ctx, w)
-		}
-		sdk, _, err := o.clients(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return sdk.Config().GetSandbox(ctx, openshellWorkspace, w.Name)
-	})
-}
-
-// currentPolicy reads the sandbox's latest policy revision (its version and
-// load state) and its effective rules. When the gateway cannot compose the
-// effective policy, the revision's rules stand in, with the reason.
-func (o *OpenShell) currentPolicy(ctx context.Context, w Sandbox) (*CurrentPolicy, error) {
-	st, err := o.latestPolicy(ctx, w)
-	if err != nil {
-		return nil, err
-	}
-	var rules map[string]v1.NetworkPolicyRule
-	if st.Revision.Policy != nil {
-		rules = st.Revision.Policy.NetworkPolicies
-	}
-	compose := ""
-	base := rules
-	var effective map[string]v1.NetworkPolicyRule
-	if cfg, err := o.effectivePolicy(ctx, w); err != nil {
-		compose = "プロバイダーの規則を含むポリシーを読めません: " + safeCLIError(err)
-	} else if cfg.Policy != nil {
-		rules = cfg.Policy.NetworkPolicies
-		effective = rules
-	}
-	p := policyView(st, rules)
-	p.composeError = compose
-	p.base, p.effective = base, effective
-	o.attachObserved(ctx, w, p)
-	return p, nil
-}
+var accessNames = map[policy.AccessPreset]string{policy.AccessReadOnly: "read-only", policy.AccessReadWrite: "read-write", policy.AccessFull: "full"}
 
 // policyView is the revision's version and load state with rules.
-func policyView(st *v1.PolicyStatusResult, rules map[string]v1.NetworkPolicyRule) *CurrentPolicy {
-	p := &CurrentPolicy{Version: st.Revision.Version, Active: st.ActiveVersion, Loaded: st.ActiveVersion >= st.Revision.Version && st.Revision.Status != v1.PolicyLoadStatusFailed, LoadError: st.Revision.LoadError, Rules: []PolicyRuleView{}}
+func policyView(st *policy.Status, rules map[string]policy.Rule) *CurrentPolicy {
+	p := &CurrentPolicy{Version: st.Revision.Version, Active: st.ActiveVersion, Loaded: st.ActiveVersion >= st.Revision.Version && st.Revision.Status != policy.LoadStatusFailed, LoadError: st.Revision.LoadError, Rules: []PolicyRuleView{}}
 	for name, rule := range rules {
 		if isProviderRule(name) && len(rule.Endpoints) == 0 {
 			// An endpointless profile's (OpenShell composes its programs
@@ -181,12 +117,12 @@ func policyView(st *v1.PolicyStatusResult, rules map[string]v1.NetworkPolicyRule
 				ev.Credential = e.CredentialBinding.Provider
 			}
 			if e.Protocol != "" {
-				ev.Enforcement = map[v1.NetworkEnforcementMode]string{v1.NetworkEnforcementModeEnforce: "enforce", v1.NetworkEnforcementModeAudit: "audit"}[e.Enforcement]
+				ev.Enforcement = map[policy.EnforcementMode]string{policy.EnforcementEnforce: "enforce", policy.EnforcementAudit: "audit"}[e.Enforcement]
 				if ev.Enforcement == "" {
 					ev.Enforcement = "audit" // OpenShell's default
 				}
 				ev.Access = accessNames[e.Access]
-				ev.Rules = proposalRules(v1.PolicyChunk{ProposedRule: &v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{e}}})
+				ev.Rules = proposalRules(policy.Chunk{ProposedRule: &policy.Rule{Endpoints: []policy.Endpoint{e}}})
 				for _, d := range e.DenyRules {
 					if d.Path != "" {
 						ev.Deny = append(ev.Deny, ProposalRule{Method: orDefault(d.Method, "*"), Path: d.Path})
@@ -251,7 +187,7 @@ func orDefault(s, otherwise string) string {
 
 // endpointPorts are an endpoint's ports, sorted (OpenShell keeps the first
 // in Port and all of them in Ports).
-func endpointPorts(e v1.PolicyNetworkEndpoint) []uint32 {
+func endpointPorts(e policy.Endpoint) []uint32 {
 	ports := []uint32{}
 	for _, p := range append([]uint32{e.Port}, e.Ports...) {
 		if p != 0 && !slices.Contains(ports, p) {
@@ -404,7 +340,7 @@ func generatedRuleName(host string, port uint32) string {
 // does (inheritShadowed against composed, rules with the providers'
 // rules): an inspected one gets the path /** where an endpoint with /**
 // would shadow it, and the binding of an endpoint as specific.
-func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) ([]v1.PolicyMergeOperation, error) {
+func (e PolicyEdit) operations(rules, composed map[string]policy.Rule) ([]policy.MergeOperation, error) {
 	name := e.Rule
 	if e.Op == "add" && name == "" {
 		name = generatedRuleName(e.Host, e.Ports[0])
@@ -413,10 +349,10 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 	if !exists && e.Op != "add" {
 		return nil, errCode("policy_rule_not_found", nil, "この規則はポリシーにありません")
 	}
-	var endpoint v1.PolicyNetworkEndpoint
+	var endpoint policy.Endpoint
 	if e.Op != "add" && e.Op != "remove" && e.Op != "remove-binary" && e.Op != "any-program" {
 		ports := slices.Sorted(slices.Values(e.Ports))
-		i := slices.IndexFunc(rule.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
+		i := slices.IndexFunc(rule.Endpoints, func(x policy.Endpoint) bool {
 			return strings.EqualFold(x.Host, e.Host) && slices.Equal(endpointPorts(x), ports)
 		})
 		if i < 0 {
@@ -424,24 +360,24 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 		}
 		endpoint = rule.Endpoints[i]
 	}
-	removeEndpoint := func() []v1.PolicyMergeOperation {
-		var ops []v1.PolicyMergeOperation
+	removeEndpoint := func() []policy.MergeOperation {
+		var ops []policy.MergeOperation
 		for _, p := range endpointPorts(endpoint) {
-			ops = append(ops, v1.PolicyMergeOperation{RemoveEndpoint: &v1.RemoveNetworkEndpoint{RuleName: name, Host: endpoint.Host, Port: p}})
+			ops = append(ops, policy.MergeOperation{RemoveEndpoint: &policy.RemoveEndpoint{RuleName: name, Host: endpoint.Host, Port: p}})
 		}
 		return ops
 	}
 	switch e.Op {
 	case "remove":
-		return []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}}}, nil
+		return []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: name}}}, nil
 	case "any-program":
-		rule.Binaries = []v1.PolicyNetworkBinary{{Path: everyProgram}}
-		return []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}}, {AddRule: &v1.AddNetworkRule{RuleName: name, Rule: rule}}}, nil
+		rule.Binaries = []policy.Binary{{Path: everyProgram}}
+		return []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: name}}, {AddRule: &policy.AddRule{RuleName: name, Rule: rule}}}, nil
 	case "remove-binary":
-		if !slices.ContainsFunc(rule.Binaries, func(b v1.PolicyNetworkBinary) bool { return b.Path == e.Binary }) {
+		if !slices.ContainsFunc(rule.Binaries, func(b policy.Binary) bool { return b.Path == e.Binary }) {
 			return nil, errCode("policy_binary_not_found", nil, "このプログラムは規則にありません")
 		}
-		return []v1.PolicyMergeOperation{{RemoveBinary: &v1.RemoveNetworkBinary{RuleName: name, BinaryPath: e.Binary}}}, nil
+		return []policy.MergeOperation{{RemoveBinary: &policy.RemoveBinary{RuleName: name, BinaryPath: e.Binary}}}, nil
 	case "remove-endpoint":
 		return removeEndpoint(), nil
 	case "add-allow":
@@ -450,58 +386,58 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 		}
 		path := endpoint.Path
 		target := &v1.L7RuleTarget{RuleName: name, Host: endpoint.Host, Ports: endpointPorts(endpoint), Path: &path, Binaries: rule.Binaries, AnyBinary: len(rule.Binaries) == 0}
-		var allow []v1.L7Rule
+		var allow []policy.L7Rule
 		for _, r := range e.Rules {
-			allow = append(allow, v1.L7Rule{Allow: &v1.L7Allow{Method: r.Method, Path: r.Path}})
+			allow = append(allow, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 		}
-		return []v1.PolicyMergeOperation{{AddAllowRules: &v1.AddAllowRules{Target: target, Rules: allow}}}, nil
+		return []policy.MergeOperation{{AddAllowRules: &policy.AddAllowRules{Target: target, Rules: allow}}}, nil
 	case "enforce":
 		// Taken out and put back enforcing, in one update (the rest of the
 		// endpoint, allowed_ips included, stays).
-		if endpoint.Protocol == "" || endpoint.Enforcement == v1.NetworkEnforcementModeEnforce {
+		if endpoint.Protocol == "" || endpoint.Enforcement == policy.EnforcementEnforce {
 			return nil, errCode("policy_endpoint_not_audited", nil, "この宛先は監査モードではありません")
 		}
-		endpoint.Enforcement = v1.NetworkEnforcementModeEnforce
+		endpoint.Enforcement = policy.EnforcementEnforce
 		if !e.Keep {
-			endpoint.Access, endpoint.Rules = v1.NetworkAccessPresetUnspecified, nil
+			endpoint.Access, endpoint.Rules = policy.AccessUnspecified, nil
 		}
 		for _, r := range e.Rules {
-			endpoint.Rules = append(endpoint.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: r.Method, Path: r.Path}})
+			endpoint.Rules = append(endpoint.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 		}
-		return append(removeEndpoint(), v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: v1.NetworkPolicyRule{Name: name, Binaries: rule.Binaries, Endpoints: []v1.PolicyNetworkEndpoint{endpoint}}}}), nil
+		return append(removeEndpoint(), policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: policy.Rule{Name: name, Binaries: rule.Binaries, Endpoints: []policy.Endpoint{endpoint}}}}), nil
 	case "remove-allow":
 		// OpenShell has no operation for this: the endpoint is taken out and
 		// put back without the rule, in one update (the rest of the
 		// endpoint, allowed_ips included, stays).
 		want := e.Rules[0]
-		i := slices.IndexFunc(endpoint.Rules, func(r v1.L7Rule) bool {
+		i := slices.IndexFunc(endpoint.Rules, func(r policy.L7Rule) bool {
 			return r.Allow != nil && orDefault(r.Allow.Method, "*") == want.Method && r.Allow.Path == want.Path
 		})
 		if i < 0 {
 			return nil, errCode("policy_allow_not_found", nil, "このメソッドとパスは宛先にありません")
 		}
-		if len(endpoint.Rules) == 1 && endpoint.Access == v1.NetworkAccessPresetUnspecified {
+		if len(endpoint.Rules) == 1 && endpoint.Access == policy.AccessUnspecified {
 			return nil, errCode("policy_allow_last", nil, "宛先に残る最後の許可です。宛先ごと外してください")
 		}
 		endpoint.Rules = slices.Delete(slices.Clone(endpoint.Rules), i, i+1)
 		ops := removeEndpoint()
-		return append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: v1.NetworkPolicyRule{Name: name, Binaries: rule.Binaries, Endpoints: []v1.PolicyNetworkEndpoint{endpoint}}}}), nil
+		return append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: policy.Rule{Name: name, Binaries: rule.Binaries, Endpoints: []policy.Endpoint{endpoint}}}}), nil
 	}
 	// add
 	binaries := rule.Binaries
 	if len(e.Binaries) > 0 || e.AnyBinary {
 		binaries = nil
 		for _, b := range e.Binaries {
-			binaries = append(binaries, v1.PolicyNetworkBinary{Path: b})
+			binaries = append(binaries, policy.Binary{Path: b})
 		}
 	} else if !exists {
 		return nil, errCode("policy_binary_required", nil, "プログラムを指定してください")
 	}
-	endpoint = v1.PolicyNetworkEndpoint{Host: e.Host, Port: e.Ports[0], Ports: slices.Clone(e.Ports)}
+	endpoint = policy.Endpoint{Host: e.Host, Port: e.Ports[0], Ports: slices.Clone(e.Ports)}
 	if e.Access != "" || len(e.Rules) > 0 {
-		endpoint.Protocol, endpoint.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+		endpoint.Protocol, endpoint.Enforcement = "rest", policy.EnforcementEnforce
 		if e.Audit {
-			endpoint.Enforcement = v1.NetworkEnforcementModeAudit
+			endpoint.Enforcement = policy.EnforcementAudit
 		}
 		for preset, s := range accessNames {
 			if s == e.Access {
@@ -509,11 +445,11 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 			}
 		}
 		for _, r := range e.Rules {
-			endpoint.Rules = append(endpoint.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: r.Method, Path: r.Path}})
+			endpoint.Rules = append(endpoint.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 		}
 	}
-	plan := inheritShadowed(v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{endpoint}}, composed, nil)
-	return []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: v1.NetworkPolicyRule{Name: name, Binaries: binaries, Endpoints: plan.Endpoints}}}}, nil
+	plan := inheritShadowed(policy.Rule{Endpoints: []policy.Endpoint{endpoint}}, composed, nil)
+	return []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: name, Rule: policy.Rule{Name: name, Binaries: binaries, Endpoints: plan.Endpoints}}}}, nil
 }
 
 // PolicyChange is a revision that an approval or an edit in Iwato made,
@@ -535,7 +471,7 @@ type PolicyChange struct {
 }
 
 // opsRule is the rule that merge operations touch.
-func opsRule(ops []v1.PolicyMergeOperation) string {
+func opsRule(ops []policy.MergeOperation) string {
 	for _, op := range ops {
 		switch {
 		case op.AddRule != nil:
@@ -553,49 +489,6 @@ func opsRule(ops []v1.PolicyMergeOperation) string {
 	return ""
 }
 
-// EditPolicy changes the sandbox's network policy; the sandbox picks the
-// new revision up at its next settings poll.
-func (o *OpenShell) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (PolicyChange, error) {
-	st, err := o.latestPolicy(ctx, w)
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	var rules map[string]v1.NetworkPolicyRule
-	if st.Revision.Policy != nil {
-		rules = st.Revision.Policy.NetworkPolicies
-	}
-	var composed map[string]v1.NetworkPolicyRule
-	if edit.Op == "add" {
-		if composed, err = o.withProviders(ctx, w, rules); err != nil {
-			return PolicyChange{}, err
-		}
-	}
-	ops, err := edit.operations(rules, composed)
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	change := PolicyChange{Kind: "edit", Rule: opsRule(ops), Host: edit.Host, At: time.Now().Unix()}
-	res, err := o.applyOps(ctx, w, ops)
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	if res != nil {
-		change.Version = res.Version
-	}
-	return o.withVersion(ctx, w, change), nil
-}
-
-// withVersion fills in the revision a change made when the gateway's answer
-// did not carry it: the latest one right after.
-func (o *OpenShell) withVersion(ctx context.Context, w Sandbox, c PolicyChange) PolicyChange {
-	if c.Version == 0 {
-		if st, err := o.latestPolicy(ctx, w); err == nil {
-			c.Version = st.Revision.Version
-		}
-	}
-	return c
-}
-
 // PolicyRevision is one stored version of a sandbox's policy. Status is
 // OpenShell's: pending, loaded, failed or superseded.
 type PolicyRevision struct {
@@ -610,68 +503,3 @@ type PolicyRevision struct {
 // policyHistorySize is how many revisions the history shows (the first page
 // of `openshell policy list`).
 const policyHistorySize = 20
-
-// PolicyHistory lists the sandbox's latest policy revisions, newest first.
-func (o *OpenShell) PolicyHistory(ctx context.Context, w Sandbox) ([]PolicyRevision, error) {
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	st, err := pol.GetStatus(ctx, openshellWorkspace, w.Name)
-	if err != nil {
-		return nil, err
-	}
-	pager, err := pol.List(openshellWorkspace, w.Name, v1.WithPageSize(policyHistorySize))
-	if err != nil {
-		return nil, err
-	}
-	page, err := pager.NextPage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list := []PolicyRevision{}
-	if page == nil {
-		return list, nil
-	}
-	for _, r := range page.Items {
-		p := PolicyRevision{Version: r.Version, Status: strings.ToLower(r.Status.String()), Active: r.Version == st.ActiveVersion, CreatedAt: r.CreatedAt.Unix(), LoadError: r.LoadError}
-		if !r.LoadedAt.IsZero() {
-			p.LoadedAt = r.LoadedAt.Unix()
-		}
-		list = append(list, p)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Version > list[j].Version })
-	if len(list) > policyHistorySize {
-		list = list[:policyHistorySize]
-	}
-	return list, nil
-}
-
-// PolicyAt reads one stored revision of the sandbox's policy.
-func (o *OpenShell) PolicyAt(ctx context.Context, w Sandbox, version uint32) (*CurrentPolicy, error) {
-	st, err := o.latestPolicy(ctx, w, v1.WithVersion(version))
-	if err != nil {
-		return nil, err
-	}
-	var rules map[string]v1.NetworkPolicyRule
-	if st.Revision.Policy != nil {
-		rules = st.Revision.Policy.NetworkPolicies
-	}
-	return policyView(st, rules), nil
-}
-
-// PolicyRules is the sandbox's latest network policy (nil when OpenShell
-// has no such sandbox yet).
-func (o *OpenShell) PolicyRules(ctx context.Context, w Sandbox) (map[string]v1.NetworkPolicyRule, error) {
-	st, err := o.latestPolicy(ctx, w)
-	if notFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if st.Revision.Policy == nil {
-		return nil, nil
-	}
-	return st.Revision.Policy.NetworkPolicies, nil
-}

@@ -28,6 +28,12 @@ type (
 
 	Chunk          = types.PolicyChunk // a proposal
 	MergeOperation = types.PolicyMergeOperation
+	AddRule        = types.AddNetworkRule
+	RemoveRule     = types.RemoveNetworkRule
+	RemoveEndpoint = types.RemoveNetworkEndpoint
+	RemoveBinary   = types.RemoveNetworkBinary
+	AddAllowRules  = types.AddAllowRules
+	AddDenyRules   = types.AddDenyRules
 	Status         = types.PolicyStatusResult
 	Revision       = types.SandboxPolicyRevision
 
@@ -46,7 +52,9 @@ const (
 	EnforcementEnforce     = types.NetworkEnforcementModeEnforce
 	EnforcementAudit       = types.NetworkEnforcementModeAudit
 
-	LoadStatusLoaded = types.PolicyLoadStatusLoaded
+	LoadStatusPending = types.PolicyLoadStatusPending
+	LoadStatusLoaded  = types.PolicyLoadStatusLoaded
+	LoadStatusFailed  = types.PolicyLoadStatusFailed
 
 	AccessUnspecified = types.NetworkAccessPresetUnspecified
 	AccessReadOnly    = types.NetworkAccessPresetReadOnly

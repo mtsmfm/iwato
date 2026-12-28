@@ -5,7 +5,7 @@
 version: 2
 updates:
   - package-ecosystem: docker
-    directories: ["/sandboximage", "/internal/openshell/gateway"]
+    directory: /sandboximage
     schedule:
       interval: weekly
     ignore:

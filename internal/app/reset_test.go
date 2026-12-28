@@ -15,10 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-
-	"iwato/internal/hostterm"
 	"iwato/internal/ingress"
+	"iwato/internal/netd"
 	"iwato/internal/protect"
 )
 
@@ -95,56 +93,44 @@ func (f *fakeWorld) run(args ...string) ([]byte, error) {
 	return nil, fmt.Errorf("unexpected wslc %s", strings.Join(args, " "))
 }
 
-type worldRunner struct{ f *fakeWorld }
-
-func (r worldRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
-	return r.f.run(args...)
-}
-
-// resetSandboxes is the gateway's sandbox API: dev and one Iwato does not
-// have in its configuration; a deleted one is gone at once.
-type resetSandboxes struct {
-	v1.SandboxInterface
-	mu      sync.Mutex
-	have    []string
-	deleted []string
-	// entered and release, when set, hold each Delete.
+// resetRT is Native in fakeWorld. entered and release, when set, hold each removal
+// of a sandbox's container.
+type resetRT struct {
+	*Native
+	again            int
+	boxes            []string
+	removed          bool
 	entered, release chan struct{}
 }
 
-func (f *resetSandboxes) ListAll(context.Context, string, ...v1.ListOptions) ([]*v1.Sandbox, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []*v1.Sandbox
-	for _, n := range f.have {
-		out = append(out, &v1.Sandbox{Name: n})
-	}
-	return out, nil
-}
-
-func (f *resetSandboxes) Delete(_ context.Context, _, name string, _ ...v1.DeleteOptions) (*v1.DeletionResult, error) {
-	if f.release != nil {
-		f.entered <- struct{}{}
-		<-f.release
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.have = slices.DeleteFunc(f.have, func(n string) bool { return n == name })
-	f.deleted = append(f.deleted, name)
-	return nil, nil
-}
-
-func (f *resetSandboxes) Get(context.Context, string, string) (*v1.Sandbox, error) {
-	return nil, &v1.StatusError{Code: v1.ErrorNotFound, Message: "sandbox not found"}
-}
-
-// resetRT is the OpenShell runtime without the preparation that follows.
-type resetRT struct {
-	*OpenShell
-	again int
-}
-
 func (r *resetRT) PrepareAgain(context.Context) { r.again++ }
+
+type resetContainers struct {
+	nativeRuntime
+	r *resetRT
+}
+
+func (c resetContainers) RemoveBox(_ context.Context, name string) error {
+	if c.r.release != nil {
+		c.r.entered <- struct{}{}
+		<-c.r.release
+	}
+	c.r.boxes = append(c.r.boxes, name)
+	return nil
+}
+func (c resetContainers) RemoveAll(context.Context) error { c.r.removed = true; return nil }
+func (c resetContainers) Ask(context.Context, netd.Request) (netd.Answer, error) {
+	return netd.Answer{}, nil
+}
+
+func newResetRT(e *Engine, dir, phase string) *resetRT {
+	n := NewNative(e, dir, func() []Sandbox { return e.config.Sandboxes }, nil)
+	close(n.ready)
+	n.prep = ImageState{Phase: phase}
+	r := &resetRT{Native: n}
+	n.rt = resetContainers{r: r}
+	return r
+}
 
 // forgetProvider records the Tailscale nodes logged out.
 type forgetProvider struct {
@@ -161,9 +147,8 @@ func (p *forgetProvider) Forget(_ context.Context, name string) error {
 }
 func (p *forgetProvider) Close() error { return nil }
 
-// The reset removes what Iwato made in WSLc (sandboxes through the gateway,
-// their and the left-over volumes, the gateway's container, volume, network
-// and image, the driver's leftovers, the recorded sandbox image and the
+// The reset removes what Iwato made in WSLc (sandboxes, their and the left-over
+// volumes, what OpenShell left, the recorded sandbox image and the
 // replaced one) and the secrets in the folder, logs the Tailscale nodes
 // out and ends every login. Another owner's or nobody's resources stay, and
 // so do the owner's files and the logs. It needs the typed word and the
@@ -217,11 +202,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 	}
 
 	e := &Engine{config: c, run: func(_ context.Context, a ...string) ([]byte, error) { return w.run(a...) }}
-	api := &resetSandboxes{have: []string{"dev", "stray"}}
-	ready := make(chan struct{})
-	close(ready)
-	o := &OpenShell{e: e, dir: filepath.Join(dir, "openshell"), ready: ready, prep: ImageState{Phase: "ready"}, sandboxAPI: api, runner: worldRunner{w}, terms: map[string]map[string]*hostterm.Session{}}
-	rt := &resetRT{OpenShell: o}
+	rt := newResetRT(e, dir, "ready")
 	s := newServer(c, rt, false, "127.0.0.1:1")
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(h.Close)
@@ -264,7 +245,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 	if r, _ := request(t, s, "/api/reset", "POST", `{"confirm":"yes"}`, cookie, csrf); r.StatusCode != 400 {
 		t.Fatal("wrong word accepted", r.StatusCode)
 	}
-	if len(api.deleted) != 0 || len(w.names("volume")) != 8 {
+	if len(rt.boxes) != 0 || len(w.names("volume")) != 8 {
 		t.Fatal("deleted before confirmed")
 	}
 	r, b := request(t, s, "/api/reset", "POST", `{"confirm":"reset"}`, cookie, csrf)
@@ -277,20 +258,20 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 		t.Fatal("warnings:", res.Warnings)
 	}
 
-	if got := strings.Join(api.deleted, " "); got != "dev stray" {
-		t.Fatal("deleted in OpenShell:", got)
+	if got := strings.Join(rt.boxes, " "); got != "dev" || !rt.removed {
+		t.Fatal("containers removed:", got, rt.removed)
 	}
 	for kind, want := range map[string]string{"volume": "other-namespace theirs unlabeled", "container": "web", "network": "bridge", "image": "ubuntu:24.04"} {
 		if got := strings.Join(w.names(kind), " "); got != want {
 			t.Errorf("%ss left: %s, want %s", kind, got, want)
 		}
 	}
-	for _, f := range []string{"agent-logos.json", "openshell/gateway-tls", "openshell/driver-tls", "openshell/sandboxes", "ingress", "images.json", staleImagesFile, providerListFile} {
+	for _, f := range []string{"agent-logos.json", "openshell", "native", "ingress", "images.json", staleImagesFile, providerListFile} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s stays", f)
 		}
 	}
-	for _, f := range []string{"presets/mine.yaml", "profiles/mine.yaml", "iwato.log", "openshell/gateway-build.log"} {
+	for _, f := range []string{"presets/mine.yaml", "profiles/mine.yaml", "iwato.log"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("%s is gone", f)
 		}
@@ -321,14 +302,14 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 	if !strings.Contains(console.String(), "/#token="+s.bootstrap) || s.bootstrap == "" {
 		t.Error("no new login URL on the console:", console.String())
 	}
-	if rt.again != 1 || o.Preparation().Phase != "building" {
-		t.Error("not prepared again", rt.again, o.Preparation())
+	if rt.again != 1 || rt.Preparation().Phase != "building" {
+		t.Error("not prepared again", rt.again, rt.Preparation())
 	}
 
 	// With the owner's files: those and the settings go too.
-	o.mu.Lock()
-	o.prep = ImageState{Phase: "ready"}
-	o.mu.Unlock()
+	rt.prepMu.Lock()
+	rt.prep = ImageState{Phase: "ready"}
+	rt.prepMu.Unlock()
 	cookie, csrf = login(t, s)
 	if r, b := request(t, s, "/api/reset", "POST", `{"confirm":"reset","ownerFiles":true}`, cookie, csrf); r.StatusCode != 200 {
 		t.Fatal(r.StatusCode, string(b))
@@ -344,17 +325,13 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 }
 
 // A failed preparation may be reset; a retry from another page while the
-// reset runs is refused (it would prepare the gateway beside the reset and
-// close the same channel twice), and the reset prepares again once.
+// reset runs is refused (it would prepare beside the reset), and the reset prepares again once.
 func TestRetryDuringReset(t *testing.T) {
 	c := testConfig()
 	w := &fakeWorld{t: t, objs: map[string]map[string]map[string]any{}}
 	e := &Engine{config: c, run: func(_ context.Context, a ...string) ([]byte, error) { return w.run(a...) }}
-	api := &resetSandboxes{have: []string{"dev"}, entered: make(chan struct{}), release: make(chan struct{})}
-	ready := make(chan struct{})
-	close(ready)
-	o := &OpenShell{e: e, dir: filepath.Join(t.TempDir(), "openshell"), ready: ready, prep: ImageState{Phase: "failed"}, sandboxAPI: api, runner: worldRunner{w}, terms: map[string]map[string]*hostterm.Session{}}
-	rt := &resetRT{OpenShell: o}
+	rt := newResetRT(e, t.TempDir(), "failed")
+	rt.entered, rt.release = make(chan struct{}), make(chan struct{})
 	s := newServer(c, rt, false, "127.0.0.1:1")
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(h.Close)
@@ -368,14 +345,14 @@ func TestRetryDuringReset(t *testing.T) {
 		r, _ := request(t, s, "/api/reset", "POST", `{"confirm":"reset"}`, cookie, csrf)
 		done <- r.StatusCode
 	}()
-	<-api.entered
+	<-rt.entered
 	if r, b := request(t, s, "/api/images/retry", "POST", "", cookie, csrf); r.StatusCode != 409 || !strings.Contains(string(b), opBusy["reset"]) {
 		t.Error("retry during the reset:", r.StatusCode, string(b))
 	}
-	if o.RetryPreparation(context.Background()) {
+	if rt.RetryPreparation(context.Background()) {
 		t.Error("RetryPreparation acted during the reset")
 	}
-	close(api.release)
+	close(rt.release)
 	if code := <-done; code != 200 {
 		t.Fatal("reset:", code)
 	}

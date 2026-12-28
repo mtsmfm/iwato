@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"iwato/internal/policy"
 	"maps"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 )
 
@@ -90,7 +90,7 @@ type CredentialConflict struct {
 // credentialConflicts finds the endpoints of rules that OpenShell would
 // refuse with scopes attached. The providers' own rules (_provider_*)
 // are inspected and left out.
-func credentialConflicts(rules map[string]v1.NetworkPolicyRule, scopes []credScope) []CredentialConflict {
+func credentialConflicts(rules map[string]policy.Rule, scopes []credScope) []CredentialConflict {
 	var out []CredentialConflict
 	for name, rule := range rules {
 		if strings.HasPrefix(name, "_provider_") {
@@ -101,7 +101,7 @@ func credentialConflicts(rules map[string]v1.NetworkPolicyRule, scopes []credSco
 			switch {
 			case strings.TrimSpace(e.Protocol) == "":
 				mode = "L4-only"
-			case e.TLS == v1.NetworkTLSModeSkip:
+			case e.TLS == policy.TLSModeSkip:
 				mode = "tls: skip"
 			default:
 				continue
@@ -190,13 +190,13 @@ func joinPorts(ports []uint32) string {
 // policyRulesRuntime reads a sandbox's latest network policy (nil when
 // OpenShell has no such sandbox). OpenShell and Fake implement it.
 type policyRulesRuntime interface {
-	PolicyRules(context.Context, Sandbox) (map[string]v1.NetworkPolicyRule, error)
+	PolicyRules(context.Context, Sandbox) (map[string]policy.Rule, error)
 }
 
 // proposedRuleRuntime reads the rule a pending proposal would add, with the
 // proposal's digest (proposalDigest).
 type proposedRuleRuntime interface {
-	ProposedRule(ctx context.Context, sb Sandbox, request string) (*v1.NetworkPolicyRule, string, error)
+	ProposedRule(ctx context.Context, sb Sandbox, request string) (*policy.Rule, string, error)
 }
 
 // attachedScopes are the credentialed endpoints of the providers attached
@@ -207,7 +207,7 @@ func (s *Server) attachedScopes(ctx context.Context, sb Sandbox) ([]credScope, e
 
 // scopesOver is attachedScopes with the bindings of rules, or of the
 // sandbox's policy when nil.
-func (s *Server) scopesOver(ctx context.Context, sb Sandbox, rules map[string]v1.NetworkPolicyRule) ([]credScope, error) {
+func (s *Server) scopesOver(ctx context.Context, sb Sandbox, rules map[string]policy.Rule) ([]credScope, error) {
 	rt, ok := s.rt.(providerRuntime)
 	if !ok {
 		return nil, nil
@@ -232,7 +232,7 @@ func (s *Server) scopesOver(ctx context.Context, sb Sandbox, rules map[string]v1
 
 // boundScopes are the credentialed endpoints the policy's bindings make
 // (OpenShell: extend_credentialed_scopes_from_policy_bindings).
-func boundScopes(rules map[string]v1.NetworkPolicyRule, list []ProviderInfo) []credScope {
+func boundScopes(rules map[string]policy.Rule, list []ProviderInfo) []credScope {
 	var out []credScope
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		for _, e := range rules[name].Endpoints {

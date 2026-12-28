@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
-
-	"iwato/internal/openshell/wslc"
+	"unicode"
 )
 
 const version = "0.1.0"
@@ -283,19 +283,15 @@ func (w Sandbox) volumePaths() []string { return append([]string{homeDir}, w.Leg
 // maxPersist bounds a sandbox's persisted paths.
 const maxPersist = 8
 
-// validPersist accepts distinct, non-overlapping paths the WSLc driver can
-// mount a volume on (a configuration's LegacyPersist).
+// validPersist accepts distinct, non-overlapping paths a volume
+// can be mounted on (a configuration's LegacyPersist).
 func validPersist(paths []string) error {
 	if len(paths) > maxPersist {
 		return fmt.Errorf("at most %d paths", maxPersist)
 	}
 	for i, p := range paths {
-		n, err := wslc.CheckMountTarget(p)
-		if err != nil {
-			return err
-		}
-		if n != p {
-			return fmt.Errorf("%q must be written as %q", p, n)
+		if !strings.HasPrefix(p, "/") || p == "/" || path.Clean(p) != p || strings.ContainsAny(p, ",=") || strings.ContainsFunc(p, unicode.IsControl) {
+			return fmt.Errorf("%q is not a normalized absolute path", p)
 		}
 		if p == homeDir || strings.HasPrefix(p, homeDir+"/") || strings.HasPrefix(homeDir, p+"/") {
 			return fmt.Errorf("%q is in the home %s, which is always kept", p, homeDir)

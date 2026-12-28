@@ -20,10 +20,8 @@ Go modules (sources and checksums: `go.mod`, `go.sum`):
 
 From [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) v0.1.6, Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES, Apache-2.0 (full text in `LICENSES/Apache-2.0.txt`). OpenShell v0.1.6 ships no NOTICE file. Files below that Iwato changed say so in their headers or in the notes here:
 
-- the compute driver and extension protos in `internal/openshell/proto/` (unmodified) and the Go code generated from them (`internal/openshell/computev1/`, `internal/openshell/extensionv1/`)
-- `profiles/iwato-github.yaml` and `profiles/iwato-openrouter.yaml` are adapted from `providers/github.yaml` and `providers/openrouter.yaml` (the changes are listed in their headers); the fake's `openai` profile (`fake_providers.go`) is `providers/openai.yaml`
-- ports to Go of OpenShell code: the WSLc compute driver `internal/openshell/wslc/` follows the Docker driver (`crates/openshell-driver-docker`), and `endpoint_ambiguity.go` the endpoint ambiguity check (v0.1.13's `crates/openshell-policy/src/ambiguity.rs`)
-- the patch and scripts in `docs/dev/upstream/` modify or drive OpenShell
+- `profiles/iwato-github.yaml` and `profiles/iwato-openrouter.yaml` are adapted from `providers/github.yaml` and `providers/openrouter.yaml` (the changes are listed in their headers)
+- a port to Go of OpenShell code: `endpoint_ambiguity.go`, the endpoint ambiguity check (v0.1.13's `crates/openshell-policy/src/ambiguity.rs`)
 
 Web assets:
 
@@ -46,4 +44,4 @@ Sandbox image (`sandboximage/`):
   >
   > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Not bundled: Iwato builds or pulls these when it runs. The Ubuntu base image of the sandbox image, the OpenShell gateway, Docker driver, supervisor and sandbox release binaries and images, mise and starship (checked by SHA-256 in `sandboximage/install-tools.sh`) and the tools users install with mise (agent CLIs included). Consult their licenses and update policies before deployment.
+Not bundled: Iwato builds or pulls these when it runs. The Ubuntu base image of the sandbox image, mise and starship (checked by SHA-256 in `sandboximage/install-tools.sh`) and the tools users install with mise (agent CLIs included). Consult their licenses and update policies before deployment.

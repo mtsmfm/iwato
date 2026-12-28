@@ -13,7 +13,7 @@ import (
 	"image/png"
 	"io"
 	"iwato/internal/dav"
-	"iwato/internal/netd"
+	"iwato/internal/policy"
 	"iwato/internal/termsync"
 	"net"
 	"net/url"
@@ -22,8 +22,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Fake is the runtime of the fake backend the browser checks drive (serve
@@ -44,38 +42,25 @@ type Fake struct {
 	// renewed are terminals restarted once; before that, "2" shows as one
 	// that a restart would update.
 	renewed map[string]bool
-	// drafts are each sandbox's proposals as OpenShell keeps them
-	// (fake_policy.go).
-	drafts map[string][]v1.PolicyChunk
-	// blocked are the requests refused in each sandbox (the terminal's block).
-	blocked map[string][]netd.Blocked
-	// denied is the id of OpenShell's one draft per sandbox and host.
-	denied map[string]string
-	// policies are each sandbox's network policy revisions (fake_policy.go).
-	policies map[string][]fakeRevision
+	// native keeps the policies, proposals and providers as for real sandboxes, over
+	// netd (fake_policy.go); seeded are the sandboxes it knows.
+	native *Native
+	netd   *fakeBackNetd
+	seedMu sync.Mutex
+	seeded map[string]bool
 	// config names the volumes; volumes are the persisted paths' (by name).
 	config  Config
 	volumes map[string]Volume
-	// prov are the fake providers (fake_providers.go); termStarted is
-	// when each terminal started ("sandbox/terminal").
-	prov        fakeProviders
+	// termStarted is when each terminal started ("sandbox/terminal").
 	termStarted map[string]time.Time
 	// files are each sandbox's files (fake_files.go).
 	files map[string]*dav.MemServer
-	// shell runs OpenShell's policy code (fake_policy.go).
-	shellOnce sync.Once
-	shell     *OpenShell
 	// termEnded is told when a terminal ends (autostop.go).
 	termEnded func(sandbox string)
 	// latency is added to each terminal connection's round trip.
 	latency time.Duration
 	// seedPolicy replaces dev's current rules (-fake-policy).
-	seedPolicy map[string]v1.NetworkPolicyRule
-	// gatewayLatency is added to each gateway call; calls counts them
-	// (gatewayCall).
-	gatewayLatency time.Duration
-	callsMu        sync.Mutex
-	calls          map[string]int
+	seedPolicy map[string]policy.Rule
 	// noGPU: the engine offers no GPU.
 	noGPU bool
 	// oldRuntime: sandboxes created with older runtime images, until
@@ -89,7 +74,9 @@ type Fake struct {
 }
 
 func NewFake() *Fake {
-	return &Fake{started: map[string]bool{}, stopped: map[string]bool{}, history: map[string]string{}, terms: map[string]map[string][]*fakeTerm{}, renewed: map[string]bool{}}
+	d := &Fake{started: map[string]bool{}, stopped: map[string]bool{}, history: map[string]string{}, terms: map[string]map[string][]*fakeTerm{}, renewed: map[string]bool{}}
+	d.keepNothing()
+	return d
 }
 func (d *Fake) GPUAvailable(context.Context) bool { return !d.noGPU }
 func (d *Fake) Status(_ context.Context, w Sandbox) Status {
@@ -104,28 +91,12 @@ func (d *Fake) Status(_ context.Context, w Sandbox) Status {
 	return Status{Name: w.Name, State: s, RecreateToUpdate: s != "not-created" && d.oldRuntime[w.Name], ImageOutdated: s != "not-created" && d.oldImage[w.Name]}
 }
 
-// PinsRuntime: as the WSLc driver.
-func (d *Fake) PinsRuntime() bool { return true }
 func (d *Fake) Start(_ context.Context, w Sandbox) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, p := range w.volumePaths() {
 		if n := persistVolume(d.config, w, p); d.volumes[n].Name == "" {
 			d.addVolume(Volume{Name: n, Sandbox: w.Name, Path: p, CreatedAt: time.Now().UTC().Format(time.RFC3339)})
-		}
-	}
-	// Created with the configuration's providers and initial policy, as OpenShell.
-	if !d.started[w.Name] && !d.stopped[w.Name] {
-		if d.prov.attached == nil {
-			d.prov.attached = map[string][]string{}
-		}
-		d.prov.attached[w.Name] = slices.Clone(w.Providers)
-		if w.OpenNetwork {
-			revs := d.fakePolicy(w.Name)
-			cur := cloneRules(revs[len(revs)-1].rules)
-			cur[openNetworkRuleName] = openNetworkRule()
-			revs[len(revs)-1].rules = cur
-			d.policies[w.Name] = revs
 		}
 	}
 	if !d.started[w.Name] {
@@ -135,6 +106,7 @@ func (d *Fake) Start(_ context.Context, w Sandbox) error {
 	}
 	d.started[w.Name] = true
 	delete(d.stopped, w.Name)
+	d.policies(w)
 	return nil
 }
 
@@ -364,7 +336,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, agent, propose HOST, proposews HOST, block HOST [METHOD PATH], oldrule, drift [RULE...], echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, agent, propose HOST, proposews HOST, block HOST [METHOD PATH], oldrule, echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
 			case line == "agent":
 				// An agent that reports its state (OSC 7501): it works,
 				// waits quietly on background work, asks for an approval,
@@ -530,10 +502,8 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				}
 				t.d.dirs[t.key] = path.Clean(dir)
 				t.d.mu.Unlock()
-			case line == "drift" || strings.HasPrefix(line, "drift "):
 				// A policy change made outside Iwato (openshell policy set):
 				// a rule added, or the rules named removed.
-				response = t.d.fakeDrift(t.sandbox, strings.Fields(strings.TrimPrefix(line, "drift"))...)
 			case strings.HasPrefix(line, "proposews "):
 				response = t.d.fakeProposeWS(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "proposews ")))
 			case strings.HasPrefix(line, "block "):
@@ -546,9 +516,6 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			case strings.HasPrefix(line, "refine "):
 				// A proposal of another rule for the same endpoint.
 				response = t.d.fakeRefine(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "refine ")))
-			case strings.HasPrefix(line, "deny "):
-				// A blocked request, which OpenShell drafts a proposal from.
-				response = t.d.fakeDeny(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "deny ")))
 			case strings.HasPrefix(line, "filelink "):
 				// An absolute path as agy prints it: an OSC 8 hyperlink to its
 				// file:// URL (filelink PATH [LABEL]).
@@ -686,27 +653,12 @@ func (t *fakeTerm) Close() error {
 // fakeLongURL is wider than a phone terminal, to exercise wrapped links.
 const fakeLongURL = "https://example.com/iwato/fake/a-very-long-path-that-wraps-across-terminal-lines?with=query&and=more-parameters"
 
-// PolicyRules is the fake sandbox's latest policy (nil before it starts).
-func (d *Fake) PolicyRules(_ context.Context, w Sandbox) (map[string]v1.NetworkPolicyRule, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.started[w.Name] && !d.stopped[w.Name] {
-		return nil, nil
-	}
-	revs := d.fakePolicy(w.Name)
-	return cloneRules(revs[len(revs)-1].rules), nil
-}
-
 // Delete forgets the fake sandbox; purge also clears its terminal history.
 func (d *Fake) Delete(_ context.Context, w Sandbox, purge bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.started, w.Name)
 	delete(d.stopped, w.Name)
-	delete(d.policies, w.Name)
-	delete(d.drafts, w.Name)
-	d.openShell().forgetDraft(w.Name)
-	delete(d.prov.attached, w.Name)
 	delete(d.files, w.Name)
 	delete(d.oldRuntime, w.Name)
 	delete(d.oldImage, w.Name)
@@ -797,16 +749,13 @@ func (d *Fake) Reset(_ context.Context, sandboxes []Sandbox, step func(code stri
 	}
 	d.started, d.stopped, d.history, d.renewed = map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}
 	d.terms, d.termStarted = map[string]map[string][]*fakeTerm{}, nil
-	d.policies, d.drafts, d.files, d.volumes = nil, nil, nil, nil
-	d.prov = fakeProviders{list: map[string]ProviderInfo{}, attached: map[string][]string{}}
+	d.files, d.volumes = nil, nil
 	d.mu.Unlock()
 	for _, t := range open {
 		_ = t.Close()
 	}
-	for _, sb := range sandboxes {
-		d.openShell().forgetDraft(sb.Name)
-	}
-	step("gatewayImages", nil, "deleting the gateway and the images")
+	d.keepNothing()
+	step("images", nil, "deleting the images")
 	return nil
 }
 

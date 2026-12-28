@@ -8,8 +8,6 @@ import (
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	sb "github.com/ai-openshell/sdk-go/proto/sandboxv1"
 	"google.golang.org/protobuf/encoding/prototext"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // The Go constants match the YAML profiles: the token endpoints the flows
@@ -23,10 +21,6 @@ func TestProfilesYAMLMatchConstants(t *testing.T) {
 	gk, _ := profileByID(grokSubscriptionProfileID)
 	if gk.Credentials[0].Env[0] != grokOAuthCredentialKey || gk.proto().Credentials[0].Refresh.TokenUrl != xaiTokenURL {
 		t.Fatal("the Grok constants and the YAML differ")
-	}
-	e2e := profileWithTokenURL(grokSubscriptionProfileID, "iwato-grok-e2e", "http://127.0.0.1:1/token")
-	if e2e.Id != "iwato-grok-e2e" || e2e.Credentials[0].Refresh.TokenUrl != "http://127.0.0.1:1/token" || gk.proto().Credentials[0].Refresh.TokenUrl != xaiTokenURL {
-		t.Fatal(e2e)
 	}
 }
 
@@ -132,87 +126,6 @@ func TestParseProfileRejects(t *testing.T) {
 	}
 }
 
-// A profile the gateway holds (imported with the CLI) renders to YAML in
-// OpenShell's format that parses back to the same profile, without the
-// gateway's bookkeeping.
-func TestProfileYAMLRendersGatewayProfiles(t *testing.T) {
-	yes := true
-	gw := &pb.ProviderProfile{
-		Id: "corp-api", DisplayName: "Corp API", Description: "Internal: \"quoted\" # not a comment", Category: pb.ProviderProfileCategory_PROVIDER_PROFILE_CATEGORY_DATA,
-		ResourceVersion: 7, Annotations: map[string]string{"k": "v"}, Source: "/tmp/corp.yaml", Scope: "platform", InferenceCapable: true,
-		Credentials: []*pb.ProviderProfileCredential{
-			{Name: "key", EnvVars: []string{"CORP_KEY"}, Required: true, AuthStyle: "header", HeaderName: "x-api-key", QueryParam: "key", PathTemplate: "/k/{key}",
-				Refresh: &pb.ProviderCredentialRefresh{Strategy: pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_AWS_STS_ASSUME_ROLE, Scopes: []string{"a", "b"},
-					RefreshBefore: &durationpb.Duration{Nanos: 500000000}, MaxLifetime: &durationpb.Duration{Seconds: 0},
-					Material:          []*pb.ProviderCredentialRefreshMaterial{{Name: "role_arn", Required: true}},
-					AdditionalOutputs: []*pb.ProviderCredentialRefreshOutput{{Output: "session_token", Credential: "session"}}}},
-			{Name: "session", EnvVars: []string{"AWS_SESSION_TOKEN"},
-				TokenGrant: &pb.ProviderCredentialTokenGrant{GrantType: pb.ProviderCredentialTokenGrantType_PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_TOKEN_EXCHANGE, TokenEndpoint: "https://sts.example/token",
-					Audience: "aud", Scopes: []string{"s"}, CacheTtl: &durationpb.Duration{Seconds: 90, Nanos: 1000},
-					AudienceOverrides: []*pb.ProviderCredentialTokenGrantAudienceOverride{{Host: "h", Port: 8443, Path: "/p", Audience: "a2"}},
-					SubjectToken:      &pb.ProviderCredentialTokenGrantSubjectToken{Source: "provider_credential", Credential: "key"}}},
-		},
-		Endpoints: []*sb.NetworkEndpoint{
-			{Host: "api.corp.example", Ports: []uint32{443, 8443}, Path: "/v1/**", Protocol: "rest", Tls: sb.NetworkTlsMode_NETWORK_TLS_MODE_SKIP, Enforcement: sb.NetworkEnforcementMode_NETWORK_ENFORCEMENT_MODE_AUDIT,
-				Rules:      []*sb.L7Rule{{Allow: &sb.L7Allow{Method: "GET", Path: "/v1/**", Query: map[string]*sb.L7QueryMatcher{"a": {Glob: "x*"}, "b": {Any: []string{"1", "2"}}}}}},
-				DenyRules:  []*sb.L7DenyRule{{Method: "DELETE", Path: "/**"}},
-				AllowedIps: []string{"10.0.0.0/8"}, AllowEncodedSlash: true, WebsocketCredentialRewrite: true, RequestBodyCredentialRewrite: true, AllowUninspectedCredentials: true,
-				CredentialSigning: "sigv4", SigningService: "s3", SigningRegion: "us-west-2"},
-			{Host: "gql.corp.example", Port: 443, Protocol: "graphql", Access: sb.NetworkAccessPreset_NETWORK_ACCESS_PRESET_READ_WRITE, PersistedQueries: "allowlist",
-				GraphqlPersistedQueries: map[string]*sb.GraphqlOperation{"abc": {OperationType: "query", OperationName: "Viewer", Fields: []string{"viewer"}}}, GraphqlMaxBodyBytes: 1024},
-			{Host: "mcp.corp.example", Port: 443, Protocol: "mcp", JsonRpcMaxBodyBytes: 2048,
-				Mcp:   &sb.McpOptions{Versions: []string{"2025-11-25"}, StrictToolNames: &yes},
-				Rules: []*sb.L7Rule{{Allow: &sb.L7Allow{Method: "tools/call", Params: map[string]*sb.L7QueryMatcher{"name": {Glob: "search"}}}}}},
-		},
-		Binaries:  []*sb.NetworkBinary{{Path: "/usr/bin/curl"}},
-		Discovery: &pb.ProviderProfileDiscovery{Credentials: []string{"key"}},
-	}
-	y, err := profileYAML(gw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	back, err := parseProfileYAML([]byte(y))
-	if err != nil {
-		t.Fatalf("%v\n%s", err, y)
-	}
-	want := proto.Clone(gw).(*pb.ProviderProfile)
-	want.ResourceVersion, want.Source, want.Scope = 0, "", ""
-	delete(want.Annotations, profileHashKey)
-	if !proto.Equal(back, want) {
-		t.Fatalf("%s\n got %v\nwant %v", y, prototext.Format(back), prototext.Format(want))
-	}
-	for _, line := range []string{"id: corp-api\n", "category: data\n", "    refresh_before: 0.500s\n", "    max_lifetime: 0s\n", "    strategy: aws_sts_assume_role\n",
-		"    grant_type: token_exchange\n", "    cache_ttl: 90.000001s\n", "    tls: skip\n", "    enforcement: audit\n", "    access: read-write\n", "    ports: [443, 8443]\n",
-		"binaries:\n  - /usr/bin/curl\n", "discovery:\n  credentials: [key]\n"} {
-		if !strings.Contains(y, line) {
-			t.Errorf("no %q in\n%s", line, y)
-		}
-	}
-	if strings.Contains(y, "resource_version") || strings.Contains(y, profileHashKey) || strings.Contains(y, "\nsource:") || strings.Contains(y, "\nscope:") {
-		t.Errorf("the gateway's bookkeeping is rendered:\n%s", y)
-	}
-
-	// Iwato's own profiles render as their files say, comments aside.
-	gh, _ := profileByID("iwato-github")
-	y, err = profileYAML(gh.proto())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if back, err := parseProfileYAML([]byte(y)); err != nil || !proto.Equal(back, gh.proto()) {
-		t.Fatal(err, y)
-	}
-	for _, line := range []string{"category: source_control\n", "    env_vars: [GITHUB_TOKEN, GH_TOKEN]\n", "  iwato/credential-hosts: api.github.com:443,github.com:443,uploads.github.com:443\n"} {
-		if !strings.Contains(y, line) {
-			t.Errorf("no %q in\n%s", line, y)
-		}
-	}
-	// Values the format has no name for are shown, not dropped.
-	odd := &pb.ProviderProfile{Id: "o", DisplayName: "O", Endpoints: []*sb.NetworkEndpoint{{Host: "h", Access: 9}}}
-	if y, _ := profileYAML(odd); !strings.Contains(y, "access: unknown(9)") {
-		t.Fatal(y)
-	}
-}
-
 func TestProfileDurations(t *testing.T) {
 	for in, want := range map[string]time.Duration{"300s": 300 * time.Second, "0s": 0, "0.5s": 500 * time.Millisecond, "1.000000001s": time.Second + 1, "-2.5s": -2500 * time.Millisecond} {
 		d, err := profileDuration("f", in, 0)
@@ -227,10 +140,5 @@ func TestProfileDurations(t *testing.T) {
 	}
 	if d, _ := profileDuration("f", "", 0); d != nil {
 		t.Error("absent is not absent")
-	}
-	for d, want := range map[*durationpb.Duration]string{{Seconds: 300}: "300s", {Nanos: 500000000}: "0.500s", {Seconds: 1, Nanos: 1}: "1.000000001s", {Seconds: -1, Nanos: -500000000}: "-1.500s"} {
-		if got := durationText(d); got != want {
-			t.Errorf("%v: %s", d, got)
-		}
 	}
 }

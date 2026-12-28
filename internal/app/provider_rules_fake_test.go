@@ -5,15 +5,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // boundTo are the rules' endpoints bound to provider, as rule/host.
-func boundTo(rules map[string]v1.NetworkPolicyRule, provider string) []string {
+func boundTo(rules map[string]policy.Rule, provider string) []string {
 	var out []string
 	for name, r := range rules {
 		for _, e := range r.Endpoints {
@@ -139,7 +138,7 @@ func TestApprovalOffersTheCredential(t *testing.T) {
 	if i < 0 || len(v.Pending[i].Attach) != 1 || v.Pending[i].Attach[0].Provider != "github-personal" || len(v.Pending[i].Offer) != 0 {
 		t.Fatalf("%+v", v.Pending[i])
 	}
-	plan := v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{restEndpoint("uploads.github.com", 443), l4Endpoint("github.com", 443), restEndpoint("example.com", 443)}}
+	plan := policy.Rule{Endpoints: []policy.Endpoint{restEndpoint("uploads.github.com", 443), l4Endpoint("github.com", 443), restEndpoint("example.com", 443)}}
 	list, attached, _ := d.ListProviders(context.Background())
 	if offers := credentialOffers(plan, list, attached["dev"]); len(offers) != 1 || offers[0].Host != "uploads.github.com" || offers[0].Provider != "github-personal" {
 		t.Fatalf("%+v", offers)
@@ -171,7 +170,7 @@ func TestApprovalOffersTheCredential(t *testing.T) {
 
 // A rule by hand on a host the GitHub provider's /** endpoint covers gets
 // the path /** too (else that endpoint would take its requests) and the
-// credential, as an approval does. An approved path without the
+// credential, as an approval does: it joins that endpoint. An approved path without the
 // credential is offered it in the policy, and takes it.
 func TestHandRuleInheritsAndApprovalsAreOffered(t *testing.T) {
 	s, d, do := providerServer(t)
@@ -184,8 +183,8 @@ func TestHandRuleInheritsAndApprovalsAreOffered(t *testing.T) {
 	}
 	sb, _ := s.lookupSandbox("dev")
 	rules, _ := d.PolicyRules(context.Background(), sb)
-	e := rules["hand_pr"].Endpoints
-	if len(e) != 1 || e[0].Path != "/**" || e[0].CredentialBinding == nil || e[0].CredentialBinding.Provider != "github-personal" {
+	e := rules["provider_github_personal"].Endpoints // for every program too: one rule
+	if e[0].Host != "api.github.com" || e[0].Path != "/**" || !slices.ContainsFunc(e[0].Rules, func(r policy.L7Rule) bool { return r.Allow.Method == "POST" && r.Allow.Path == "/repos/o/r/pulls" }) || e[0].CredentialBinding == nil {
 		t.Fatalf("%+v", e)
 	}
 	id := requestID("fake-git")

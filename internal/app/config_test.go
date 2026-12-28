@@ -72,7 +72,7 @@ func TestPersistPathsAreMountable(t *testing.T) {
 			t.Errorf("%v: %v", ok, err)
 		}
 	}
-	for _, bad := range [][]string{{"work"}, {"/"}, {"/sandbox"}, {"/work/"}, {"/a/../b"}, {"/etc/openshell/x"}, {"/a,b"}, {"/work", "/work/sub"}, {"/x", "/x"}, {"/home/dev"}, {"/home/dev/.claude"}, {"/home"}} {
+	for _, bad := range [][]string{{"work"}, {"/"}, {"/work/"}, {"/a/../b"}, {"/a,b"}, {"/work", "/work/sub"}, {"/x", "/x"}, {"/home/dev"}, {"/home/dev/.claude"}, {"/home"}} {
 		if validPersist(bad) == nil {
 			t.Errorf("%v was accepted", bad)
 		}

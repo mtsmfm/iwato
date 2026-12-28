@@ -3,14 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"iwato/internal/policy"
 	"maps"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // OpenShell (v0.1.13) refuses a policy in which two endpoints can match the
@@ -53,7 +52,7 @@ type EndpointAmbiguity struct {
 	Ports         []uint32 `json:"ports"`
 	Conflicts     []string `json:"conflicts"`
 	// left and right are the endpoints (not sent).
-	left, right v1.PolicyNetworkEndpoint
+	left, right policy.Endpoint
 }
 
 // String is OpenShell's message for it.
@@ -83,7 +82,7 @@ func (a EndpointAmbiguity) key() string {
 
 // findEndpointAmbiguities is OpenShell's find_endpoint_ambiguities over a
 // policy's rules (the rules in name order, for a stable answer).
-func findEndpointAmbiguities(rules map[string]v1.NetworkPolicyRule) []EndpointAmbiguity {
+func findEndpointAmbiguities(rules map[string]policy.Rule) []EndpointAmbiguity {
 	out, _ := scanAmbiguities(context.Background(), endpointRefs(rules, nil), nil, nil)
 	return out
 }
@@ -93,7 +92,7 @@ type endpointRef struct {
 	key        string
 	rule       string
 	index      int
-	e          v1.PolicyNetworkEndpoint
+	e          policy.Endpoint
 	ports      []uint32
 	host       string
 	plainHost  bool
@@ -108,7 +107,7 @@ type refID struct {
 
 // endpointRefs are the rules' endpoints in key order. An endpoint the same
 // (rule name and all) as in prior is taken from it, not changed.
-func endpointRefs(rules map[string]v1.NetworkPolicyRule, prior map[refID]*endpointRef) []*endpointRef {
+func endpointRefs(rules map[string]policy.Rule, prior map[refID]*endpointRef) []*endpointRef {
 	var out []*endpointRef
 	for _, key := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[key]
@@ -190,7 +189,7 @@ func pairAmbiguity(l, r *endpointRef) (EndpointAmbiguity, bool) {
 }
 
 // endpointConflicts is what two overlapping endpoints disagree on.
-func endpointConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+func endpointConflicts(l, r policy.Endpoint) []string {
 	switch lh, rh := l.Host != "", r.Host != ""; {
 	case lh && !rh:
 		return looserHostConflicts(l, r)
@@ -227,7 +226,7 @@ type ambiguityIndex struct {
 	keys map[string]bool
 }
 
-func indexAmbiguities(ctx context.Context, rules map[string]v1.NetworkPolicyRule) (*ambiguityIndex, error) {
+func indexAmbiguities(ctx context.Context, rules map[string]policy.Rule) (*ambiguityIndex, error) {
 	eps := endpointRefs(rules, nil)
 	list, err := scanAmbiguities(ctx, eps, nil, nil)
 	if err != nil {
@@ -244,12 +243,12 @@ func indexAmbiguities(ctx context.Context, rules map[string]v1.NetworkPolicyRule
 }
 
 // newIn are after's ambiguities that the indexed policy does not have.
-func (x *ambiguityIndex) newIn(ctx context.Context, after map[string]v1.NetworkPolicyRule) ([]EndpointAmbiguity, error) {
+func (x *ambiguityIndex) newIn(ctx context.Context, after map[string]policy.Rule) ([]EndpointAmbiguity, error) {
 	return scanAmbiguities(ctx, endpointRefs(after, x.refs), x.refs, x.keys)
 }
 
 // endpointSelector is host:ports[path] (OpenShell's endpoint_selector).
-func endpointSelector(e v1.PolicyNetworkEndpoint) string {
+func endpointSelector(e policy.Endpoint) string {
 	host := e.Host
 	if host == "" {
 		host = "<any-host>"
@@ -258,7 +257,7 @@ func endpointSelector(e v1.PolicyNetworkEndpoint) string {
 }
 
 // effectivePorts are Ports (without 0) or else Port, sorted.
-func effectivePorts(e v1.PolicyNetworkEndpoint) []uint32 {
+func effectivePorts(e policy.Endpoint) []uint32 {
 	var ports []uint32
 	if len(e.Ports) == 0 {
 		if e.Port > 0 {
@@ -275,7 +274,7 @@ func effectivePorts(e v1.PolicyNetworkEndpoint) []uint32 {
 	return ports
 }
 
-func overlappingPorts(l, r v1.PolicyNetworkEndpoint) []uint32 {
+func overlappingPorts(l, r policy.Endpoint) []uint32 {
 	return sharedPorts(effectivePorts(l), effectivePorts(r))
 }
 
@@ -308,7 +307,7 @@ func debugValue(v any) string {
 	return fmt.Sprint(v)
 }
 
-func connectionConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+func connectionConflicts(l, r policy.Endpoint) []string {
 	var out []string
 	if a, b := isExplicitTCP(l.Protocol), isExplicitTCP(r.Protocol); a != b {
 		out = append(out, conflict("transparent_tcp_eligible", a, b))
@@ -336,12 +335,12 @@ func looser(field string, narrower, broader any) string {
 
 // looserHostConflicts is OpenShell's less_restrictive_host_override_conflicts:
 // an endpoint naming a host over a hostless one.
-func looserHostConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
+func looserHostConflicts(narrower, broader policy.Endpoint) []string {
 	var out []string
 	if !isL7(broader.Protocol) && isExplicitTCP(narrower.Protocol) && !isExplicitTCP(broader.Protocol) {
 		out = append(out, looser("protocol", narrower.Protocol, broader.Protocol))
 	}
-	if normalizedTLS(narrower.TLS) == int32(v1.NetworkTLSModeSkip) && normalizedTLS(broader.TLS) != int32(v1.NetworkTLSModeSkip) {
+	if normalizedTLS(narrower.TLS) == int32(policy.TLSModeSkip) && normalizedTLS(broader.TLS) != int32(policy.TLSModeSkip) {
 		out = append(out, looser("tls", "skip", "terminate"))
 	}
 	return append(out, looserConflicts(narrower, broader)...)
@@ -350,7 +349,7 @@ func looserHostConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
 // looserConflicts is OpenShell's less_restrictive_request_pipeline_conflicts:
 // the more selective endpoint keeps the broader one's inspection, its
 // enforcement and hardening, and its credential transformations.
-func looserConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
+func looserConflicts(narrower, broader policy.Endpoint) []string {
 	if !isL7(broader.Protocol) {
 		return nil
 	}
@@ -362,7 +361,7 @@ func looserConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
 	if !preservesL7Protocol(narrower, broader) {
 		return append(out, looser("protocol", narrower.Protocol, broader.Protocol))
 	}
-	if normalizedEnforcement(broader.Enforcement) == int32(v1.NetworkEnforcementModeEnforce) && normalizedEnforcement(narrower.Enforcement) != int32(v1.NetworkEnforcementModeEnforce) {
+	if normalizedEnforcement(broader.Enforcement) == int32(policy.EnforcementEnforce) && normalizedEnforcement(narrower.Enforcement) != int32(policy.EnforcementEnforce) {
 		out = append(out, looser("enforcement", "audit", "enforce"))
 	}
 	if narrower.AllowEncodedSlash && !broader.AllowEncodedSlash {
@@ -390,7 +389,7 @@ func looserConflicts(narrower, broader v1.PolicyNetworkEndpoint) []string {
 // preservesL7Protocol is OpenShell's override_preserves_l7_protocol: another
 // HTTP protocol keeps what a broader REST endpoint matches (method, path,
 // query), and another broader HTTP endpoint's only when it has no deny rules.
-func preservesL7Protocol(narrower, broader v1.PolicyNetworkEndpoint) bool {
+func preservesL7Protocol(narrower, broader policy.Endpoint) bool {
 	switch {
 	case !isL7(narrower.Protocol):
 		return false
@@ -402,7 +401,7 @@ func preservesL7Protocol(narrower, broader v1.PolicyNetworkEndpoint) bool {
 
 // credentialTransformConflicts: signing and rewrites apply to every request
 // forwarded on the connection, so overlapping endpoints must agree on them.
-func credentialTransformConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+func credentialTransformConflicts(l, r policy.Endpoint) []string {
 	var out []string
 	push := func(field string, a, b any) {
 		if a != b {
@@ -419,7 +418,7 @@ func credentialTransformConflicts(l, r v1.PolicyNetworkEndpoint) []string {
 
 // parserOptionConflicts: MCP's protocol versions and GraphQL's persisted
 // queries.
-func parserOptionConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+func parserOptionConflicts(l, r policy.Endpoint) []string {
 	var out []string
 	if strings.EqualFold(l.Protocol, "mcp") && strings.EqualFold(r.Protocol, "mcp") {
 		if a, b := mcpVersions(l), mcpVersions(r); !slices.Equal(a, b) {
@@ -439,14 +438,14 @@ func parserOptionConflicts(l, r v1.PolicyNetworkEndpoint) []string {
 
 // mcpVersions are the versions an MCP endpoint takes, OpenShell's default
 // when none are set.
-func mcpVersions(e v1.PolicyNetworkEndpoint) []string {
+func mcpVersions(e policy.Endpoint) []string {
 	if e.Mcp == nil || len(e.Mcp.Versions) == 0 {
 		return []string{"2025-11-25"}
 	}
 	return normalizedStrings(e.Mcp.Versions)
 }
 
-func persistedQueries(e v1.PolicyNetworkEndpoint) string {
+func persistedQueries(e policy.Endpoint) string {
 	if e.PersistedQueries == "" {
 		return "deny"
 	}
@@ -456,11 +455,11 @@ func persistedQueries(e v1.PolicyNetworkEndpoint) string {
 // contributesRequestMetadata is OpenShell's
 // endpoint_contributes_request_pipeline_metadata: a plain L4 endpoint
 // authorizes a destination but does not compete for request handling.
-func contributesRequestMetadata(e v1.PolicyNetworkEndpoint) bool {
-	return e.Protocol != "" && !isExplicitTCP(e.Protocol) || len(e.AllowedIPs) > 0 || e.TLS != v1.NetworkTLSModeUnspecified || e.CredentialBinding != nil
+func contributesRequestMetadata(e policy.Endpoint) bool {
+	return e.Protocol != "" && !isExplicitTCP(e.Protocol) || len(e.AllowedIPs) > 0 || e.TLS != policy.TLSModeUnspecified || e.CredentialBinding != nil
 }
 
-func requestConflicts(l, r v1.PolicyNetworkEndpoint) []string {
+func requestConflicts(l, r policy.Endpoint) []string {
 	var out []string
 	push := func(field string, a, b any) {
 		if a != b {
@@ -501,23 +500,23 @@ func normalizedRequestProtocol(p string) string {
 }
 
 // normalizedTLS: skip, or else unspecified (unknown values as they are).
-func normalizedTLS(v v1.NetworkTLSMode) int32 {
+func normalizedTLS(v policy.TLSMode) int32 {
 	switch {
-	case v == v1.NetworkTLSModeSkip:
-		return int32(v1.NetworkTLSModeSkip)
-	case v >= v1.NetworkTLSModeUnspecified && v <= v1.NetworkTLSModePassthrough:
-		return int32(v1.NetworkTLSModeUnspecified)
+	case v == policy.TLSModeSkip:
+		return int32(policy.TLSModeSkip)
+	case v >= policy.TLSModeUnspecified && v <= policy.TLSModePassthrough:
+		return int32(policy.TLSModeUnspecified)
 	}
 	return int32(v)
 }
 
 // normalizedEnforcement: enforce, or else audit (OpenShell's default).
-func normalizedEnforcement(v v1.NetworkEnforcementMode) int32 {
+func normalizedEnforcement(v policy.EnforcementMode) int32 {
 	switch {
-	case v == v1.NetworkEnforcementModeEnforce:
-		return int32(v1.NetworkEnforcementModeEnforce)
-	case v >= v1.NetworkEnforcementModeUnspecified && v <= v1.NetworkEnforcementModeAudit:
-		return int32(v1.NetworkEnforcementModeAudit)
+	case v == policy.EnforcementEnforce:
+		return int32(policy.EnforcementEnforce)
+	case v >= policy.EnforcementUnspecified && v <= policy.EnforcementAudit:
+		return int32(policy.EnforcementAudit)
 	}
 	return int32(v)
 }
@@ -534,7 +533,7 @@ func normalizedStrings(values []string) []string {
 	return out
 }
 
-func bindingProvider(e v1.PolicyNetworkEndpoint) string {
+func bindingProvider(e policy.Endpoint) string {
 	if e.CredentialBinding == nil {
 		return ""
 	}
@@ -552,14 +551,14 @@ func isJSONRPCFamily(p string) bool {
 	return strings.EqualFold(p, "json-rpc") || strings.EqualFold(p, "mcp")
 }
 
-func strictToolNames(e v1.PolicyNetworkEndpoint) bool {
+func strictToolNames(e policy.Endpoint) bool {
 	if e.Mcp == nil || e.Mcp.StrictToolNames == nil {
 		return true
 	}
 	return *e.Mcp.StrictToolNames
 }
 
-func websocketGraphQLPolicy(e v1.PolicyNetworkEndpoint) bool {
+func websocketGraphQLPolicy(e policy.Endpoint) bool {
 	for _, r := range e.Rules {
 		if a := r.Allow; a != nil && (a.OperationType != "" || a.OperationName != "" || len(a.Fields) > 0) {
 			return true

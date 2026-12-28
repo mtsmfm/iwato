@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"iwato/internal/policy"
 	"iwato/presets"
@@ -132,20 +131,6 @@ func withoutProvider(rules map[string]policy.Rule, provider string) (out map[str
 		out[k] = r
 	}
 	return out, changed
-}
-
-// boundProviders are the providers the rules bind.
-func boundProviders(rules map[string]policy.Rule) []string {
-	var out []string
-	for _, r := range rules {
-		for _, e := range r.Endpoints {
-			if e.CredentialBinding != nil && !slices.Contains(out, e.CredentialBinding.Provider) {
-				out = append(out, e.CredentialBinding.Provider)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // credentialHost: the endpoint is on one of the hosts the profile's
@@ -291,62 +276,8 @@ type providerPolicyRuntime interface {
 	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]policy.Rule) (PolicyChange, error)
 }
 
-// listProvidersFor lists the providers (the fake's in the fake).
-func (o *OpenShell) listProvidersFor(ctx context.Context) ([]ProviderInfo, map[string][]string, error) {
-	if o.providerList != nil {
-		return o.providerList(ctx)
-	}
-	return o.ListProviders(ctx)
-}
-
 // errNoChange: the change leaves the policy as it is.
 var errNoChange = errors.New("no change")
-
-func (o *OpenShell) AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]policy.Rule) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Attach provider "+provider, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
-		if _, bound := withoutProvider(cur, provider); bound {
-			return nil, errNoChange
-		}
-		for _, k := range slices.Sorted(maps.Keys(rules)) {
-			r := cloneRule(rules[k])
-			r.Name = freeRuleName(cur, k)
-			cur[r.Name] = r
-		}
-		return cur, nil
-	})
-	if errors.Is(err, errNoChange) {
-		return PolicyChange{}, nil
-	}
-	return change, err
-}
-
-func (o *OpenShell) RemoveProvider(ctx context.Context, w Sandbox, provider string) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Detach provider "+provider, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
-		out, changed := withoutProvider(cur, provider)
-		if !changed {
-			return nil, errNoChange
-		}
-		return out, nil
-	})
-	if errors.Is(err, errNoChange) {
-		return PolicyChange{}, nil
-	}
-	return change, err
-}
-
-func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]policy.Rule) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Change the tools provider "+provider+" allows", func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
-		out, changed := withProviderEndpoints(cur, provider, want)
-		if !changed {
-			return nil, errNoChange
-		}
-		return out, nil
-	})
-	if errors.Is(err, errNoChange) {
-		return PolicyChange{}, nil
-	}
-	return change, err
-}
 
 // withProviderEndpoints gives each MCP endpoint bound to provider the
 // rules and MCP options of the endpoint in want on the same host, ports
@@ -383,31 +314,4 @@ func withProviderEndpoints(rules map[string]policy.Rule, provider string, want m
 		out[r.Name] = r
 	}
 	return out, true
-}
-
-func (o *OpenShell) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error) {
-	return o.providerChange(ctx, w, "binding", bindingMessage(b), func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
-		return setBinding(cur, b)
-	})
-}
-
-// providerChange commits and applies change, checked with the providers'
-// rules first as an approval is.
-func (o *OpenShell) providerChange(ctx context.Context, w Sandbox, kind, message string, change func(map[string]policy.Rule) (map[string]policy.Rule, error)) (PolicyChange, error) {
-	note := noteOf(ctx, message)
-	note.Kind = kind
-	version, err := o.changePolicy(ctx, w, note, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
-		next, err := change(cloneRules(cur))
-		if err != nil {
-			return nil, err
-		}
-		if err := o.checkWithProviders(ctx, w, cur, next); err != nil {
-			return nil, err
-		}
-		return next, nil
-	})
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	return o.withVersion(ctx, w, PolicyChange{Kind: kind, Version: version, At: time.Now().Unix()}), nil
 }

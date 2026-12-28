@@ -6,11 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // TestRecreateFake recreates through the endpoint on the fake runtime:
@@ -70,10 +69,10 @@ func TestRecreateFake(t *testing.T) {
 	if err := d.Delete(ctx, sb, false); err != nil {
 		t.Fatal(err)
 	}
-	bad := v1.PolicyNetworkEndpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Path: "/**", Protocol: "rest", Enforcement: v1.NetworkEnforcementModeAudit, Access: v1.NetworkAccessPresetReadOnly}
-	carry, err := newCarriedPolicy(map[string]v1.NetworkPolicyRule{
-		"audit_github": {Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{bad}},
-		"kept":         {Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{{Host: "kept.example", Port: 443, Ports: []uint32{443}}}},
+	bad := policy.Endpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Path: "/**", Protocol: "rest", Enforcement: policy.EnforcementAudit, Access: policy.AccessReadOnly}
+	carry, err := newCarriedPolicy(map[string]policy.Rule{
+		"audit_github": {Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{bad}},
+		"kept":         {Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{{Host: "kept.example", Port: 443, Ports: []uint32{443}}}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

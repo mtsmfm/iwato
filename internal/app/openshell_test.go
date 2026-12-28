@@ -7,35 +7,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"iwato/internal/agentsmd"
 	"iwato/internal/termd"
 )
-
-func TestSandboxPolicyAllowsNoNetworkAndWritesTheHome(t *testing.T) {
-	w := newSandbox("dev")
-	p := sandboxPolicy(w)
-	if len(p.NetworkPolicies) != 0 {
-		t.Fatalf("network allowed: %+v", p.NetworkPolicies)
-	}
-	// An older sandbox's path outside the home stays writable (Start's
-	// automatic re-creation) until the owner recreates it.
-	w.LegacyPersist = []string{"/work"}
-	if !slices.Contains(sandboxPolicy(w).Filesystem.ReadWrite, "/work") {
-		t.Fatalf("an older sandbox's persisted path is not writable: %v", sandboxPolicy(w).Filesystem.ReadWrite)
-	}
-	for _, dir := range []string{homeDir, "/tmp"} {
-		if !strings.Contains(strings.Join(p.Filesystem.ReadWrite, " "), dir) {
-			t.Fatalf("%s is not writable: %v", dir, p.Filesystem.ReadWrite)
-		}
-	}
-	if !p.Filesystem.IncludeWorkdir {
-		t.Fatal("the workspace is not writable")
-	}
-}
 
 // The sandbox image gives no sudo and assumes no egress proxy: OpenShell's
 // policy is the network boundary.
@@ -161,7 +138,7 @@ func TestSandboxImageHasTheDesktopAndEndsAsDev(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimSpace(text), "USER dev\nWORKDIR /sandbox\nCMD [\"/bin/bash\", \"-l\"]") {
 		t.Error("the image must end as dev, in /sandbox")
 	}
-	for _, want := range []string{"LABEL " + daemonLabel + "=" + termd.Path, "/usr/local/lib/iwato/iwato-entrypoint", "/run/iwato/mitm-ca.pem"} {
+	for _, want := range []string{"LABEL iwato.entrypoint=" + termd.Path, "/usr/local/lib/iwato/iwato-entrypoint", "/run/iwato/mitm-ca.pem"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}

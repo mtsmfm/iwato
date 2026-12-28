@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iwato/internal/policy"
 	"log"
 	"maps"
 	"net/http"
@@ -15,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	sb "github.com/ai-openshell/sdk-go/proto/sandboxv1"
 	"go.yaml.in/yaml/v3"
@@ -136,7 +136,7 @@ func encodeYAML(v any) (string, error) {
 }
 
 // policyRulesYAML renders a revision's rules as the editor shows them.
-func policyRulesYAML(rules map[string]v1.NetworkPolicyRule) (string, error) {
+func policyRulesYAML(rules map[string]policy.Rule) (string, error) {
 	doc := policyYAMLDoc{NetworkPolicies: map[string]presetRuleDoc{}}
 	for name, r := range rules {
 		d := presetRuleDoc{Endpoints: []boundEndpointDoc{}, Binaries: []binaryDoc{}}
@@ -153,7 +153,7 @@ func policyRulesYAML(rules map[string]v1.NetworkPolicyRule) (string, error) {
 
 // policyFixedYAML renders the parts of a policy fixed at creation ("" for
 // none).
-func policyFixedYAML(p *v1.SandboxPolicy) (string, error) {
+func policyFixedYAML(p *policy.SandboxPolicy) (string, error) {
 	if p == nil {
 		return "", nil
 	}
@@ -191,7 +191,7 @@ func policyFixedYAML(p *v1.SandboxPolicy) (string, error) {
 // policyEndpointDoc is an endpoint in the YAML format of presets and
 // profiles (endpointDoc). The gateway's markers (advisor_proposed,
 // provider_credentialed) and a provider's binding are not in it.
-func policyEndpointDoc(e v1.PolicyNetworkEndpoint) endpointDoc {
+func policyEndpointDoc(e policy.Endpoint) endpointDoc {
 	d := endpointDoc{Host: e.Host, Path: e.Path, Protocol: e.Protocol,
 		TLS:         enumName(tlsModes, sb.NetworkTlsMode(e.TLS), int32(e.TLS)),
 		Access:      enumName(accessPresets, sb.NetworkAccessPreset(e.Access), int32(e.Access)),
@@ -205,7 +205,7 @@ func policyEndpointDoc(e v1.PolicyNetworkEndpoint) endpointDoc {
 	} else {
 		d.Ports = ports
 	}
-	matchers := func(in map[string]v1.L7QueryMatcher) map[string]matcherDoc {
+	matchers := func(in map[string]policy.QueryMatcher) map[string]matcherDoc {
 		if len(in) == 0 {
 			return nil
 		}
@@ -249,14 +249,14 @@ func policyEndpointDoc(e v1.PolicyNetworkEndpoint) endpointDoc {
 
 // policyEndpoint is the endpoint the proto (endpointDoc.proto) says, in
 // the SDK's types, with every field the format has.
-func policyEndpoint(e *sb.NetworkEndpoint) v1.PolicyNetworkEndpoint {
+func policyEndpoint(e *sb.NetworkEndpoint) policy.Endpoint {
 	x := profileEndpoint(e)
 	// profileEndpoint keeps the allow rules' request fields only.
 	x.Rules = nil
 	for _, r := range e.GetRules() {
-		rule := v1.L7Rule{}
+		rule := policy.L7Rule{}
 		if a := r.GetAllow(); a != nil {
-			rule.Allow = &v1.L7Allow{Method: a.GetMethod(), Path: a.GetPath(), Command: a.GetCommand(), Query: queryMatchers(a.GetQuery()), OperationType: a.GetOperationType(),
+			rule.Allow = &policy.L7Allow{Method: a.GetMethod(), Path: a.GetPath(), Command: a.GetCommand(), Query: queryMatchers(a.GetQuery()), OperationType: a.GetOperationType(),
 				OperationName: a.GetOperationName(), Fields: slices.Clone(a.GetFields()), Params: queryMatchers(a.GetParams())}
 		}
 		x.Rules = append(x.Rules, rule)
@@ -265,7 +265,7 @@ func policyEndpoint(e *sb.NetworkEndpoint) v1.PolicyNetworkEndpoint {
 		x.DenyRules[i].Command, x.DenyRules[i].Params = d.GetCommand(), queryMatchers(d.GetParams())
 	}
 	for k, op := range e.GetGraphqlPersistedQueries() {
-		x.GraphqlPersistedQueries[k] = v1.GraphqlOperation{OperationType: op.GetOperationType(), OperationName: op.GetOperationName(), Fields: slices.Clone(op.GetFields())}
+		x.GraphqlPersistedQueries[k] = policy.GraphQLOperation{OperationType: op.GetOperationType(), OperationName: op.GetOperationName(), Fields: slices.Clone(op.GetFields())}
 	}
 	if m := e.GetMcp(); m != nil {
 		x.Mcp = &types.McpOptions{Versions: slices.Clone(m.GetVersions()), StrictToolNames: m.StrictToolNames, AllowAllKnownMcpMethods: m.AllowAllKnownMcpMethods}
@@ -282,7 +282,7 @@ func policyEndpoint(e *sb.NetworkEndpoint) v1.PolicyNetworkEndpoint {
 // parsePolicyYAML reads the editor's YAML: one document with
 // network_policies. Unknown fields are errors. The rules' contents are
 // checked by checkPolicyYAMLRule (the changed ones).
-func parsePolicyYAML(b []byte) (map[string]v1.NetworkPolicyRule, error) {
+func parsePolicyYAML(b []byte) (map[string]policy.Rule, error) {
 	bad := func(err error) error {
 		return errCode("policy_yaml_invalid", map[string]any{"detail": err.Error()}, "YAML を読めません: "+err.Error())
 	}
@@ -305,14 +305,14 @@ func parsePolicyYAML(b []byte) (map[string]v1.NetworkPolicyRule, error) {
 	if len(doc.NetworkPolicies) > 500 {
 		return nil, bad(errors.New("規則は 500 個までです"))
 	}
-	rules := map[string]v1.NetworkPolicyRule{}
+	rules := map[string]policy.Rule{}
 	for key, d := range doc.NetworkPolicies {
 		if d.Name != "" && d.Name != key {
 			return nil, bad(fmt.Errorf("規則 %s: name は書かないか、キーと同じにしてください", key))
 		}
-		rule := v1.NetworkPolicyRule{Name: key}
+		rule := policy.Rule{Name: key}
 		for _, b := range d.Binaries {
-			rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b.Path})
+			rule.Binaries = append(rule.Binaries, policy.Binary{Path: b.Path})
 		}
 		for i, e := range d.Endpoints {
 			if e.CredentialBinding != nil && e.CredentialBinding.Provider == "" {
@@ -331,7 +331,7 @@ func parsePolicyYAML(b []byte) (map[string]v1.NetworkPolicyRule, error) {
 
 // checkPolicyYAMLRule checks an added or changed rule's shape, as a
 // preset's rules are checked.
-func checkPolicyYAMLRule(name string, r v1.NetworkPolicyRule) error {
+func checkPolicyYAMLRule(name string, r policy.Rule) error {
 	bad := func(msg string) error {
 		return errCode("policy_yaml_rule_invalid", map[string]any{"rule": name, "detail": msg}, "規則 "+name+": "+msg)
 	}
@@ -374,7 +374,7 @@ func checkPolicyYAMLRule(name string, r v1.NetworkPolicyRule) error {
 // gateway's markers and with the ports as a set. MCP's flags are compared
 // as written (unset means true to OpenShell, which prunedJSON would not
 // tell from false).
-func canonEndpoint(e v1.PolicyNetworkEndpoint) string {
+func canonEndpoint(e policy.Endpoint) string {
 	e.Ports, e.Port = effectivePorts(e), 0
 	e.AdvisorProposed, e.ProviderCredentialed, e.CredentialBinding = false, false, nil
 	flag := func(b *bool) string {
@@ -393,13 +393,13 @@ func canonEndpoint(e v1.PolicyNetworkEndpoint) string {
 
 // sameYAMLRule: the rule reads the same in the editor (samePresetRule,
 // with the endpoints compared as canonEndpoint does too).
-func sameYAMLRule(a, b v1.NetworkPolicyRule) bool {
+func sameYAMLRule(a, b policy.Rule) bool {
 	// sameYAMLRuleJSON is slow over a whole policy.
 	return reflect.DeepEqual(yamlNorm(a), yamlNorm(b)) || sameYAMLRuleJSON(a, b)
 }
 
-func sameYAMLRuleJSON(a, b v1.NetworkPolicyRule) bool {
-	canon := func(r v1.NetworkPolicyRule) []string {
+func sameYAMLRuleJSON(a, b policy.Rule) bool {
+	canon := func(r policy.Rule) []string {
 		var out []string
 		for _, e := range r.Endpoints {
 			out = append(out, canonEndpoint(e))
@@ -412,11 +412,11 @@ func sameYAMLRuleJSON(a, b v1.NetworkPolicyRule) bool {
 
 // yamlNorm takes out of a rule what sameYAMLRule ignores, in the same way,
 // but keeps the order: rules equal after it read the same.
-func yamlNorm(r v1.NetworkPolicyRule) v1.NetworkPolicyRule {
+func yamlNorm(r policy.Rule) policy.Rule {
 	r = cloneRule(r)
 	r.Name = ""
-	slices.SortFunc(r.Binaries, func(x, y v1.PolicyNetworkBinary) int { return strings.Compare(x.Path, y.Path) })
-	r.Binaries = slices.CompactFunc(r.Binaries, func(x, y v1.PolicyNetworkBinary) bool { return x.Path == y.Path })
+	slices.SortFunc(r.Binaries, func(x, y policy.Binary) int { return strings.Compare(x.Path, y.Path) })
+	r.Binaries = slices.CompactFunc(r.Binaries, func(x, y policy.Binary) bool { return x.Path == y.Path })
 	for i := range r.Endpoints {
 		e := &r.Endpoints[i]
 		e.Ports, e.Port = effectivePorts(*e), 0
@@ -427,7 +427,7 @@ func yamlNorm(r v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 
 // sameEndpointPlace: the same host, ports and path (where a credential
 // goes, whatever else of the endpoint changes).
-func sameEndpointPlace(a, b v1.PolicyNetworkEndpoint) bool {
+func sameEndpointPlace(a, b policy.Endpoint) bool {
 	pa, pb := slices.Sorted(slices.Values(effectivePorts(a))), slices.Sorted(slices.Values(effectivePorts(b)))
 	return strings.EqualFold(a.Host, b.Host) && a.Path == b.Path && slices.Equal(slices.Compact(pa), slices.Compact(pb))
 }
@@ -436,10 +436,10 @@ func sameEndpointPlace(a, b v1.PolicyNetworkEndpoint) bool {
 // rules left as they were are the gateway's, as it gave them; a changed
 // rule keeps the gateway's markers on the endpoints it did not change.
 // Bindings are the YAML's.
-func policyYAMLPlan(old, edited map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, PolicyYAMLDiff) {
-	out := map[string]v1.NetworkPolicyRule{}
+func policyYAMLPlan(old, edited map[string]policy.Rule) (map[string]policy.Rule, PolicyYAMLDiff) {
+	out := map[string]policy.Rule{}
 	diff := PolicyYAMLDiff{Added: []PolicyYAMLRule{}, Removed: []PolicyYAMLRule{}, Changed: []PolicyYAMLRule{}, Bound: []PolicyYAMLBinding{}, Unbound: []PolicyYAMLBinding{}}
-	view := func(name string, r v1.NetworkPolicyRule) PolicyYAMLRule {
+	view := func(name string, r policy.Rule) PolicyYAMLRule {
 		v := PolicyYAMLRule{Name: name, Hosts: []string{}}
 		for _, e := range r.Endpoints {
 			h := e.Host + ":" + joinPorts(endpointPorts(e))
@@ -462,7 +462,7 @@ func policyYAMLPlan(old, edited map[string]v1.NetworkPolicyRule) (map[string]v1.
 			diff.Changed = append(diff.Changed, view(name, r))
 			r = cloneRule(r)
 			for i, e := range r.Endpoints {
-				if j := slices.IndexFunc(was.Endpoints, func(x v1.PolicyNetworkEndpoint) bool { return canonEndpoint(x) == canonEndpoint(e) }); j >= 0 {
+				if j := slices.IndexFunc(was.Endpoints, func(x policy.Endpoint) bool { return canonEndpoint(x) == canonEndpoint(e) }); j >= 0 {
 					r.Endpoints[i].AdvisorProposed = was.Endpoints[j].AdvisorProposed
 				}
 			}
@@ -470,10 +470,10 @@ func policyYAMLPlan(old, edited map[string]v1.NetworkPolicyRule) (map[string]v1.
 		out[name] = r
 	}
 	// The bindings of rule in from that against does not have.
-	gone := func(rule string, from, against []v1.PolicyNetworkEndpoint) []PolicyYAMLBinding {
+	gone := func(rule string, from, against []policy.Endpoint) []PolicyYAMLBinding {
 		var list []PolicyYAMLBinding
 		for _, e := range from {
-			if e.CredentialBinding != nil && !slices.ContainsFunc(against, func(x v1.PolicyNetworkEndpoint) bool {
+			if e.CredentialBinding != nil && !slices.ContainsFunc(against, func(x policy.Endpoint) bool {
 				return bindingProvider(x) == bindingProvider(e) && sameEndpointPlace(x, e)
 			}) {
 				list = append(list, PolicyYAMLBinding{Rule: rule, Host: endpointLabel(e.Host, endpointPorts(e)), Path: e.Path, Provider: bindingProvider(e)})
@@ -495,10 +495,10 @@ func policyYAMLPlan(old, edited map[string]v1.NetworkPolicyRule) (map[string]v1.
 
 // checkYAMLBindings refuses what POST policy/binding refuses, for the
 // bound endpoints a save adds or changes (touched names their rules).
-func (s *Server) checkYAMLBindings(ctx context.Context, sb Sandbox, old, rules map[string]v1.NetworkPolicyRule, touched []string) error {
+func (s *Server) checkYAMLBindings(ctx context.Context, sb Sandbox, old, rules map[string]policy.Rule, touched []string) error {
 	for _, name := range touched {
 		for _, e := range rules[name].Endpoints {
-			if e.CredentialBinding == nil || slices.ContainsFunc(old[name].Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
+			if e.CredentialBinding == nil || slices.ContainsFunc(old[name].Endpoints, func(x policy.Endpoint) bool {
 				return bindingProvider(x) == bindingProvider(e) && canonEndpoint(x) == canonEndpoint(e)
 			}) {
 				continue
@@ -518,35 +518,16 @@ func (s *Server) checkYAMLBindings(ctx context.Context, sb Sandbox, old, rules m
 // whole. OpenShell and Fake implement it.
 type policyYAMLRuntime interface {
 	// LatestPolicy is the latest revision, with its policy.
-	LatestPolicy(context.Context, Sandbox) (*v1.PolicyStatusResult, error)
+	LatestPolicy(context.Context, Sandbox) (*policy.Status, error)
 	// ReplacePolicyRules makes a revision of the latest one with rules as
 	// its network_policies, unless the latest is no longer version.
-	ReplacePolicyRules(ctx context.Context, sb Sandbox, version uint32, rules map[string]v1.NetworkPolicyRule) (PolicyChange, error)
+	ReplacePolicyRules(ctx context.Context, sb Sandbox, version uint32, rules map[string]policy.Rule) (PolicyChange, error)
 }
 
 // errPolicyStale: the policy moved on since the YAML was loaded.
 func errPolicyStale(loaded, now uint32) error {
 	return errCode("policy_yaml_stale", map[string]any{"loaded": loaded, "version": now},
 		fmt.Sprintf("読み込んだ後でポリシーが変わりました (版 %d → 版 %d)。読み込み直してください。", loaded, now))
-}
-
-func (o *OpenShell) LatestPolicy(ctx context.Context, w Sandbox) (*v1.PolicyStatusResult, error) {
-	return o.latestPolicy(ctx, w)
-}
-
-func (o *OpenShell) ReplacePolicyRules(ctx context.Context, w Sandbox, version uint32, rules map[string]v1.NetworkPolicyRule) (PolicyChange, error) {
-	sync, err := o.syncStore(ctx, w)
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	if now := sync.latest.Revision.Version; now != version {
-		return PolicyChange{}, errPolicyStale(version, now)
-	}
-	v, err := o.commitPolicy(ctx, w, sync, rules, noteOf(ctx, "Edit the policy as YAML"))
-	if err != nil {
-		return PolicyChange{}, err
-	}
-	return o.withVersion(ctx, w, PolicyChange{Kind: "edit", Version: v, At: time.Now().Unix()}), nil
 }
 
 // yamlNote is a YAML save's commit message.
@@ -583,7 +564,7 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 			fail(w, 409, safeCLIError(err))
 			return
 		}
-		var rules map[string]v1.NetworkPolicyRule
+		var rules map[string]policy.Rule
 		if st.Revision.Policy != nil {
 			rules = st.Revision.Policy.NetworkPolicies
 		}
@@ -629,7 +610,7 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 		failErr(w, 409, errPolicyStale(body.Version, st.Revision.Version))
 		return
 	}
-	var old map[string]v1.NetworkPolicyRule
+	var old map[string]policy.Rule
 	if st.Revision.Policy != nil {
 		old = st.Revision.Policy.NetworkPolicies
 	}
@@ -639,7 +620,7 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 		return
 	}
 	touched := diff.touched()
-	changed := map[string]v1.NetworkPolicyRule{}
+	changed := map[string]policy.Rule{}
 	for _, name := range touched {
 		if err := checkPolicyYAMLRule(name, rules[name]); err != nil {
 			failErr(w, 400, err)

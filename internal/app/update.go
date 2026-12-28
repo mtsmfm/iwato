@@ -181,8 +181,6 @@ type UpdateBuild struct {
 	Built   string `json:"built,omitempty"`
 	PR      int    `json:"pr,omitempty"`
 	Title   string `json:"title,omitempty"`
-	// Gateway: installing it changes the gateway's image (lists only).
-	Gateway bool `json:"gateway,omitempty"`
 }
 
 func updateBuildOf(m buildMeta) UpdateBuild {
@@ -202,15 +200,8 @@ type UpdateView struct {
 	Edge *UpdateBuild `json:"edge,omitempty"`
 	Gone bool         `json:"gone,omitempty"`
 	// Supported: the release has a binary for this OS and architecture.
-	Supported bool `json:"supported"`
-	// Gateway: the update changes the gateway's image, so OpenShell
-	// restarts the running sandboxes (Restart).
-	Gateway bool     `json:"gateway,omitempty"`
-	Restart []string `json:"restart,omitempty"`
-	// Recreate: with a new gateway image, sandboxes keep their supervisor
-	// until recreated (WSLc; runtimePinner).
-	Recreate bool   `json:"recreate,omitempty"`
-	Checked  string `json:"checked,omitempty"`
+	Supported bool   `json:"supported"`
+	Checked   string `json:"checked,omitempty"`
 	// CheckFailed is the last check's failure (English, as logged).
 	CheckFailed string `json:"checkFailed,omitempty"`
 	// Phase: downloading, restarting or failed (Code, Params, Message).
@@ -861,30 +852,12 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v := u.view()
-	m, e := u.available(), u.edgeBuild()
-	if v.Phase == "" && (m != nil || e != nil) {
-		ctx, cancel := timeout(r.Context(), 15*time.Second)
-		defer cancel()
-		changes := s.gatewayChanges(ctx)
-		if m != nil {
-			v.Gateway = changes(*m)
-		}
-		if e != nil && v.Edge != nil {
-			v.Edge.Gateway = changes(*e)
-		}
-		if v.Gateway || (v.Edge != nil && v.Edge.Gateway) {
-			v.Restart = s.runningSandboxes(ctx)
-			v.Recreate = s.pinsRuntime()
-		}
-	}
 	jsonResponse(w, 200, v)
 }
 
 // UpdatePRs answers GET /api/update/prs.
 type UpdatePRs struct {
-	Builds   []UpdateBuild `json:"builds"`
-	Restart  []string      `json:"restart,omitempty"`
-	Recreate bool          `json:"recreate,omitempty"`
+	Builds []UpdateBuild `json:"builds"`
 }
 
 func (s *Server) handleUpdatePRs(w http.ResponseWriter, r *http.Request, u *selfUpdate) {
@@ -899,88 +872,9 @@ func (s *Server) handleUpdatePRs(w http.ResponseWriter, r *http.Request, u *self
 		failCode(w, 502, "update_list", map[string]any{"detail": err.Error()}, "PR のビルドを取得できませんでした: "+err.Error())
 		return
 	}
-	changes := s.gatewayChanges(ctx)
 	out := UpdatePRs{Builds: []UpdateBuild{}}
-	gateway := false
 	for _, m := range metas {
-		b := updateBuildOf(m)
-		b.Gateway = changes(m)
-		gateway = gateway || b.Gateway
-		out.Builds = append(out.Builds, b)
-	}
-	if gateway {
-		out.Restart = s.runningSandboxes(ctx)
-		out.Recreate = s.pinsRuntime()
+		out.Builds = append(out.Builds, updateBuildOf(m))
 	}
 	jsonResponse(w, 200, out)
-}
-
-func (u *selfUpdate) edgeBuild() *buildMeta {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.edge == nil {
-		return nil
-	}
-	m := *u.edge
-	return &m
-}
-
-// gatewayImager is a runtime that can tell the gateway container's image.
-type gatewayImager interface {
-	GatewayImage(ctx context.Context) string
-}
-
-// runtimePinner is a runtime whose sandboxes keep the supervisor and
-// sandbox runtime images they were created with (openshell_runtime.go).
-type runtimePinner interface {
-	PinsRuntime() bool
-}
-
-func (s *Server) pinsRuntime() bool {
-	p, ok := s.rt.(runtimePinner)
-	return ok && p.PinsRuntime()
-}
-
-// gatewayNow is the digest of the gateway container's image (or, when
-// that is unknown, this exe's), "" when unknown.
-func (s *Server) gatewayNow(ctx context.Context) string {
-	now := ""
-	if g, ok := s.rt.(gatewayImager); ok {
-		now = imageDigest(g.GatewayImage(ctx))
-	}
-	if now == "" {
-		now = imageDigest(imageRef("iwato-gateway"))
-	}
-	return now
-}
-
-// gatewayChanges tells whether a build's gateway image differs from the present
-// one (gatewayNow); a native runtime has none. OpenShell restarts the running sandboxes when the gateway
-// is recreated.
-func (s *Server) gatewayChanges(ctx context.Context) func(m buildMeta) bool {
-	if _, ok := s.rt.(gatewayImager); !ok {
-		return func(buildMeta) bool { return false }
-	}
-	now := s.gatewayNow(ctx)
-	return func(m buildMeta) bool {
-		next := m.Images["iwato-gateway"]
-		return now == "" || next == "" || now != next
-	}
-}
-
-func imageDigest(ref string) string {
-	if _, d, ok := strings.Cut(ref, "@"); ok && imageIDPattern.MatchString(d) {
-		return d
-	}
-	return ""
-}
-
-func (s *Server) runningSandboxes(ctx context.Context) []string {
-	var names []string
-	for _, sb := range s.sandboxList() {
-		if s.rt.Status(ctx, sb).State == "running" {
-			names = append(names, sb.Name)
-		}
-	}
-	return names
 }

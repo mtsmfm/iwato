@@ -1,37 +1,19 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
-
-// policyAdvisorSetting turns on OpenShell's Policy Advisor: agents get the
-// policy.local API and a guide to propose the network rules they need.
-// OpenShell also drafts proposals from blocked connections on its own.
-const policyAdvisorSetting = "agent_policy_proposals_enabled"
-
-// enablePolicyAdvisor sets the advisor on for every sandbox of the gateway.
-func enablePolicyAdvisor(ctx context.Context, sdk *v1.Client) error {
-	_, err := sdk.Config().Update(ctx, "", &v1.ConfigUpdate{
-		Global:       true,
-		SettingKey:   policyAdvisorSetting,
-		SettingValue: &v1.SettingValue{Type: v1.SettingValueBool, BoolVal: true},
-	})
-	return err
-}
 
 // requestID maps an OpenShell proposal (chunk) ID to the 32 hex digits the
 // UI and the notifier use for pending requests.
@@ -41,7 +23,7 @@ func requestID(chunkID string) string {
 }
 
 // chunkSummary is a proposal in one line: what may reach what, and why.
-func chunkSummary(c v1.PolicyChunk) string {
+func chunkSummary(c policy.Chunk) string {
 	var dests []string
 	if r := c.ProposedRule; r != nil {
 		for _, e := range r.Endpoints {
@@ -62,11 +44,11 @@ func chunkSummary(c v1.PolicyChunk) string {
 				dest += ":" + strings.Join(ports, ",")
 			}
 			switch e.Access {
-			case v1.NetworkAccessPresetReadOnly:
+			case policy.AccessReadOnly:
 				dest += " (読み取りだけ)"
-			case v1.NetworkAccessPresetReadWrite:
+			case policy.AccessReadWrite:
 				dest += " (読み書き)"
-			case v1.NetworkAccessPresetFull:
+			case policy.AccessFull:
 				dest += " (すべて)"
 			}
 			for _, rule := range e.Rules {
@@ -110,160 +92,9 @@ func allowedIPsLabel(host string, ips []string) string {
 	return "解決先 IP を " + list + " に限定 (内部アドレスも許可)"
 }
 
-// Proposals reads the sandbox's policy as the policy tab shows it, all from
-// OpenShell: the proposals (chunks) waiting for the owner (the policy tab,
-// its badge and push notifications count these), the effective policy with
-// each rule's origin (a provider, approved proposals, or by hand), the
-// approved proposals whose rule is gone, and the rejected ones.
-func (o *OpenShell) Proposals(ctx context.Context, w Sandbox) (ProposalView, error) {
-	v := ProposalView{Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}, Limits: proposalLimits, HostGateways: hostGateways}
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return v, err
-	}
-	chunks, err := o.draftChunks(ctx, pol, w.Name)
-	if notFound(err) {
-		o.forgetDraft(w.Name)
-		return v, errCode("sandbox_missing", nil, "サンドボックスがありません")
-	}
-	if err != nil {
-		return v, err
-	}
-	v.Available = true
-	lost := lostProposals(chunks, time.Now())
-	for _, c := range chunks {
-		switch c.Status {
-		case "pending":
-			v.Pending = append(v.Pending, pendingProposal(requestID(c.ID), c))
-		case "rejected":
-			r := rejectedProposal(c)
-			r.Lost = lost[c.ID]
-			v.Rejected = append(v.Rejected, r)
-		}
-	}
-	sort.Slice(v.Pending, func(i, j int) bool { return v.Pending[i].CreatedAt < v.Pending[j].CreatedAt })
-	sort.SliceStable(v.Rejected, func(i, j int) bool {
-		a, b := v.Rejected[i], v.Rejected[j]
-		if a.Lost != b.Lost {
-			return a.Lost
-		}
-		return a.DecidedAt > b.DecidedAt
-	})
-	if len(v.Rejected) > maxRejected {
-		v.Rejected = v.Rejected[:maxRejected]
-	}
-	p, perr := o.currentPolicy(ctx, w)
-	if perr == nil {
-		// The rule each approval writes, with the credentials it carries by default.
-		if p.effective != nil {
-			composed := withProviderRules(p.base, p.effective)
-			for _, c := range chunks {
-				if c.ProposedRule == nil {
-					continue
-				}
-				var pp *PendingProposal
-				if j := slices.IndexFunc(v.Pending, func(x PendingProposal) bool { return x.ID == requestID(c.ID) }); c.Status == "pending" && j >= 0 {
-					pp = &v.Pending[j]
-				} else if j := slices.IndexFunc(v.Rejected, func(x RejectedProposal) bool { return x.ID == requestID(c.ID) }); c.Status == "rejected" && j >= 0 {
-					pp = &v.Rejected[j].PendingProposal
-				}
-				if pp != nil {
-					plan := inheritShadowed(approvedRule(c.RuleName, *c.ProposedRule), composed, nil)
-					pp.Attach, pp.plan = approvalAttach(plan, composed), &plan
-				}
-			}
-		}
-		dropProposedDenials(p, chunks)
-		v.Unlinked = linkChunks(p, chunks)
-		v.Policy = p
-		v.Error = p.composeError
-	} else if !notFound(perr) {
-		v.Error = "ポリシーを読めません: " + safeCLIError(perr)
-	}
-	return v, nil
-}
-
-// maxRejected bounds the rejected proposals listed (OpenShell keeps them
-// all: ClearDraftChunks clears only pending ones).
-const maxRejected = 200
-
-// DecideProposal approves or rejects one pending proposal. The decision
-// carries the digest of the proposal the owner was shown (proposalDigest):
-// a proposal that changed since is refused. An approval then binds to that
-// candidate (its review token), and applies only a rule the page can show
-// whole (proposalUnshown).
-//
-// An approval answers the revision it made, which the sandbox loads at its
-// next settings poll.
-func (o *OpenShell) DecideProposal(ctx context.Context, w Sandbox, action, request, digest string, scope *ProposalScope) (PolicyChange, error) {
-	change, err := o.decideProposal(ctx, w, action, request, digest, scope)
-	if err != nil || action != "approve" {
-		return PolicyChange{}, err
-	}
-	return o.withVersion(ctx, w, change), nil
-}
-
-func (o *OpenShell) decideProposal(ctx context.Context, w Sandbox, action, request, digest string, scope *ProposalScope) (PolicyChange, error) {
-	none := PolicyChange{}
-	if action != "approve" && action != "reject" {
-		return none, errors.New("unsupported proposal decision")
-	}
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return none, err
-	}
-	// Whatever the decision did, the next view reads the decided ones again.
-	defer o.forgetDraft(w.Name)
-	chunk, _, err := draftChunk(ctx, pol, w.Name, request, "pending", "rejected", "approved")
-	if err != nil {
-		return none, err
-	}
-	if chunk == nil {
-		return none, errCode("request_not_found", nil, "この依頼は見つかりません")
-	}
-	// OpenShell approves a rejected chunk too (policy.rs: pending or
-	// rejected), but edits only pending ones.
-	rejected := chunk.Status == "rejected" && action == "approve"
-	if chunk.Status != "pending" && !rejected {
-		return none, errCode("request_decided", nil, "この依頼は決定済みです")
-	}
-	if digest != proposalDigest(*chunk) {
-		return none, errProposalChanged()
-	}
-	if action == "approve" && chunk.ProposedRule != nil {
-		var err error
-		if scope, err = shownScope(*chunk.ProposedRule, scope); err != nil {
-			return none, err
-		}
-	}
-	if rejected && scope.narrows() {
-		return none, errCode("rejected_as_proposed", nil, "却下した提案は OpenShell では提案どおりにしか承認できません")
-	}
-	if action == "reject" {
-		// The reason (which the agent reads back through policy.local)
-		// carries the count so far: the rejected list tells the hits
-		// since from OpenShell's own data.
-		var notes []string
-		if owner, _ := ctx.Value(rejectNoteKey{}).(string); owner != "" {
-			notes = append(notes, owner)
-		}
-		if chunk.ProposedRule != nil {
-			if n := tooManyReason(proposalUnshown(*chunk.ProposedRule)); n != "" {
-				notes = append(notes, n)
-			}
-		}
-		note := strings.Join(notes, "; ")
-		return none, pol.RejectDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID, rejectReason(chunk.HitCount, note))
-	}
-	if chunk.ProposedRule == nil {
-		return none, errCode("proposal_empty", nil, "この提案には規則がありません")
-	}
-	return o.approveChunk(ctx, w, pol, chunk, scope, rejected, digest)
-}
-
 // shownScope is the scope checked against the rule it narrows, which the
 // page must be able to show whole (proposalUnshown).
-func shownScope(proposed v1.NetworkPolicyRule, scope *ProposalScope) (*ProposalScope, error) {
+func shownScope(proposed policy.Rule, scope *ProposalScope) (*ProposalScope, error) {
 	scope, err := scope.against(proposed)
 	if err != nil {
 		return nil, err
@@ -280,27 +111,6 @@ func shownScope(proposed v1.NetworkPolicyRule, scope *ProposalScope) (*ProposalS
 	return scope, nil
 }
 
-// approveChunk approves one proposal and applies the repository's policy
-// with its rule.
-func (o *OpenShell) approveChunk(ctx context.Context, w Sandbox, pol v1.PolicyInterface, chunk *v1.PolicyChunk, scope *ProposalScope, rejected bool, digest string) (PolicyChange, error) {
-	none := PolicyChange{}
-	sync, err := o.syncStore(ctx, w)
-	if err != nil {
-		return none, err
-	}
-	planned := cloneRules(sync.rules)
-	change, err := o.approveInto(ctx, w, pol, planned, chunk, scope, rejected, digest)
-	if err != nil {
-		return none, err
-	}
-	v, err := o.commitPolicy(ctx, w, sync, planned, PolicyNote{Kind: "approve", Message: approvalMessage(change)})
-	if err != nil {
-		return none, fmt.Errorf("OpenShell は提案を承認しましたが、Iwato の規則として適用できませんでした: %w", err)
-	}
-	change.Version = v
-	return change, nil
-}
-
 func approvalMessage(changes ...PolicyChange) string {
 	if len(changes) == 1 {
 		c := changes[0]
@@ -313,112 +123,13 @@ func approvalMessage(changes ...PolicyChange) string {
 	return fmt.Sprintf("Approve %d proposals\n\n%s", len(changes), strings.Join(lines, "\n"))
 }
 
-// approveInto approves a proposal as its own rule (ADR 0022) and adds that
-// rule to rules: the rule approvedRule makes of the (narrowed) proposal. The
-// proposal is first edited into that rule and approved in OpenShell, which
-// adds it under a rule name of its own (the gateway picks one the policy
-// does not have) and marks the proposal approved, so the agent's /wait
-// answers approved; the repository's policy with the rule, committed and
-// applied as a whole by the caller, then replaces OpenShell's merge with the
-// same rule. A rejected proposal cannot be edited: it is approved as
-// proposed, and the repository still gets approvedRule of it.
-func (o *OpenShell) approveInto(ctx context.Context, w Sandbox, pol v1.PolicyInterface, rules map[string]v1.NetworkPolicyRule, chunk *v1.PolicyChunk, scope *ProposalScope, rejected bool, digest string) (PolicyChange, error) {
-	none := PolicyChange{}
-	plan, err := o.approvalPlan(ctx, w, rules, chunk, scope)
-	if err != nil {
-		return none, err
-	}
-	planned := cloneRules(rules)
-	planned[plan.Name] = plan
-	if err := o.checkWithProviders(ctx, w, rules, planned); err != nil {
-		return none, fmt.Errorf("proposal is not applicable: candidate invalid: %w", err)
-	}
-	host := ""
-	if len(plan.Endpoints) > 0 {
-		host = plan.Endpoints[0].Host
-	}
-	change := PolicyChange{Kind: "approve", Host: host, Summary: chunkSummary(*chunk), At: time.Now().Unix(), chunk: chunk.ID}
-	token := chunk.ReviewToken
-	name := ""
-	if rejected {
-		// A rejected chunk's review token is from before the policy moved
-		// on: OpenShell refreshes it on the first try ("evaluation
-		// refreshed"); the proposal itself is unchanged, so try once more.
-		_, err := pol.ApproveDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID, token)
-		if err != nil && strings.Contains(err.Error(), "refetch and review again") {
-			fresh, ferr := pol.GetDraft(ctx, openshellWorkspace, w.Name, v1.WithStatusFilter("rejected"))
-			if ferr != nil {
-				return none, ferr
-			}
-			for _, c := range fresh.Chunks {
-				if c.ID == chunk.ID && c.Status == "rejected" && proposalDigest(c) == digest {
-					_, err = pol.ApproveDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID, c.ReviewToken)
-				}
-			}
-		}
-		if err != nil {
-			return none, err
-		}
-	} else {
-		// The edit gives the chunk a new review token (and rule name),
-		// which the approval then binds to.
-		edit := cloneRule(plan)
-		edit.Name = ""
-		if err := pol.EditDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID, &edit); err != nil {
-			return none, err
-		}
-		draft, err := pol.GetDraft(ctx, openshellWorkspace, w.Name, v1.WithStatusFilter("pending"))
-		if err != nil {
-			return none, err
-		}
-		token = ""
-		for _, c := range draft.Chunks {
-			// The edited chunk, with the programs sent (not changed since).
-			if c.ID == chunk.ID && c.Status == "pending" && c.ProposedRule != nil && slices.Equal(binaryPaths(*c.ProposedRule), binaryPaths(plan)) {
-				token, name = c.ReviewToken, c.RuleName
-			}
-		}
-		if token == "" {
-			return none, errCode("narrowed_unverified", nil, "絞った提案を確認できません")
-		}
-		if _, err := pol.ApproveDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID, token); err != nil {
-			return none, err
-		}
-	}
-	// The name OpenShell gave the approved rule: the policy tab ties the
-	// rule to the proposal by it.
-	o.forgetDraft(w.Name)
-	if rejected {
-		if approved, _, err := draftChunk(ctx, pol, w.Name, requestID(chunk.ID), "approved"); err == nil && approved != nil {
-			name = approved.RuleName
-		}
-	}
-	if _, taken := rules[name]; name != "" && name != plan.Name && !taken {
-		plan.Name = name
-	}
-	rules[plan.Name] = plan
-	change.Rule = plan.Name
-	return change, nil
-}
-
 // maxApprovals is the most one batch approves: as many as the page lists.
 const maxApprovals = 50
-
-// approvalBudget is how long a batch starts new approvals: what is left of
-// the request's time finishes the one under way and applies the policy.
-const approvalBudget = 90 * time.Second
-
-// coveredRejection starts OpenShell's reason when it rejects a pending
-// proposal the policy now covers (reconcile_pending_chunks_covered_by_policy).
-const coveredRejection = "covered by active policy revision "
 
 // supersededRejection starts OpenShell's reason when a newer submission for
 // the same host, port and program replaced a pending proposal; the chunk id
 // follows.
 const supersededRejection = "superseded by chunk "
-
-// lostFor is how long a lost proposal (lostProposals) is called out.
-const lostFor = 24 * time.Hour
 
 // ProposalApproval is one proposal of a batch, as DecideProposal takes it.
 type ProposalApproval struct {
@@ -460,227 +171,11 @@ type ApprovalBatch struct {
 
 // approvalCheck is the server's check of a proposed rule against rules, the
 // policy with the batch's approvals so far.
-type approvalCheck func(rules map[string]v1.NetworkPolicyRule, proposed v1.NetworkPolicyRule, scope *ProposalScope) error
-
-// ApproveProposals approves several proposals, each as approveInto does (a
-// rule of its own, its /wait answered), and applies them as one commit. One
-// that cannot be approved is skipped; each approval sees the earlier ones'
-// rules. An error with Changes means OpenShell approved those but the apply
-// failed: as with approveChunk, OpenShell then holds rules the repository
-// does not, which the policy screen shows as a drift.
-func (o *OpenShell) ApproveProposals(ctx context.Context, w Sandbox, items []ProposalApproval, check approvalCheck) (ApprovalBatch, error) {
-	out := ApprovalBatch{Skipped: []ProposalSkip{}}
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return out, err
-	}
-	defer o.forgetDraft(w.Name)
-	sync, err := o.syncStore(ctx, w)
-	if err != nil {
-		return out, err
-	}
-	planned := cloneRules(sync.rules)
-	before, err := pol.GetDraft(ctx, openshellWorkspace, w.Name, v1.WithStatusFilter("pending"))
-	if err != nil {
-		return out, err
-	}
-	shown := map[string]v1.PolicyChunk{}
-	for _, c := range before.Chunks {
-		shown[requestID(c.ID)] = c
-	}
-	// Checked between approvals: one cancelled halfway could be approved in
-	// OpenShell with no rule here.
-	stop := time.Now().Add(approvalBudget)
-	for _, it := range items {
-		err := errCode("approve_many_timeout", nil, "時間内に処理できませんでした。もう一度承認してください")
-		var change PolicyChange
-		if time.Now().Before(stop) {
-			change, err = o.approveItem(ctx, w, pol, planned, it, shown[it.ID], check)
-		}
-		if err != nil {
-			out.Skipped = append(out.Skipped, proposalSkip(it.ID, err))
-			continue
-		}
-		change.Request = it.ID
-		out.Changes = append(out.Changes, change)
-	}
-	if len(out.Changes) == 0 {
-		return out, nil
-	}
-	v, err := o.commitPolicy(ctx, w, sync, planned, PolicyNote{Kind: "approve", Message: approvalMessage(out.Changes...)})
-	if err != nil {
-		return out, fmt.Errorf("OpenShell は提案を承認しましたが、Iwato の規則として適用できませんでした: %w", err)
-	}
-	if v == 0 {
-		v = o.withVersion(ctx, w, PolicyChange{}).Version
-	}
-	for i := range out.Changes {
-		out.Changes[i].Version = v
-	}
-	return out, nil
-}
-
-// sameName is the chunk under the names it had in shown: OpenShell renames a
-// waiting proposal whose rule name an approval took, which changes nothing
-// the owner saw.
-func sameName(c, shown v1.PolicyChunk) v1.PolicyChunk {
-	if shown.ID == "" {
-		return c
-	}
-	c.RuleName = shown.RuleName
-	if c.ProposedRule != nil && shown.ProposedRule != nil {
-		r := *c.ProposedRule
-		r.Name = shown.ProposedRule.Name
-		c.ProposedRule = &r
-	}
-	return c
-}
-
-// approveItem checks one proposal of a batch, read now (an earlier approval
-// may have changed it), and approves it into rules. OpenShell rejects a
-// pending proposal an approval just covered: approved anyway, so that its
-// /wait answers approved; as proposed in OpenShell, whose policy covers it
-// already, and narrowed by its scope in the repository. A proposal superseded
-// since the owner saw it goes through the chunk that holds it now, when that
-// is the same rule and still undecided (latestChunk); a rejected chunk goes as
-// proposed.
-func (o *OpenShell) approveItem(ctx context.Context, w Sandbox, pol v1.PolicyInterface, rules map[string]v1.NetworkPolicyRule, it ProposalApproval, shown v1.PolicyChunk, check approvalCheck) (PolicyChange, error) {
-	none := PolicyChange{}
-	chunk, _, err := draftChunk(ctx, pol, w.Name, it.ID, "pending", "rejected", "approved")
-	if err != nil {
-		return none, err
-	}
-	if chunk == nil {
-		return none, errCode("request_not_found", nil, "この依頼は見つかりません")
-	}
-	covered := chunk.Status == "rejected" && strings.HasPrefix(chunk.RejectionReason, coveredRejection)
-	superseded := chunk.Status == "rejected" && strings.HasPrefix(chunk.RejectionReason, supersededRejection)
-	if chunk.Status != "pending" && !covered && !superseded {
-		return none, errCode("request_decided", nil, "この依頼は決定済みです")
-	}
-	if it.Digest != proposalDigest(sameName(*chunk, shown)) {
-		return none, errProposalChanged()
-	}
-	if superseded {
-		draft, err := pol.GetDraft(ctx, openshellWorkspace, w.Name)
-		if err != nil {
-			return none, err
-		}
-		if latest := latestChunk(*chunk, chunkIndex(draft.Chunks)); latest.ID != chunk.ID {
-			if latest.Status != "pending" && !strings.HasPrefix(latest.RejectionReason, supersededRejection) {
-				return none, errCode("proposal_superseded_decided", nil, "別の提案に置き換えられ、その提案はもう決定済みです")
-			}
-			if proposalDigest(sameName(latest, *chunk)) != proposalDigest(*chunk) {
-				return none, errCode("proposal_superseded", nil, "別の内容の提案に置き換えられたので、承認しませんでした。新しい提案を確かめてください")
-			}
-			chunk = &latest
-		}
-	}
-	if chunk.ProposedRule == nil {
-		return none, errCode("proposal_empty", nil, "この提案には規則がありません")
-	}
-	scope, err := shownScope(*chunk.ProposedRule, it.Scope)
-	if err != nil {
-		return none, err
-	}
-	rejected := chunk.Status == "rejected"
-	if rejected && !covered && scope.narrows() {
-		return none, errCode("rejected_as_proposed", nil, "却下した提案は OpenShell では提案どおりにしか承認できません")
-	}
-	if check != nil {
-		proposed := *chunk.ProposedRule
-		proposed.Name = cmp.Or(proposed.Name, chunk.RuleName)
-		if err := check(rules, proposed, scope); err != nil {
-			return none, err
-		}
-	}
-	return o.approveInto(ctx, w, pol, rules, chunk, scope, rejected, proposalDigest(*chunk))
-}
-
-// chunkIndex is the chunks by their ID.
-func chunkIndex(chunks []v1.PolicyChunk) map[string]v1.PolicyChunk {
-	m := make(map[string]v1.PolicyChunk, len(chunks))
-	for _, c := range chunks {
-		m[c.ID] = c
-	}
-	return m
-}
-
-// latestChunk follows c's supersede reasons to the chunk that holds the
-// decision now. A blocked request that folds into OpenShell's existing draft
-// for the endpoint supersedes the waiting proposal even when that draft was
-// decided long ago: such a chunk replaced nothing, so the chain ends before
-// it. Two chunks can then name each other.
-func latestChunk(c v1.PolicyChunk, chunks map[string]v1.PolicyChunk) v1.PolicyChunk {
-	seen := map[string]bool{c.ID: true}
-	for c.Status == "rejected" {
-		id, ok := strings.CutPrefix(c.RejectionReason, supersededRejection)
-		next, known := chunks[id]
-		if !ok || !known || seen[id] || next.Status != "pending" && next.DecidedAt.Before(c.DecidedAt) {
-			break
-		}
-		seen[id] = true
-		c = next
-	}
-	return c
-}
-
-// sameEndpoint says whether two chunks share the key OpenShell supersedes
-// by: host, port and program.
-func sameEndpoint(a, b v1.PolicyChunk) bool {
-	key := func(c v1.PolicyChunk) (string, uint32) {
-		if c.ProposedRule == nil || len(c.ProposedRule.Endpoints) == 0 {
-			return "", 0
-		}
-		e := c.ProposedRule.Endpoints[0]
-		port := e.Port
-		if ports := endpointPorts(e); len(ports) > 0 {
-			port = ports[0]
-		}
-		return strings.ToLower(e.Host), port
-	}
-	ah, ap := key(a)
-	bh, bp := key(b)
-	return ah != "" && ah == bh && ap == bp && a.Binary == b.Binary
-}
-
-// lostProposals are the chunks OpenShell rejected as superseded with nothing
-// left in their place: the end of a chain (latestChunk) that nothing waits
-// or was decided after, recently. Nobody decided them, and they can still be
-// approved as proposed.
-func lostProposals(chunks []v1.PolicyChunk, now time.Time) map[string]bool {
-	index := chunkIndex(chunks)
-	lost := map[string]bool{}
-	for _, c := range chunks {
-		if c.Status != "rejected" || !strings.HasPrefix(c.RejectionReason, supersededRejection) || now.Sub(c.DecidedAt) >= lostFor {
-			continue
-		}
-		newer := slices.ContainsFunc(chunks, func(o v1.PolicyChunk) bool {
-			return o.ID != c.ID && sameEndpoint(o, c) && (o.Status == "pending" || o.DecidedAt.After(c.DecidedAt) || o.CreatedAt.After(c.DecidedAt))
-		})
-		if !newer && latestChunk(c, index).ID == c.ID {
-			lost[c.ID] = true
-		}
-	}
-	return lost
-}
-
-// approvalPlan is the rule approving chunk (narrowed by scope) adds to
-// rules.
-func (o *OpenShell) approvalPlan(ctx context.Context, w Sandbox, rules map[string]v1.NetworkPolicyRule, chunk *v1.PolicyChunk, scope *ProposalScope) (v1.NetworkPolicyRule, error) {
-	composed, err := o.withProviders(ctx, w, rules)
-	if err != nil {
-		return v1.NetworkPolicyRule{}, err
-	}
-	return planApproval(rules, composed, chunk, scope, func() ([]ProviderInfo, []string, error) {
-		list, attached, err := o.listProvidersFor(ctx)
-		return list, attached[w.Name], err
-	})
-}
+type approvalCheck func(rules map[string]policy.Rule, proposed policy.Rule, scope *ProposalScope) error
 
 // planApproval is approvalPlan with composed, the rules with the providers'
 // rules, and the providers there are and the sandbox's.
-func planApproval(rules, composed map[string]v1.NetworkPolicyRule, chunk *v1.PolicyChunk, scope *ProposalScope, providers func() ([]ProviderInfo, []string, error)) (v1.NetworkPolicyRule, error) {
+func planApproval(rules, composed map[string]policy.Rule, chunk *policy.Chunk, scope *ProposalScope, providers func() ([]ProviderInfo, []string, error)) (policy.Rule, error) {
 	proposed := *chunk.ProposedRule
 	if scope != nil {
 		proposed = scope.apply(proposed)
@@ -698,13 +193,13 @@ func planApproval(rules, composed map[string]v1.NetworkPolicyRule, chunk *v1.Pol
 	}
 	plan := inheritShadowed(approvedRule(freeRuleName(rules, name), proposed), composed, attach)
 	if err := bindingRequired(plan, composed); err != nil {
-		return v1.NetworkPolicyRule{}, err
+		return policy.Rule{}, err
 	}
 	if scope != nil && scope.Offer {
 		// The credentials offered for the hosts they are meant for.
 		list, attached, err := providers()
 		if err != nil {
-			return v1.NetworkPolicyRule{}, err
+			return policy.Rule{}, err
 		}
 		plan = bindOffers(plan, list, attached)
 	}
@@ -718,76 +213,6 @@ type ApprovalPreview struct {
 	YAML   string           `json:"yaml"`
 	Attach []ApprovalAttach `json:"attach"`
 	Offer  []ApprovalAttach `json:"offer"`
-}
-
-// PreviewApproval is what approving a pending or rejected proposal would
-// add (nothing is changed).
-func (o *OpenShell) PreviewApproval(ctx context.Context, w Sandbox, request, digest string, scope *ProposalScope) (ApprovalPreview, error) {
-	none := ApprovalPreview{}
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return none, err
-	}
-	chunk, _, err := draftChunk(ctx, pol, w.Name, request, "pending", "rejected")
-	if err != nil {
-		return none, err
-	}
-	if chunk == nil {
-		return none, errCode("request_not_found", nil, "この依頼は見つかりません")
-	}
-	if digest != proposalDigest(*chunk) {
-		return none, errProposalChanged()
-	}
-	if chunk.ProposedRule == nil {
-		return none, errCode("proposal_empty", nil, "この提案には規則がありません")
-	}
-	if scope, err = scope.against(*chunk.ProposedRule); err != nil {
-		return none, err
-	}
-	sync, st, err := o.policyCompare(ctx, w, false)
-	if err != nil {
-		return none, err
-	}
-	rules := sync.rules
-	if st.State == "none" {
-		rules = revisionRulesOf(sync.latest)
-	}
-	plan, err := o.approvalPlan(ctx, w, rules, chunk, scope)
-	if err != nil {
-		return none, err
-	}
-	out := ApprovalPreview{Attach: []ApprovalAttach{}, Offer: []ApprovalAttach{}}
-	if out.YAML, err = encodeYAML(storeRules(map[string]v1.NetworkPolicyRule{plan.Name: plan})); err != nil {
-		return none, err
-	}
-	var plain *ProposalScope
-	if scope != nil {
-		x := *scope
-		x.Attach, x.Offer = nil, false
-		plain = &x
-	}
-	if plan, err = o.approvalPlan(ctx, w, rules, chunk, plain); err != nil {
-		return none, err
-	}
-	list, attached, err := o.listProvidersFor(ctx)
-	if err != nil {
-		return none, err
-	}
-	composed, err := o.withProviders(ctx, w, rules)
-	if err != nil {
-		return none, err
-	}
-	out.Attach = append(out.Attach, approvalAttach(plan, composed)...)
-	out.Offer = append(out.Offer, credentialOffers(plan, list, attached[w.Name])...)
-	return out, nil
-}
-
-func binaryPaths(r v1.NetworkPolicyRule) []string {
-	out := make([]string, len(r.Binaries))
-	for i, b := range r.Binaries {
-		out[i] = b.Path
-	}
-	return out
 }
 
 // ProposalScope narrows a proposal before it is approved: OpenShell then
@@ -860,7 +285,7 @@ func validateRules(rules []ProposalRule) error {
 
 // against checks a scope against the rule it narrows. A scope without
 // narrowing, attach or offer is nil: approved as proposed.
-func (s *ProposalScope) against(rule v1.NetworkPolicyRule) (*ProposalScope, error) {
+func (s *ProposalScope) against(rule policy.Rule) (*ProposalScope, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -878,7 +303,7 @@ func (s *ProposalScope) against(rule v1.NetworkPolicyRule) (*ProposalScope, erro
 
 // apply narrows the requests of every endpoint but the uninspected ones;
 // everything else, allowed_ips included, stays as proposed.
-func (s ProposalScope) apply(rule v1.NetworkPolicyRule) v1.NetworkPolicyRule {
+func (s ProposalScope) apply(rule policy.Rule) policy.Rule {
 	if !s.narrows() {
 		return rule
 	}
@@ -886,7 +311,7 @@ func (s ProposalScope) apply(rule v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 	for _, e := range rule.Endpoints {
 		hosts[strings.ToLower(e.Host)] = true
 	}
-	endpoints := make([]v1.PolicyNetworkEndpoint, 0, len(rule.Endpoints))
+	endpoints := make([]policy.Endpoint, 0, len(rule.Endpoints))
 	for i, e := range rule.Endpoints {
 		if slices.Contains(s.Uninspected, i) {
 			endpoints = append(endpoints, e)
@@ -897,16 +322,16 @@ func (s ProposalScope) apply(rule v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 		if len(s.Rules) == 0 || e.Protocol != "rest" && slices.Contains(inspectedProtocols, e.Protocol) {
 			continue
 		}
-		e.Protocol, e.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+		e.Protocol, e.Enforcement = "rest", policy.EnforcementEnforce
 		// Inspected: not tls: skip (OpenShell would refuse a provider's
 		// credentials on it).
-		if e.TLS == v1.NetworkTLSModeSkip {
-			e.TLS = v1.NetworkTLSModeUnspecified
+		if e.TLS == policy.TLSModeSkip {
+			e.TLS = policy.TLSModeUnspecified
 		}
-		e.Access, e.Rules = v1.NetworkAccessPresetUnspecified, nil
+		e.Access, e.Rules = policy.AccessUnspecified, nil
 		for _, r := range s.Rules {
 			if strings.EqualFold(r.Host, e.Host) || r.Host == "" && len(hosts) == 1 {
-				e.Rules = append(e.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: r.Method, Path: r.Path}})
+				e.Rules = append(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 			}
 		}
 		// None of its rules kept: the endpoint is left out.
@@ -919,18 +344,6 @@ func (s ProposalScope) apply(rule v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 	return rule
 }
 
-// policy is the gateway's policy API (tests replace it).
-func (o *OpenShell) policy(ctx context.Context) (v1.PolicyInterface, error) {
-	if o.pol != nil {
-		return o.pol, nil
-	}
-	sdk, _, err := o.clients(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return sdk.Policy(), nil
-}
-
 // ProposalView is a sandbox's network policy as the policy tab shows it:
 // the proposals waiting for the owner, the policy (each rule with where it
 // came from), the approved proposals whose rule is gone, and the rejected
@@ -939,9 +352,9 @@ type ProposalView struct {
 	Available  bool               `json:"available"`
 	NotCreated bool               `json:"notCreated,omitempty"`
 	Pending    []PendingProposal  `json:"pending"`
-	Rejected  []RejectedProposal `json:"rejected"`
-	Unlinked  []UnlinkedProposal `json:"unlinked"`
-	Error     string             `json:"error,omitempty"`
+	Rejected   []RejectedProposal `json:"rejected"`
+	Unlinked   []UnlinkedProposal `json:"unlinked"`
+	Error      string             `json:"error,omitempty"`
 	// Policy is the sandbox's effective network policy.
 	Policy *CurrentPolicy `json:"policy,omitempty"`
 	// OpenNetwork is whether open network mode (iwato_open_network, ADR 0051)
@@ -1009,8 +422,8 @@ type PendingProposal struct {
 	// Offer are its endpoints without one that could carry an attached
 	// provider's (credentialOffers): scope.offer binds them.
 	Offer []ApprovalAttach `json:"offer,omitempty"`
-	plan  *v1.NetworkPolicyRule
-	rule  *v1.NetworkPolicyRule
+	plan  *policy.Rule
+	rule  *policy.Rule
 }
 
 // mechanisticRationale is how OpenShell's own proposals explain themselves
@@ -1036,7 +449,7 @@ func unixOrZero(t time.Time) int64 {
 // only to be valid (ProposalScope.apply). Read-only on exactly / would
 // deny every real request. An agent's proposal that asks
 // for / keeps it.
-func placeholderRoot(c v1.PolicyChunk) bool {
+func placeholderRoot(c policy.Chunk) bool {
 	if !mechanisticRationale.MatchString(c.Rationale) || strings.Contains(c.Rationale, "with L7 inspection") {
 		return false
 	}
@@ -1045,7 +458,7 @@ func placeholderRoot(c v1.PolicyChunk) bool {
 }
 
 // pendingProposal is the chunk as the policy tab shows it.
-func pendingProposal(id string, c v1.PolicyChunk) PendingProposal {
+func pendingProposal(id string, c policy.Chunk) PendingProposal {
 	p := PendingProposal{ID: id, Summary: chunkSummary(c), State: "pending-approval", CreatedAt: c.CreatedAt.Unix(), Source: "agent", Intent: c.Rationale, Notes: c.SecurityNotes,
 		Rule: c.RuleName, Hits: c.HitCount, FirstSeen: unixOrZero(c.FirstSeen), LastSeen: unixOrZero(c.LastSeen),
 		Rules: proposalRules(c), AllowedIPs: proposalAllowedIPs(c), Binaries: proposalBinaries(c), Endpoints: proposalEndpoints(c), Digest: proposalDigest(c)}
@@ -1089,15 +502,6 @@ func withRejectNote(ctx context.Context, reason string) context.Context {
 	return context.WithValue(ctx, rejectNoteKey{}, reason)
 }
 
-// rejectReason is the reason Iwato gives a rejection: a note for the agent,
-// and the count so far (rejectedHits reads it back).
-func rejectReason(hits int32, note string) string {
-	if note != "" {
-		note = ": " + note
-	}
-	return fmt.Sprintf("the owner rejected this rule in Iwato%s (hits: %d)", note, hits)
-}
-
 // tooManyReason tells the agent how to propose again a rule over the
 // approve dialog's counts (empty when it is not).
 func tooManyReason(unshown []string) string {
@@ -1119,7 +523,7 @@ var rejectedHits = regexp.MustCompile(`\(hits: (\d+)\)$`)
 // be without a hit since: a status change stamps it too.
 const seenSlack = 2 * time.Second
 
-func rejectedProposal(c v1.PolicyChunk) RejectedProposal {
+func rejectedProposal(c policy.Chunk) RejectedProposal {
 	r := RejectedProposal{PendingProposal: pendingProposal(requestID(c.ID), c), DecidedAt: unixOrZero(c.DecidedAt), HitsAfter: -1}
 	r.State = "rejected"
 	switch {
@@ -1175,7 +579,7 @@ type ProposalEndpoint struct {
 	AllowUninspectedCredentials  bool           `json:"allowUninspectedCredentials,omitempty"`
 }
 
-var tlsNames = map[v1.NetworkTLSMode]string{v1.NetworkTLSModeSkip: "skip", v1.NetworkTLSModeTerminate: "terminate", v1.NetworkTLSModePassthrough: "passthrough"}
+var tlsNames = map[policy.TLSMode]string{policy.TLSModeSkip: "skip", policy.TLSModeTerminate: "terminate", policy.TLSModePassthrough: "passthrough"}
 
 // methodOrAny is a rule's method as the page shows it ("*" when none).
 func methodOrAny(m string) string {
@@ -1186,7 +590,7 @@ func methodOrAny(m string) string {
 }
 
 // proposalBinaries are the chunk's program first, then the rule's others.
-func proposalBinaries(c v1.PolicyChunk) []string {
+func proposalBinaries(c policy.Chunk) []string {
 	var out []string
 	if c.Binary != "" {
 		out = append(out, c.Binary)
@@ -1201,7 +605,7 @@ func proposalBinaries(c v1.PolicyChunk) []string {
 	return out
 }
 
-func proposalEndpoints(c v1.PolicyChunk) []ProposalEndpoint {
+func proposalEndpoints(c policy.Chunk) []ProposalEndpoint {
 	if c.ProposedRule == nil {
 		return nil
 	}
@@ -1221,14 +625,14 @@ func proposalEndpoints(c v1.PolicyChunk) []ProposalEndpoint {
 		for _, d := range e.DenyRules {
 			pe.Deny = append(pe.Deny, ProposalRule{Method: methodOrAny(d.Method), Path: d.Path})
 		}
-		if e.Access != v1.NetworkAccessPresetUnspecified {
+		if e.Access != policy.AccessUnspecified {
 			if pe.Access = accessNames[e.Access]; pe.Access == "" {
 				pe.Access = "unknown"
 			}
 		}
 		if e.Protocol != "" {
 			pe.Enforcement = "audit"
-			if e.Enforcement == v1.NetworkEnforcementModeEnforce {
+			if e.Enforcement == policy.EnforcementEnforce {
 				pe.Enforcement = "enforce"
 			}
 		}
@@ -1245,7 +649,7 @@ type AllowedIPs struct {
 }
 
 // proposalAllowedIPs are a proposal's endpoints with allowed_ips.
-func proposalAllowedIPs(c v1.PolicyChunk) []AllowedIPs {
+func proposalAllowedIPs(c policy.Chunk) []AllowedIPs {
 	var out []AllowedIPs
 	if c.ProposedRule == nil {
 		return nil
@@ -1259,7 +663,7 @@ func proposalAllowedIPs(c v1.PolicyChunk) []AllowedIPs {
 }
 
 // proposalRules are a proposal's allowed methods and paths.
-func proposalRules(c v1.PolicyChunk) []ProposalRule {
+func proposalRules(c policy.Chunk) []ProposalRule {
 	var rules []ProposalRule
 	if c.ProposedRule == nil {
 		return nil
@@ -1276,27 +680,4 @@ func proposalRules(c v1.PolicyChunk) []ProposalRule {
 		}
 	}
 	return rules
-}
-
-// ProposedRule is the rule a proposal adds (or added, or would add again),
-// with the proposal's digest: the server checks it against the attached
-// providers' credentials.
-func (o *OpenShell) ProposedRule(ctx context.Context, w Sandbox, request string) (*v1.NetworkPolicyRule, string, error) {
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	c, _, err := draftChunk(ctx, pol, w.Name, request, "pending", "rejected", "approved")
-	if err != nil {
-		return nil, "", err
-	}
-	if c == nil {
-		return nil, "", errCode("request_not_found", nil, "この依頼は見つかりません")
-	}
-	if c.ProposedRule != nil && c.ProposedRule.Name == "" {
-		r := *c.ProposedRule
-		r.Name = c.RuleName
-		return &r, proposalDigest(*c), nil
-	}
-	return c.ProposedRule, proposalDigest(*c), nil
 }

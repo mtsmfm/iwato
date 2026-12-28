@@ -23,17 +23,3 @@ func TestLogRingKeepsLinesAndFollows(t *testing.T) {
 		t.Fatal(len(lines), lines[0])
 	}
 }
-
-func TestPreparationShowsTheStepAndRetries(t *testing.T) {
-	o := &OpenShell{ready: make(chan struct{}), dir: t.TempDir()}
-	if p := o.Preparation(); p.Phase != "checking" {
-		t.Fatal(p)
-	}
-	o.report("gateway_starting", nil, "ゲートウェイを起動しています…")
-	if p := o.Preparation(); p.Phase != "building" || p.Code != "gateway_starting" || p.Message != "ゲートウェイを起動しています…" || !strings.HasSuffix(p.Log, "gateway-build.log") {
-		t.Fatal(p)
-	}
-	if o.RetryPreparation(t.Context()) {
-		t.Fatal("retried while preparing")
-	}
-}

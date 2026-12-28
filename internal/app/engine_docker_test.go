@@ -10,9 +10,9 @@ import (
 )
 
 // On a Docker engine a home volume gets the labels OpenShell's Docker
-// driver admits, inspects use Docker's default JSON, and the sandbox mounts
-// it (with a 1 GiB /dev/shm) through the docker driver_config.
-func TestDockerEngineVolumeAndDriverConfig(t *testing.T) {
+// driver admits, and inspects use Docker's
+// default JSON.
+func TestDockerEngineVolume(t *testing.T) {
 	notFound := exec.Command("false").Run() // status 1, as for a missing object
 	var calls []string
 	created := false
@@ -41,13 +41,6 @@ func TestDockerEngineVolumeAndDriverConfig(t *testing.T) {
 	// A bind-backed local volume is refused.
 	if err := e.checkVolume(map[string]any{"Driver": "local", "Options": map[string]any{"o": "bind"}}); err == nil {
 		t.Fatal("accepted a bind-backed volume")
-	}
-
-	o := &OpenShell{e: e}
-	mounts := o.driverConfig(newSandbox("dev"))["docker"].(map[string]any)["mounts"].([]any)
-	home, shm := mounts[0].(map[string]any), mounts[len(mounts)-1].(map[string]any)
-	if home["target"] != homeDir || home["read_only"] != false || shm["type"] != "tmpfs" || shm["target"] != "/dev/shm" || shm["size_bytes"] != float64(1<<30) {
-		t.Fatal(mounts)
 	}
 }
 

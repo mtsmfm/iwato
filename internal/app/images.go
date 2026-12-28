@@ -13,41 +13,12 @@ import (
 	"regexp"
 	"sync"
 	"time"
-
-	"iwato/internal/termd"
 )
 
 // sandboxImage is Iwato's image for sandboxes (sandboximage/, published by
 // image.yml), pulled. Computed on demand so SetBuildVars from main.init takes
 // effect.
 func sandboxImage() string { return imageRef("iwato-sandbox") }
-
-// daemonLabel is the image convention's label (docs/adr/0005): an image
-// that carries Iwato's daemon names its path (termd.Path) in it. Sandboxes
-// of such an image run the daemon as their main process.
-const daemonLabel = "iwato.entrypoint"
-
-// imageHasDaemon tells whether the local image ref carries the daemon (its
-// daemonLabel). An image that is not here yet (the driver pulls it) or that
-// cannot be inspected counts as one without it: its sandboxes use the
-// terminals without the daemon (the main process and execs).
-// It inspects the image each time (no cache, unlike imageID), so a
-// sandbox created right after an update (UpdateImage, the recreate that
-// pulls first) sees the new image's label.
-func (e *Engine) imageHasDaemon(ctx context.Context, ref string) bool {
-	if e == nil {
-		return false
-	}
-	d, err := e.inspect(ctx, "image", ref)
-	if err != nil || d == nil {
-		return false
-	}
-	labels := obj(obj(d["Config"])["Labels"])
-	if labels == nil {
-		labels = obj(d["Labels"])
-	}
-	return val(labels[daemonLabel]) == termd.Path
-}
 
 // ImageState is the image preparation progress shown in the UI.
 type ImageState struct {

@@ -5,14 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"iwato/internal/policy"
 	"net"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // What the approve dialog can show of a proposal, and what an approval
@@ -46,11 +45,11 @@ const (
 // proposalDigest is what the page sends back with a decision: a hash of the
 // proposal as it was listed (program, rule name and rule). The server
 // refuses the decision when the proposal is no longer that one.
-func proposalDigest(c v1.PolicyChunk) string {
+func proposalDigest(c policy.Chunk) string {
 	b, _ := json.Marshal(struct {
 		Binary   string
 		Rule     string
-		Proposed *v1.NetworkPolicyRule
+		Proposed *policy.Rule
 	}{c.Binary, c.RuleName, c.ProposedRule})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
@@ -65,7 +64,7 @@ func errProposalChanged() error {
 // it shows, and endpoint settings it does not render (GraphQL, MCP,
 // JSON-RPC, request signing, protocols other than rest, tcp and a websocket
 // without rules, and rule matchers other than method and path).
-func proposalUnshown(rule v1.NetworkPolicyRule) []string {
+func proposalUnshown(rule policy.Rule) []string {
 	var out []string
 	add := func(s string) {
 		if !slices.Contains(out, s) {
@@ -115,7 +114,7 @@ func proposalUnshown(rule v1.NetworkPolicyRule) []string {
 		} else if p != "" && p != "rest" && p != "tcp" && p != "websocket" {
 			add("protocol: " + e.Protocol)
 		}
-		if e.TLS != v1.NetworkTLSModeUnspecified && e.TLS != v1.NetworkTLSModeSkip {
+		if e.TLS != policy.TLSModeUnspecified && e.TLS != policy.TLSModeSkip {
 			add("tls")
 		}
 		if e.PersistedQueries != "" || len(e.GraphqlPersistedQueries) > 0 || e.GraphqlMaxBodyBytes != 0 {
@@ -209,7 +208,7 @@ func (s *Server) listenPort() uint32 {
 // iwatoPortRefusal refuses rules with an endpoint on Iwato's own port: a
 // sandbox reaching it through the host's loopback would reach Iwato and
 // the *.localhost publishing.
-func (s *Server) iwatoPortRefusal(rules map[string]v1.NetworkPolicyRule) error {
+func (s *Server) iwatoPortRefusal(rules map[string]policy.Rule) error {
 	port := s.listenPort()
 	if port == 0 {
 		return nil
@@ -241,7 +240,7 @@ type GatewayRule struct {
 }
 
 // gatewayRules are the rules' endpoints that reach the host's loopback.
-func gatewayRules(rules map[string]v1.NetworkPolicyRule) []GatewayRule {
+func gatewayRules(rules map[string]policy.Rule) []GatewayRule {
 	out := []GatewayRule{}
 	for _, name := range sortedKeys(rules) {
 		for _, e := range rules[name].Endpoints {

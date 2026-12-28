@@ -3,12 +3,9 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Through the server against the fake's gateway: read, check, apply,
@@ -17,18 +14,16 @@ func TestPolicyYAMLRoutes(t *testing.T) {
 	d := NewFake()
 	s := newServer(testConfig(), d, true, "127.0.0.1:29999")
 	cookie, csrf := reviewLogin(t, s)
-	reviewRequest(s, "POST", "/api/sandboxes/dev/start", "", s.origin, "same-origin", s.host, cookie, csrf)
 	d.seedProviders()
-	d.mu.Lock()
-	d.prov.attached["dev"] = []string{"github-personal"}
-	d.mu.Unlock()
+	reviewRequest(s, "POST", "/api/sandboxes/dev/start", "", s.origin, "same-origin", s.host, cookie, csrf)
+	reviewRequest(s, "POST", "/api/sandboxes/dev/providers/attach", `{"provider":"github-personal"}`, s.origin, "same-origin", s.host, cookie, csrf)
 	var got struct {
 		Version uint32 `json:"version"`
 		YAML    string `json:"yaml"`
 		Fixed   string `json:"fixed"`
 	}
 	r := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/yaml", "", "", "", s.host, cookie, "")
-	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Version == 0 || !strings.Contains(got.YAML, "allow_pypi_org_443:") || strings.Contains(got.YAML, "_provider_") || !strings.Contains(got.Fixed, "landlock:") {
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Version == 0 || !strings.Contains(got.YAML, "allow_pypi_org_443:") || strings.Contains(got.YAML, "_provider_") || got.Fixed != "" {
 		t.Fatal(r.Code, r.Body.String())
 	}
 	post := func(version uint32, yaml string, apply bool) (int, map[string]any) {
@@ -76,7 +71,7 @@ func TestPolicyYAMLRoutes(t *testing.T) {
 	}
 	r = reviewRequest(s, "GET", "/api/sandboxes/dev/policy/yaml", "", "", "", s.host, cookie, "")
 	json.Unmarshal(r.Body.Bytes(), &got)
-	if !strings.Contains(got.YAML, "  mine:") || strings.Contains(got.YAML, "allow_pypi_org_443") || !strings.Contains(got.Fixed, "landlock:") {
+	if !strings.Contains(got.YAML, "  mine:") || strings.Contains(got.YAML, "allow_pypi_org_443") || got.Fixed != "" {
 		t.Fatal("after applying:", got.YAML)
 	}
 }
@@ -142,37 +137,5 @@ func TestPolicyYAMLBindings(t *testing.T) {
 	code, body, diff := post(got.Version, strings.Replace(got.YAML, line, "", 1), false)
 	if code != 200 || len(diff.Changed) != 1 || len(diff.Unbound) != 1 || diff.Unbound[0].Host != "registry.npmjs.org:443" || diff.Unbound[0].Provider != "huggingface" {
 		t.Fatal("unbind:", code, body)
-	}
-}
-
-// A save during which a change landed elsewhere (between Iwato's version
-// check and the gateway's update) says that change may be gone.
-func TestPolicyYAMLWarnsOfAnOverwrite(t *testing.T) {
-	d := NewFake()
-	s := newServer(testConfig(), d, true, "127.0.0.1:29999")
-	cookie, csrf := reviewLogin(t, s)
-	reviewRequest(s, "POST", "/api/sandboxes/dev/start", "", s.origin, "same-origin", s.host, cookie, csrf)
-	o := d.openShell()
-	update := o.updateConfig
-	o.updateConfig = func(ctx context.Context, u *v1.ConfigUpdate) (*v1.ConfigUpdateResult, error) {
-		if u.Policy != nil {
-			// An approval made with OpenShell's CLI, just before.
-			rule := v1.NetworkPolicyRule{Name: "cli", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{{Host: "cli.example.com", Port: 443}}}
-			if _, err := update(ctx, &v1.ConfigUpdate{Name: u.Name, MergeOperations: []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: "cli", Rule: rule}}}}); err != nil {
-				return nil, err
-			}
-		}
-		return update(ctx, u)
-	}
-	var got struct {
-		Version uint32 `json:"version"`
-		YAML    string `json:"yaml"`
-	}
-	r := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/yaml", "", "", "", s.host, cookie, "")
-	json.Unmarshal(r.Body.Bytes(), &got)
-	b, _ := json.Marshal(map[string]any{"version": got.Version, "apply": true, "yaml": strings.Replace(got.YAML, "network_policies:\n", "network_policies:\n  mine:\n    endpoints: [{ host: tools.example.com, port: 443 }]\n    binaries: [/usr/bin/curl]\n", 1)})
-	r = reviewRequest(s, "POST", "/api/sandboxes/dev/policy/yaml", string(b), s.origin, "same-origin", s.host, cookie, csrf)
-	if r.Code != 200 || !strings.Contains(r.Body.String(), `"warningCode":"policy_yaml_overwritten"`) {
-		t.Fatal(r.Code, r.Body.String())
 	}
 }

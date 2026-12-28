@@ -5,12 +5,11 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"iwato/internal/policy"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Two repositories through the same preset (each its own endpoint path)
@@ -57,9 +56,9 @@ func TestPresetInstancesAndFolds(t *testing.T) {
 	// the ambiguity check refuses first): OpenShell would fold the preset's
 	// into it. The fake's approved npm rule has no allow_encoded_slash, so it
 	// goes first.
-	hand := v1.NetworkPolicyRule{Name: "hand_npm", Binaries: []v1.PolicyNetworkBinary{{Path: "/**"}},
-		Endpoints: []v1.PolicyNetworkEndpoint{{Host: "registry.npmjs.org", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce, Access: v1.NetworkAccessPresetReadOnly, AllowEncodedSlash: true}}}
-	if _, err := d.ApplyPolicyChange(ctx, sb, []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: "allow_registry_npmjs_org_443"}}, {AddRule: &v1.AddNetworkRule{RuleName: "hand_npm", Rule: hand}}}); err != nil {
+	hand := policy.Rule{Name: "hand_npm", Binaries: []policy.Binary{{Path: "/**"}},
+		Endpoints: []policy.Endpoint{{Host: "registry.npmjs.org", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Access: policy.AccessReadOnly, AllowEncodedSlash: true}}}
+	if _, err := d.ApplyPolicyChange(ctx, sb, []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: "allow_registry_npmjs_org_443"}}, {AddRule: &policy.AddRule{RuleName: "hand_npm", Rule: hand}}}); err != nil {
 		t.Fatal(err)
 	}
 	before, _, _ := d.PolicyLayers(ctx, sb)
@@ -166,7 +165,7 @@ func TestApplyAndRemovePresets(t *testing.T) {
 	if code, body := do("POST", "/api/sandboxes/mise/presets/remove", `"tools"`); code != 409 || !strings.Contains(body, "preset_required") {
 		t.Fatal(code, body)
 	}
-	if _, ok := sandboxPolicy(sb).NetworkPolicies["mirror_mtsmfm_iwato"]; !ok {
+	if _, ok := initialNetworkPolicies(sb)["mirror_mtsmfm_iwato"]; !ok {
 		t.Fatal("the first policy lacks the preset")
 	}
 }

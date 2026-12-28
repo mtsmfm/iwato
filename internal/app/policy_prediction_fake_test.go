@@ -5,11 +5,11 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"iwato/internal/policy"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // The fake's mise proposal for api.github.com with the GitHub provider
@@ -38,7 +38,7 @@ func TestApprovalRefusedWhereTheProviderEnforces(t *testing.T) {
 			t.Fatal(op, code, body)
 		}
 	}
-	*audited = v1.PolicyNetworkEndpoint{Host: audited.Host, Port: audited.Port}
+	*audited = policy.Endpoint{Host: audited.Host, Port: audited.Port}
 	id = `{"requestId":"` + requestID("fake-mise-gh") + `"` + digestField(s.rt, requestID("fake-mise-gh"))
 	scope := `,"scope":{"rules":[{"method":"GET","path":"/**"}]}}`
 	code, body := do("POST", "/api/sandboxes/dev/proposals/preview", id+scope)
@@ -53,72 +53,61 @@ func TestApprovalRefusedWhereTheProviderEnforces(t *testing.T) {
 
 // auditedMiseProposal makes the fake's mise proposal for api.github.com an
 // audited endpoint, and answers it.
-func auditedMiseProposal(d *Fake) *v1.PolicyNetworkEndpoint {
-	for _, c := range d.fakeDraft("dev") {
-		if c.ID == "fake-mise-gh" {
-			e := &c.ProposedRule.Endpoints[0]
-			e.Protocol, e.Enforcement = "rest", v1.NetworkEnforcementModeAudit
-			e.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/"}}}
-			return e
+func auditedMiseProposal(d *Fake) *policy.Endpoint {
+	var e *policy.Endpoint
+	d.refuse("dev", func(id string) {
+		for _, p := range d.netd.proposals[id] {
+			if p.ID == "fake-mise-gh" {
+				e = &p.Rule.Endpoints[0] // shared with the fake's
+			}
 		}
-	}
-	panic("no mise proposal")
+	})
+	e.Protocol, e.Enforcement = "rest", policy.EnforcementAudit
+	e.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}
+	return e
 }
 
-// Without Iwato's check, the fake's gateway refuses as OpenShell does; the
-// prediction and the refusal name the same pair, and Iwato translates it.
-func TestFakeGatewayRefusesWhatIwatoPredicts(t *testing.T) {
-	_, d, do := providerServer(t)
-	do("POST", "/api/sandboxes/dev/start", `{}`)
-	do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"github-personal"}`)
-	sb := newSandbox("dev")
-	auditedMiseProposal(d)
-	_, err := d.DecideProposal(context.Background(), sb, "approve", requestID("fake-mise-gh"), testDigest(d, context.Background(), sb, requestID("fake-mise-gh")), nil)
-	if err == nil || !strings.Contains(err.Error(), "proposal is not applicable: candidate invalid: network endpoint ambiguity validation failed:") {
+// auditedRule is a rule from before the provider, on one of its endpoints.
+func auditedRule(t *testing.T, d *Fake) {
+	t.Helper()
+	w := newSandbox("dev")
+	if _, err := d.policies(w).changePolicy(t.Context(), w, PolicyNote{Kind: "edit"}, func(p *storedPolicy) (map[string]policy.Rule, error) {
+		rules := maps.Clone(p.rules)
+		rules["gh"] = policy.Rule{Name: "gh", Binaries: policyBinaries("/usr/bin/gh"), Endpoints: []policy.Endpoint{{Host: "api.github.com", Port: 443, Protocol: "rest", Path: "/**",
+			Enforcement: policy.EnforcementAudit, Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/repos/**"}}}}}}
+		return rules, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	base, effective, _ := d.PolicyLayers(context.Background(), sb)
-	rule, _, _ := d.ProposedRule(context.Background(), sb, requestID("fake-mise-gh"))
-	predicted, _ := predictAmbiguities(base, effective, approvalPlanOps(base, effective, rule.Name, *rule, nil))
-	if len(predicted) != 1 || !strings.Contains(err.Error(), predicted[0].String()) {
-		t.Fatal(predicted, err)
-	}
-	if msg, ok := translateGatewayError(err.Error(), nil); !ok || !strings.Contains(msg.text, "規則 allow_api_github_com_443 と 規則 provider_github_personal") {
-		t.Fatal(msg)
-	}
 }
 
-// Hand edits: a rule auditing api.openai.com while the provider's profile
-// (endpoints of its own: OpenShell composes its rule) enforces is refused
-// naming the provider; enforced it goes through.
+// Hand edits: a rule auditing api.github.com where the provider's enforces is
+// refused; enforced it goes through.
 func TestHandEditsAreCheckedForAmbiguity(t *testing.T) {
 	_, _, do := providerServer(t)
 	do("POST", "/api/sandboxes/dev/start", `{}`)
-	do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"openai"}`)
-	code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/curl"],"host":"api.openai.com","ports":[443],"access":"full","audit":true}`)
-	if code != 409 || !strings.Contains(body, "この変更は OpenShell に拒否されます") || !strings.Contains(body, "プロバイダー openai") || !strings.Contains(body, "プロバイダーの規則は変えられないので") {
+	do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"github-personal"}`)
+	code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/curl"],"host":"api.github.com","ports":[443],"access":"full","audit":true}`)
+	if code != 409 || !strings.Contains(body, `"code":"ambiguous_edit"`) || !strings.Contains(body, "provider_github_personal") {
 		t.Fatal(code, body)
 	}
-	if code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/curl"],"host":"api.openai.com","ports":[443],"access":"full"}`); code != 200 {
+	if code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/curl"],"host":"api.github.com","ports":[443],"access":"full"}`); code != 200 {
 		t.Fatal(code, body)
 	}
 	// Uninspected (L4) does not compete for requests.
-	if code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/wget"],"host":"api.openai.com","ports":[8443]}`); code != 200 {
+	if code, body := do("POST", "/api/sandboxes/dev/policy/add", `{"binaries":["/usr/bin/wget"],"host":"api.github.com","ports":[8443]}`); code != 200 {
 		t.Fatal(code, body)
 	}
 }
 
-// Attaching a provider whose profile enforces api.openai.com to a sandbox
-// whose policy audits it: refused with the endpoint named and the fixes;
-// switching it to enforce (keeping its rules) lets the provider on.
+// Attaching a provider whose profile enforces api.github.com to a sandbox
+// whose policy audits it: refused with the endpoint named; the fix takes it
+// out and lets the provider on.
 func TestAttachChecksAmbiguityAndFixes(t *testing.T) {
 	_, d, do := providerServer(t)
 	do("POST", "/api/sandboxes/dev/start", `{}`)
-	// A rule from before (hand edits on a provider's host are refused now).
-	if _, err := d.EditPolicy(context.Background(), newSandbox("dev"), PolicyEdit{Op: "add", Rule: "gh", Binaries: []string{"/usr/bin/gh"}, Host: "api.openai.com", Ports: []uint32{443}, Rules: []ProposalRule{{Method: "GET", Path: "/repos/**"}}, Audit: true}); err != nil {
-		t.Fatal(err)
-	}
-	code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"openai"}`)
+	auditedRule(t, d)
+	code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"github-personal"}`)
 	var resp struct {
 		Error       string
 		Ambiguities []AmbiguityView
@@ -127,39 +116,21 @@ func TestAttachChecksAmbiguityAndFixes(t *testing.T) {
 		t.Fatal(code, body)
 	}
 	a := resp.Ambiguities[0]
-	if a.Rule != "gh" || a.With != "_provider_openai" || a.WithProvider.Name != "openai" || a.Fix != "enforce" || !a.Audited || a.Host != "api.openai.com" ||
-		!slices.Equal(a.Binaries, []string{"/usr/bin/gh"}) || len(a.Allows) != 1 || a.Allows[0].Path != "/repos/**" || !strings.Contains(resp.Error, "遮断に切り替える") {
+	if a.Rule != "gh" || a.With != "provider_github_personal" || a.WithProvider.Name != "github-personal" || a.Fix != "" || !a.Audited || a.Host != "api.github.com" ||
+		!slices.Equal(a.Binaries, []string{"/usr/bin/gh"}) || len(a.Allows) != 1 || a.Allows[0].Path != "/repos/**" || !strings.Contains(resp.Error, "この宛先を規則から外してください") {
 		t.Fatalf("%s\n%+v", resp.Error, a)
 	}
-	if _, attached, _ := d.ListProviders(context.Background()); slices.Contains(attached["dev"], "openai") {
+	if _, attached, _ := d.ListProviders(context.Background()); slices.Contains(attached["dev"], "github-personal") {
 		t.Fatal("attached anyway")
 	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/fix", `{"provider":"openai","mode":"enforce"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	rules, _ := d.PolicyRules(context.Background(), newSandbox("dev"))
-	if e := rules["gh"].Endpoints[0]; e.Enforcement != v1.NetworkEnforcementModeEnforce || len(e.Rules) != 1 || e.Rules[0].Allow.Path != "/repos/**" {
-		t.Fatalf("%+v", e)
-	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"openai"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-}
-
-func TestAttachFixRemovesTheEndpoint(t *testing.T) {
-	_, d, do := providerServer(t)
-	do("POST", "/api/sandboxes/dev/start", `{}`)
-	if _, err := d.EditPolicy(context.Background(), newSandbox("dev"), PolicyEdit{Op: "add", Rule: "gh", Binaries: []string{"/usr/bin/gh"}, Host: "api.openai.com", Ports: []uint32{443}, Access: "read-only", Audit: true}); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/fix", `{"provider":"openai"}`); code != 200 || !strings.Contains(body, `"fixed":[{"rule":"gh"`) {
+	if code, body := do("POST", "/api/sandboxes/dev/providers/fix", `{"provider":"github-personal"}`); code != 200 || !strings.Contains(body, `"fixed":[{"rule":"gh"`) {
 		t.Fatal(code, body)
 	}
 	rules, _ := d.PolicyRules(context.Background(), newSandbox("dev"))
 	if _, ok := rules["gh"]; ok {
 		t.Fatal("the endpoint (the rule's only one) is still there")
 	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"openai"}`); code != 200 {
+	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"github-personal"}`); code != 200 {
 		t.Fatal(code, body)
 	}
 }

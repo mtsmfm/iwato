@@ -1,11 +1,10 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"net/netip"
 	"slices"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 func TestOpenNetworkAllowedIPsPublicOnly(t *testing.T) {
@@ -111,21 +110,21 @@ func TestOpenNetworkCanonicalAndReservedName(t *testing.T) {
 	if err := checkPolicyYAMLRule(openNetworkRuleName, modified); err == nil {
 		t.Fatal("checkPolicyYAMLRule must reject modified iwato_open_network")
 	}
-	arbitraryHostless := v1.NetworkPolicyRule{
+	arbitraryHostless := policy.Rule{
 		Name:      "custom_hostless",
-		Endpoints: []v1.PolicyNetworkEndpoint{{Port: 443, Ports: []uint32{443}, AllowedIPs: []string{"10.0.0.0/8"}}},
+		Endpoints: []policy.Endpoint{{Port: 443, Ports: []uint32{443}, AllowedIPs: []string{"10.0.0.0/8"}}},
 		Binaries:  policyBinaries("/**"),
 	}
 	if err := checkPolicyYAMLRule("custom_hostless", arbitraryHostless); err == nil {
 		t.Fatal("checkPolicyYAMLRule must reject arbitrary hostless rules")
 	}
-	if got := freeRuleName(map[string]v1.NetworkPolicyRule{}, openNetworkRuleName); got == openNetworkRuleName {
+	if got := freeRuleName(map[string]policy.Rule{}, openNetworkRuleName); got == openNetworkRuleName {
 		t.Fatalf("freeRuleName must never assign reserved name %s", openNetworkRuleName)
 	}
 }
 
 func TestOpenNetworkPolicyYAMLRoundTrip(t *testing.T) {
-	in := map[string]v1.NetworkPolicyRule{openNetworkRuleName: openNetworkRule()}
+	in := map[string]policy.Rule{openNetworkRuleName: openNetworkRule()}
 	doc, err := policyRulesYAML(in)
 	if err != nil {
 		t.Fatal(err)

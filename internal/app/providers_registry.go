@@ -4,14 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"maps"
+	"iwato/internal/policy"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"context"
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
+
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	sb "github.com/ai-openshell/sdk-go/proto/sandboxv1"
 )
@@ -77,7 +77,7 @@ func checkProfile(m *pb.ProviderProfile) error {
 			return errCode("profile_uninspected", map[string]any{"index": i, "host": e.GetHost()}, fmt.Sprintf("endpoints[%d] (%s): 認証情報が検査されない通信に乗ります。protocol を rest などにし、tls: skip と allow_uninspected_credentials は使わないでください", i, e.GetHost()))
 		}
 	}
-	rules := map[string]v1.NetworkPolicyRule{"_provider_check": profileRule(m, "_provider_check")}
+	rules := map[string]policy.Rule{"_provider_check": profileRule(m, "_provider_check")}
 	if a := findEndpointAmbiguities(rules); len(a) > 0 {
 		params := map[string]any{"left": a[0].LeftIndex, "leftWhere": a[0].LeftSelector, "right": a[0].RightIndex, "rightWhere": a[0].RightSelector, "detail": strings.Join(a[0].Conflicts, "; ")}
 		return errCode("profile_ambiguous", params, fmt.Sprintf("宛先どうしの設定が食い違います (OpenShell が拒否します): endpoints[%d] (%s) と endpoints[%d] (%s): %s",
@@ -122,18 +122,6 @@ func unregisterProfile(id string) {
 	extraProfiles.Lock()
 	defer extraProfiles.Unlock()
 	delete(extraProfiles.m, id)
-}
-
-// allProfiles are the built-in profiles, then the others by id: what
-// Iwato imports.
-func allProfiles() []providerProfile {
-	out := slices.Clone(providerProfiles)
-	extraProfiles.RLock()
-	defer extraProfiles.RUnlock()
-	for _, id := range slices.Sorted(maps.Keys(extraProfiles.m)) {
-		out = append(out, extraProfiles.m[id])
-	}
-	return out
 }
 
 // customProfiles are the owner's custom profiles, by id.

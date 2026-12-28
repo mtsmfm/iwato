@@ -152,7 +152,8 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 	}
 	change := PolicyChange{Kind: "edit", Host: edit.Host, At: time.Now().Unix()}
 	var err error
-	change.Version, err = n.changePolicy(ctx, w, noteOf(ctx, "Edit the policy"), func(cur *storedPolicy) (map[string]policy.Rule, error) {
+	note := noteOf(ctx, "")
+	change.Version, err = n.changeNoted(ctx, w, &note, func(cur *storedPolicy) (map[string]policy.Rule, error) {
 		if edit.Op == "add" && edit.Rule == "" && len(edit.Ports) > 0 {
 			edit.Rule = generatedRuleName(edit.Host, edit.Ports[0])
 		}
@@ -161,6 +162,7 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 		}
 		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "any-program" {
 			change.Rule = edit.Rule
+			note.Message = cmp.Or(note.Message, "Open rule "+edit.Rule+" to every program")
 			out := maps.Clone(cur.rules)
 			r.Binaries = []policy.Binary{{Path: everyProgram}}
 			out[edit.Rule] = r
@@ -171,6 +173,7 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 			return nil, err
 		}
 		change.Rule = opsRule(ops)
+		note.Message = cmp.Or(note.Message, opsMessage(ops))
 		return simulateMerge(cur.rules, ops)
 	})
 	return change, err

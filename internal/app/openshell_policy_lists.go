@@ -1,14 +1,11 @@
 package app
 
 import (
-	"context"
 	"fmt"
+	"iwato/internal/policy"
 	"slices"
 	"sort"
 	"strings"
-	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // The policy tab's lists come from OpenShell: an approved proposal (chunk)
@@ -34,7 +31,7 @@ type ChunkLink struct {
 
 // chunkBinaries are the programs an approved chunk put into its rule: its
 // (edited) proposed rule's, or the one that asked when it names none.
-func chunkBinaries(c v1.PolicyChunk) []string {
+func chunkBinaries(c policy.Chunk) []string {
 	var out []string
 	if c.ProposedRule != nil {
 		for _, b := range c.ProposedRule.Binaries {
@@ -49,8 +46,8 @@ func chunkBinaries(c v1.PolicyChunk) []string {
 	return out
 }
 
-func ruleHasBinary(rule v1.NetworkPolicyRule, path string) bool {
-	return slices.ContainsFunc(rule.Binaries, func(b v1.PolicyNetworkBinary) bool { return b.Path == path })
+func ruleHasBinary(rule policy.Rule, path string) bool {
+	return slices.ContainsFunc(rule.Binaries, func(b policy.Binary) bool { return b.Path == path })
 }
 
 // everyProgram is the program an approval's rule names (approvedRule).
@@ -60,7 +57,7 @@ const everyProgram = "/**"
 // (chunkBinaries), and every program when the rule names it, as the rule
 // Iwato writes for an approval does whatever the chunk proposed (a
 // rejected chunk approved as proposed keeps its program).
-func ruleBinaries(c v1.PolicyChunk, rule v1.NetworkPolicyRule) []string {
+func ruleBinaries(c policy.Chunk, rule policy.Rule) []string {
 	out := chunkBinaries(c)
 	if ruleHasBinary(rule, everyProgram) && !slices.Contains(out, everyProgram) {
 		out = append(out, everyProgram)
@@ -70,7 +67,7 @@ func ruleBinaries(c v1.PolicyChunk, rule v1.NetworkPolicyRule) []string {
 
 // linked says whether an approved chunk's rule is in rules: the rule of its
 // name still holds one of its programs.
-func linked(c v1.PolicyChunk, rules map[string]v1.NetworkPolicyRule) bool {
+func linked(c policy.Chunk, rules map[string]policy.Rule) bool {
 	rule, ok := rules[c.RuleName]
 	if !ok || c.RuleName == "" || isProviderRule(c.RuleName) {
 		return false
@@ -85,7 +82,7 @@ func linked(c v1.PolicyChunk, rules map[string]v1.NetworkPolicyRule) bool {
 // out; leftovers are the other programs c put in that no other approved
 // chunk of the rule holds (every program, for an approval). removesRule says
 // no program is left, so the rule goes with its endpoints.
-func undoPlan(rule v1.NetworkPolicyRule, c v1.PolicyChunk, approved []v1.PolicyChunk) (leftovers []string, removesRule bool) {
+func undoPlan(rule policy.Rule, c policy.Chunk, approved []policy.Chunk) (leftovers []string, removesRule bool) {
 	claimed := map[string]bool{}
 	for _, o := range approved {
 		if o.ID == c.ID || o.RuleName != c.RuleName {
@@ -123,10 +120,10 @@ func endpointLabel(host string, ports []uint32) string {
 }
 
 // drops are the rule's endpoints that did not come from c.
-func drops(rule v1.NetworkPolicyRule, c v1.PolicyChunk) []string {
+func drops(rule policy.Rule, c policy.Chunk) []string {
 	var out []string
 	for _, e := range rule.Endpoints {
-		from := c.ProposedRule != nil && slices.ContainsFunc(c.ProposedRule.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
+		from := c.ProposedRule != nil && slices.ContainsFunc(c.ProposedRule.Endpoints, func(x policy.Endpoint) bool {
 			return strings.EqualFold(x.Host, e.Host) && slices.Equal(endpointPorts(x), endpointPorts(e))
 		})
 		if !from {
@@ -138,12 +135,12 @@ func drops(rule v1.NetworkPolicyRule, c v1.PolicyChunk) []string {
 
 // rulesOf turns the view's rules back into what linking needs (programs and
 // endpoints).
-func rulesOf(p *CurrentPolicy) map[string]v1.NetworkPolicyRule {
-	out := map[string]v1.NetworkPolicyRule{}
+func rulesOf(p *CurrentPolicy) map[string]policy.Rule {
+	out := map[string]policy.Rule{}
 	for _, r := range p.Rules {
-		rule := v1.NetworkPolicyRule{Name: r.Name}
+		rule := policy.Rule{Name: r.Name}
 		for _, b := range r.Binaries {
-			rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b})
+			rule.Binaries = append(rule.Binaries, policy.Binary{Path: b})
 		}
 		for _, e := range r.Endpoints {
 			ports := slices.Clone(e.Ports)
@@ -151,7 +148,7 @@ func rulesOf(p *CurrentPolicy) map[string]v1.NetworkPolicyRule {
 			if len(ports) > 0 {
 				first = ports[0]
 			}
-			rule.Endpoints = append(rule.Endpoints, v1.PolicyNetworkEndpoint{Host: e.Host, Port: first, Ports: ports})
+			rule.Endpoints = append(rule.Endpoints, policy.Endpoint{Host: e.Host, Port: first, Ports: ports})
 		}
 		out[r.Name] = rule
 	}
@@ -160,9 +157,9 @@ func rulesOf(p *CurrentPolicy) map[string]v1.NetworkPolicyRule {
 
 // linkChunks marks the policy's rules with the approved chunks they came
 // from, and answers the approved chunks whose rule is gone.
-func linkChunks(p *CurrentPolicy, chunks []v1.PolicyChunk) []UnlinkedProposal {
+func linkChunks(p *CurrentPolicy, chunks []policy.Chunk) []UnlinkedProposal {
 	rules := rulesOf(p)
-	var approved []v1.PolicyChunk
+	var approved []policy.Chunk
 	for _, c := range chunks {
 		if c.Status == "approved" {
 			approved = append(approved, c)
@@ -193,79 +190,4 @@ func linkChunks(p *CurrentPolicy, chunks []v1.PolicyChunk) []UnlinkedProposal {
 		}
 	}
 	return unlinked
-}
-
-// UndoProposal undoes an approved proposal: its program goes out of its
-// rule with the programs it was approved with that no other approved
-// proposal of the rule holds (the rule goes with its last program), as a
-// commit applied as a whole; then OpenShell puts it back to pending
-// (UndoDraftChunk, whose own removal of the program then finds nothing to
-// remove).
-//
-// With restore, the proposal's rule is gone already (taken out by hand):
-// only the proposal goes back to pending. A rule of the same name that is
-// still there (without the proposal's programs) is left as it is.
-func (o *OpenShell) UndoProposal(ctx context.Context, w Sandbox, request string, restore bool) (PolicyChange, error) {
-	none := PolicyChange{}
-	pol, err := o.policy(ctx)
-	if err != nil {
-		return none, err
-	}
-	defer o.forgetDraft(w.Name)
-	chunk, approved, err := draftChunk(ctx, pol, w.Name, request, "approved")
-	if err != nil {
-		return none, err
-	}
-	if chunk == nil {
-		// Found elsewhere, it is not approved (any more).
-		if other, _, err := draftChunk(ctx, pol, w.Name, request, "pending", "rejected"); err != nil {
-			return none, err
-		} else if other != nil {
-			return none, errCode("proposal_not_approved", nil, "この提案は承認済みではありません")
-		}
-		return none, errCode("proposal_not_found", nil, "この提案は見つかりません")
-	}
-	sync, err := o.syncStore(ctx, w)
-	if err != nil {
-		return none, err
-	}
-	change := PolicyChange{Kind: "edit", Rule: chunk.RuleName, At: time.Now().Unix()}
-	if chunk.ProposedRule != nil && len(chunk.ProposedRule.Endpoints) > 0 {
-		change.Host = chunk.ProposedRule.Endpoints[0].Host
-	}
-	isLinked := linked(*chunk, sync.rules)
-	if restore && isLinked {
-		return none, errCode("proposal_rule_exists", nil, "この提案の規則はあります。「取り消す」を使ってください")
-	}
-	if !restore && !isLinked {
-		return none, errCode("proposal_rule_missing", nil, "この提案の規則がありません。「規則を戻して取り消す」を使ってください")
-	}
-	if rule := sync.rules[chunk.RuleName]; !restore {
-		leftovers, _ := undoPlan(rule, *chunk, approved)
-		var ops []v1.PolicyMergeOperation
-		for _, b := range append([]string{chunk.Binary}, leftovers...) {
-			if ruleHasBinary(rule, b) {
-				ops = append(ops, v1.PolicyMergeOperation{RemoveBinary: &v1.RemoveNetworkBinary{RuleName: chunk.RuleName, BinaryPath: b}})
-			}
-		}
-		rules, err := simulateMerge(sync.rules, ops)
-		if err != nil {
-			return none, err
-		}
-		message := fmt.Sprintf("Undo proposal %s\n\n%s\n%s", chunk.ID, chunkSummary(*chunk), opsMessage(ops))
-		if len(ops) > 0 {
-			if change.Version, err = o.commitPolicy(ctx, w, sync, rules, PolicyNote{Kind: "undo", Message: message}); err != nil {
-				return none, err
-			}
-		}
-	}
-	if _, err := pol.UndoDraftChunk(ctx, openshellWorkspace, w.Name, chunk.ID); err != nil {
-		return none, err
-	}
-	if v, err := o.reassert(ctx, w, "undo"); err != nil {
-		return none, err
-	} else if v > change.Version {
-		change.Version = v
-	}
-	return o.withVersion(ctx, w, change), nil
 }

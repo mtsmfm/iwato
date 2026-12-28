@@ -17,8 +17,6 @@ import (
 	"time"
 
 	"iwato/internal/ingress"
-	"iwato/internal/openshell/gateway"
-	"iwato/internal/openshell/wslc"
 	"iwato/internal/protect"
 )
 
@@ -461,92 +459,6 @@ func (k *davKeys) clear() error {
 	k.keys = nil
 	return k.saveLocked()
 }
-
-// Reset deletes the sandboxes through the gateway, then the gateway, the
-// driver's leftovers, the persisted paths' volumes, the images and the
-// certificates.
-func (o *OpenShell) Reset(ctx context.Context, sandboxes []Sandbox, step func(code string, params map[string]any, text string)) []resetWarn {
-	var warnings []resetWarn
-	warnTo := func(code string, params map[string]any, what string, err error) {
-		warnings = append(warnings, failedTo(code, params, what, err)...)
-	}
-	// A failed preparation is not retried from here on (RetryPreparation
-	// acts on failed only); the reset prepares again at its end.
-	o.mu.Lock()
-	o.prep = prepState("building", "openshell", "resetting", nil, "リセットしています…")
-	o.prep.Log = o.logPath()
-	o.step = time.Now()
-	o.mu.Unlock()
-	step("sandboxes", nil, "deleting the sandboxes")
-	list := slices.Clone(sandboxes)
-	if api, err := o.sandboxes(ctx); err != nil {
-		warnTo("openshell_unavailable", nil, "OpenShell is not usable, so the sandboxes are deleted without the gateway", err)
-		for _, sb := range list {
-			o.dropTerminals(sb)
-			o.forgetDraft(sb.Name)
-		}
-		list = nil
-	} else if all, err := api.ListAll(ctx, openshellWorkspace); err != nil {
-		warnTo("sandbox_list", nil, "could not list OpenShell's sandboxes", err)
-	} else {
-		for _, sb := range all {
-			if !slices.ContainsFunc(list, func(w Sandbox) bool { return w.Name == sb.Name }) {
-				list = append(list, Sandbox{Name: sb.Name})
-			}
-		}
-	}
-	for _, sb := range list {
-		step("sandbox", map[string]any{"name": sb.Name}, "deleting sandbox "+sb.Name)
-		warnTo("sandbox", map[string]any{"name": sb.Name}, "could not delete sandbox "+sb.Name, o.Delete(ctx, sb, true))
-	}
-	step("gateway", nil, "deleting the gateway")
-	// Operations wait for the clients until the preparation runs again.
-	o.mu.Lock()
-	conn, stop := o.conn, o.stopDriver
-	o.ready, o.err = make(chan struct{}), nil
-	o.prep = prepState("building", "openshell", "resetting", nil, "リセットしています…")
-	o.prep.Log = o.logPath()
-	o.step = time.Now()
-	o.conn, o.sdk, o.fwd, o.stopDriver, o.served, o.profilesDone = nil, nil, nil, nil, false, false
-	o.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-	_, err := gateway.Remove(ctx, o.gatewayCLI(), o.gatewayOptions(ctx))
-	warnTo("gateway", nil, "could not delete all of the gateway", err)
-	if stop != nil {
-		stop()
-	}
-	// Upstream's Docker driver labels its containers and volumes as the
-	// WSLc driver does (the namespace is its sandbox_label).
-	_, _, err = wslc.RemoveAll(ctx, o.gatewayCLI(), o.e.config.Namespace)
-	warnTo("driver", nil, "could not delete all of the driver's containers and volumes", err)
-	// Once no container mounts them.
-	step("volumes", nil, "deleting the volumes left")
-	if vols, err := o.e.volumes(ctx); err != nil {
-		warnTo("volume_list", nil, "could not list the volumes", err)
-	} else {
-		for _, v := range vols {
-			warnTo("volume", map[string]any{"name": v.Name}, "could not delete volume "+v.Name, o.e.removeVolume(ctx, v.Name))
-		}
-	}
-	step("images", nil, "deleting the images")
-	warnings = append(warnings, o.e.removeOwnImages(ctx, filepath.Dir(o.dir))...)
-	step("certificates", nil, "deleting the certificates")
-	for _, d := range []string{"gateway-tls", "driver-tls", "sandboxes"} {
-		warnTo("folder", map[string]any{"folder": d}, "could not delete "+d, os.RemoveAll(filepath.Join(o.dir, d)))
-	}
-	o.termMu.Lock()
-	o.daemons = nil
-	o.termMu.Unlock()
-	o.logMu.Lock()
-	o.logCache = nil
-	o.logMu.Unlock()
-	return warnings
-}
-
-// PrepareAgain prepares the driver and the gateway as on the first start.
-func (o *OpenShell) PrepareAgain(ctx context.Context) { go o.Prepare(ctx) }
 
 // removeOwnImages removes the sandbox image when it is the one images.json
 // records, and the images it replaced, then the records.

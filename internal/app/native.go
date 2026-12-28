@@ -152,7 +152,10 @@ func (r *records) load() (*kept, error) {
 		return r.last, nil
 	}
 	k := &kept{}
-	b, err := protect.Load(r.path)
+	b, err := []byte(nil), os.ErrNotExist
+	if r.path != "" {
+		b, err = protect.Load(r.path)
+	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		k.HandleKey = make([]byte, 32)
@@ -180,7 +183,7 @@ func (r *records) get() (*kept, error) {
 	return r.load()
 }
 
-// change saves what f makes of a copy.
+// change saves what f makes of a copy, only in memory without a path.
 func (r *records) change(f func(*kept) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -191,6 +194,10 @@ func (r *records) change(f func(*kept) error) error {
 	next := k.copy()
 	if err := f(next); err != nil {
 		return err
+	}
+	if r.path == "" {
+		r.last = next
+		return nil
 	}
 	b, err := json.Marshal(next)
 	if err == nil {

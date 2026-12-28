@@ -1,11 +1,10 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // The match follows OpenShell's: host and port overlap, the provider's
@@ -28,21 +27,21 @@ func TestCredentialConflicts(t *testing.T) {
 	if len(claude) != 1 || claude[0].Host != "api.anthropic.com" || len(gh) != 4 || len(atl) != 2 || atl[0].Path != "/v2/mcp/**" {
 		t.Fatal(claude, gh, atl)
 	}
-	ep := func(host string, ports []uint32, protocol string) v1.PolicyNetworkEndpoint {
-		return v1.PolicyNetworkEndpoint{Host: host, Ports: ports, Protocol: protocol}
+	ep := func(host string, ports []uint32, protocol string) policy.Endpoint {
+		return policy.Endpoint{Host: host, Ports: ports, Protocol: protocol}
 	}
-	rule := func(e v1.PolicyNetworkEndpoint) map[string]v1.NetworkPolicyRule {
-		return map[string]v1.NetworkPolicyRule{"r": {Name: "r", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{e}}}
+	rule := func(e policy.Endpoint) map[string]policy.Rule {
+		return map[string]policy.Rule{"r": {Name: "r", Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{e}}}
 	}
 	skip := ep("api.anthropic.com", []uint32{443}, "rest")
-	skip.TLS = v1.NetworkTLSModeSkip
+	skip.TLS = policy.TLSModeSkip
 	optIn := ep("api.anthropic.com", []uint32{443}, "")
 	optIn.AllowUninspectedCredentials = true
 	mcpPath := ep("mcp.atlassian.com", []uint32{443}, "")
 	mcpPath.Path = "/v2/mcp"
 	for _, c := range []struct {
 		name   string
-		rules  map[string]v1.NetworkPolicyRule
+		rules  map[string]policy.Rule
 		scopes []credScope
 		mode   string
 	}{
@@ -63,7 +62,7 @@ func TestCredentialConflicts(t *testing.T) {
 		// host-wide endpoint is not covered (OpenShell's path_pattern_covers).
 		{"Atlassian, host-wide", rule(ep("mcp.atlassian.com", []uint32{443}, "")), atl, ""},
 		{"Atlassian, the MCP path", rule(mcpPath), atl, "L4-only"},
-		{"a provider's own rule", map[string]v1.NetworkPolicyRule{"_provider_claude": {Endpoints: []v1.PolicyNetworkEndpoint{ep("api.anthropic.com", []uint32{443}, "")}}}, claude, ""},
+		{"a provider's own rule", map[string]policy.Rule{"_provider_claude": {Endpoints: []policy.Endpoint{ep("api.anthropic.com", []uint32{443}, "")}}}, claude, ""},
 	} {
 		got := credentialConflicts(c.rules, c.scopes)
 		if c.mode == "" && len(got) != 0 || c.mode != "" && (len(got) != 1 || got[0].Mode != c.mode || got[0].Rule == "") {

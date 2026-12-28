@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iwato/internal/policy"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Open network mode (ADR 0051): a per-sandbox option backed by a standard
@@ -195,13 +194,13 @@ var openNetworkAllowedIPs = []string{
 
 func isOpenNetworkRule(name string) bool { return name == openNetworkRuleName }
 
-func openNetworkRule() v1.NetworkPolicyRule {
-	return v1.NetworkPolicyRule{
+func openNetworkRule() policy.Rule {
+	return policy.Rule{
 		Name: openNetworkRuleName,
-		Endpoints: []v1.PolicyNetworkEndpoint{{
+		Endpoints: []policy.Endpoint{{
 			Port:       80,
 			Ports:      []uint32{80, 443},
-			TLS:        v1.NetworkTLSModeSkip,
+			TLS:        policy.TLSModeSkip,
 			AllowedIPs: slices.Clone(openNetworkAllowedIPs),
 		}},
 		Binaries: policyBinaries("/**"),
@@ -211,12 +210,12 @@ func openNetworkRule() v1.NetworkPolicyRule {
 // isCanonicalOpenNetworkRule verifies that name and rule match Iwato's
 // canonical open-network rule shape (exact public allowed_ips, ports 80/443,
 // tls: skip, no credential binding, all binaries).
-func isCanonicalOpenNetworkRule(name string, r v1.NetworkPolicyRule) bool {
+func isCanonicalOpenNetworkRule(name string, r policy.Rule) bool {
 	if !isOpenNetworkRule(name) || len(r.Endpoints) != 1 || len(r.Binaries) != 1 || r.Binaries[0].Path != "/**" {
 		return false
 	}
 	e := r.Endpoints[0]
-	if e.Host != "" || e.Path != "" || strings.TrimSpace(e.Protocol) != "" || e.TLS != v1.NetworkTLSModeSkip ||
+	if e.Host != "" || e.Path != "" || strings.TrimSpace(e.Protocol) != "" || e.TLS != policy.TLSModeSkip ||
 		e.CredentialBinding != nil || e.AllowUninspectedCredentials || len(e.Rules) != 0 || len(e.DenyRules) != 0 {
 		return false
 	}
@@ -226,7 +225,7 @@ func isCanonicalOpenNetworkRule(name string, r v1.NetworkPolicyRule) bool {
 	return slices.Equal(e.AllowedIPs, openNetworkAllowedIPs)
 }
 
-func hasOpenNetworkRule(rules map[string]v1.NetworkPolicyRule) bool {
+func hasOpenNetworkRule(rules map[string]policy.Rule) bool {
 	r, ok := rules[openNetworkRuleName]
 	return ok && isCanonicalOpenNetworkRule(openNetworkRuleName, r)
 }
@@ -240,11 +239,11 @@ func hasOpenNetworkPolicy(p *CurrentPolicy) bool {
 
 // initialNetworkPolicies are the network rules a newly created sandbox starts
 // with: its chosen presets plus iwato_open_network when OpenNetwork is on.
-func initialNetworkPolicies(w Sandbox) map[string]v1.NetworkPolicyRule {
+func initialNetworkPolicies(w Sandbox) map[string]policy.Rule {
 	rules := presetRules(w.Presets)
 	if w.OpenNetwork {
 		if rules == nil {
-			rules = map[string]v1.NetworkPolicyRule{}
+			rules = map[string]policy.Rule{}
 		}
 		rules[openNetworkRuleName] = openNetworkRule()
 	}
@@ -257,7 +256,7 @@ func (s *Server) setSandboxOpenNetwork(name string, enabled bool) error {
 			if list[i].Name == name {
 				list[i].OpenNetwork = enabled
 				if !enabled && list[i].Carry != nil && len(list[i].Carry.Rules) > 0 {
-					var carried map[string]v1.NetworkPolicyRule
+					var carried map[string]policy.Rule
 					if json.Unmarshal(list[i].Carry.Rules, &carried) == nil {
 						if _, ok := carried[openNetworkRuleName]; ok {
 							delete(carried, openNetworkRuleName)
@@ -351,11 +350,11 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 			jsonResponse(w, 200, map[string]any{"ok": true, "enabled": true})
 			return
 		}
-		var ops []v1.PolicyMergeOperation
+		var ops []policy.MergeOperation
 		if _, exists := before[openNetworkRuleName]; exists {
-			ops = append(ops, v1.PolicyMergeOperation{RemoveRule: &v1.RemoveNetworkRule{RuleName: openNetworkRuleName}})
+			ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: openNetworkRuleName}})
 		}
-		ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: openNetworkRuleName, Rule: openNetworkRule()}})
+		ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: openNetworkRuleName, Rule: openNetworkRule()}})
 		if err := s.checkOps(ctx, sb, ops, "ambiguous_open_network", nil, "原則許可モードは今のポリシーと競合するため有効にできません"); err != nil {
 			failCheck(w, err)
 			return
@@ -381,7 +380,7 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		jsonResponse(w, 200, map[string]any{"ok": true, "enabled": false})
 		return
 	}
-	ops := []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: openNetworkRuleName}}}
+	ops := []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: openNetworkRuleName}}}
 	version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "open-network", "Disable open network mode"), sb, ops)
 	if err != nil {
 		s.failGateway(ctx, w, sb, err)

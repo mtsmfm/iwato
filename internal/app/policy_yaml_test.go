@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"iwato/internal/policy"
 	"maps"
 	"math/rand"
 	"reflect"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
@@ -19,20 +19,20 @@ import (
 // owner changed.
 func TestPolicyYAMLRoundTrip(t *testing.T) {
 	strict := true
-	rich := v1.PolicyNetworkEndpoint{Host: "mcp.example.com", Port: 443, Ports: []uint32{443, 8443}, Path: "/v1/**", Protocol: "mcp", TLS: v1.NetworkTLSModeTerminate,
-		Enforcement: v1.NetworkEnforcementModeAudit, AllowedIPs: []string{"10.0.0.0/8"}, AllowEncodedSlash: true, JSONRPCMaxBodyBytes: 4096,
-		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "POST", Path: "/v1/mcp", Params: map[string]v1.L7QueryMatcher{"name": {Any: []string{"read_*", "list_*"}}}}},
-			{Allow: &v1.L7Allow{Method: "GET", Path: "/q", Query: map[string]v1.L7QueryMatcher{"a": {Glob: "x*"}}}}},
-		DenyRules: []v1.L7DenyRule{{Method: "POST", Path: "/v1/admin", Command: "drop"}},
+	rich := policy.Endpoint{Host: "mcp.example.com", Port: 443, Ports: []uint32{443, 8443}, Path: "/v1/**", Protocol: "mcp", TLS: policy.TLSModeTerminate,
+		Enforcement: policy.EnforcementAudit, AllowedIPs: []string{"10.0.0.0/8"}, AllowEncodedSlash: true, JSONRPCMaxBodyBytes: 4096,
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "POST", Path: "/v1/mcp", Params: map[string]policy.QueryMatcher{"name": {Any: []string{"read_*", "list_*"}}}}},
+			{Allow: &policy.L7Allow{Method: "GET", Path: "/q", Query: map[string]policy.QueryMatcher{"a": {Glob: "x*"}}}}},
+		DenyRules: []policy.L7DenyRule{{Method: "POST", Path: "/v1/admin", Command: "drop"}},
 		Mcp:       &types.McpOptions{Versions: []string{"2025-06-18"}, StrictToolNames: &strict}}
-	gql := v1.PolicyNetworkEndpoint{Host: "api.example.org", Port: 443, Protocol: "graphql", Enforcement: v1.NetworkEnforcementModeEnforce,
-		Rules:                   []v1.L7Rule{{Allow: &v1.L7Allow{OperationType: "query", Fields: []string{"viewer"}}}},
-		GraphqlPersistedQueries: map[string]v1.GraphqlOperation{"abc": {OperationType: "query", OperationName: "Q", Fields: []string{"viewer"}}}}
+	gql := policy.Endpoint{Host: "api.example.org", Port: 443, Protocol: "graphql", Enforcement: policy.EnforcementEnforce,
+		Rules:                   []policy.L7Rule{{Allow: &policy.L7Allow{OperationType: "query", Fields: []string{"viewer"}}}},
+		GraphqlPersistedQueries: map[string]policy.GraphQLOperation{"abc": {OperationType: "query", OperationName: "Q", Fields: []string{"viewer"}}}}
 	rules := presetRules(allBuiltinPresets())
-	rules["rich"] = v1.NetworkPolicyRule{Name: "rich", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/node"}}, Endpoints: []v1.PolicyNetworkEndpoint{rich, gql, {Host: "pypi.org", Port: 443, TLS: v1.NetworkTLSModeSkip}}}
+	rules["rich"] = policy.Rule{Name: "rich", Binaries: []policy.Binary{{Path: "/usr/bin/node"}}, Endpoints: []policy.Endpoint{rich, gql, {Host: "pypi.org", Port: 443, TLS: policy.TLSModeSkip}}}
 	bound := rich
 	bound.Host, bound.CredentialBinding = "bound.example.com", &types.NetworkCredentialBinding{Provider: "p"}
-	rules["bound"] = v1.NetworkPolicyRule{Name: "bound", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/node"}}, Endpoints: []v1.PolicyNetworkEndpoint{bound}}
+	rules["bound"] = policy.Rule{Name: "bound", Binaries: []policy.Binary{{Path: "/usr/bin/node"}}, Endpoints: []policy.Endpoint{bound}}
 	doc, err := policyRulesYAML(rules)
 	if err != nil {
 		t.Fatal(err)
@@ -48,21 +48,21 @@ func TestPolicyYAMLRoundTrip(t *testing.T) {
 }
 
 func TestPolicyYAMLPlan(t *testing.T) {
-	ep := func(host string) v1.PolicyNetworkEndpoint {
-		return v1.PolicyNetworkEndpoint{Host: host, Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce, Access: v1.NetworkAccessPresetReadOnly}
+	ep := func(host string) policy.Endpoint {
+		return policy.Endpoint{Host: host, Port: 443, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Access: policy.AccessReadOnly}
 	}
 	advised := ep("a.example.com")
 	advised.AdvisorProposed = true
-	bin := []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}
-	old := map[string]v1.NetworkPolicyRule{
-		"keep":   {Name: "keep", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{advised}},
-		"change": {Name: "change", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{advised, ep("b.example.com")}},
-		"drop":   {Name: "drop", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{ep("c.example.com")}},
+	bin := []policy.Binary{{Path: "/usr/bin/curl"}}
+	old := map[string]policy.Rule{
+		"keep":   {Name: "keep", Binaries: bin, Endpoints: []policy.Endpoint{advised}},
+		"change": {Name: "change", Binaries: bin, Endpoints: []policy.Endpoint{advised, ep("b.example.com")}},
+		"drop":   {Name: "drop", Binaries: bin, Endpoints: []policy.Endpoint{ep("c.example.com")}},
 	}
-	edited := map[string]v1.NetworkPolicyRule{
-		"keep":   {Name: "keep", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{ep("a.example.com")}},
-		"change": {Name: "change", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{ep("a.example.com")}},
-		"new":    {Name: "new", Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{ep("d.example.com")}},
+	edited := map[string]policy.Rule{
+		"keep":   {Name: "keep", Binaries: bin, Endpoints: []policy.Endpoint{ep("a.example.com")}},
+		"change": {Name: "change", Binaries: bin, Endpoints: []policy.Endpoint{ep("a.example.com")}},
+		"new":    {Name: "new", Binaries: bin, Endpoints: []policy.Endpoint{ep("d.example.com")}},
 	}
 	rules, diff := policyYAMLPlan(old, edited)
 	names := func(l []PolicyYAMLRule) string {
@@ -83,7 +83,7 @@ func TestPolicyYAMLPlan(t *testing.T) {
 	// MCP's strict_tool_names: false is not the same as unset (true).
 	strict, loose := ep("m.example.com"), ep("m.example.com")
 	loose.Mcp = &types.McpOptions{StrictToolNames: new(bool)}
-	if _, d := policyYAMLPlan(map[string]v1.NetworkPolicyRule{"m": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{strict}}}, map[string]v1.NetworkPolicyRule{"m": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{loose}}}); len(d.Changed) != 1 {
+	if _, d := policyYAMLPlan(map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{strict}}}, map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{loose}}}); len(d.Changed) != 1 {
 		t.Fatalf("turning strict tool names off is no change: %+v", d)
 	}
 	if _, ok := rules["drop"]; ok {
@@ -92,23 +92,23 @@ func TestPolicyYAMLPlan(t *testing.T) {
 
 	// Bindings are the YAML's. The difference lists them by place (host,
 	// ports, path), whatever else of the endpoint changes.
-	boundEp := func(host, path string) v1.PolicyNetworkEndpoint {
+	boundEp := func(host, path string) policy.Endpoint {
 		e := ep(host)
 		e.Path = path
 		e.CredentialBinding = &types.NetworkCredentialBinding{Provider: "work"}
 		return e
 	}
-	plain := func(host, path string) v1.PolicyNetworkEndpoint {
+	plain := func(host, path string) policy.Endpoint {
 		e := ep(host)
-		e.Path, e.Access = path, v1.NetworkAccessPresetFull
+		e.Path, e.Access = path, policy.AccessFull
 		return e
 	}
-	old = map[string]v1.NetworkPolicyRule{"b": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{boundEp("api.example.com", "/v1/**"), boundEp("up.example.com", "/**")}}}
+	old = map[string]policy.Rule{"b": {Binaries: bin, Endpoints: []policy.Endpoint{boundEp("api.example.com", "/v1/**"), boundEp("up.example.com", "/**")}}}
 	kept := plain("API.example.com", "/v1/**")
 	kept.CredentialBinding = &types.NetworkCredentialBinding{Provider: "work"}
 	added := plain("new.example.com", "/v1/**")
 	added.CredentialBinding = &types.NetworkCredentialBinding{Provider: "other"}
-	edited = map[string]v1.NetworkPolicyRule{"b": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{kept, plain("up.example.com", "/**"), added}}}
+	edited = map[string]policy.Rule{"b": {Binaries: bin, Endpoints: []policy.Endpoint{kept, plain("up.example.com", "/**"), added}}}
 	rules, diff = policyYAMLPlan(old, edited)
 	got := rules["b"].Endpoints
 	if got[0].CredentialBinding == nil || got[1].CredentialBinding != nil || got[2].CredentialBinding == nil {
@@ -125,12 +125,12 @@ func TestPolicyYAMLPlan(t *testing.T) {
 	marked.AdvisorProposed = true
 	bare := marked
 	bare.AdvisorProposed, bare.CredentialBinding = false, nil
-	rules, diff = policyYAMLPlan(map[string]v1.NetworkPolicyRule{"m": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{marked}}}, map[string]v1.NetworkPolicyRule{"m": {Binaries: bin, Endpoints: []v1.PolicyNetworkEndpoint{bare}}})
+	rules, diff = policyYAMLPlan(map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{marked}}}, map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{bare}}})
 	if len(diff.Changed) != 1 || len(diff.Unbound) != 1 || rules["m"].Endpoints[0].CredentialBinding != nil || !rules["m"].Endpoints[0].AdvisorProposed {
 		t.Fatalf("%+v %+v", diff, rules)
 	}
 	// A rule taken out lists its bindings too.
-	if _, d := policyYAMLPlan(old, map[string]v1.NetworkPolicyRule{}); len(d.Unbound) != 2 {
+	if _, d := policyYAMLPlan(old, map[string]policy.Rule{}); len(d.Unbound) != 2 {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -182,7 +182,7 @@ func TestSameYAMLRuleShortcut(t *testing.T) {
 	same := 0
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		a := rules[name]
-		variants := []v1.NetworkPolicyRule{cloneRule(a)}
+		variants := []policy.Rule{cloneRule(a)}
 		if p, ok := parsed[name]; ok {
 			variants = append(variants, p)
 			if !reflect.DeepEqual(yamlNorm(a), yamlNorm(p)) {
@@ -205,7 +205,7 @@ func TestSameYAMLRuleShortcut(t *testing.T) {
 			case 4:
 				slices.Reverse(e.Rules)
 			case 5:
-				e.Rules = append(e.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: "DELETE", Path: "/x"}})
+				e.Rules = append(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: "DELETE", Path: "/x"}})
 			case 6:
 				e.Mcp = &types.McpOptions{}
 			case 7:

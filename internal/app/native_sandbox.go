@@ -298,7 +298,11 @@ func (n *Native) Start(ctx context.Context, w Sandbox) error {
 		return err
 	}
 	defer n.operate(w.Name, "starting")()
-	return n.start(ctx, w)
+	err := n.start(ctx, w)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return errors.New("起動を待つのをやめました")
+	}
+	return err
 }
 
 func (n *Native) start(ctx context.Context, w Sandbox) error {
@@ -605,4 +609,13 @@ func (r *records) run(name string, yes bool) error {
 		}
 		return nil
 	})
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
 }

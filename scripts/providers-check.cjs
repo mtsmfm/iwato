@@ -3,11 +3,11 @@
 // without values, add, change, delete; an MCP server's OAuth connection and
 // 再接続 through the fake's authorization page, pasting the redirect on a
 // phone), the create form's picker and CPU limit, a refused attach that names the
-// uninspected or ambiguous rule and its fix, the rules attaching adds, a
+// uninspected rule and its fix, the rules attaching adds, a
 // sandbox's attach/detach with the restart
 // choice, and 再起動待ち on the card and its terminals, after a reload too.
 // Also creating a provider without a name (Iwato names it), and the
-// profiles as YAML (Iwato's files and a gateway profile). Saves
+// profiles as YAML. Saves
 // screenshots in a temporary directory (printed at the end). Usage
 // (AGENTS.md):
 //   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/providers-check.cjs [--phone]
@@ -100,9 +100,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await byName('GitHub', 'github').waitFor({ state: 'detached' });
     check(true, 'a provider created without a name is named github');
 
-    // A profile as YAML: Iwato's file as shipped (marked so), and a
-    // profile imported with OpenShell's CLI read from the gateway and
-    // rendered; read-only monospace, copied as it is.
+    // A profile as YAML: Iwato's file as shipped (marked so), read-only
+    // monospace, copied as it is.
     const yamlBox = panel.locator('#provider-yaml');
     await byName('GitHub', 'github-personal').getByRole('button', { name: 'プロファイルを YAML で見る' }).click();
     const view = yamlBox.locator('.provider-yaml-view');
@@ -117,13 +116,6 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(await page.evaluate(() => navigator.clipboard.readText()) === (await page.evaluate(() => fetch('/api/provider-profiles/iwato-github').then((r) => r.json()))).yaml, 'コピー copies the file exactly');
     await yamlBox.scrollIntoViewIfNeeded();
     await shot('profile-yaml-shipped.png');
-    await group('その他').locator('.provider-row', { hasText: 'openai' }).getByRole('button', { name: 'プロファイルを YAML で見る' }).click();
-    await yamlBox.locator('.tag-source[data-source=gateway]').waitFor();
-    const gatewayYAML = await yamlValue(yamlBox.locator('.provider-yaml-view'));
-    check(gatewayYAML.startsWith('id: openai\n') && gatewayYAML.includes('inference_capable: true') && gatewayYAML.includes('    access: read-write') && !gatewayYAML.includes('source:'), 'a CLI-imported profile is rendered from the gateway in OpenShell\'s format');
-    check((await yamlBox.locator('.tag-source').innerText()) === 'ゲートウェイから', 'it is marked as rendered from the gateway');
-    await yamlBox.scrollIntoViewIfNeeded();
-    await shot('profile-yaml-gateway.png');
     // The add form's profile list.
     await page.selectOption('#provider-profile', 'iwato-openrouter');
     await page.click('#provider-profile-yaml');
@@ -152,15 +144,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.locator('#provider-form').screenshot({ path: path.join(dir, 'providers-backblaze.png') });
     await page.selectOption('#provider-profile', 'iwato-github');
 
-    // GitHub: what the proxy cannot narrow, and a provider made with a
-    // profile of its own before ADR 0022 (under GitHub, marked).
+    // GitHub: what the proxy cannot narrow.
     check((await group('GitHub').locator('.provider-limit').innerText()).includes('GraphQL の引数と push するブランチ'), 'GitHub says what the proxy cannot narrow');
-    check(!(await byName('GitHub', 'github-personal').innerText()).includes('追加し直して'), 'a current GitHub provider has no mark');
-    const work = byName('GitHub', 'github-work');
-    check((await work.innerText()).includes('追加し直してください') && await work.getByRole('button', { name: '値を変更' }).count() === 0, 'one made before ADR 0022 says to add it again, and keeps its value');
     check(await panel.locator('.provider-access-form').count() === 0 && await panel.getByRole('button', { name: '範囲を変更' }).count() === 0, 'no scope editor');
-    await work.scrollIntoViewIfNeeded();
-    await shot('provider-legacy.png');
     const editor = yamlBox.locator('.provider-yaml-editor');
 
     // A custom profile: added as YAML in the page (refusals inline), then
@@ -432,17 +418,6 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       await side.getByRole('button', { name: 'あとで' }).click();
       await side.locator('.provider-row', { hasText: name }).getByRole('button', { name: '付ける' }).waitFor();
     }
-    // A provider of a profile Iwato does not ship (OpenShell's CLI, or
-    // one Iwato removed) is under その他 and can be attached and detached.
-    const other = side.locator('.volume-group', { has: page.locator('h3', { hasText: 'その他' }) }).locator('.provider-row', { hasText: 'openai' });
-    await other.getByRole('button', { name: '付ける' }).click();
-    await side.locator('.restart-choice').waitFor({ timeout: 3000 });
-    await side.getByRole('button', { name: 'あとで' }).click();
-    await other.getByRole('button', { name: '外す' }).click();
-    await side.locator('.restart-choice').waitFor({ timeout: 3000 });
-    await side.getByRole('button', { name: 'あとで' }).click();
-    await other.getByRole('button', { name: '付ける' }).waitFor();
-    check(true, 'a provider of another profile is attached and detached from the card');
     // The fake policy allows api.anthropic.com uninspected (L4): the
     // attach is refused with the rule named; the fix removes it.
     await side.locator('.provider-row', { hasText: /^claude(?!-)/ }).getByRole('button', { name: '付ける' }).click();
@@ -457,12 +432,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(Date.now() - attachedAt < 3000, 'attaching answers without waiting for the sandbox (' + (Date.now() - attachedAt) + ' ms)');
     // The message follows the restart choice, after the list is read again.
     check(await side.getByText('claude を付けました').waitFor({ timeout: 5000 }).then(() => true, () => false), 'attaching says so');
-    const applyingTag = side.locator('.provider-row', { hasText: /^claude(?!-)/ }).locator('.tag-applying');
-    check(await applyingTag.isVisible() && (await applyingTag.innerText()) === '反映待ち', 'the card shows 反映待ち until the sandbox applies it');
     await shot('attach-restart.png');
-    await applyingTag.waitFor({ state: 'detached', timeout: 15000 });
-    check(true, '反映待ち goes once the sandbox applied it');
-    await shot('attach-applied.png');
     await side.getByRole('button', { name: 'あとで' }).click();
     const badge = card.locator('.badge-restart');
     check(await badge.isVisible(), 'あとで leaves the card marked 再起動待ち');
@@ -525,57 +495,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.waitForTimeout(800);
     check(await page.locator('#sandbox-nav .nav-sandbox.active + .term-tabs .term-tab .term-provider').count() === 0 && !(await card.locator('.term-notice[data-kind=provider]').isVisible()), 'after the restart no terminal lacks the change');
 
-    // An endpoint the provider's rule would make ambiguous: a rule auditing
-    // api.openai.com, added by hand; attaching openai (a profile with
-    // endpoints of its own, which OpenShell composes: it enforces there)
-    // is refused with the rule named and the fixes.
-    const sandboxName = (await card.locator('.card-title').innerText()).trim();
-    const added = await page.evaluate(async (name) => {
-      const { csrf } = await (await fetch('/api/session')).json();
-      const r = await fetch('/api/sandboxes/' + name + '/policy/add', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ rule: 'allow_api_openai_com_443', binaries: ['/usr/bin/curl'], host: 'api.openai.com', ports: [443], rules: [{ method: 'GET', path: '/v1/models' }], audit: true }) });
-      return r.status + ' ' + (await r.text());
-    }, sandboxName);
-    check(added.startsWith('200'), 'an audited rule for api.openai.com is added (' + added + ')');
     const policy = card.locator('.policy-panel');
-    if (!(await side.isVisible())) await openPanel();
-    const openai = side.locator('.provider-row', { hasText: /^openai/ });
-    await openai.getByRole('button', { name: '付ける' }).click();
-    await conflict.waitFor();
-    const ambText = await conflict.innerText();
-    check(ambText.includes('規則 allow_api_openai_com_443: api.openai.com:443') && ambText.includes('検査のモード: allow_api_openai_com_443 は 監査 (audit)、_provider_openai は 遮断 (enforce)'), 'an ambiguous endpoint is named with what differs: ' + ambText);
-    // In English (attached again: the list is worded when shown), then in Japanese again.
-    await page.evaluate(() => window.IwatoI18n.setPreference('en'));
-    await openai.getByRole('button', { name: 'Attach' }).click();
-    await conflict.getByRole('button', { name: 'Switch to enforce with the current allowances, and attach' }).waitFor();
-    const ambEn = await conflict.innerText();
-    check(ambEn.includes('Rule allow_api_openai_com_443: api.openai.com:443 — Mode: audit in allow_api_openai_com_443, enforce in _provider_openai'), 'and in English: ' + ambEn);
-    await page.evaluate(() => window.IwatoI18n.setPreference('ja'));
-    await openai.getByRole('button', { name: '付ける' }).click();
-    await conflict.getByRole('button', { name: '今の許可のまま遮断に切り替えて付ける' }).waitFor();
-    check(await conflict.getByRole('button', { name: '今の許可のまま遮断に切り替えて付ける' }).isVisible() && await conflict.getByRole('button', { name: '記録から選んで遮断に切り替える (「ポリシー」タブ)' }).isVisible() && await conflict.getByRole('button', { name: 'この宛先を規則から外して付ける' }).isVisible(), 'it offers to enforce (as is, or from the log) or to remove');
-    check(await side.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the conflict does not scroll the panel sideways');
-    await conflict.scrollIntoViewIfNeeded();
-    await shot('attach-ambiguity.png');
-    // From the log: the policy tab, the rule open, what to do next.
-    await conflict.getByRole('button', { name: '記録から選んで遮断に切り替える (「ポリシー」タブ)' }).click();
-    const done = policy.locator('.proposal-done');
-    await done.waitFor();
-    await policy.locator('.policy-rule[data-rule=allow_api_openai_com_443] .policy-observed').waitFor({ timeout: 5000 }).catch(() => {});
-    check((await done.innerText()).includes('プロバイダー openai をもう一度付けてください') && await policy.locator('.policy-rule[data-rule=allow_api_openai_com_443] .policy-observed').isVisible(), 'the policy tab opens the audited rule with its log and says what to do: ' + (await done.innerText()));
-    await shot('attach-ambiguity-policy.png');
-    // As is: switched to enforce, then attached.
-    await openPanel();
-    await openai.getByRole('button', { name: '付ける' }).click();
-    await conflict.getByRole('button', { name: '今の許可のまま遮断に切り替えて付ける' }).click();
-    await side.locator('.panel-meta', { hasText: 'openai を付けました' }).waitFor();
-    check(await openai.getByRole('button', { name: '外す' }).isVisible(), 'switched to enforce, the provider is attached');
-    await side.getByRole('button', { name: '閉じる' }).click();
-    await card.locator('.card-tab', { hasText: 'ポリシー' }).click();
-    await policy.locator('.policy-rule[data-rule=allow_api_openai_com_443]', { hasText: 'api.openai.com:443 · 検査 (遮断)' }).waitFor();
-    check(true, 'the rule now enforces, keeping its reads');
-    await shot('attach-ambiguity-done.png');
-
     // Attaching one of Iwato's providers adds its initial rule, bound to it
     // (ADR 0022); detaching takes it out again.
     await openPanel();

@@ -1,11 +1,10 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // The refusal from a real gateway (WSLc), as Iwato showed it.
@@ -63,33 +62,34 @@ func TestTranslateGatewayError(t *testing.T) {
 // ambiguous; added as a rule of its own, it is.
 func TestPredictMergeKeepsExistingMetadata(t *testing.T) {
 	enforced := restEndpoint("api.example.com", 443)
-	enforced.Access = v1.NetworkAccessPresetReadOnly
-	base := map[string]v1.NetworkPolicyRule{"api": {Name: "api", Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []v1.PolicyNetworkEndpoint{enforced}}}
+	enforced.Access = policy.AccessReadOnly
+	base := map[string]policy.Rule{"api": {Name: "api", Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []policy.Endpoint{enforced}}}
 	audited := restEndpoint("api.example.com", 443)
-	audited.Enforcement = v1.NetworkEnforcementModeAudit
-	audited.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{Method: "POST", Path: "/x"}}}
-	into := []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: "api", Rule: v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{audited}}}}}
+	audited.Enforcement = policy.EnforcementAudit
+	audited.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "POST", Path: "/x"}}}
+	into := []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: "api", Rule: policy.Rule{Endpoints: []policy.Endpoint{audited}}}}}
 	if a, err := predictAmbiguities(base, base, into); err != nil || len(a) != 0 {
 		t.Fatal(a, err)
 	}
 	merged, _ := simulateMerge(base, into)
-	if e := merged["api"].Endpoints[0]; e.Enforcement != v1.NetworkEnforcementModeEnforce || len(e.Rules) != 1 {
+	if e := merged["api"].Endpoints[0]; e.Enforcement != policy.EnforcementEnforce || len(e.Rules) != 1 {
 		t.Fatalf("%+v", e)
 	}
 	// A hand rule of another name for the same programs folds into the
 	// rule with that host too (OpenShell's endpoint-overlap fallback) ...
-	other := []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: "other", Rule: v1.NetworkPolicyRule{Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []v1.PolicyNetworkEndpoint{audited}}}}}
+	other := []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: "other", Rule: policy.Rule{Binaries: policyBinaries("/usr/bin/curl"), Endpoints: []policy.Endpoint{audited}}}}}
 	if a, _ := predictAmbiguities(base, base, other); len(a) != 0 {
 		t.Fatal("fold:", a)
 	}
 	// ... for another program, OpenShell keeps it apart (the program
 	// would inherit the rule's endpoints), and it is ambiguous.
-	wget := []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: "other", Rule: v1.NetworkPolicyRule{Binaries: policyBinaries("/usr/bin/wget"), Endpoints: []v1.PolicyNetworkEndpoint{audited}}}}}
+	wget := []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: "other", Rule: policy.Rule{Binaries: policyBinaries("/usr/bin/wget"), Endpoints: []policy.Endpoint{audited}}}}}
 	if a, _ := predictAmbiguities(base, base, wget); len(a) != 1 {
 		t.Fatal("kept apart:", a)
 	}
 	// ... but an approval (the advisor's endpoints) keeps its own name.
-	if a, _ := predictAmbiguities(base, base, approvalOps("other", v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{audited}})); len(a) != 1 || a[0].Fields()[0] != "enforcement" {
+	audited.AdvisorProposed = true
+	if a, _ := predictAmbiguities(base, base, []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: "other", Rule: policy.Rule{Name: "other", Endpoints: []policy.Endpoint{audited}}}}}); len(a) != 1 || a[0].Fields()[0] != "enforcement" {
 		t.Fatal("approval:", a)
 	}
 }

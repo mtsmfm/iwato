@@ -1,11 +1,10 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // TestCarrySteps: the new sandbox's rules become the old one's, one rule per
@@ -13,16 +12,16 @@ import (
 // rules and those not named to be removed alone; a resumed carry-over only
 // adds what is missing.
 func TestCarrySteps(t *testing.T) {
-	rest := func(host string) v1.PolicyNetworkEndpoint {
-		return v1.PolicyNetworkEndpoint{Host: host, Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce, Access: v1.NetworkAccessPresetReadOnly}
+	rest := func(host string) policy.Endpoint {
+		return policy.Endpoint{Host: host, Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Access: policy.AccessReadOnly}
 	}
-	rule := func(name string, eps ...v1.PolicyNetworkEndpoint) v1.NetworkPolicyRule {
-		return v1.NetworkPolicyRule{Name: name, Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: eps}
+	rule := func(name string, eps ...policy.Endpoint) policy.Rule {
+		return policy.Rule{Name: name, Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: eps}
 	}
 	same := rule("preset_same", rest("a.example"))
 	sameAgain := cloneRule(same)
-	sameAgain.Endpoints[0].Rules, sameAgain.Endpoints[0].AllowedIPs = []v1.L7Rule{}, []string{}
-	current := map[string]v1.NetworkPolicyRule{
+	sameAgain.Endpoints[0].Rules, sameAgain.Endpoints[0].AllowedIPs = []policy.L7Rule{}, []string{}
+	current := map[string]policy.Rule{
 		"preset_same":    same,
 		"preset_removed": rule("preset_removed", rest("b.example")),
 		"changed":        rule("changed", rest("c.example")),
@@ -30,7 +29,7 @@ func TestCarrySteps(t *testing.T) {
 		"approved_since": rule("approved_since", rest("f.example")),
 	}
 	changed := rule("changed", rest("c.example"), rest("d.example"))
-	carried := map[string]v1.NetworkPolicyRule{
+	carried := map[string]policy.Rule{
 		"preset_same":  sameAgain,
 		"changed":      changed,
 		"added":        rule("", rest("e.example")),

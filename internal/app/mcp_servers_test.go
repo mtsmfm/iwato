@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
@@ -183,10 +183,10 @@ func TestMCPConfidentialClient(t *testing.T) {
 // existed gets it when the tools are saved, once.
 func TestProviderEndpointsAddsMissing(t *testing.T) {
 	bound := &types.NetworkCredentialBinding{Provider: "board"}
-	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", Mcp: &types.McpOptions{}, CredentialBinding: bound}
-	rest := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: mcpRESTPath, Protocol: "rest", CredentialBinding: bound}
-	want := map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}, "board_blocked": {Endpoints: []v1.PolicyNetworkEndpoint{rest}}}
-	rules := map[string]v1.NetworkPolicyRule{"board": want["board"]}
+	mcp := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", Mcp: &types.McpOptions{}, CredentialBinding: bound}
+	rest := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: mcpRESTPath, Protocol: "rest", CredentialBinding: bound}
+	want := map[string]policy.Rule{"board": {Endpoints: []policy.Endpoint{mcp}}, "board_blocked": {Endpoints: []policy.Endpoint{rest}}}
+	rules := map[string]policy.Rule{"board": want["board"]}
 	for range 2 {
 		out, changed := withProviderEndpoints(rules, "board", want)
 		if e := out["board_blocked"].Endpoints; !changed || len(out) != 2 || len(e) != 1 || e[0].Path != mcpRESTPath {
@@ -195,13 +195,13 @@ func TestProviderEndpointsAddsMissing(t *testing.T) {
 		rules = out
 	}
 	// The owner removed the MCP rule: saving does not put it back.
-	if _, changed := withProviderEndpoints(map[string]v1.NetworkPolicyRule{"board_blocked": want["board_blocked"]}, "board", want); changed {
+	if _, changed := withProviderEndpoints(map[string]policy.Rule{"board_blocked": want["board_blocked"]}, "board", want); changed {
 		t.Fatal("the removed rule came back")
 	}
 	// One the owner edited (token off, an allow added) stays as it is.
 	edited := cloneRules(rules)
 	x := &edited["board_blocked"].Endpoints[0]
-	x.CredentialBinding, x.Rules = nil, []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/files/**"}}}
+	x.CredentialBinding, x.Rules = nil, []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/files/**"}}}
 	if out, changed := withProviderEndpoints(edited, "board", want); !changed || len(out) != 2 || len(out["board_blocked"].Endpoints[0].Rules) != 1 {
 		t.Fatalf("%v %+v", changed, out)
 	}
@@ -213,12 +213,12 @@ func TestProviderEndpointsAddsMissing(t *testing.T) {
 // A file path approved on the host of an MCP server whose URL has no path
 // (its endpoint is /**) takes neither the MCP rules nor the token.
 func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
-	mcp := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Path: "/**", Protocol: "mcp", Enforcement: v1.NetworkEnforcementModeEnforce,
-		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "tools/call"}}}, CredentialBinding: &types.NetworkCredentialBinding{Provider: "board"}}
-	files := v1.PolicyNetworkEndpoint{Host: "board.example.dev", Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce,
-		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/files/**"}}}}
-	plan := inheritShadowed(approvedRule("files", v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{files}}),
-		map[string]v1.NetworkPolicyRule{"board": {Endpoints: []v1.PolicyNetworkEndpoint{mcp}}}, nil)
+	mcp := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: "/**", Protocol: "mcp", Enforcement: policy.EnforcementEnforce,
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "tools/call"}}}, CredentialBinding: &types.NetworkCredentialBinding{Provider: "board"}}
+	files := policy.Endpoint{Host: "board.example.dev", Port: 443, Protocol: "rest", Enforcement: policy.EnforcementEnforce,
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/files/**"}}}}
+	plan := inheritShadowed(approvedRule("files", policy.Rule{Endpoints: []policy.Endpoint{files}}),
+		map[string]policy.Rule{"board": {Endpoints: []policy.Endpoint{mcp}}}, nil)
 	if e := plan.Endpoints; len(e) != 1 || e[0].Path != "/files/**" || len(e[0].Rules) != 1 || e[0].CredentialBinding != nil {
 		t.Fatalf("%+v", e)
 	}
@@ -227,11 +227,11 @@ func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
 // netd enforces the rules of an audit endpoint: an approval on its host adds what
 // was approved only.
 func TestApprovalBesideAuditEndpoint(t *testing.T) {
-	audit := v1.PolicyNetworkEndpoint{Host: "x.example", Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeAudit, Access: v1.NetworkAccessPresetReadOnly}
-	put := v1.PolicyNetworkEndpoint{Host: "x.example", Port: 443, Path: "/a", Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce,
-		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "PUT", Path: "/a"}}}}
-	plan := inheritShadowed(approvedRule("a", v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{put}}),
-		map[string]v1.NetworkPolicyRule{"x": {Endpoints: []v1.PolicyNetworkEndpoint{audit}}}, nil)
+	audit := policy.Endpoint{Host: "x.example", Port: 443, Protocol: "rest", Enforcement: policy.EnforcementAudit, Access: policy.AccessReadOnly}
+	put := policy.Endpoint{Host: "x.example", Port: 443, Path: "/a", Protocol: "rest", Enforcement: policy.EnforcementEnforce,
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "PUT", Path: "/a"}}}}
+	plan := inheritShadowed(approvedRule("a", policy.Rule{Endpoints: []policy.Endpoint{put}}),
+		map[string]policy.Rule{"x": {Endpoints: []policy.Endpoint{audit}}}, nil)
 	for _, r := range plan.Endpoints[0].Rules {
 		if r.Allow.Method == "*" || r.Allow.Method == "DELETE" {
 			t.Errorf("%+v", r.Allow)
@@ -241,7 +241,7 @@ func TestApprovalBesideAuditEndpoint(t *testing.T) {
 
 // Two servers on one host with paths of their own fit in one sandbox.
 func TestTwoMCPServersOnOneHost(t *testing.T) {
-	rules := map[string]v1.NetworkPolicyRule{}
+	rules := map[string]policy.Rule{}
 	for _, name := range []string{"a", "b"} {
 		if _, err := registerMCPServer(MCPServer{Provider: name, URL: "https://mcp.example.com/" + name + "/mcp", TokenURL: "https://mcp.example.com/token"}); err != nil {
 			t.Fatal(err)

@@ -566,10 +566,6 @@ func TestSandboxImageSetsFirefoxAsTheDefaultBrowser(t *testing.T) {
 	if strings.Index(string(b), "x-scheme-handler/http=") < strings.Index(string(b), "install -y --no-install-recommends firefox") {
 		t.Error("the default browser is set before Firefox is installed")
 	}
-	w := newSandbox("dev")
-	if !strings.Contains(strings.Join(sandboxPolicy(w).Filesystem.ReadWrite, " "), "/dev/shm") {
-		t.Error("/dev/shm is not writable")
-	}
 	a, _ := imageFiles.ReadFile("sandboximage/etc/agents/desktop.md")
 	for _, want := range []string{"iwato-browser", "Firefox"} {
 		if !strings.Contains(string(a), want) {

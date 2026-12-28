@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iwato/internal/netd"
 	"log"
 	"maps"
 	"net/http"
@@ -175,9 +176,7 @@ func (r *spyRuntime) RotateRefresh(ctx context.Context, provider, key string) (R
 	err := r.rotateErr
 	r.mu.Unlock()
 	if err != nil {
-		r.Fake.mu.Lock()
-		r.Fake.prov.refresh[provider] = RefreshInfo{Status: "configuration_required", Recovery: "fix_configuration", FailureCode: "oauth_invalid_target"}
-		r.Fake.mu.Unlock()
+		r.Fake.setGrant(provider, netd.GrantStatus{Reauthorize: true, Failure: "invalid_target"})
 		return RefreshInfo{}, err
 	}
 	return r.Fake.RotateRefresh(ctx, provider, key)
@@ -273,7 +272,7 @@ func TestMCPFlowCreatesTheProvider(t *testing.T) {
 	// The listener is gone: the second redirect finds nobody.
 	waitClosed(t, v.RedirectURI)
 	p, ok := provider(listProviders(t, o.do), "mcp")
-	if !ok || p.MCP == nil || p.MCP.URL != o.url || !slices.Equal(p.MCP.ReadTools, []string{"get_job", "list_jobs"}) || p.Refresh == nil || p.Refresh.Status != "refreshed" || p.Refresh.NextRefreshAt == "" {
+	if !ok || p.MCP == nil || p.MCP.URL != o.url || !slices.Equal(p.MCP.ReadTools, []string{"get_job", "list_jobs"}) || p.Refresh == nil || p.Refresh.Status != "refreshed" {
 		t.Fatalf("%+v", p)
 	}
 	if rules, err := providerInitialRules("iwato-mcp-mcp", "mcp"); err != nil || len(rules) != 2 {
@@ -440,7 +439,7 @@ func TestMCPReconnect(t *testing.T) {
 		t.Fatal("rotated a static provider:", code, body)
 	}
 	o.rt.rotateErr = errors.New("rejected")
-	if code, body := o.do("POST", "/api/providers/atlassian-work/rotate", `{}`); code != 409 || !strings.Contains(body, "configuration_required oauth_invalid_target") {
+	if code, body := o.do("POST", "/api/providers/atlassian-work/rotate", `{}`); code != 409 || !strings.Contains(body, "reauthorization_required") {
 		t.Fatal(code, body)
 	}
 }
@@ -452,7 +451,7 @@ func TestMCPFirstRefreshFails(t *testing.T) {
 	v := o.start(`{"name":"jobs-x","scopes":[]}`)
 	callbackGet(t, v.RedirectURI, "code=good-code&state="+stateOf(t, v.AuthorizeURL))
 	done := o.wait(v.ID, "done", "failed")
-	if done.Status != "done" || !strings.Contains(done.Warning, "最初の更新が失敗") || !strings.Contains(done.Warning, "oauth_invalid_target") || done.Refresh.Recovery != "fix_configuration" {
+	if done.Status != "done" || !strings.Contains(done.Warning, "最初の更新が失敗") || !strings.Contains(done.Warning, "reauthorization_required") || done.Refresh.Recovery != "reauthorize" {
 		t.Fatalf("%+v", done)
 	}
 	// No refresh token: no provider.
