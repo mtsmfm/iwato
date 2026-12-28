@@ -15,8 +15,9 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"go.yaml.in/yaml/v3"
+
+	"iwato/internal/policy"
 )
 
 // Remote MCP servers the owner connects by their URL (ADR 0036). Each is
@@ -513,7 +514,7 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	jsonResponse(w, 200, map[string]any{"ok": true, "sandboxes": applied})
 }
 
-func (s *Server) setProviderEndpoints(ctx context.Context, sb Sandbox, provider string, want map[string]v1.NetworkPolicyRule) error {
+func (s *Server) setProviderEndpoints(ctx context.Context, sb Sandbox, provider string, want map[string]policy.Rule) error {
 	rt, ok := s.rt.(providerPolicyRuntime)
 	if !ok {
 		return nil

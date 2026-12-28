@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/memory"
 	"go.yaml.in/yaml/v3"
+
+	"iwato/internal/policy"
 )
 
 // Each sandbox's policy is a git repository (bare, branch main) in the data
@@ -264,7 +264,7 @@ type storeBindingDoc struct {
 	Provider string `yaml:"provider"`
 }
 
-func boundEndpointDocOf(e v1.PolicyNetworkEndpoint) boundEndpointDoc {
+func boundEndpointDocOf(e policy.Endpoint) boundEndpointDoc {
 	d := boundEndpointDoc{endpointDoc: policyEndpointDoc(e)}
 	if b := e.CredentialBinding; b != nil {
 		d.CredentialBinding = &storeBindingDoc{Provider: b.Provider}
@@ -272,21 +272,21 @@ func boundEndpointDocOf(e v1.PolicyNetworkEndpoint) boundEndpointDoc {
 	return d
 }
 
-// endpoint is the endpoint in the SDK's types.
-func (d boundEndpointDoc) endpoint() (v1.PolicyNetworkEndpoint, error) {
+// endpoint is the endpoint in Iwato's policy types.
+func (d boundEndpointDoc) endpoint() (policy.Endpoint, error) {
 	pe, err := d.proto()
 	if err != nil {
-		return v1.PolicyNetworkEndpoint{}, err
+		return policy.Endpoint{}, err
 	}
 	x := policyEndpoint(pe)
 	if b := d.CredentialBinding; b != nil {
-		x.CredentialBinding = &types.NetworkCredentialBinding{Provider: b.Provider}
+		x.CredentialBinding = &policy.CredentialBinding{Provider: b.Provider}
 	}
 	return x, nil
 }
 
 // storeRules renders rules for policy.yaml (the providers' left out).
-func storeRules(rules map[string]v1.NetworkPolicyRule) map[string]storeRuleDoc {
+func storeRules(rules map[string]policy.Rule) map[string]storeRuleDoc {
 	out := map[string]storeRuleDoc{}
 	for name, r := range rules {
 		if isProviderRule(name) {
@@ -305,7 +305,7 @@ func storeRules(rules map[string]v1.NetworkPolicyRule) map[string]storeRuleDoc {
 }
 
 // encodeStorePolicy is policy.yaml for a policy.
-func encodeStorePolicy(p *v1.SandboxPolicy) ([]byte, error) {
+func encodeStorePolicy(p *policy.SandboxPolicy) ([]byte, error) {
 	doc := policyStoreDoc{Version: p.Version, NetworkPolicies: storeRules(p.NetworkPolicies)}
 	fixed, err := policyFixedYAML(p)
 	if err != nil {
@@ -321,7 +321,7 @@ func encodeStorePolicy(p *v1.SandboxPolicy) ([]byte, error) {
 }
 
 // rulesKey compares rules as policy.yaml writes them.
-func rulesKey(rules map[string]v1.NetworkPolicyRule) string {
+func rulesKey(rules map[string]policy.Rule) string {
 	s, err := encodeYAML(storeRules(rules))
 	if err != nil {
 		return "error: " + err.Error()
@@ -330,19 +330,19 @@ func rulesKey(rules map[string]v1.NetworkPolicyRule) string {
 }
 
 // decodeStoreRules reads policy.yaml's network_policies.
-func decodeStoreRules(b []byte) (map[string]v1.NetworkPolicyRule, error) {
+func decodeStoreRules(b []byte) (map[string]policy.Rule, error) {
 	var doc policyStoreDoc
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", policyFile, err)
 	}
-	rules := map[string]v1.NetworkPolicyRule{}
+	rules := map[string]policy.Rule{}
 	for _, key := range slices.Sorted(maps.Keys(doc.NetworkPolicies)) {
 		d := doc.NetworkPolicies[key]
-		rule := v1.NetworkPolicyRule{Name: key}
+		rule := policy.Rule{Name: key}
 		for _, b := range d.Binaries {
-			rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b.Path})
+			rule.Binaries = append(rule.Binaries, policy.Binary{Path: b.Path})
 		}
 		for i, e := range d.Endpoints {
 			x, err := e.endpoint()

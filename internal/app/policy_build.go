@@ -4,30 +4,30 @@ import (
 	"maps"
 	"slices"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
+	"iwato/internal/policy"
 )
 
 // Builders of policy rules, for the fake backend's policies (fake_policy.go)
 // and the tests.
 
-func restEndpoint(host string, ports ...uint32) v1.PolicyNetworkEndpoint {
-	return v1.PolicyNetworkEndpoint{Host: host, Port: ports[0], Ports: ports, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce}
+func restEndpoint(host string, ports ...uint32) policy.Endpoint {
+	return policy.Endpoint{Host: host, Port: ports[0], Ports: ports, Protocol: "rest", Enforcement: policy.EnforcementEnforce}
 }
 
-func l4Endpoint(host string, port uint32) v1.PolicyNetworkEndpoint {
-	return v1.PolicyNetworkEndpoint{Host: host, Port: port, Ports: []uint32{port}}
+func l4Endpoint(host string, port uint32) policy.Endpoint {
+	return policy.Endpoint{Host: host, Port: port, Ports: []uint32{port}}
 }
 
-func policyBinaries(paths ...string) []v1.PolicyNetworkBinary {
-	out := make([]v1.PolicyNetworkBinary, len(paths))
+func policyBinaries(paths ...string) []policy.Binary {
+	out := make([]policy.Binary, len(paths))
 	for i, p := range paths {
-		out[i] = v1.PolicyNetworkBinary{Path: p}
+		out[i] = policy.Binary{Path: p}
 	}
 	return out
 }
 
 // cloneRules copies rules deeply enough to change one without the other.
-func cloneRules(rules map[string]v1.NetworkPolicyRule) map[string]v1.NetworkPolicyRule {
+func cloneRules(rules map[string]policy.Rule) map[string]policy.Rule {
 	out := maps.Clone(rules)
 	for k, r := range out {
 		r.Binaries = slices.Clone(r.Binaries)

@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"rsc.io/qr"
 
+	"iwato/internal/policy"
 	"iwato/internal/termsync"
 )
 
@@ -270,13 +270,13 @@ func (s *Server) approvable(ctx context.Context, w http.ResponseWriter, sb Sandb
 // provider's credential uninspected, which OpenShell refuses, reach Iwato's
 // own port, or overlap an endpoint already there (a provider's, say) with
 // other settings.
-func (s *Server) approvalRefusal(ctx context.Context, sb Sandbox, rules map[string]v1.NetworkPolicyRule, rule v1.NetworkPolicyRule, scope *ProposalScope) error {
+func (s *Server) approvalRefusal(ctx context.Context, sb Sandbox, rules map[string]policy.Rule, rule policy.Rule, scope *ProposalScope) error {
 	merged := rule
 	if scope != nil {
 		merged = scope.apply(merged)
 	}
 	name := orDefault(merged.Name, "proposal")
-	one := map[string]v1.NetworkPolicyRule{name: merged}
+	one := map[string]policy.Rule{name: merged}
 	if e := s.iwatoPortRefusal(one); e != nil {
 		return e
 	}
@@ -341,7 +341,7 @@ func (s *Server) approveMany(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	ctx, cancel := timeout(s.ctx, approveManyTime)
 	defer cancel()
 	ctx = refuseDrift(withGatewayReads(ctx))
-	batch, e := rt.ApproveProposals(ctx, sb, body.Approvals, func(rules map[string]v1.NetworkPolicyRule, proposed v1.NetworkPolicyRule, scope *ProposalScope) error {
+	batch, e := rt.ApproveProposals(ctx, sb, body.Approvals, func(rules map[string]policy.Rule, proposed policy.Rule, scope *ProposalScope) error {
 		return s.approvalRefusal(ctx, sb, rules, proposed, scope)
 	})
 	approved := make([]map[string]string, 0, len(batch.Changes))
@@ -567,7 +567,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	if edit.Host != "" {
-		if e := s.iwatoPortRefusal(map[string]v1.NetworkPolicyRule{orDefault(edit.Rule, "rule"): {Endpoints: []v1.PolicyNetworkEndpoint{{Host: edit.Host, Ports: edit.Ports}}}}); e != nil {
+		if e := s.iwatoPortRefusal(map[string]policy.Rule{orDefault(edit.Rule, "rule"): {Endpoints: []policy.Endpoint{{Host: edit.Host, Ports: edit.Ports}}}}); e != nil {
 			failErr(w, 400, e)
 			return
 		}
@@ -592,11 +592,11 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		if name == "" {
 			name = generatedRuleName(edit.Host, edit.Ports[0])
 		}
-		rule := v1.NetworkPolicyRule{Name: name, Endpoints: []v1.PolicyNetworkEndpoint{{Host: edit.Host, Port: edit.Ports[0], Ports: edit.Ports}}}
+		rule := policy.Rule{Name: name, Endpoints: []policy.Endpoint{{Host: edit.Host, Port: edit.Ports[0], Ports: edit.Ports}}}
 		for _, b := range edit.Binaries {
-			rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b})
+			rule.Binaries = append(rule.Binaries, policy.Binary{Path: b})
 		}
-		if cs := credentialConflicts(map[string]v1.NetworkPolicyRule{name: rule}, scopes); len(cs) > 0 {
+		if cs := credentialConflicts(map[string]policy.Rule{name: rule}, scopes); len(cs) > 0 {
 			failCheck(w, conflictRefusal(cs))
 			return
 		}

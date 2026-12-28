@@ -1,0 +1,43 @@
+# 0052. Replace OpenShell with an in-house sandbox runtime
+
+- Status: Proposed
+- Date: 2026-12-28
+
+## Context
+
+Iwato currently runs each sandbox through an OpenShell gateway container, a compute driver (`internal/openshell/wslc` on Windows, upstream's v0.1.12 Docker driver under a v0.1.14 gateway elsewhere; `docs/dev/openshell.md`), a per-sandbox `openshell-supervisor` container built from a 4,300-line patch (`internal/openshell/gateway/openshell.patch`: HTTP/2, WebSocket method routing, 64 MiB gRPC messages, open-network host guard), and `openshell-sandbox` as PID 1.
+
+Meanwhile Iwato already owns terminal emulation and persistence (`internal/termd`), filesystem access (`internal/rootsftp`), resource readings (`openshell_resources.go`), OAuth sign-in flows (`mcp_oauth.go`, `code_flow.go`, `device_flow.go`), and each sandbox's policy history (`policies/NAME.git`, [ADR 0022](0022-iwato-owns-the-sandbox-policy.md)). What remains in OpenShell now blocks Iwato's own requirements:
+
+- **Two unaligned contracts**: the unpatched gateway strips unknown YAML and proto fields ([ADR 0021](0021-patched-supervisor-for-http2.md)), preventing policy extensions, while `endpoint_ambiguity.go` and `policy_prediction.go` (~1,850 lines) duplicate OpenShell's admission logic in Go just to predict refusals and work around per-`host:port` protocol restrictions ([ADR 0045](0045-an-mcp-servers-other-paths-take-rest-rules.md)).
+- **Heavy lifecycle and disruptive updates**: starting a stopped sandbox runs ~15–20 CLI and staging-container operations plus two mTLS handshakes and Rego compilation (`internal/openshell/wslc/driver.go`). Updating the gateway or supervisor image restarts running sandboxes (`update.go`) and, on WSLc, requires recreating every sandbox to pick up proxy changes.
+- **Process and credential friction**: OpenShell's seccomp filter rejects unchanged `setuid`/`setgid` (breaking GNU Make 4.3 and Xvfb) and `capset` (breaking Chromium 160 without `--no-zygote`), pins executable hashes, forbids `PR_SET_DUMPABLE=0`, and permanently blocks an agent conversation if a credential placeholder ever appears in a request body.
+- **Multi-machine and burst compute**: running workloads on remote machines under the same egress policy ([iwato-modal.yaml](../../profiles/iwato-modal.yaml)) cannot be expressed cleanly across OpenShell's gateway/driver split.
+
+## Decision
+
+Replace OpenShell with an in-house pure-Go sandbox runtime (`iwato-netd` and `iwato-entrypoint`), reaching feature parity and deleting OpenShell before adding new policy UX or remote compute features:
+
+- **Containers and fault-domain separation**:
+  - Each sandbox is one `--network none` container (`wslc.exe` on Windows, `docker` on macOS and Linux). There is no per-sandbox supervisor container and no OpenShell gateway; one always-warm, non-root shared container (`iwato-netd`, with a minimal PID 1 restart loop where the engine lacks `--restart`) serves all sandboxes of an Iwato instance.
+  - Terminals, SFTP/files, and published-port forwarding ([ingress.md](../dev/ingress.md)) use dedicated fixed-command `container exec -i ... bridge` pipes into the sandbox's `termd` socket rather than routing through `iwato-netd`, so terminal and file access survive `iwato-netd` restarts or faults. `iwato.exe` manages `iwato-netd` over a dedicated `admin` exec socket (falling back to alternating loopback mTLS ports if needed).
+  - Outbound traffic connects from the sandbox's `relay` to `iwato-netd` over a shared volume mounted `rw` in `iwato-netd` and `readonly` in sandboxes, opening one Unix socket connection per outbound TCP stream via a relative symlink (`current.sock -> netd-<gen>.sock`, `SetUnlinkOnClose(false)`), authenticated with a creation-time secret readable only by `relay` plus `(SandboxUUID, RunGeneration)`.
+  - `iwato.json` records `ShouldRun` per sandbox so `iwato.exe` automatically resumes running sandboxes after an engine or VM restart without relying on OpenShell.
+- **In-sandbox boundary (`cmd/iwato-entrypoint`)**:
+  - PID 1 (`0:0`) sets `coredump_filter=0`, initializes an empty home volume from the image without a staging container, binds `127.0.0.53:53` (synthetic DNS allocating `127.128.0.0/9` locally without upstream DNS leakage; `NOERROR` empty answers for `AAAA`/`HTTPS`/`SVCB`), `127.0.0.54` (explicit HTTP/SOCKS5 proxy), and `tcp4` `0.0.0.0:80` / `0.0.0.0:443` (dispatching `127.128.0.0/9` transparent connections and `127.0.0.55:80` `policy.local` via `getsockname()`, with a per-sandbox toggle when local ports 80/443 are needed; reserved internal listeners are excluded and blocked from ingress).
+  - A single-threaded child launcher clears supplementary groups, switches to the workload `dev` UID/GID, drops all capabilities, sets `PR_SET_NO_NEW_PRIVS`, applies Landlock and a minimal static seccomp filter (denying `AF_VSOCK`, `AF_PACKET`, `io_uring`, `bpf`, `mount`, etc., while permitting unchanged `setuid` and non-raising `capset`), verifies `/proc/self/status`, and execs `termd` (with `PR_SET_DUMPABLE=0`). PID 1 then drops to a dedicated `relay` UID with zero capabilities to forward bytes and reap children.
+- **Pure-Go policy and slot-based credentials (`internal/policy`, `iwato-netd`)**:
+  - Compile `policies/NAME.git`, `presets/*.yaml`, and `profiles/*.yaml` into immutable `PolicySnapshot`s evaluated by one pure Go function shared by the proxy and UI previews.
+  - Evaluation order: immutable blocks and explicit denies → host-naming rule jurisdiction and protocol selection (`MCP`, `WebSocket`, `REST`/HTTP/2, `L4`; a host named by any rule never falls through to open/contextual modes; `Deny > OR-sum of Allows`) → unowned-host reputation (`1.1.1.2` DoH and RDAP on registrable domains) and contextual/open modes (`CredentialMode = Forbidden`) → single-resolution post-DNS destination IP guard (blocking loopback, RFC 1918, CGNAT/tailnet, link-local, metadata, and ULA addresses unless explicitly granted by IP and port) and upstream TLS verification → slot-based credential substitution.
+  - Credentials are resolved from opaque handles in declared profile slots (headers, Basic auth, opted-in JSON pointers) keyed by `AttachmentID` (preserved across restarts, token refreshes, container recreates, and same-account re-authentication; rotated on detach, account switch, clone, or cross-machine import) rather than endpoint `credential_binding`. Handles outside declared slots pass through unchanged so conversations never lock up; handles in declared slots under `CredentialMode = Forbidden` or unauthorized targets return an explicit 403.
+  - Within an Iwato instance, the `flock`-holding `iwato-netd` State Manager is the sole OAuth token refresher per grant (continuing while `iwato.exe` is closed) and enforces per-sandbox quotas and immediate stream revocation across active/draining proxy generations on `Deny` or `detach`.
+- **Multi-machine boundary**:
+  - Permanent sandboxes on additional machines run under independent `iwato` instances (with distinct `MachineID` and tailnet hostname prefixes, federated in the UI and moved via offline stop/export/import), avoiding distributed refresh-token, `tsnet`, and WebDAV state.
+  - Remote execution RPC (`*.iwato.internal`) is reserved for ephemeral VM/Docker (`--network none`) burst workers that receive no parent provider credentials, refresh tokens, or MITM CA keys and exchange files only via explicit manifests and quarantined output directories.
+
+## Consequences
+
+- Supersedes OpenShell-specific runtime decisions ([ADR 0007](0007-in-house-wslc-compute-driver.md), [ADR 0009](0009-refresh-tokens-stay-in-the-gateway.md), [ADR 0021](0021-patched-supervisor-for-http2.md), [ADR 0030](0030-installed-app-client-secrets-go-to-the-gateway.md), [ADR 0042](0042-websocket-endpoints-take-only-upgrades.md), [ADR 0045](0045-an-mcp-servers-other-paths-take-rest-rules.md)) once the cutover completes, while keeping [ADR 0022](0022-iwato-owns-the-sandbox-policy.md)'s git-backed policies and [ADR 0023](0023-admin-ui-on-its-own-tailnet-node.md)'s `tsnet` ingress intact.
+- Updating `iwato.exe` or `iwato-netd` no longer restarts or requires recreating sandbox containers; proxy updates can roll over `current.sock` while draining active streams.
+- Iwato assumes direct ownership of L7 TLS/HTTP parsing, SSRF IP verification, Linux privilege dropping, and encrypted refresh-token storage (`internal/protect` plus a method header on Linux).
+- Existing sandboxes keep their `/home/dev` volumes and `policies/NAME.git` histories across the transition, requiring one container recreate and one-time provider re-authentication because secrets stored inside OpenShell's gateway volume are not exported.
