@@ -3,7 +3,9 @@
 package netd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -79,7 +81,8 @@ func TestGrants(t *testing.T) {
 	if n := newGrants(dir).now(); n != n.Round(0) {
 		t.Error("the clock stands still while the PC sleeps")
 	}
-	a, b := open(), open()
+	a, b := open(), open() // b only reads
+	a.setOwner(true)
 	first := Grant{ID: "g", TokenURL: ts.URL, ClientID: "c", RefreshToken: "refresh-0", AccessToken: "access-0", ExpiresAt: at.now().Add(time.Hour), RefreshBefore: 300, MaxLifetime: 7200, Form: map[string]string{"resource": "r"}}
 	if err := a.add(first); err != nil {
 		t.Fatal(err)
@@ -88,12 +91,12 @@ func TestGrants(t *testing.T) {
 		t.Fatal(got, ts.n)
 	}
 
-	// Expired while the PC slept: whoever needs it first refreshes, once.
+	// Expired while the PC slept: the first that needs it refreshes, once.
 	at.pass(3 * time.Hour)
 	var wg sync.WaitGroup
-	for i := range 40 {
+	for range 40 {
 		wg.Go(func() {
-			if got := []*grants{a, b}[i%2].token("g"); got != "access-1" {
+			if got := a.token("g"); got != "access-1" {
 				t.Error(got)
 			}
 		})
@@ -103,11 +106,11 @@ func TestGrants(t *testing.T) {
 		t.Error(ts.n, ts.form)
 	}
 
-	// Handing it over again does not bring the used token back, nor does a restart.
-	if err := b.add(first); err != nil {
+	// Handing it over again does not bring the used token back.
+	if err := a.add(first); err != nil {
 		t.Fatal(err)
 	}
-	if err := open().refresh("g", true); err != nil || a.token("g") != "access-2" || b.token("g") != "access-2" {
+	if err := a.refresh("g", true); err != nil || a.token("g") != "access-2" || b.token("g") != "access-2" {
 		t.Error(err, a.token("g"), b.token("g"))
 	}
 
@@ -122,16 +125,15 @@ func TestGrants(t *testing.T) {
 		t.Errorf("%+v", st)
 	}
 	ts.fail = ""
-	if got := b.token("g"); got != "access-2" {
+	if got := a.token("g"); got != "access-2" {
 		t.Error("tried again at once:", got)
 	}
 	at.pass(refreshRetry)
-	if got := b.token("g"); got != "access-3" || a.status()["g"].Failures != 0 {
-		t.Error(got, a.status())
+	if got := a.token("g"); got != "access-3" || b.status()["g"].Failures != 0 {
+		t.Error(got, b.status())
 	}
 
-	// The new tokens are used when they cannot be saved, also after another netd
-	// wrote, and saved later.
+	// The new tokens are used when they cannot be saved, and saved later.
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +143,12 @@ func TestGrants(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.refresh("g", true); err == nil || a.token("g") != "access-4" { // with the used token
-		t.Error(err, a.token("g"))
+	for _, err := range []error{b.refresh("g", true), b.add(first), b.forget("g")} {
+		if !errors.Is(err, errNotOwner) || a.token("g") != "access-4" {
+			t.Error(err, a.token("g"))
+		}
 	}
-	if a.settle(); b.token("g") != "access-4" {
+	if a.settle(false); b.token("g") != "access-4" {
 		t.Error(b.token("g"))
 	}
 
@@ -166,9 +170,9 @@ func TestGrants(t *testing.T) {
 	}
 }
 
-// TestGrantsApart: a token server that does not answer holds up its own grant
-// only, and a netd that stops waits for the answer and saves it.
-func TestGrantsApart(t *testing.T) {
+// TestGrantsHandedOver: a token server that does not answer holds up its own
+// grant only, and the next netd takes over once the answer is saved.
+func TestGrantsHandedOver(t *testing.T) {
 	asked, answer := make(chan bool), make(chan bool)
 	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked <- true
@@ -178,33 +182,65 @@ func TestGrantsApart(t *testing.T) {
 	defer slow.Close()
 	ts := newTokenServer(t)
 	dir := t.TempDir()
-	g := newGrants(dir)
-	g.client = ts.Client() // httptest's servers share their certificate
+	begin := func() (g *grants, stop func()) {
+		g = newGrants(dir)
+		g.client = ts.Client() // httptest's servers share their certificate
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan bool)
+		go func() {
+			defer close(done)
+			g.keep(ctx)
+		}()
+		return g, func() {
+			cancel()
+			<-done
+		}
+	}
+	owns := func(g *grants) bool {
+		for range 100 {
+			if g.isOwner() {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+	old, stopOld := begin()
+	if !owns(old) {
+		t.Fatal("the first is not the owner")
+	}
 	for id, u := range map[string]string{"slow": slow.URL, "g": ts.URL} {
-		if err := g.add(Grant{ID: id, TokenURL: u, ClientID: "c", RefreshToken: "refresh-0"}); err != nil {
+		if err := old.add(Grant{ID: id, TokenURL: u, ClientID: "c", RefreshToken: "refresh-0"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	go g.token("slow")
+	go old.token("slow")
 	<-asked
-	if got := g.token("g"); got != "access-1" {
+	if got := old.token("g"); got != "access-1" {
 		t.Error(got)
 	}
-	settled := make(chan bool)
+	next, stopNext := begin()
+	stopped := make(chan bool)
 	go func() {
-		g.settle()
-		close(settled)
+		stopOld()
+		close(stopped)
 	}()
-	select {
-	case <-settled:
-		t.Error("did not wait")
-	case <-time.After(100 * time.Millisecond):
+	time.Sleep(300 * time.Millisecond)
+	if next.isOwner() || next.token("g") != "access-1" {
+		t.Error("took over too early, or cannot read")
 	}
 	answer <- true
-	<-settled
-	if k, err := newGrants(dir).current("slow"); err != nil || k.RefreshToken != "new" || k.ExpiresAt.Sub(k.IssuedAt) != time.Hour {
+	<-stopped
+	if !owns(next) || !errors.Is(old.refresh("g", true), errNotOwner) {
+		t.Error("did not take over")
+	}
+	if k, err := next.current("slow"); err != nil || k.RefreshToken != "new" || k.ExpiresAt.Sub(k.IssuedAt) != time.Hour {
 		t.Error(k, err)
 	}
+	if err := next.refresh("g", true); err != nil || old.token("g") != "access-2" {
+		t.Error(err, old.token("g"))
+	}
+	stopNext()
 }
 
 func TestGrantClientSecret(t *testing.T) {
@@ -212,6 +248,7 @@ func TestGrantClientSecret(t *testing.T) {
 		ts := newTokenServer(t)
 		g := newGrants(t.TempDir())
 		g.client = ts.Client()
+		g.setOwner(true)
 		if err := g.add(Grant{ID: "g", TokenURL: ts.URL, ClientID: "c", ClientSecret: "s:/", BasicAuth: basic, RefreshToken: "refresh-0"}); err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +259,7 @@ func TestGrantClientSecret(t *testing.T) {
 			t.Error(basic, ts.basic, ts.form)
 		}
 	}
-	if err := newGrants(t.TempDir()).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil {
+	if err := newGrants(t.TempDir()).add(Grant{ID: "g", TokenURL: "http://a.example", ClientID: "c", RefreshToken: "r"}); err == nil || errors.Is(err, errNotOwner) {
 		t.Error("a token URL without TLS")
 	}
 }

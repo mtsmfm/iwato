@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,25 +78,28 @@ func (g keptGrant) due(now time.Time) bool {
 	return !g.Reauthorize && !now.Before(g.RetryAt) && !now.Before(g.ExpiresAt.Add(-early))
 }
 
-// grants keeps each grant in a file of its own that all netds running share: a
-// change is made under the grant's lock and from what the file has then, so
-// that a refresh token is used once.
+// grants keeps each grant in a file. Of the netds running, only the one that
+// has the lock refreshes and writes, from its start until it is told to stop;
+// another reads.
 type grants struct {
 	dir    string
 	client *http.Client
 	now    func() time.Time
 
-	mu  sync.Mutex
-	all map[string]*heldGrant
+	mu    sync.Mutex
+	owner bool // has the lock, and is not stopping
+	all   map[string]*heldGrant
 }
 
+var errNotOwner = errors.New("another netd still keeps the grants")
+
 type heldGrant struct {
-	changing sync.Mutex // before the file's lock, which takes a thread while waiting
+	changing sync.Mutex // held during a change, its HTTP request included
 
 	// Under grants.mu:
 	k       *keptGrant  // nil: none; replaced, not changed
 	read    fs.FileInfo // of the file k is from
-	unsaved bool
+	unsaved bool        // k is newer than the file; the owner's only
 }
 
 func newGrants(dir string) *grants {
@@ -123,21 +125,24 @@ func (g *grants) held(id string) *heldGrant {
 	return h
 }
 
-// current is a grant as its file has it, nil when there is none.
+// current is a grant, nil when there is none.
 func (g *grants) current(id string) (*keptGrant, error) {
 	h := g.held(id)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	info, err := os.Stat(g.path(id))
-	if errors.Is(err, fs.ErrNotExist) && (h.read != nil || !h.unsaved) {
-		h.k, h.read, h.unsaved = nil, nil, false // another netd may have deleted it
-		return nil, nil
-	}
-	if h.unsaved || err == nil && h.read != nil && os.SameFile(info, h.read) && info.ModTime().Equal(h.read.ModTime()) {
+	if h.unsaved {
 		return h.k, nil
+	}
+	info, err := os.Stat(g.path(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		h.k, h.read = nil, nil
+		return nil, nil
 	}
 	if err != nil {
 		return h.k, err
+	}
+	if h.read != nil && os.SameFile(info, h.read) && info.ModTime().Equal(h.read.ModTime()) {
+		return h.k, nil
 	}
 	b, err := os.ReadFile(g.path(id))
 	if err != nil {
@@ -151,42 +156,43 @@ func (g *grants) current(id string) (*keptGrant, error) {
 	return h.k, nil
 }
 
+func (g *grants) isOwner() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.owner
+}
+
 // change keeps what f makes of a grant; nil deletes it, and the same leaves it.
 func (g *grants) change(id string, f func(*keptGrant) *keptGrant) error {
 	h := g.held(id)
 	h.changing.Lock()
 	defer h.changing.Unlock()
-	lock, err := os.OpenFile(filepath.Join(g.dir, id+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	for err = unix.EINTR; err == unix.EINTR; {
-		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
-	}
-	if err != nil {
-		return err
+	if !g.isOwner() {
+		return errNotOwner
 	}
 	was, err := g.current(id)
 	if err != nil {
 		return err
 	}
 	k := f(was)
+	if k == was {
+		return nil
+	}
+	return g.store(id, h, k)
+}
+
+// store saves k. It is used even when it cannot be saved: the server may have
+// ended the old one.
+func (g *grants) store(id string, h *heldGrant, k *keptGrant) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if k == nil {
-		err := os.Remove(g.path(id))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(g.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		h.k, h.read, h.unsaved = nil, nil, false
-		_ = os.Remove(lock.Name()) // whoever waits for it finds no grant
 		return nil
 	}
-	if k == was && !h.unsaved {
-		return nil
-	}
-	// Used even when it cannot be saved: the server may have ended the old one.
 	h.k, h.unsaved = k, true
 	b, err := json.Marshal(k)
 	if err != nil {
@@ -195,11 +201,7 @@ func (g *grants) change(id string, f func(*keptGrant) *keptGrant) error {
 	if err := save(g.path(id), b); err != nil {
 		return err
 	}
-	info, err := os.Stat(g.path(id))
-	if err != nil {
-		return err
-	}
-	h.read, h.unsaved = info, false
+	h.read, h.unsaved = nil, false // read again when needed
 	return nil
 }
 
@@ -372,40 +374,90 @@ func (g *grants) status() map[string]GrantStatus {
 	return out
 }
 
-// keep refreshes the grants that are due until ctx ends.
+// keep gets the lock, refreshes the grants that are due until ctx ends, and
+// gives the lock back once everything is saved.
 func (g *grants) keep(ctx context.Context) {
+	lock, err := g.lock(ctx)
+	if err != nil {
+		log.Printf("the grants are not refreshed: %v", err)
+	}
+	if lock == nil {
+		return
+	}
+	defer lock.Close()
+	g.setOwner(true)
 	for ctx.Err() == nil {
-		var wg sync.WaitGroup // a server that does not answer holds up its own grants only
 		for id, k := range g.list() {
 			if k.due(g.now()) {
-				wg.Go(func() { _ = g.refresh(id, false) })
+				go func() { _ = g.refresh(id, false) }() // a slow server holds up its own grant only
 			}
 		}
-		wg.Wait()
-		g.settle()
+		g.settle(false)
 		select {
 		case <-ctx.Done():
 		case <-time.After(refreshEvery):
 		}
 	}
+	g.setOwner(false)
+	g.settle(true)
 }
 
-// settle waits for the changes being made and saves what could not be.
-func (g *grants) settle() {
+func (g *grants) setOwner(is bool) {
 	g.mu.Lock()
-	ids := slices.Collect(maps.Keys(g.all))
+	defer g.mu.Unlock()
+	g.owner = is
+}
+
+// lock waits for the lock, which ends with the process too. It is nil when ctx
+// ended first.
+func (g *grants) lock(ctx context.Context) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(g.dir, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if err != unix.EWOULDBLOCK && err != unix.EINTR {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, nil
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// settle saves what could not be. At the end it waits for the changes being
+// made, and what still cannot be saved is lost.
+func (g *grants) settle(end bool) {
+	g.mu.Lock()
+	all := maps.Clone(g.all)
 	g.mu.Unlock()
-	for _, id := range ids {
-		h := g.held(id)
-		h.changing.Lock()
+	for id, h := range all {
+		if end {
+			h.changing.Lock()
+		} else if !h.changing.TryLock() {
+			continue
+		}
 		g.mu.Lock()
-		unsaved := h.unsaved
+		k, unsaved := h.k, h.unsaved
 		g.mu.Unlock()
-		h.changing.Unlock()
 		if unsaved {
-			if err := g.change(id, func(k *keptGrant) *keptGrant { return k }); err != nil {
+			if err := g.store(id, h, k); err != nil {
 				log.Printf("saving grant %s: %v", id, err)
 			}
 		}
+		if end {
+			g.mu.Lock()
+			h.unsaved = false
+			g.mu.Unlock()
+		}
+		h.changing.Unlock()
 	}
 }

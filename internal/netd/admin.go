@@ -65,6 +65,9 @@ type Answer struct {
 	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
 	Connections map[string]int              `json:"connections"` // open, by sandbox
 	Grants      map[string]GrantStatus      `json:"grants,omitempty"`
+	// KeepsGrants: this netd takes Grant, Refresh and Forget. A new one does once
+	// the one before it was told to stop.
+	KeepsGrants bool `json:"keeps_grants"`
 }
 
 // admin applies states and keeps the last one in file: netd restarts without
@@ -159,7 +162,7 @@ func (a *admin) apply(s State) error {
 func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status()}
+	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner()}
 	if err != nil {
 		r.Error = err.Error()
 	}

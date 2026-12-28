@@ -37,6 +37,7 @@ func TestApplyCredentials(t *testing.T) {
 	if err := a.apply(state(key, at)); err != nil {
 		t.Fatal(err)
 	}
+	a.grants.setOwner(true)
 	if err := a.grants.add(Grant{ID: "g", TokenURL: "https://a.example", ClientID: "c", RefreshToken: "r", AccessToken: "granted", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
