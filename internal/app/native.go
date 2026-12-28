@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -16,10 +17,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"iwato/internal/hostterm"
 	"iwato/internal/native"
 	"iwato/internal/netd"
 	"iwato/internal/policy"
 	"iwato/internal/protect"
+	"iwato/internal/sandboxinit"
+	"iwato/internal/termd"
 )
 
 // Native runs the sandboxes with Iwato's own runtime (ADR 0052). Nothing uses
@@ -36,9 +40,36 @@ type Native struct {
 	behind bool        // netd may not have what is stored
 	unused atomic.Bool // netd may have grants of no provider
 
-	giving   sync.Mutex // one giveEnv at a time: the last has the newest
+	giving   nameLocks // one giveEnv of a sandbox at a time: the last has the newest
 	envMu    sync.Mutex
 	envStale map[string]bool // the running sandboxes that may not have their variables
+
+	e         *Engine
+	dir       string
+	engineErr func() error // why the engine cannot be used; nil in tests
+
+	bring   sync.Mutex // one Prepare, Reset or look of Watch at a time
+	prepMu  sync.Mutex
+	ready   chan struct{} // closed once Prepare ended
+	prepErr error
+	prep    ImageState
+	busy    map[string]string // the state of the sandboxes being started or stopped
+
+	told   string // the netd that has everything; under bring
+	wakeMu sync.Mutex
+	woken  map[string]*woken
+
+	operating nameLocks
+	attaching nameLocks
+
+	termMu      sync.Mutex
+	terms       map[string]map[string]*hostterm.Session // by sandbox and terminal
+	termStarted map[string]time.Time                    // by "sandbox/terminal"
+	termVersion map[string]int                          // of the running sandboxes' daemons
+	termEnded   atomic.Pointer[func(sandbox string)]
+
+	tzMu     sync.Mutex
+	timezone string // Config.Timezone, as last set
 
 	readMu sync.Mutex
 	read   map[string]*storedPolicy // the last one read of each sandbox
@@ -49,6 +80,24 @@ type nativeRuntime interface {
 	Ask(context.Context, netd.Request) (netd.Answer, error)
 	Box(ctx context.Context, name string) (native.BoxState, error)
 	SetEnv(ctx context.Context, name string, vars map[string]string) error
+
+	Install(context.Context) error
+	EnsureNetd(context.Context) error
+	NetdID() string
+	Collect(context.Context) error
+	RemoveAll(context.Context) error
+
+	CreateBox(context.Context, native.Box) error
+	StartBox(ctx context.Context, name string, c sandboxinit.Config) error
+	StopBox(ctx context.Context, name string) error
+	RemoveBox(ctx context.Context, name string) error
+
+	Terminals(ctx context.Context, name string) (termd.List, error)
+	Attach(ctx context.Context, name string, o termd.Open) (*hostterm.Held, error)
+	KillTerminal(ctx context.Context, name, term string) error
+	Files(ctx context.Context, name string) (*native.Files, error)
+	DialPort(ctx context.Context, name string, port uint16) (net.Conn, error)
+	RunIn(ctx context.Context, name string, o termd.Run) (*native.Process, error)
 }
 
 var _ nativeRuntime = (*native.Runtime)(nil)
@@ -78,9 +127,10 @@ type records struct {
 }
 
 type kept struct {
-	HandleKey []byte                  `json:"handle_key"` // netd.State's
-	Sandboxes map[string]identity     `json:"sandboxes"`  // by name
-	Providers map[string]keptProvider `json:"providers"`  // by name
+	HandleKey []byte                  `json:"handle_key"`        // netd.State's
+	Sandboxes map[string]identity     `json:"sandboxes"`         // by name
+	Providers map[string]keptProvider `json:"providers"`         // by name
+	Running   map[string]bool         `json:"running,omitempty"` // the sandboxes that are to run
 }
 
 // copy is k for a change of its maps.
@@ -141,6 +191,9 @@ func (r *records) change(f func(*kept) error) error {
 		return err
 	}
 	b, err := json.Marshal(next)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(r.path), 0o700)
+	}
 	if err == nil {
 		err = protect.Save(r.path, b)
 	}

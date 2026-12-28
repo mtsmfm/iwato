@@ -17,11 +17,12 @@ import (
 	"iwato/internal/runtimeinstall"
 )
 
-// ownerLabel marks what one Iwato made (its config's Instance), and roleLabel
-// what for.
+// RoleLabel tells the runtime's containers and volumes from an Iwato's others.
+const RoleLabel = "iwato.role"
+
+// ownerLabel marks what one Iwato made (its config's Instance).
 const (
 	ownerLabel = "iwato.owner"
-	roleLabel  = "iwato.role"
 	roleNetd   = "netd"
 	roleBox    = "sandbox"
 	nameLabel  = "iwato.sandbox"
@@ -86,7 +87,7 @@ func (r *Runtime) ensureVolume(ctx context.Context, name string) error {
 		return err
 	}
 	if !ok {
-		_, err := r.Run.Run(ctx, nil, "volume", "create", "--label", ownerLabel+"="+r.Owner, name)
+		_, err := r.Run.Run(ctx, nil, "volume", "create", "--label", ownerLabel+"="+r.Owner, "--label", RoleLabel+"=runtime", name)
 		return err
 	}
 	if found.Labels[ownerLabel] != r.Owner {
@@ -145,7 +146,7 @@ func (c container) label(k string) string {
 
 // containers are ours with a role, whatever their state.
 func (r *Runtime) containers(ctx context.Context, role string) ([]container, error) {
-	out, err := r.Run.Run(ctx, nil, "container", "list", "--all", "--quiet", "--no-trunc", "--filter", "label="+ownerLabel+"="+r.Owner, "--filter", "label="+roleLabel+"="+role)
+	out, err := r.Run.Run(ctx, nil, "container", "list", "--all", "--quiet", "--no-trunc", "--filter", "label="+ownerLabel+"="+r.Owner, "--filter", "label="+RoleLabel+"="+role)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +157,7 @@ func (r *Runtime) containers(ctx context.Context, role string) ([]container, err
 		if err != nil {
 			return nil, err
 		}
-		if ok && c.label(ownerLabel) == r.Owner && c.label(roleLabel) == role {
+		if ok && c.label(ownerLabel) == r.Owner && c.label(RoleLabel) == role {
 			cs = append(cs, c)
 		}
 	}
@@ -165,7 +166,7 @@ func (r *Runtime) containers(ctx context.Context, role string) ([]container, err
 
 // create makes a container and returns its ID.
 func (r *Runtime) create(ctx context.Context, name, role string, args ...string) (string, error) {
-	out, err := r.Run.Run(ctx, nil, append([]string{"container", "create", "--name", name, "--label", ownerLabel + "=" + r.Owner, "--label", roleLabel + "=" + role,
+	out, err := r.Run.Run(ctx, nil, append([]string{"container", "create", "--name", name, "--label", ownerLabel + "=" + r.Owner, "--label", RoleLabel + "=" + role,
 		"--user", "0:0", "--workdir", "/", "--no-healthcheck", "--stop-signal", "SIGTERM"}, args...)...)
 	if err != nil {
 		return "", err

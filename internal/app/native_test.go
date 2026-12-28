@@ -11,22 +11,30 @@ import (
 	"iwato/internal/native"
 	"iwato/internal/netd"
 	"iwato/internal/policy"
+	"iwato/internal/termd"
 )
 
 // fakeNetd keeps what a netd is told and has proposals for every sandbox.
 type fakeNetd struct {
-	state     netd.State
-	proposals []netd.Proposal
-	blocked   []netd.Blocked
-	fail      error
-	undecided error
-	sets      int
-	grants    map[string]netd.Grant
-	kept      error // of a request to forget one
-	locked    bool
-	env       map[string]string // the last one given
-	noEnv     error             // of SetEnv
-	running   bool
+	nativeRuntime // what the fake does not have
+	state         netd.State
+	proposals     []netd.Proposal
+	blocked       []netd.Blocked
+	fail          error
+	undecided     error
+	sets          int
+	grants        map[string]netd.Grant
+	kept          error // of a request to forget one
+	locked        bool
+	env           map[string]string // the last one given
+	noEnv         error             // of SetEnv
+	running       bool
+}
+
+type noPrograms struct{ nativeRuntime }
+
+func (noPrograms) RunIn(context.Context, string, termd.Run) (*native.Process, error) {
+	return nil, errors.New("no programs")
 }
 
 func (f *fakeNetd) Box(context.Context, string) (native.BoxState, error) {
@@ -108,7 +116,7 @@ func (f *fakeNetd) propose(id, name, host, path string) {
 }
 
 func newNative(t *testing.T) (*Native, *fakeNetd) {
-	f := &fakeNetd{grants: map[string]netd.Grant{}}
+	f := &fakeNetd{nativeRuntime: noPrograms{}, grants: map[string]netd.Grant{}}
 	return &Native{rt: f, store: &policyStore{}, rec: newRecords(t.TempDir()), sandboxes: func() []Sandbox { return []Sandbox{newSandbox("dev"), newSandbox("other")} }}, f
 }
 

@@ -268,8 +268,7 @@ func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kep
 // giveEnv gives a running sandbox's next programs its variables, or leaves it to
 // the next Sync. A start gives them too.
 func (n *Native) giveEnv(ctx context.Context, sandbox string) {
-	n.giving.Lock()
-	defer n.giving.Unlock()
+	defer n.giving.lock(sandbox)()
 	stale := func(is bool) {
 		n.envMu.Lock()
 		defer n.envMu.Unlock()
@@ -291,6 +290,9 @@ func (n *Native) giveEnv(ctx context.Context, sandbox string) {
 	}
 	if err == nil {
 		err = n.rt.SetEnv(ctx, sandbox, k.env(k.Sandboxes[sandbox]))
+	}
+	if err == nil {
+		n.writeTermEnv(ctx, sandbox)
 	}
 	if err != nil {
 		stale(true)
