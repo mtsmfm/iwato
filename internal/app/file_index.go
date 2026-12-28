@@ -19,7 +19,7 @@ import (
 )
 
 // The editor's file search (quick open): one index per sandbox of every
-// file and folder under the home, /tmp and the workspace (indexRoots),
+// file and folder under the home and /tmp (indexRoots),
 // with absolute paths, kept in Iwato and searched here, so the page sends
 // only the query. Like VS Code's quick open it is read when the search (or
 // the editor) opens, rg --files following .gitignore, and dropped when the
@@ -63,12 +63,17 @@ type indexRoot struct {
 }
 
 // indexRoots are the folders the search covers, each with its own cap so
-// that none crowds another out: the home and /tmp (where agents leave files).
-func indexRoots(root FilesRoot) []indexRoot {
-	if root.Path == "/" {
-		return []indexRoot{{homeDir, maxIndexEntries * 9 / 10}, {"/tmp", maxIndexEntries / 10}}
+// that none crowds another out: the home, /tmp (where agents leave files) and
+// what an old sandbox keeps outside the home.
+func indexRoots(root FilesRoot, sb Sandbox) []indexRoot {
+	if root.Path != "/" {
+		return []indexRoot{{root.Path, maxIndexEntries}}
 	}
-	return []indexRoot{{root.Path, maxIndexEntries}}
+	roots := []indexRoot{{homeDir, maxIndexEntries * 8 / 10}, {"/tmp", maxIndexEntries / 10}}
+	for _, p := range sb.LegacyPersist {
+		roots = append(roots, indexRoot{p, maxIndexEntries / 10 / len(sb.LegacyPersist)})
+	}
+	return roots
 }
 
 type fileIndex struct {
@@ -377,7 +382,7 @@ func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) 
 	if !ok {
 		err := s.files.DoAt(ctx, sb.Name, root.Path, "editor index", func(c *sftp.Client) error {
 			var e error
-			entries, truncated, e = walkIndex(ctx, c, root, indexRoots(root))
+			entries, truncated, e = walkIndex(ctx, c, root, indexRoots(root, sb))
 			return e
 		})
 		if err != nil {
@@ -385,7 +390,7 @@ func (s *Server) readFileIndex(ctx context.Context, sb Sandbox, root FilesRoot) 
 		}
 		return newFileIndex(entries, truncated, "sftp"), nil
 	}
-	for i, r := range indexRoots(root) {
+	for i, r := range indexRoots(root, sb) {
 		list, cut, err := rt.IndexFiles(ctx, sb, r.path, r.limit)
 		if errors.Is(err, errNotIndexed) { // left out, not too many
 			continue
