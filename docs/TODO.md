@@ -2,6 +2,10 @@
 
 Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove items when done.
 
+## Native sandboxes (ADR 0052)
+
+- A sandbox's first start saves its attached providers and then its first policy. When that fails in between and a provider is attached before the next start, the sandbox has only that provider's rules (`Native.make`). Save both at once
+
 ## Subscription usage (ADR 0050)
 
 - [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the gateway's refresh

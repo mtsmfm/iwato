@@ -70,7 +70,7 @@ To try a change before it is merged, the edge build's **Settings** has **Try a p
 Iwato now runs the sandboxes itself. The first start of a version without OpenShell removes OpenShell's containers, which ends what ran in the sandboxes. Then:
 
 - Homes, settings, policies and their history stay. Start each sandbox once: it is made again with its home, whose files change their owner to the sandbox's new user (this can take minutes for a large home). What was outside the home is gone, as after **Recreate**
-- Every provider is still listed and attached, but its secret was in OpenShell: under **Providers**, press **Reconnect** or enter the value again. One of a profile of your own has no rule in the policy: detach it from the sandbox and attach it again
+- Every provider is still listed and attached, but its secret was in OpenShell: under **Providers**, press **Reconnect** or enter the value again. One of a profile of your own has no rule in the policy: once the sandbox has started, detach it and attach it again
 - Waiting and rejected proposals are gone
 - Rules for some programs only have no effect: the policy tab lists them, with a button to allow them for every program
 - An older version cannot use the homes any more. To try the new version first, run it with an `iwato.json` in a folder of its own whose `namespace` differs: it makes sandboxes of its own and leaves the others alone
