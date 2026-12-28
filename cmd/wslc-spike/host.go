@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -57,6 +58,14 @@ func (e engineCLI) run(ctx context.Context, stdin []byte, a ...string) ([]byte, 
 		return out, fmt.Errorf("%s %s: %w: %s", e.exe, strings.Join(a, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+func (e engineCLI) logs(ctx context.Context, ctr string) string {
+	a := e.args([]string{"container", "logs", ctr})
+	cmd := exec.CommandContext(ctx, e.exe, a...)
+	proc.Hide(cmd)
+	out, _ := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out))
 }
 
 type execPipe struct {
@@ -116,7 +125,7 @@ func runHost(args []string) error {
 	fs.StringVar(&cfg.linuxBin, "linux-bin", "", "path to Linux wslc-spike binary (built automatically if empty)")
 	fs.StringVar(&cfg.image, "image", "ghcr.io/mtsmfm/iwato-sandbox:edge", "Linux image to test against")
 	fs.IntVar(&cfg.transferMiB, "transfer-mib", 1024, "MiB to stream over readonly Unix socket")
-	fs.IntVar(&cfg.containers, "containers", 10, "concurrent containers for UID 1000 inotify test")
+	fs.IntVar(&cfg.containers, "containers", 10, "concurrent containers for UID 1000 inotify & exec load test")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -168,14 +177,76 @@ func runHost(args []string) error {
 		return name
 	}
 
-	binTar, err := singleFileTar("iwato-spike", 0o755, linuxBinBytes)
+	installerTar, err := singleFileTar("iwato-installer", 0o755, linuxBinBytes)
 	if err != nil {
 		return err
 	}
-	stageBin := func(ctr string) error {
-		_, err := eng.run(ctx, binTar, "container", "cp", "-", ctr+":/")
+
+	runtimeVol := trackVol(prefix + "-runtime")
+	if _, err := eng.run(ctx, nil, "volume", "create", runtimeVol); err != nil {
 		return err
 	}
+	channelVol := trackVol(prefix + "-channel")
+	if _, err := eng.run(ctx, nil, "volume", "create", channelVol); err != nil {
+		return err
+	}
+
+	installSeq := 0
+	runInstaller := func(initChannel bool, extraArgs ...string) (string, error) {
+		installSeq++
+		name := fmt.Sprintf("%s-installer-%d", prefix, installSeq)
+		createArgs := []string{
+			"container", "create", "--name", name, "--user", "0:0",
+			"--network", "none", "--workdir", "/", "--no-healthcheck",
+			"--mount", "type=volume,source=" + runtimeVol + ",target=/.iwato",
+		}
+		if initChannel {
+			createArgs = append(createArgs, "--mount", "type=volume,source="+channelVol+",target=/channel")
+		}
+		createArgs = append(createArgs, "--entrypoint", "/iwato-installer", cfg.image)
+		createArgs = append(createArgs, extraArgs...)
+		if _, err := eng.run(ctx, nil, createArgs...); err != nil {
+			return "", err
+		}
+		defer func() {
+			_, _ = eng.run(context.Background(), nil, "container", "remove", "--force", name)
+		}()
+		if _, err := eng.run(ctx, installerTar, "container", "cp", "-", name+":/"); err != nil {
+			return "", err
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", name); err != nil {
+			return "", err
+		}
+		code, err := waitContainerExit(ctx, eng, name, 15*time.Second)
+		logs := eng.logs(ctx, name)
+		if err != nil {
+			return logs, err
+		}
+		if code != 0 {
+			return logs, fmt.Errorf("installer exited %d: %s", code, logs)
+		}
+		return logs, nil
+	}
+
+	createSandbox := func(name string, withChannel bool) error {
+		a := []string{
+			"container", "create", "--name", name,
+			"--user", "0:0", "--workdir", "/", "--network", "none",
+			"--no-healthcheck", "--stop-signal", "SIGTERM",
+			"--mount", "type=volume,source=" + runtimeVol + ",target=/.iwato,readonly",
+		}
+		if withChannel {
+			a = append(a, "--mount", "type=volume,source="+channelVol+",target=/channel,readonly")
+		}
+		a = append(a, "--entrypoint", "/.iwato/current/iwato-init", cfg.image, "sandbox-init")
+		_, err := eng.run(ctx, nil, a...)
+		return err
+	}
+
+	netdUser := fmt.Sprintf("%d:%d", netdUID, netdGID)
+	relayUser := fmt.Sprintf("%d:%d", relayUID, relayGID)
+	bridgeUser := fmt.Sprintf("%d:%d", bridgeUID, bridgeGID)
+	devUser := fmt.Sprintf("%d:%d", devUID, devGID)
 
 	var failures []string
 	step := func(title string, fn func() error) {
@@ -189,66 +260,140 @@ func runHost(args []string) error {
 		fmt.Printf("[PASS] %s (%s)\n", title, time.Since(began).Round(time.Millisecond))
 	}
 
-	vol := trackVol(prefix + "-channel")
-	if _, err := eng.run(ctx, nil, "volume", "create", vol); err != nil {
-		return err
-	}
+	rtA := trackCtr(prefix + "-sb-a")
+	rtB := trackCtr(prefix + "-sb-b")
+
+	step("1. /.iwato readonly volume --entrypoint, /run/iwato/init pinning, v1->v2 stop/start upgrade & SIGTERM pipe", func() error {
+		if _, err := runInstaller(true, "runtime-install", "-dir", "/.iwato", "-build", "v1", "-channel-init", "/channel"); err != nil {
+			return err
+		}
+		for _, c := range []string{rtA, rtB} {
+			if err := createSandbox(c, true); err != nil {
+				return err
+			}
+			if _, err := eng.run(ctx, nil, "container", "start", c); err != nil {
+				return err
+			}
+		}
+		if err := waitBridgeBuild(ctx, eng, rtA, bridgeUser, "v1", 10*time.Second); err != nil {
+			return fmt.Errorf("sb-a v1 boot: %w (logs: %s)", err, eng.logs(ctx, rtA))
+		}
+		if err := waitBridgeBuild(ctx, eng, rtB, bridgeUser, "v1", 10*time.Second); err != nil {
+			return fmt.Errorf("sb-b v1 boot: %w (logs: %s)", err, eng.logs(ctx, rtB))
+		}
+
+		// Install v2 while both sb-a and sb-b are running.
+		if _, err := runInstaller(false, "runtime-install", "-dir", "/.iwato", "-build", "v2"); err != nil {
+			return err
+		}
+		// Running sandboxes must stay pinned to v1 via /run/iwato/init without version mixing.
+		if err := waitBridgeBuild(ctx, eng, rtA, bridgeUser, "v1", 2*time.Second); err != nil {
+			return fmt.Errorf("sb-a drifted after v2 install: %w", err)
+		}
+		if err := waitBridgeBuild(ctx, eng, rtB, bridgeUser, "v1", 2*time.Second); err != nil {
+			return fmt.Errorf("sb-b drifted after v2 install: %w", err)
+		}
+		// Active-ref GC while sb-a is on v1 must NOT prune v1.
+		gcOut1, err := runInstaller(false, "runtime-gc", "-dir", "/.iwato", "-active", "v1")
+		if err != nil {
+			return err
+		}
+		if strings.Contains(gcOut1, "removed=v1") {
+			return fmt.Errorf("GC removed active v1: %s", gcOut1)
+		}
+
+		// Stop/start ONLY sb-b (same container, no Recreate): verifies fast SIGTERM via CLOEXEC control pipe (exit 0) and upgrade to v2.
+		tStop := time.Now()
+		if _, err := eng.run(ctx, nil, "container", "stop", "--time", "10", rtB); err != nil {
+			return err
+		}
+		stopDur := time.Since(tStop)
+		exitCode, err := waitContainerExit(ctx, eng, rtB, 2*time.Second)
+		if err != nil {
+			return err
+		}
+		if exitCode != 0 || stopDur > 5*time.Second {
+			return fmt.Errorf("SIGTERM control-pipe shutdown exit=%d dur=%s (logs: %s)", exitCode, stopDur, eng.logs(ctx, rtB))
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", rtB); err != nil {
+			return err
+		}
+		if err := waitBridgeBuild(ctx, eng, rtB, bridgeUser, "v2", 10*time.Second); err != nil {
+			return fmt.Errorf("sb-b did not upgrade to v2 on stop/start: %w (logs: %s)", err, eng.logs(ctx, rtB))
+		}
+		// sb-a must STILL be pinned to v1 while sb-b runs v2.
+		if err := waitBridgeBuild(ctx, eng, rtA, bridgeUser, "v1", 2*time.Second); err != nil {
+			return fmt.Errorf("sb-a lost v1 while sb-b upgraded: %w", err)
+		}
+
+		// Upgrade sb-a via stop/start, then verify GC cleanly prunes v1.
+		if _, err := eng.run(ctx, nil, "container", "stop", "--time", "10", rtA); err != nil {
+			return err
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", rtA); err != nil {
+			return err
+		}
+		if err := waitBridgeBuild(ctx, eng, rtA, bridgeUser, "v2", 10*time.Second); err != nil {
+			return err
+		}
+		gcOut2, err := runInstaller(false, "runtime-gc", "-dir", "/.iwato", "-active", "v2")
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(gcOut2, "removed=v1") {
+			return fmt.Errorf("expected GC to prune unreferenced v1, got %q", gcOut2)
+		}
+		fmt.Printf("   SIGTERM stop=%s (exit=0), stop/start upgraded v1->v2 without Recreate, %s\n",
+			stopDur.Round(time.Millisecond), gcOut2)
+		return nil
+	})
 
 	netd1 := trackCtr(prefix + "-netd1")
 	netd2 := trackCtr(prefix + "-netd2")
-	work := trackCtr(prefix + "-work")
 
-	step("1. Shared readonly Unix socket, bulk transfer & relative-symlink rollover", func() error {
+	step("2. 3-UID /channel (2710 64640:64641) readonly socket, bulk stream, rollover & DAC lockout", func() error {
+		// Note: in production iwato-netd carries its own binary in its image and never mounts /.iwato.
+		// For the single-binary spike harness we copy the helper into netd1/netd2 so netd also leaves /.iwato unmounted.
 		for i, name := range []string{netd1, netd2} {
 			gen := strconv.Itoa(i + 1)
-			if _, err := eng.run(ctx, nil, "container", "create", "--name", name, "--user", "1000:1000",
-				"--network", "none", "--mount", "type=volume,source="+vol+",target=/channel",
-				"--entrypoint", "/iwato-spike", cfg.image, "netd", "-dir", "/channel", "-gen", gen); err != nil {
+			if _, err := eng.run(ctx, nil, "container", "create", "--name", name, "--user", netdUser,
+				"--network", "none", "--no-healthcheck",
+				"--mount", "type=volume,source="+channelVol+",target=/channel",
+				"--entrypoint", "/iwato-installer", cfg.image, "netd", "-dir", "/channel", "-gen", gen); err != nil {
 				return err
 			}
-			if err := stageBin(name); err != nil {
+			if _, err := eng.run(ctx, installerTar, "container", "cp", "-", name+":/"); err != nil {
 				return err
 			}
 		}
-		// Workload gets /channel readonly and --network none.
-		if _, err := eng.run(ctx, nil, "container", "create", "--name", work, "--user", "1000:1000",
-			"--network", "none", "--mount", "type=volume,source="+vol+",target=/channel,readonly",
-			"--entrypoint", "/bin/sh", cfg.image, "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600; done"); err != nil {
-			return err
-		}
-		if err := stageBin(work); err != nil {
-			return err
-		}
-		// Seed /channel ownership for UID 1000 via a one-shot root exec after netd1 starts, or init container.
-		initCtr := trackCtr(prefix + "-volinit")
-		if _, err := eng.run(ctx, nil, "container", "create", "--name", initCtr, "--user", "0:0",
-			"--network", "none", "--mount", "type=volume,source="+vol+",target=/channel",
-			"--entrypoint", "/bin/chown", cfg.image, "1000:1000", "/channel"); err != nil {
-			return err
-		}
-		if _, err := eng.run(ctx, nil, "container", "start", initCtr); err != nil {
-			return err
-		}
-		time.Sleep(300 * time.Millisecond)
-
 		if _, err := eng.run(ctx, nil, "container", "start", netd1); err != nil {
 			return err
 		}
-		if _, err := eng.run(ctx, nil, "container", "start", work); err != nil {
-			return err
-		}
-		if err := waitPing(ctx, eng, work, "gen=1", 10*time.Second); err != nil {
+		if err := waitChannelPing(ctx, eng, rtA, relayUser, "gen=1", 10*time.Second); err != nil {
 			return err
 		}
 
-		// Verify readonly enforcement, --network none, bulk transfer, and 200 reconnects.
-		out, err := eng.run(ctx, nil, "container", "exec", work, "/iwato-spike", "sock-client",
+		// Workload dev (1000) and bridge (64642) MUST be blocked from /channel; dev (1000) MUST be blocked from termd.sock.
+		for _, deniedUser := range []string{devUser, bridgeUser} {
+			if _, err := eng.run(ctx, nil, "container", "exec", "--user", deniedUser, rtA,
+				"/run/iwato/init", "sock-client", "-sock", "/channel/current.sock", "-ping-only"); err == nil {
+				return fmt.Errorf("user %s unexpectedly reached /channel/current.sock", deniedUser)
+			}
+		}
+		if _, err := eng.run(ctx, []byte("hello\n"), "container", "exec", "--interactive", "--user", devUser, rtA,
+			"/run/iwato/init", "bridge"); err == nil {
+			return errors.New("workload dev UID 1000 unexpectedly connected to pre-bound /run/iwato/termd.sock")
+		}
+
+		// Verify readonly enforcement, --network none, bulk transfer, and 200 reconnects as relay (64641).
+		out, err := eng.run(ctx, nil, "container", "exec", "--user", relayUser, rtA,
+			"/run/iwato/init", "sock-client",
 			"-sock", "/channel/current.sock", "-ro-dir", "/channel",
 			"-transfer-mib", strconv.Itoa(cfg.transferMiB), "-reconnects", "200")
 		if err != nil {
 			return err
 		}
-		fmt.Printf("   %s\n", strings.TrimSpace(string(out)))
+		fmt.Printf("   %s (dev/bridge /channel & termd.sock lockout verified)\n", strings.TrimSpace(string(out)))
 
 		// Start slow in-flight stream on gen=1, roll over to netd2 (gen=2), stop netd1, and confirm both succeed.
 		var slowOut []byte
@@ -257,7 +402,8 @@ func runHost(args []string) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			slowOut, slowErr = eng.run(ctx, nil, "container", "exec", work, "/iwato-spike", "sock-client",
+			slowOut, slowErr = eng.run(ctx, nil, "container", "exec", "--user", relayUser, rtA,
+				"/run/iwato/init", "sock-client",
 				"-sock", "/channel/current.sock", "-transfer-mib", "16", "-chunk-delay-ms", "60", "-want-gen", "1")
 		}()
 		time.Sleep(300 * time.Millisecond)
@@ -265,7 +411,7 @@ func runHost(args []string) error {
 		if _, err := eng.run(ctx, nil, "container", "start", netd2); err != nil {
 			return err
 		}
-		if err := waitPing(ctx, eng, work, "gen=2", 5*time.Second); err != nil {
+		if err := waitChannelPing(ctx, eng, rtA, relayUser, "gen=2", 5*time.Second); err != nil {
 			return err
 		}
 		wg.Wait()
@@ -277,16 +423,43 @@ func runHost(args []string) error {
 		if _, err := eng.run(ctx, nil, "container", "stop", "--time", "2", netd1); err != nil {
 			return err
 		}
-		// Ensure closing netd1 did NOT unlink current.sock or netd-2.sock.
-		return waitPing(ctx, eng, work, "gen=2", 2*time.Second)
+		return waitChannelPing(ctx, eng, rtA, relayUser, "gen=2", 2*time.Second)
 	})
 
-	step("2. Bidirectional container exec -i binary framing & latency under load", func() error {
-		pipe, err := eng.startExecPipe(ctx, work, "1000:1000", "/iwato-spike", "stdio-echo")
+	step("3. Production boundary: Landlock (Write-allowlist + REFER + /proc ro), seccomp, PID 1 relay threads & exec non-inheritance", func() error {
+		// Prove raw container exec does NOT inherit termd's Landlock/seccomp, while bridge->termd DOES enforce them.
+		rawOut, err := eng.run(ctx, nil, "container", "exec", "--user", devUser, rtA, "/run/iwato/init", "probe-exec-env")
 		if err != nil {
 			return err
 		}
-		// Full 0x00..0xFF + CRLF payload integrity check and 100 RTT samples.
+		boundOut, err := eng.run(ctx, []byte("verify-boundary\n"), "container", "exec", "--interactive", "--user", bridgeUser, rtA,
+			"/run/iwato/init", "bridge")
+		if err != nil {
+			return err
+		}
+		s := strings.TrimSpace(string(boundOut))
+		if !strings.HasPrefix(s, "BOUNDARY-OK ") {
+			return fmt.Errorf("boundary check failed: %s", s)
+		}
+		logs := eng.logs(ctx, rtA)
+		var relayLine string
+		for line := range strings.SplitSeq(logs, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "RELAY-READY ") {
+				relayLine = strings.TrimSpace(line)
+			}
+		}
+		if relayLine == "" {
+			return fmt.Errorf("missing RELAY-READY thread verification in PID 1 logs: %s", logs)
+		}
+		fmt.Printf("   %s\n   raw-exec=(%s) | termd=(%s)\n", relayLine, strings.TrimSpace(string(rawOut)), s)
+		return nil
+	})
+
+	step("4. Bidirectional exec -i bridge binary framing (ready handshake) & RTT", func() error {
+		pipe, err := startBridgeEchoPipe(ctx, eng, rtA, bridgeUser)
+		if err != nil {
+			return err
+		}
 		payload := make([]byte, 4096)
 		for i := range payload {
 			payload[i] = byte(i)
@@ -295,154 +468,160 @@ func runHost(args []string) error {
 			return err
 		}
 		rtts := make([]time.Duration, 100)
-		buf := make([]byte, len(payload))
-		var hdr [4]byte
 		for i := range rtts {
 			t0 := time.Now()
-			binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
-			if _, err := pipe.stdin.Write(hdr[:]); err != nil {
+			if err := roundTripEchoFrame(pipe, payload); err != nil {
 				return err
-			}
-			if _, err := pipe.stdin.Write(payload); err != nil {
-				return err
-			}
-			if _, err := io.ReadFull(pipe.stdout, hdr[:]); err != nil {
-				return err
-			}
-			if int(binary.BigEndian.Uint32(hdr[:])) != len(payload) {
-				return errors.New("frame length mismatch on exec -i pipe")
-			}
-			if _, err := io.ReadFull(pipe.stdout, buf); err != nil {
-				return err
-			}
-			for j, b := range buf {
-				if b != (payload[j] ^ 0x5a) {
-					return fmt.Errorf("byte corruption at offset %d", j)
-				}
 			}
 			rtts[i] = time.Since(t0)
 		}
-		if err := pipe.stdin.Close(); err != nil {
-			return err
-		}
-		if n, err := pipe.stdout.Read(hdr[:]); n != 0 || !errors.Is(err, io.EOF) {
-			return fmt.Errorf("expected clean EOF after stdin close, got n=%d err=%v", n, err)
-		}
-		if err := pipe.wait(); err != nil {
+		if err := closeBridgeEchoPipe(pipe); err != nil {
 			return err
 		}
 		slices.Sort(rtts)
-		fmt.Printf("   100 binary 4KiB round-trips: median=%s p95=%s\n",
+		fmt.Printf("   100 binary 4KiB round-trips via bridge->termd.sock: median=%s p95=%s\n",
 			rtts[len(rtts)/2].Round(10*time.Microsecond), rtts[len(rtts)*95/100].Round(10*time.Microsecond))
 		return nil
 	})
 
-	step(fmt.Sprintf("3. Shared UID 1000 inotify pool across %d concurrent containers", cfg.containers), func() error {
-		pipes := make([]*execPipe, 0, cfg.containers)
-		defer func() {
-			for _, p := range pipes {
-				_ = p.stdin.Close()
-				_ = p.cmd.Wait()
-			}
-		}()
-		total := 0
-		perCtr := make([]int, 0, cfg.containers)
+	step(fmt.Sprintf("5. Shared UID 1000 inotify pool & %d concurrent resident exec -i bridge pipes across %d sandboxes", cfg.containers*4, cfg.containers), func() error {
+		sandboxes := make([]string, 0, cfg.containers)
 		for i := range cfg.containers {
-			name := trackCtr(fmt.Sprintf("%s-ino-%d", prefix, i))
-			if _, err := eng.run(ctx, nil, "container", "create", "--name", name, "--user", "1000:1000",
-				"--network", "none", "--entrypoint", "/bin/sh", cfg.image, "-c", "trap 'exit 0' TERM INT; sleep 3600"); err != nil {
-				return err
-			}
-			if err := stageBin(name); err != nil {
+			name := trackCtr(fmt.Sprintf("%s-pool-%d", prefix, i))
+			if err := createSandbox(name, false); err != nil {
 				return err
 			}
 			if _, err := eng.run(ctx, nil, "container", "start", name); err != nil {
 				return err
 			}
-			p, err := eng.startExecPipe(ctx, name, "1000:1000", "/iwato-spike", "inotify-hold", "-max", "64")
+			sandboxes = append(sandboxes, name)
+		}
+		for _, name := range sandboxes {
+			if err := waitBridgeBuild(ctx, eng, name, bridgeUser, "v2", 10*time.Second); err != nil {
+				return fmt.Errorf("%s boot: %w", name, err)
+			}
+		}
+
+		// 5a: Hold up to 64 inotify instances simultaneously inside each sandbox's termd workload boundary.
+		inoPipes := make([]*execPipe, 0, len(sandboxes))
+		defer func() {
+			for _, p := range inoPipes {
+				_ = p.stdin.Close()
+				_ = p.cmd.Wait()
+			}
+		}()
+		totalIno := 0
+		perCtr := make([]int, 0, len(sandboxes))
+		for i, name := range sandboxes {
+			p, err := eng.startExecPipe(ctx, name, bridgeUser, "/run/iwato/init", "bridge")
 			if err != nil {
 				return err
 			}
-			pipes = append(pipes, p)
+			inoPipes = append(inoPipes, p)
+			if _, err := io.WriteString(p.stdin, "inotify-hold 64\n"); err != nil {
+				return err
+			}
 			line, err := readLine(p.stdout)
 			if err != nil {
-				return fmt.Errorf("container %d: %w", i, err)
+				return fmt.Errorf("sandbox %d inotify: %w", i, err)
 			}
 			n := parseOpened(line)
-			total += n
+			totalIno += n
 			perCtr = append(perCtr, n)
 		}
-		fmt.Printf("   opened per container (cap 64 each): %v (simultaneous total=%d)\n", perCtr, total)
+		fmt.Printf("   inotify per sandbox (cap 64 each): %v (simultaneous total=%d)\n", perCtr, totalIno)
 		if perCtr[len(perCtr)-1] == 0 {
-			fmt.Println("   NOTE: later containers hit 0 available inotify instances -> UID 1000 pool is shared & capped!")
+			fmt.Println("   NOTE: later sandboxes hit 0 available inotify instances -> UID 1000 pool is shared & capped!")
 		}
+
+		// 5b: Open 4 concurrent bridge echo pipes per sandbox (3 terminals + 1 ingress mux) and drive all concurrently.
+		const pipesPerSandbox = 4
+		echoPipes := make([]*execPipe, 0, len(sandboxes)*pipesPerSandbox)
+		defer func() {
+			for _, p := range echoPipes {
+				_ = p.stdin.Close()
+				_ = p.cmd.Wait()
+			}
+		}()
+		tOpen := time.Now()
+		for _, name := range sandboxes {
+			for range pipesPerSandbox {
+				p, err := startBridgeEchoPipe(ctx, eng, name, bridgeUser)
+				if err != nil {
+					return err
+				}
+				echoPipes = append(echoPipes, p)
+			}
+		}
+		openDur := time.Since(tOpen)
+
+		payload := bytes.Repeat([]byte{0x00, 0x0a, 0x0d, 0xff, 0x42, 0x99, 0x17, 0xe3}, 512) // 4 KiB
+		errCh := make(chan error, len(echoPipes))
+		tFanout := time.Now()
+		var wg sync.WaitGroup
+		for idx, p := range echoPipes {
+			wg.Add(1)
+			go func(i int, pipe *execPipe) {
+				defer wg.Done()
+				for range 10 {
+					if err := roundTripEchoFrame(pipe, payload); err != nil {
+						errCh <- fmt.Errorf("pipe %d: %w", i, err)
+						return
+					}
+				}
+			}(idx, p)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			return err
+		}
+		fanoutDur := time.Since(tFanout)
+		for _, p := range echoPipes {
+			if err := closeBridgeEchoPipe(p); err != nil {
+				return err
+			}
+		}
+		echoPipes = nil
+		fmt.Printf("   %d simultaneous exec -i bridge pipes (+%d inotify pipes = %d resident execs): open=%s, 10x4KiB concurrent fan-out=%s\n",
+			len(sandboxes)*pipesPerSandbox, len(inoPipes), len(sandboxes)*(pipesPerSandbox+1),
+			openDur.Round(time.Millisecond), fanoutDur.Round(time.Millisecond))
 		return nil
 	})
 
-	step("4. Boundary init: 0.0.0.0:80/443 getsockname() dispatch, privilege drop, Landlock & static seccomp", func() error {
-		bctr := trackCtr(prefix + "-boundary")
-		if _, err := eng.run(ctx, nil, "container", "create", "--name", bctr, "--user", "0:0",
-			"--network", "none", "--entrypoint", "/iwato-spike", cfg.image, "boundary-init"); err != nil {
-			return err
-		}
-		if err := stageBin(bctr); err != nil {
-			return err
-		}
-		if _, err := eng.run(ctx, nil, "container", "start", bctr); err != nil {
-			return err
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			out, _ := eng.run(ctx, nil, "container", "logs", bctr)
-			s := strings.TrimSpace(string(out))
-			if strings.Contains(s, "BOUNDARY-OK") {
-				fmt.Printf("   %s\n", strings.ReplaceAll(s, "\n", " | "))
-				return nil
-			}
-			if strings.Contains(s, "BOUNDARY-FAIL") {
-				return errors.New(s)
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		out, _ := eng.run(ctx, nil, "container", "logs", bctr)
-		return fmt.Errorf("timed out waiting for boundary-init: %s", strings.TrimSpace(string(out)))
-	})
-
-	step("5. Sandbox create & warm-restart latency to first socket handshake", func() error {
+	step("6. Native sandbox create & warm-restart latency (zero container-cp staging)", func() error {
 		const rounds = 5
 		warm := make([]time.Duration, rounds)
 		for i := range rounds {
-			if _, err := eng.run(ctx, nil, "container", "stop", "--time", "1", work); err != nil {
+			if _, err := eng.run(ctx, nil, "container", "stop", "--time", "5", rtA); err != nil {
 				return err
 			}
 			t0 := time.Now()
-			if _, err := eng.run(ctx, nil, "container", "start", work); err != nil {
+			if _, err := eng.run(ctx, nil, "container", "start", rtA); err != nil {
 				return err
 			}
-			if err := waitPing(ctx, eng, work, "gen=2", 10*time.Second); err != nil {
+			if err := waitBridgeBuild(ctx, eng, rtA, bridgeUser, "v2", 10*time.Second); err != nil {
 				return err
 			}
 			warm[i] = time.Since(t0)
 		}
 		tCreate0 := time.Now()
 		fresh := trackCtr(prefix + "-fresh")
-		if _, err := eng.run(ctx, nil, "container", "create", "--name", fresh, "--user", "1000:1000",
-			"--network", "none", "--mount", "type=volume,source="+vol+",target=/channel,readonly",
-			"--entrypoint", "/bin/sh", cfg.image, "-c", "trap 'exit 0' TERM INT; sleep 3600"); err != nil {
-			return err
-		}
-		if err := stageBin(fresh); err != nil {
+		if err := createSandbox(fresh, true); err != nil {
 			return err
 		}
 		if _, err := eng.run(ctx, nil, "container", "start", fresh); err != nil {
 			return err
 		}
-		if err := waitPing(ctx, eng, fresh, "gen=2", 10*time.Second); err != nil {
+		if err := waitBridgeBuild(ctx, eng, fresh, bridgeUser, "v2", 10*time.Second); err != nil {
+			return err
+		}
+		if err := waitChannelPing(ctx, eng, fresh, relayUser, "gen=2", 5*time.Second); err != nil {
 			return err
 		}
 		freshDur := time.Since(tCreate0)
 		slices.Sort(warm)
-		fmt.Printf("   warm start->socket-ready (%d rounds): median=%s p95=%s | fresh create+stage+start=%s\n",
+		fmt.Printf("   warm start->bridge-ready (%d rounds): median=%s p95=%s | fresh create+start (bridge+channel ready)=%s\n",
 			rounds, warm[len(warm)/2].Round(time.Millisecond), warm[len(warm)-1].Round(time.Millisecond), freshDur.Round(time.Millisecond))
 		return nil
 	})
@@ -454,11 +633,90 @@ func runHost(args []string) error {
 	return nil
 }
 
-func waitPing(ctx context.Context, eng engineCLI, ctr, want string, timeout time.Duration) error {
+func startBridgeEchoPipe(ctx context.Context, eng engineCLI, ctr, bridgeUser string) (*execPipe, error) {
+	pipe, err := eng.startExecPipe(ctx, ctr, bridgeUser, "/run/iwato/init", "bridge")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(pipe.stdin, "echo-mode\n"); err != nil {
+		_ = pipe.stdin.Close()
+		_ = pipe.cmd.Wait()
+		return nil, err
+	}
+	ready, err := readLine(pipe.stdout)
+	if err != nil || ready != "READY" {
+		_ = pipe.stdin.Close()
+		_ = pipe.cmd.Wait()
+		return nil, fmt.Errorf("bridge echo-mode handshake got %q err=%v (stderr: %s)", ready, err, pipe.stderr.String())
+	}
+	return pipe, nil
+}
+
+func roundTripEchoFrame(pipe *execPipe, payload []byte) error {
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
+	if _, err := pipe.stdin.Write(hdr[:]); err != nil {
+		return err
+	}
+	if _, err := pipe.stdin.Write(payload); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(pipe.stdout, hdr[:]); err != nil {
+		return err
+	}
+	if int(binary.BigEndian.Uint32(hdr[:])) != len(payload) {
+		return errors.New("frame length mismatch on bridge pipe")
+	}
+	buf := make([]byte, len(payload))
+	if _, err := io.ReadFull(pipe.stdout, buf); err != nil {
+		return err
+	}
+	for j, b := range buf {
+		if b != (payload[j] ^ 0x5a) {
+			return fmt.Errorf("byte corruption at offset %d", j)
+		}
+	}
+	return nil
+}
+
+func closeBridgeEchoPipe(pipe *execPipe) error {
+	if err := pipe.stdin.Close(); err != nil {
+		return err
+	}
+	var hdr [4]byte
+	if n, err := pipe.stdout.Read(hdr[:]); n != 0 || !errors.Is(err, io.EOF) {
+		return fmt.Errorf("expected clean EOF after stdin close, got n=%d err=%v", n, err)
+	}
+	return pipe.wait()
+}
+
+func waitBridgeBuild(ctx context.Context, eng engineCLI, ctr, bridgeUser, wantBuild string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	wantPrefix := "build=" + wantBuild + " "
+	for time.Now().Before(deadline) {
+		out, err := eng.run(ctx, []byte("hello\n"), "container", "exec", "--interactive", "--user", bridgeUser, ctr,
+			"/run/iwato/init", "bridge")
+		s := strings.TrimSpace(string(out))
+		if err == nil && strings.HasPrefix(s, wantPrefix) {
+			return nil
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("got %q, want prefix %q", s, wantPrefix)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("bridge hello timeout: %w", lastErr)
+}
+
+func waitChannelPing(ctx context.Context, eng engineCLI, ctr, relayUser, want string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		out, err := eng.run(ctx, nil, "container", "exec", ctr, "/iwato-spike", "sock-client", "-sock", "/channel/current.sock", "-ping-only")
+		out, err := eng.run(ctx, nil, "container", "exec", "--user", relayUser, ctr,
+			"/run/iwato/init", "sock-client", "-sock", "/channel/current.sock", "-ping-only")
 		if err == nil && strings.TrimSpace(string(out)) == want {
 			return nil
 		}
@@ -469,7 +727,36 @@ func waitPing(ctx context.Context, eng engineCLI, ctr, want string, timeout time
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return fmt.Errorf("socket ping timeout: %w", lastErr)
+	return fmt.Errorf("channel ping timeout: %w", lastErr)
+}
+
+func waitContainerExit(ctx context.Context, eng engineCLI, ctr string, timeout time.Duration) (int, error) {
+	type inspectItem struct {
+		State struct {
+			Running  bool `json:"Running"`
+			ExitCode int  `json:"ExitCode"`
+		} `json:"State"`
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		raw, err := eng.run(ctx, nil, "container", "inspect", "--format", "json", ctr)
+		if err == nil {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) > 0 && trimmed[0] == '[' {
+				var arr []inspectItem
+				if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 && !arr[0].State.Running {
+					return arr[0].State.ExitCode, nil
+				}
+			} else {
+				var item inspectItem
+				if json.Unmarshal(trimmed, &item) == nil && !item.State.Running {
+					return item.State.ExitCode, nil
+				}
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	return -1, fmt.Errorf("timed out waiting for container %s to exit", ctr)
 }
 
 func loadOrBuildLinuxBinary(path string) ([]byte, func(), error) {

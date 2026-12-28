@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,12 +13,206 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestRuntimeInstallAndActiveRefGC(t *testing.T) {
+	root, err := os.MkdirTemp("", "iwato-runtime-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+
+	if err := installRuntimeVersion(root, "v1", []byte("bin-v1")); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(cur) || cur != filepath.Join("versions", "v1") {
+		t.Fatalf("current must be relative symlink versions/v1, got %q", cur)
+	}
+	gotBin, err := os.ReadFile(filepath.Join(root, "current", "iwato-init"))
+	if err != nil || string(gotBin) != "bin-v1" {
+		t.Fatalf("read current/iwato-init: got %q err=%v", string(gotBin), err)
+	}
+
+	if err := installRuntimeVersion(root, "v2", []byte("bin-v2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRuntimeVersion(root, "v3", []byte("bin-v3")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unknown active sandbox state must conservatively delete nothing.
+	removed, err := collectUnusedRuntimeVersions(root, []string{"v1"}, true)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("GC with unknownActive=true must keep all versions: removed=%v err=%v", removed, err)
+	}
+
+	// v1 active + v3 current -> only v2 may be removed.
+	removed, err = collectUnusedRuntimeVersions(root, []string{"v1"}, false)
+	if err != nil || !slices.Equal(removed, []string{"v2"}) {
+		t.Fatalf("GC with active=[v1], current=v3: removed=%v, want [v2] (err=%v)", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "versions", "v1", "iwato-init")); err != nil {
+		t.Fatalf("active v1 was removed: %v", err)
+	}
+
+	// Once v1 is no longer active, GC prunes v1 and leaves current v3.
+	removed, err = collectUnusedRuntimeVersions(root, []string{"v3"}, false)
+	if err != nil || !slices.Equal(removed, []string{"v1"}) {
+		t.Fatalf("GC after v1 stopped: removed=%v, want [v1] (err=%v)", removed, err)
+	}
+}
+
+func TestPeerCredVerification(t *testing.T) {
+	dir, err := os.MkdirTemp("", "iwato-peercred-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "termd.sock")
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	myUID := uint32(os.Getuid())
+
+	errCh := make(chan error, 1)
+	go func() {
+		sc, err := ln.Accept()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer sc.Close()
+		uc := sc.(*net.UnixConn)
+		if err := verifyPeerUID(uc, myUID); err != nil {
+			errCh <- err
+			return
+		}
+		if err := verifyPeerUID(uc, myUID+1); err == nil {
+			errCh <- errors.New("verifyPeerUID accepted mismatched UID")
+			return
+		}
+		errCh <- nil
+	}()
+
+	cc, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	if err := verifyPeerUID(cc.(*net.UnixConn), myUID); err != nil {
+		t.Fatalf("client verifyPeerUID: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLandlockWriteAllowlistAndReferSubprocess(t *testing.T) {
+	if os.Getenv("IWATO_TEST_LANDLOCK_CHILD") == "1" {
+		deniedDir := os.Getenv("IWATO_TEST_DENIED_DIR")
+		allowedDir := os.Getenv("IWATO_TEST_ALLOWED_DIR")
+		runtime.LockOSThread()
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			fmt.Fprintln(os.Stderr, "nnp:", err)
+			os.Exit(2)
+		}
+		state, err := applyWorkloadLandlock([]string{allowedDir, "/dev/null"})
+		if err != nil {
+			if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+				fmt.Println("LANDLOCK-OUTER-DENIED")
+				os.Exit(0)
+			}
+			fmt.Fprintln(os.Stderr, "landlock:", err)
+			os.Exit(3)
+		}
+		if state == "unsupported" {
+			fmt.Println("LANDLOCK-UNSUPPORTED")
+			os.Exit(0)
+		}
+		// Read-open: reading deniedDir must still work, while writing deniedDir and /proc/self/coredump_filter must fail.
+		if _, err := os.ReadDir(deniedDir); err != nil {
+			fmt.Fprintln(os.Stderr, "readdir deniedDir:", err)
+			os.Exit(4)
+		}
+		if err := os.WriteFile(filepath.Join(deniedDir, "nope"), []byte("x"), 0o600); err == nil {
+			fmt.Fprintln(os.Stderr, "write outside allowlist unexpectedly succeeded")
+			os.Exit(5)
+		}
+		if err := os.WriteFile("/proc/self/coredump_filter", []byte("0"), 0); err == nil {
+			fmt.Fprintln(os.Stderr, "write /proc/self/coredump_filter unexpectedly succeeded")
+			os.Exit(6)
+		}
+		if err := os.WriteFile("/dev/null", []byte("ok"), 0); err != nil {
+			fmt.Fprintln(os.Stderr, "write /dev/null failed:", err)
+			os.Exit(7)
+		}
+		// Cross-directory rename (LANDLOCK_ACCESS_FS_REFER) inside allowedDir must succeed.
+		subA := filepath.Join(allowedDir, "a")
+		subB := filepath.Join(allowedDir, "b")
+		if err := os.MkdirAll(subA, 0o700); err != nil {
+			fmt.Fprintln(os.Stderr, "mkdir a:", err)
+			os.Exit(8)
+		}
+		if err := os.MkdirAll(subB, 0o700); err != nil {
+			fmt.Fprintln(os.Stderr, "mkdir b:", err)
+			os.Exit(9)
+		}
+		if err := os.WriteFile(filepath.Join(subA, "f"), []byte("hello"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "write f:", err)
+			os.Exit(10)
+		}
+		if err := os.Rename(filepath.Join(subA, "f"), filepath.Join(subB, "f")); err != nil {
+			fmt.Fprintln(os.Stderr, "cross-dir rename failed:", err)
+			os.Exit(11)
+		}
+		fmt.Println("LANDLOCK-SUBPROC-OK", state)
+		os.Exit(0)
+	}
+
+	// Both directories are user-owned and DAC-writable before Landlock; only
+	// allowedDir (+ /dev/null) is added to the Landlock write allowlist.
+	allowedDir, err := os.MkdirTemp("", "iwato-ll-allow-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(allowedDir)
+	deniedDir, err := os.MkdirTemp("", "iwato-ll-deny-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(deniedDir)
+	if err := os.WriteFile(filepath.Join(deniedDir, "precheck"), []byte("dac-writable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLandlockWriteAllowlistAndReferSubprocess$")
+	cmd.Env = append(os.Environ(),
+		"IWATO_TEST_LANDLOCK_CHILD=1",
+		"IWATO_TEST_DENIED_DIR="+deniedDir,
+		"IWATO_TEST_ALLOWED_DIR="+allowedDir,
+	)
+	out, err := cmd.CombinedOutput()
+	s := string(out)
+	if err == nil && (strings.Contains(s, "LANDLOCK-OUTER-DENIED") || strings.Contains(s, "LANDLOCK-UNSUPPORTED")) {
+		t.Skip(strings.TrimSpace(s))
+	}
+	if err != nil || !strings.Contains(s, "LANDLOCK-SUBPROC-OK") {
+		t.Fatalf("subprocess failed: err=%v out=%s", err, s)
+	}
+}
 
 func TestGenSocketRolloverAndUnlinkSafety(t *testing.T) {
 	dir, err := os.MkdirTemp("", "iwato-sock-*")
@@ -44,7 +239,6 @@ func TestGenSocketRolloverAndUnlinkSafety(t *testing.T) {
 		t.Fatalf("ping gen=1: got %q err=%v", g, err)
 	}
 
-	// Start slow stream on gen=1, roll over to gen=2 while in flight, then close gen=1.
 	var wg sync.WaitGroup
 	var streamGen string
 	var streamErr error
@@ -69,7 +263,6 @@ func TestGenSocketRolloverAndUnlinkSafety(t *testing.T) {
 		t.Fatalf("in-flight stream on draining gen=1: gen=%q err=%v", streamGen, streamErr)
 	}
 
-	// Closing gen=1 must NOT delete current.sock or netd-2.sock.
 	clean1()
 	if g, err := dialPing(sock); err != nil || g != "gen=2" {
 		t.Fatalf("after closing gen=1 listener, current.sock failed: got %q err=%v", g, err)
