@@ -372,6 +372,7 @@ func (s *Server) resetFiles(ownerFiles bool) []resetWarn {
 		dir := filepath.Dir(s.configPath)
 		warnTo("tailscale_states", nil, "could not delete the Tailscale node states", os.RemoveAll(filepath.Join(dir, "ingress")))
 		warnTo("folder", map[string]any{"folder": "policies"}, "could not delete the policies folder", os.RemoveAll(filepath.Join(dir, "policies")))
+		warnTo("file", map[string]any{"file": providerListFile}, "could not delete "+providerListFile, os.Remove(filepath.Join(dir, providerListFile)))
 		if ownerFiles {
 			for _, d := range []string{"presets", "profiles"} {
 				warnTo("folder", map[string]any{"folder": d}, "could not delete the "+d+" folder", os.RemoveAll(filepath.Join(dir, d)))

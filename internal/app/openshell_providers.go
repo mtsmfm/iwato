@@ -1,13 +1,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -236,7 +234,6 @@ func (o *OpenShell) ListProviders(ctx context.Context) ([]ProviderInfo, map[stri
 	for _, sb := range sandboxes {
 		attached[sb.Name] = slices.Clone(sb.Spec.Providers)
 	}
-	o.keepProviderList(list)
 	return list, attached, nil
 }
 
@@ -245,20 +242,27 @@ func (o *OpenShell) ListProviders(ctx context.Context) ([]ProviderInfo, map[stri
 // nothing can ask the gateway then.
 const providerListFile = "providers.json"
 
-func (o *OpenShell) keepProviderList(list []ProviderInfo) {
-	b, err := json.MarshalIndent(list, "", "  ")
+// keepProviderList writes the file, on each start and after each change.
+func (o *OpenShell) keepProviderList(ctx context.Context) {
+	o.listMu.Lock()
+	defer o.listMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	list, _, err := o.ListProviders(ctx)
+	if err == nil {
+		err = writeProviderList(filepath.Dir(o.dir), list)
+	}
 	if err != nil {
-		return
-	}
-	file := filepath.Join(filepath.Dir(o.dir), providerListFile)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if old, err := os.ReadFile(file); err == nil && bytes.Equal(old, b) {
-		return
-	}
-	if err := writeProfileFile(file, b); err != nil {
 		log.Printf("the list of the providers is not kept: %v", english(err))
 	}
+}
+
+func writeProviderList(dir string, list []ProviderInfo) error {
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeProfileFile(filepath.Join(dir, providerListFile), b)
 }
 
 func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error {
@@ -269,6 +273,7 @@ func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, cr
 	if err != nil {
 		return err
 	}
+	defer o.keepProviderList(ctx)
 	_, err = sdk.Providers().Create(ctx, openshellWorkspace, &v1.Provider{Name: name, Type: profile, Spec: v1.ProviderSpec{Credentials: credentials, Config: config}})
 	return err
 }
@@ -284,6 +289,7 @@ func (o *OpenShell) UpdateProvider(ctx context.Context, name string, credentials
 	if err != nil {
 		return err
 	}
+	defer o.keepProviderList(ctx)
 	_, err = sdk.Providers().Update(ctx, openshellWorkspace, &v1.Provider{ID: p.ID, Name: name, Type: p.Type, ResourceVersion: p.ResourceVersion, Spec: v1.ProviderSpec{Credentials: credentials, Config: config}})
 	return err
 }
@@ -293,6 +299,7 @@ func (o *OpenShell) DeleteProvider(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	defer o.keepProviderList(ctx)
 	_, err = sdk.Providers().Delete(ctx, openshellWorkspace, name)
 	return err
 }

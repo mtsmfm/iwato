@@ -99,6 +99,7 @@ type OpenShell struct {
 	sandboxConfig func(context.Context, Sandbox) (*v1.SandboxConfig, error)
 	// providerList replaces listing the providers (the fake's).
 	providerList func(context.Context) ([]ProviderInfo, map[string][]string, error)
+	listMu       sync.Mutex // providerListFile
 	// profilesDone is set once Iwato's provider profiles are in the
 	// gateway; profileAPI replaces the gateway's profile API in tests.
 	profilesDone bool
@@ -155,9 +156,9 @@ func (o *OpenShell) Prepare(ctx context.Context) {
 	o.mu.Unlock()
 	if err != nil {
 		log.Printf("OpenShell is not available: %v", english(err))
-	} else if _, _, err := o.ListProviders(ctx); err != nil { // keeps the list (providerListFile)
-		log.Printf("listing the providers: %v", english(err))
+		return
 	}
+	o.keepProviderList(ctx)
 }
 
 // report shows the step Prepare is at (code and params for the page).

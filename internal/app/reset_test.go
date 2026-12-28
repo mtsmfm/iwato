@@ -206,7 +206,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 		}
 	}
 	for _, f := range []string{"openshell/gateway-tls/client.key", "openshell/driver-tls/relay.key", "openshell/sandboxes/x/state", "openshell/gateway-build.log",
-		"ingress/tailscale/gone/tailscaled.state", "presets/mine.yaml", "profiles/mine.yaml", "iwato.log"} {
+		"ingress/tailscale/gone/tailscaled.state", "presets/mine.yaml", "profiles/mine.yaml", "iwato.log", providerListFile} {
 		write(f, "x")
 	}
 	write("images.json", `{"`+sandboxImage()+`":{"source":"s","id":"`+sandboxID+`"}}`)
@@ -285,7 +285,7 @@ func TestResetRemovesOnlyIwatosOwn(t *testing.T) {
 			t.Errorf("%ss left: %s, want %s", kind, got, want)
 		}
 	}
-	for _, f := range []string{"agent-logos.json", "openshell/gateway-tls", "openshell/driver-tls", "openshell/sandboxes", "ingress", "images.json", staleImagesFile} {
+	for _, f := range []string{"agent-logos.json", "openshell/gateway-tls", "openshell/driver-tls", "openshell/sandboxes", "ingress", "images.json", staleImagesFile, providerListFile} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s stays", f)
 		}
