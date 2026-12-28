@@ -28,7 +28,7 @@ type BlockedRequest struct {
 
 // asked are the sandbox's proposals, as chunks, and what was blocked.
 func (n *Native) asked(ctx context.Context, w Sandbox) ([]policy.Chunk, []netd.Blocked, error) {
-	id, err := n.ids.of(w.Name)
+	id, err := n.rec.of(w.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -165,10 +165,7 @@ func (n *Native) plan(ctx context.Context, w Sandbox, rules map[string]policy.Ru
 }
 
 func (n *Native) providersOf(ctx context.Context, w Sandbox) ([]ProviderInfo, []string, error) {
-	if n.providers == nil {
-		return nil, nil, nil
-	}
-	list, attached, err := n.providers(ctx)
+	list, attached, err := n.ListProviders(ctx)
 	return list, attached[w.Name], err
 }
 

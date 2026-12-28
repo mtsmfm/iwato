@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"iwato/internal/native"
@@ -26,15 +27,18 @@ import (
 type Native struct {
 	rt        nativeRuntime
 	store     *policyStore
-	ids       *identities
+	rec       *records
 	sandboxes func() []Sandbox // the configuration's
-	// providers are all there are, and those attached to each sandbox.
-	providers func(context.Context) ([]ProviderInfo, map[string][]string, error)
 	// forbidden are Iwato's own addresses, which no sandbox reaches.
 	forbidden func() []netip.AddrPort
 
-	mu     sync.Mutex // one change of netd's state at a time
-	behind bool       // netd may not have what is stored
+	mu     sync.Mutex  // one change of netd's state at a time
+	behind bool        // netd may not have what is stored
+	unused atomic.Bool // netd may have grants of no provider
+
+	giving   sync.Mutex // one giveEnv at a time: the last has the newest
+	envMu    sync.Mutex
+	envStale map[string]bool // the running sandboxes that may not have their variables
 
 	readMu sync.Mutex
 	read   map[string]*storedPolicy // the last one read of each sandbox
@@ -43,6 +47,8 @@ type Native struct {
 // nativeRuntime is what Native needs of internal/native.
 type nativeRuntime interface {
 	Ask(context.Context, netd.Request) (netd.Answer, error)
+	Box(ctx context.Context, name string) (native.BoxState, error)
+	SetEnv(ctx context.Context, name string, vars map[string]string) error
 }
 
 var _ nativeRuntime = (*native.Runtime)(nil)
@@ -55,76 +61,98 @@ type identity struct {
 	CA     string `json:"ca"`
 	CAKey  string `json:"ca_key"`
 	UID    int    `json:"uid"` // its user's, of no other sandbox; kept after a deletion, as its home can be
+	// Attached are the IDs of the attached providers, which their handles are made
+	// from. nil: the sandbox has not been made yet, and its configuration has them.
+	Attached map[string]string `json:"attached,omitzero"`
 }
 
 // firstUID is the first sandbox's.
 const firstUID = 10001
 
-// identities are the sandboxes', in a file only Iwato can read.
-type identities struct {
+// records are what only Iwato knows, in a protected file.
+type records struct {
 	path string
 
 	mu   sync.Mutex
-	kept *keptIdentities
+	last *kept // not changed, but replaced
 }
 
-type keptIdentities struct {
-	HandleKey []byte              `json:"handle_key"` // netd.State's
-	Sandboxes map[string]identity `json:"sandboxes"`  // by name
+type kept struct {
+	HandleKey []byte                  `json:"handle_key"` // netd.State's
+	Sandboxes map[string]identity     `json:"sandboxes"`  // by name
+	Providers map[string]keptProvider `json:"providers"`  // by name
 }
 
-func newIdentities(dir string) *identities {
-	return &identities{path: filepath.Join(dir, "sandbox-identities")}
+// copy is k for a change of its maps.
+func (k *kept) copy() *kept {
+	next := *k
+	next.Sandboxes, next.Providers = maps.Clone(k.Sandboxes), maps.Clone(k.Providers)
+	return &next
+}
+
+func newRecords(dir string) *records {
+	return &records{path: filepath.Join(dir, "native-records")}
 }
 
 // load reads the file, under mu.
-func (i *identities) load() (*keptIdentities, error) {
-	if i.kept != nil {
-		return i.kept, nil
+func (r *records) load() (*kept, error) {
+	if r.last != nil {
+		return r.last, nil
 	}
-	k := &keptIdentities{Sandboxes: map[string]identity{}}
-	b, err := protect.Load(i.path)
+	k := &kept{}
+	b, err := protect.Load(r.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		k.HandleKey = make([]byte, 32)
 		_, _ = rand.Read(k.HandleKey)
 	case err != nil:
-		return nil, fmt.Errorf("the sandboxes' identities: %w", err)
+		return nil, fmt.Errorf("the sandboxes' records: %w", err)
 	default:
-		if err := json.Unmarshal(b, k); err != nil {
-			return nil, fmt.Errorf("the sandboxes' identities: %w", err)
+		if json.Unmarshal(b, k) != nil {
+			return nil, errors.New("the sandboxes' records are damaged") // the error could quote a secret
 		}
 	}
-	i.kept = k
+	if k.Sandboxes == nil {
+		k.Sandboxes = map[string]identity{}
+	}
+	if k.Providers == nil {
+		k.Providers = map[string]keptProvider{}
+	}
+	r.last = k
 	return k, nil
 }
 
-func (i *identities) save(k *keptIdentities) error {
-	b, err := json.Marshal(k)
+func (r *records) get() (*kept, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.load()
+}
+
+// change saves what f makes of a copy.
+func (r *records) change(f func(*kept) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k, err := r.load()
+	if err != nil {
+		return err
+	}
+	next := k.copy()
+	if err := f(next); err != nil {
+		return err
+	}
+	b, err := json.Marshal(next)
 	if err == nil {
-		err = protect.Save(i.path, b)
+		err = protect.Save(r.path, b)
 	}
 	if err == nil {
-		i.kept = k
+		r.last = next
 	}
 	return err
 }
 
-func (i *identities) handleKey() ([]byte, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	k, err := i.load()
-	if err != nil {
-		return nil, err
-	}
-	return k.HandleKey, nil
-}
-
 // of is the sandbox's identity, made when it has none.
-func (i *identities) of(name string) (identity, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	k, err := i.load()
+func (r *records) of(name string) (identity, error) {
+	k, err := r.get()
 	if err != nil {
 		return identity{}, err
 	}
@@ -132,43 +160,38 @@ func (i *identities) of(name string) (identity, error) {
 	if id.ID != "" {
 		return id, nil
 	}
-	id.ID, id.Secret = strings.ToLower(rand.Text()), rand.Text()
-	if id.CA, id.CAKey, err = native.NewCA(); err != nil {
-		return identity{}, err
-	}
-	if id.UID == 0 {
-		id.UID = firstUID
-		for _, x := range k.Sandboxes {
-			id.UID = max(id.UID, x.UID+1)
+	err = r.change(func(k *kept) error {
+		id = k.Sandboxes[name]
+		if id.ID != "" {
+			return nil
 		}
-	}
-	next := &keptIdentities{HandleKey: k.HandleKey, Sandboxes: maps.Clone(k.Sandboxes)}
-	next.Sandboxes[name] = id
-	return id, i.save(next)
+		id.ID, id.Secret = strings.ToLower(rand.Text()), rand.Text()
+		var err error
+		if id.CA, id.CAKey, err = native.NewCA(); err != nil {
+			return err
+		}
+		if id.UID == 0 {
+			id.UID = firstUID
+			for _, x := range k.Sandboxes {
+				id.UID = max(id.UID, x.UID+1)
+			}
+		}
+		k.Sandboxes[name] = id
+		return nil
+	})
+	return id, err
 }
 
-func (i *identities) forget(name string) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	k, err := i.load()
-	if err != nil {
-		return err
-	}
-	next := &keptIdentities{HandleKey: k.HandleKey, Sandboxes: maps.Clone(k.Sandboxes)}
-	next.Sandboxes[name] = identity{UID: k.Sandboxes[name].UID}
-	return i.save(next)
+func (r *records) forget(name string) error {
+	return r.change(func(k *kept) error { k.Sandboxes[name] = identity{UID: k.Sandboxes[name].UID}; return nil })
 }
 
 // state is what netd is told: the stored policy of every sandbox, or changed
-// in place of its own.
-func (n *Native) state(changed *storedPolicy) (*netd.State, error) {
+// in place of its own, and k, or what is kept without it.
+func (n *Native) state(changed *storedPolicy, k *kept) (*netd.State, error) {
 	s := &netd.State{}
 	if n.forbidden != nil {
 		s.Forbidden = n.forbidden()
-	}
-	var err error
-	if s.HandleKey, err = n.ids.handleKey(); err != nil {
-		return nil, err
 	}
 	var names []string
 	for _, w := range n.sandboxes() {
@@ -177,6 +200,19 @@ func (n *Native) state(changed *storedPolicy) (*netd.State, error) {
 	if changed != nil && !slices.Contains(names, changed.name) {
 		names = append(names, changed.name) // being made
 	}
+	ids := map[string]identity{}
+	var err error
+	for _, name := range names {
+		if ids[name], err = n.rec.of(name); err != nil {
+			return nil, err
+		}
+	}
+	if k == nil {
+		if k, err = n.rec.get(); err != nil {
+			return nil, err
+		}
+	}
+	s.HandleKey = k.HandleKey
 	for _, name := range names {
 		p := changed
 		if p == nil || p.name != name {
@@ -184,22 +220,22 @@ func (n *Native) state(changed *storedPolicy) (*netd.State, error) {
 				return nil, fmt.Errorf("the policy of %s: %w", name, err)
 			}
 		}
-		id, err := n.ids.of(name)
-		if err != nil {
-			return nil, err
-		}
 		text, err := encodeStorePolicy(&policy.SandboxPolicy{NetworkPolicies: p.rules})
 		if err != nil {
 			return nil, err
 		}
-		s.Sandboxes = append(s.Sandboxes, netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: p.rules, PolicyYAML: string(text)})
+		id := k.Sandboxes[name]
+		if id.ID == "" {
+			id = ids[name]
+		}
+		s.Sandboxes = append(s.Sandboxes, netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: p.rules, PolicyYAML: string(text), Attachments: k.attachments(id)})
 	}
 	return s, nil
 }
 
 // send tells netd, under mu.
-func (n *Native) send(ctx context.Context, changed *storedPolicy) error {
-	s, err := n.state(changed)
+func (n *Native) send(ctx context.Context, changed *storedPolicy, k *kept) error {
+	s, err := n.state(changed, k)
 	if err != nil {
 		return err
 	}
@@ -207,47 +243,69 @@ func (n *Native) send(ctx context.Context, changed *storedPolicy) error {
 	if _, err := n.rt.Ask(ctx, netd.Request{Set: s}); err != nil {
 		return err
 	}
-	n.behind = changed != nil // until it is stored
+	n.behind = changed != nil || k != nil // until it is stored
 	return nil
 }
 
-// Sync sends netd what is stored, when again or when it may not have it.
+// Sync sends netd what is stored, when again or when it may not have it, and
+// does what else was left undone. It is to be called every now and then.
 func (n *Native) Sync(ctx context.Context, again bool) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if !again && !n.behind {
-		return nil
+	err := n.syncNetd(ctx, again)
+	// After netd: a sandbox that does not answer takes the time that is left.
+	n.envMu.Lock()
+	stale := slices.Collect(maps.Keys(n.envStale))
+	n.envMu.Unlock()
+	for _, name := range stale {
+		n.giveEnv(ctx, name)
 	}
-	return n.send(ctx, nil)
+	return err
 }
 
-// ownerWait is how long a new netd may take to keep the proposals.
+func (n *Native) syncNetd(ctx context.Context, again bool) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if again || n.behind {
+		n.unused.Store(true)
+		if err := n.send(ctx, nil, nil); err != nil {
+			return err
+		}
+	}
+	if n.unused.Load() {
+		n.dropGrants(ctx)
+	}
+	return nil
+}
+
+// ownerWait is how long a new netd may take to keep the grants and proposals.
 const ownerWait = 10 * time.Second
 
-// decide tells netd the owner's decisions. A netd that has just replaced
-// another cannot keep them yet.
+// insist asks again while a netd that has just replaced another cannot write yet.
+func (n *Native) insist(ctx context.Context, q netd.Request) (netd.Answer, error) {
+	wait, cancel := context.WithTimeout(ctx, ownerWait)
+	defer cancel()
+	for {
+		a, err := n.rt.Ask(ctx, q)
+		if err == nil || a.KeepsGrants || a.Error == "" {
+			return a, err
+		}
+		select {
+		case <-wait.Done():
+			return a, err
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// decide tells netd the owner's decisions.
 func (n *Native) decide(ctx context.Context, w Sandbox, ds ...netd.Decision) error {
-	id, err := n.ids.of(w.Name)
+	id, err := n.rec.of(w.Name)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, ownerWait)
-	defer cancel()
 	for _, d := range ds {
 		d.Sandbox = id.ID
-		for {
-			a, err := n.rt.Ask(ctx, netd.Request{Decide: &d})
-			if err == nil {
-				break
-			}
-			if a.KeepsGrants || a.Error == "" {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return err
-			case <-time.After(500 * time.Millisecond):
-			}
+		if _, err := n.insist(ctx, netd.Request{Decide: &d}); err != nil {
+			return err
 		}
 	}
 	return nil

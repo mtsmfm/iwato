@@ -86,7 +86,7 @@ func (n *Native) changeNoted(ctx context.Context, w Sandbox, note *PolicyNote, c
 	rules, err := change(cur)
 	if errors.Is(err, errNoChange) || err == nil && cur.version > 0 && rulesKey(rules) == old {
 		if n.behind {
-			return cur.version, n.send(ctx, nil)
+			return cur.version, n.send(ctx, nil, nil)
 		}
 		return cur.version, nil
 	}
@@ -102,7 +102,7 @@ func (n *Native) changeNoted(ctx context.Context, w Sandbox, note *PolicyNote, c
 		return 0, err
 	}
 	next := &storedPolicy{name: w.Name, rules: rules, version: cur.version + 1}
-	if err := n.send(ctx, next); err != nil {
+	if err := n.send(ctx, next, nil); err != nil {
 		return 0, err
 	}
 	if err := n.store.advance(cur.repo, cur.head, c); err != nil {
@@ -236,7 +236,7 @@ func (n *Native) ForgetPolicyStore(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n.behind = true
-	return errors.Join(n.store.remove(name), n.ids.forget(name), n.send(ctx, nil))
+	return errors.Join(n.store.remove(name), n.rec.forget(name), n.send(ctx, nil, nil))
 }
 
 func (n *Native) PolicyStore(_ context.Context, w Sandbox) (PolicyStoreState, error) {
