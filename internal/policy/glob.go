@@ -291,10 +291,6 @@ func (m HostMatcher) Match(host string) bool {
 	return matchTokens(m.tokens, []rune(h), '.')
 }
 
-func MatchHost(pattern, host string) bool {
-	return CompileHostGlob(pattern).Match(host)
-}
-
 // PathMatcher is a compiled glob, matched in O(M*N) without backtracking.
 type PathMatcher struct {
 	matchAll bool
@@ -306,6 +302,9 @@ type PathMatcher struct {
 // (endpoint_path.rs), *, ? and ** all cross "/", and "/prefix/**" also takes
 // "/prefix" itself.
 func CompileEndpointPath(pattern string) (PathMatcher, error) {
+	if pattern == "" {
+		return PathMatcher{matchAll: true}, nil
+	}
 	return compileGlob(pattern, '/', true)
 }
 
@@ -405,18 +404,6 @@ func parseClassRanges(cs []rune) []runeRange {
 
 func (m PathMatcher) Match(v string) bool {
 	return m.matchAll || matchTokens(m.tokens, []rune(v), m.delim)
-}
-
-func compileValueGlobs(patterns []string) ([]PathMatcher, error) {
-	var out []PathMatcher
-	for _, p := range patterns {
-		m, err := CompileRuleGlob(p, '.')
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, nil
 }
 
 func matchAny(ms []PathMatcher, v string) bool {

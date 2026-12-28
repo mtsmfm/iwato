@@ -81,7 +81,6 @@ const (
 	ProtoGraphQL
 	ProtoWebSocket
 	ProtoMCP
-	ProtoJSONRPC
 )
 
 func (p InspectProtocol) String() string {
@@ -96,8 +95,6 @@ func (p InspectProtocol) String() string {
 		return "websocket"
 	case ProtoMCP:
 		return "mcp"
-	case ProtoJSONRPC:
-		return "json_rpc"
 	default:
 		return "unknown"
 	}

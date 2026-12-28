@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -10,316 +11,303 @@ import (
 
 const OpenNetworkRuleName = "iwato_open_network"
 
-// SnapshotOptions configures optional instance-level constraints compiled into
-// an immutable Snapshot.
+// SnapshotOptions are the instance's constraints on a Snapshot.
 type SnapshotOptions struct {
 	Revision       uint64
-	ForbiddenAddrs []netip.AddrPort // e.g. Iwato's own admin / local ingress port
+	ForbiddenAddrs []netip.AddrPort // Iwato's own admin and local ingress ports
 }
 
-// Snapshot is an immutable, pre-compiled network policy ready for lock-free
-// concurrent evaluation across active proxy streams and UI previews (ADR 0052).
+// Snapshot is an immutable compiled policy, safe for concurrent use.
 type Snapshot struct {
 	revision       uint64
 	openNetwork    bool
 	forbiddenAddrs []netip.AddrPort
-	hostEndpoints  []compiledEndpoint // Host != ""
-	ipEndpoints    []compiledEndpoint // Host == "" && !openNetwork
+	endpoints      []compiledEndpoint
+}
+
+// Dropped is a part of a policy the native runtime does not support. It never
+// allows more than what was written: an allow is left out, and an endpoint whose
+// deny (or anything else) is not understood refuses everything it covers.
+type Dropped struct {
+	Rule     string
+	Endpoint int // index in the rule
+	Reason   string
+	Blocked  bool // the whole endpoint is refused
 }
 
 type compiledEndpoint struct {
 	ruleName                     string
+	blocked                      bool // see Dropped
+	denyOnly                     bool // set per request, see endpointsFor
 	binaries                     []PathMatcher
 	anyBinary                    bool
-	hostMatcher                  HostMatcher
+	host                         HostMatcher
 	ports                        []uint32
-	hasEndpointPath              bool
-	endpointPath                 PathMatcher
-	pathSpecificity              int
+	path                         PathMatcher
+	specificity                  int
 	protocol                     InspectProtocol
 	tlsSkip                      bool
-	auditOnly                    bool
 	access                       AccessPreset
-	allows                       []compiledL7Rule
-	denies                       []compiledL7Rule
+	allows                       []compiledRule
+	denies                       []compiledRule
 	explicitAllowedIPs           []netip.Prefix
 	allowEncodedSlash            bool
 	websocketCredentialRewrite   bool
 	requestBodyCredentialRewrite bool
-	persistedQueriesMode         string
-	graphqlPersisted             map[string]GraphQLOperation
-	graphqlMaxBodyBytes          uint32
-	jsonRPCMaxBodyBytes          uint32
+	maxBodyBytes                 uint32
 	mcpVersions                  []string
 	mcpStrictToolNames           bool
 	mcpAllowAllKnownMethods      bool
 	boundProvider                string
 }
 
-type compiledL7Rule struct {
-	rawMethod     string      // JSON-RPC and MCP method, in its own case
-	rpcMethod     PathMatcher // rawMethod as MCP's glob
-	method        string      // uppercase or "*" or "" for HTTP / WebSocket
-	hasPath       bool
+// compiledRule is an allow or a deny. method is upper case, but for MCP, whose
+// methods are "*" or a name.
+type compiledRule struct {
+	method        string
 	path          PathMatcher
-	command       string
 	query         map[string][]PathMatcher
-	operationType string
-	operationName []PathMatcher
-	fields        []PathMatcher
-	params        map[string][]PathMatcher
+	operationType string        // GraphQL
+	tools         []PathMatcher // MCP tools/call; nil is any
 }
 
-// CompileSnapshot compiles a sandbox's network_policies map into an immutable
-// Snapshot. Invalid globs or CIDRs return an error so broken rules fail closed.
-func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, error) {
-	snap := &Snapshot{
-		revision:       opts.Revision,
-		forbiddenAddrs: slices.Clone(opts.ForbiddenAddrs),
-	}
-
+// CompileSnapshot compiles a policy's rules. What it cannot carry over is
+// refused and listed, for the owner to allow again.
+func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []Dropped) {
+	snap := &Snapshot{revision: opts.Revision, forbiddenAddrs: slices.Clone(opts.ForbiddenAddrs)}
+	var dropped []Dropped
 	for _, key := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[key]
-		ruleName := r.Name
-		if ruleName == "" {
-			ruleName = key
+		name := r.Name
+		if name == "" {
+			name = key
 		}
-		if ruleName == OpenNetworkRuleName {
+		if name == OpenNetworkRuleName {
 			snap.openNetwork = true
 			continue
 		}
-		anyBin := false // without binaries no program is allowed, as in OpenShell
-		var binMatchers []PathMatcher
-		for _, b := range r.Binaries {
-			if b.Path == "" || b.Path == "/**" || b.Path == "**" {
-				anyBin = true
-				binMatchers = nil
-				break
+		for i, e := range r.Endpoints {
+			drop := func(blocked bool, err error) {
+				dropped = append(dropped, Dropped{Rule: name, Endpoint: i, Reason: err.Error(), Blocked: blocked})
 			}
-			bm, err := CompileRuleGlob(b.Path, '/')
-			if err != nil {
-				return nil, fmt.Errorf("rule %s binary %q: %w", ruleName, b.Path, err)
-			}
-			binMatchers = append(binMatchers, bm)
-		}
-
-		for idx, e := range r.Endpoints {
-			ports := EffectivePorts(e)
-			if len(ports) == 0 {
+			if e.Host == "" && len(e.DenyRules) == 0 {
+				drop(false, errors.New("a rule without a host is not supported"))
 				continue
 			}
-			proto, err := parseInspectProtocol(e.Protocol)
+			ce, err := compileEndpoint(e, func(err error) { drop(false, err) })
+			if err == nil {
+				ce.binaries, ce.anyBinary, err = compileBinaries(r.Binaries)
+			}
 			if err != nil {
-				return nil, fmt.Errorf("rule %s endpoints[%d]: %w", ruleName, idx, err)
-			}
-			ce := compiledEndpoint{
-				ruleName:                     ruleName,
-				binaries:                     binMatchers,
-				anyBinary:                    anyBin,
-				hostMatcher:                  CompileHostGlob(e.Host),
-				ports:                        ports,
-				protocol:                     proto,
-				tlsSkip:                      e.TLS == TLSModeSkip,
-				auditOnly:                    e.Enforcement == EnforcementAudit || (e.Enforcement == EnforcementUnspecified && proto != ProtoNone),
-				access:                       e.Access,
-				allowEncodedSlash:            e.AllowEncodedSlash,
-				websocketCredentialRewrite:   e.WebsocketCredentialRewrite,
-				requestBodyCredentialRewrite: e.RequestBodyCredentialRewrite,
-				persistedQueriesMode:         strings.ToLower(strings.TrimSpace(e.PersistedQueries)),
-				graphqlMaxBodyBytes:          e.GraphqlMaxBodyBytes,
-				jsonRPCMaxBodyBytes:          e.JSONRPCMaxBodyBytes,
-				mcpStrictToolNames:           true,
-			}
-			if e.CredentialBinding != nil {
-				ce.boundProvider = strings.TrimSpace(e.CredentialBinding.Provider)
-				if ce.auditOnly && ce.boundProvider != "" {
-					return nil, fmt.Errorf("rule %s endpoints[%d]: audit-mode endpoint cannot bind provider %q", ruleName, idx, ce.boundProvider)
+				drop(true, err)
+				host := e.Host
+				if host == "" {
+					host = "**"
+				}
+				ce = compiledEndpoint{blocked: true, anyBinary: true, host: CompileHostGlob(host), ports: EffectivePorts(e), path: PathMatcher{matchAll: true}}
+				if p, perr := CompileEndpointPath(e.Path); perr == nil {
+					ce.path = p
 				}
 			}
-			if e.Path != "" {
-				pm, err := CompileEndpointPath(e.Path)
-				if err != nil {
-					return nil, fmt.Errorf("rule %s endpoints[%d] path %q: %w", ruleName, idx, e.Path, err)
-				}
-				ce.hasEndpointPath = true
-				ce.endpointPath = pm
-				ce.pathSpecificity = countPathSpecificity(e.Path)
-			}
-			if len(e.AllowedIPs) > 0 {
-				prefixes, err := ParseAllowedPrefixes(e.AllowedIPs)
-				if err != nil {
-					return nil, fmt.Errorf("rule %s endpoints[%d]: %w", ruleName, idx, err)
-				}
-				ce.explicitAllowedIPs = prefixes
-			}
-			// Writing a rule for an IP address grants that address, private or not;
-			// approving a proposal for one does not (as OpenShell).
-			if _, isIP, ip, err := NormalizeHost(e.Host); err == nil && isIP && !e.AdvisorProposed {
-				ce.explicitAllowedIPs = append(ce.explicitAllowedIPs, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
-			}
-			if len(e.GraphqlPersistedQueries) > 0 {
-				ce.graphqlPersisted = make(map[string]GraphQLOperation, len(e.GraphqlPersistedQueries))
-				for h, op := range e.GraphqlPersistedQueries {
-					ce.graphqlPersisted[strings.ToLower(h)] = op
-				}
-			}
-			if e.Mcp != nil {
-				if len(e.Mcp.Versions) > 0 {
-					ce.mcpVersions = slices.Clone(e.Mcp.Versions)
-				}
-				if e.Mcp.StrictToolNames != nil {
-					ce.mcpStrictToolNames = *e.Mcp.StrictToolNames
-				}
-				if e.Mcp.AllowAllKnownMcpMethods != nil {
-					ce.mcpAllowAllKnownMethods = *e.Mcp.AllowAllKnownMcpMethods
-				}
-			}
-			if proto == ProtoMCP && len(ce.mcpVersions) == 0 {
-				ce.mcpVersions = []string{"2025-11-25"} // OpenShell's default
-			}
-
-			for rIdx, lr := range e.Rules {
-				if lr.Allow == nil {
-					continue
-				}
-				cr, err := compileL7Match(*lr.Allow, proto)
-				if err != nil {
-					return nil, fmt.Errorf("rule %s endpoints[%d] rules[%d]: %w", ruleName, idx, rIdx, err)
-				}
-				ce.allows = append(ce.allows, cr)
-			}
-			for dIdx, dr := range e.DenyRules {
-				cr, err := compileL7Match(L7Allow(dr), proto)
-				if err != nil {
-					return nil, fmt.Errorf("rule %s endpoints[%d] deny_rules[%d]: %w", ruleName, idx, dIdx, err)
-				}
-				ce.denies = append(ce.denies, cr)
-			}
-
-			if e.Host != "" {
-				snap.hostEndpoints = append(snap.hostEndpoints, ce)
-			} else {
-				snap.ipEndpoints = append(snap.ipEndpoints, ce)
-			}
+			ce.ruleName = name
+			snap.endpoints = append(snap.endpoints, ce)
 		}
 	}
-	return snap, nil
+	return snap, dropped
 }
 
 func (s *Snapshot) Revision() uint64 { return s.revision }
+
+// compileBinaries: without binaries no program is allowed, as in OpenShell.
+func compileBinaries(bins []Binary) (ms []PathMatcher, all bool, err error) {
+	for _, b := range bins {
+		m, err := CompileRuleGlob(b.Path, '/')
+		if err != nil {
+			return nil, false, err
+		}
+		ms = append(ms, m)
+		all = all || m.matchAll
+	}
+	return ms, all, nil
+}
+
+// compileEndpoint reports the parts it can leave out through drop, and returns
+// an error when the endpoint has to be refused as a whole.
+func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
+	ce := compiledEndpoint{
+		host:                         CompileHostGlob(e.Host),
+		ports:                        EffectivePorts(e),
+		specificity:                  countPathSpecificity(e.Path),
+		tlsSkip:                      e.TLS == TLSModeSkip,
+		access:                       e.Access,
+		allowEncodedSlash:            e.AllowEncodedSlash,
+		websocketCredentialRewrite:   e.WebsocketCredentialRewrite,
+		requestBodyCredentialRewrite: e.RequestBodyCredentialRewrite,
+		mcpStrictToolNames:           true,
+		mcpVersions:                  []string{"2025-11-25"}, // OpenShell's default
+	}
+	if e.Host == "" {
+		return ce, errors.New("a rule without a host is not supported")
+	}
+	var err error
+	if ce.protocol, err = parseInspectProtocol(e.Protocol); err != nil {
+		return ce, err
+	}
+	if ce.path, err = CompileEndpointPath(e.Path); err != nil {
+		return ce, err
+	}
+	if ce.protocol != ProtoNone && e.Enforcement != EnforcementEnforce {
+		drop(errors.New("audit mode is not supported: the rules are enforced"))
+	}
+	if e.CredentialBinding != nil {
+		ce.boundProvider = strings.TrimSpace(e.CredentialBinding.Provider)
+	}
+	if ce.explicitAllowedIPs, err = ParseAllowedPrefixes(e.AllowedIPs); err != nil {
+		return ce, err
+	}
+	// Writing a rule for an IP address grants that address, private or not;
+	// approving a proposal for one does not (as OpenShell).
+	if _, isIP, ip, err := NormalizeHost(e.Host); err == nil && isIP && !e.AdvisorProposed {
+		ce.explicitAllowedIPs = append(ce.explicitAllowedIPs, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
+	}
+	switch ce.protocol {
+	case ProtoGraphQL:
+		ce.maxBodyBytes = e.GraphqlMaxBodyBytes
+		if len(e.GraphqlPersistedQueries) > 0 {
+			drop(errors.New("persisted queries are not supported"))
+		}
+	case ProtoMCP:
+		ce.maxBodyBytes = e.JSONRPCMaxBodyBytes
+		if m := e.Mcp; m != nil {
+			if len(m.Versions) > 0 {
+				ce.mcpVersions = slices.Clone(m.Versions)
+			}
+			if m.StrictToolNames != nil {
+				ce.mcpStrictToolNames = *m.StrictToolNames
+			}
+			ce.mcpAllowAllKnownMethods = m.AllowAllKnownMcpMethods != nil && *m.AllowAllKnownMcpMethods
+		}
+	}
+	for _, r := range e.Rules {
+		if r.Allow == nil {
+			continue
+		}
+		cr, err := compileRule(*r.Allow, ce.protocol)
+		if err != nil {
+			drop(fmt.Errorf("allow left out: %w", err))
+			continue
+		}
+		ce.allows = append(ce.allows, cr)
+	}
+	for _, d := range e.DenyRules {
+		cr, err := compileRule(L7Allow(d), ce.protocol)
+		if err != nil {
+			return ce, fmt.Errorf("deny: %w", err)
+		}
+		ce.denies = append(ce.denies, cr)
+	}
+	return ce, nil
+}
 
 func parseInspectProtocol(raw string) (InspectProtocol, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "tcp":
 		return ProtoNone, nil
-	case "rest", "http", "grpc":
+	case "rest":
 		return ProtoREST, nil
 	case "graphql":
 		return ProtoGraphQL, nil
-	case "websocket", "ws":
+	case "websocket":
 		return ProtoWebSocket, nil
 	case "mcp":
 		return ProtoMCP, nil
-	case "json_rpc", "json-rpc":
-		return ProtoJSONRPC, nil
 	default:
-		return ProtoNone, fmt.Errorf("unsupported protocol %q", raw)
+		return ProtoNone, fmt.Errorf("protocol %q is not supported", raw)
 	}
 }
 
-func compileL7Match(a L7Allow, proto InspectProtocol) (compiledL7Rule, error) {
-	rawM := strings.TrimSpace(a.Method)
-	cr := compiledL7Rule{
-		rawMethod:     rawM,
-		method:        strings.ToUpper(rawM),
-		command:       strings.TrimSpace(a.Command),
-		operationType: strings.ToLower(strings.TrimSpace(a.OperationType)),
+func compileRule(a L7Allow, proto InspectProtocol) (compiledRule, error) {
+	cr := compiledRule{method: strings.TrimSpace(a.Method), operationType: strings.ToLower(strings.TrimSpace(a.OperationType))}
+	switch {
+	case a.Command != "":
+		return cr, errors.New("command is not supported")
+	case a.OperationName != "" || len(a.Fields) > 0:
+		return cr, errors.New("conditions on GraphQL names and fields are not supported")
+	case cr.operationType != "" && proto != ProtoGraphQL:
+		return cr, errors.New("operation_type needs protocol graphql")
+	case !slices.Contains([]string{"", "*", "query", "mutation", "subscription"}, cr.operationType):
+		return cr, fmt.Errorf("operation_type %q is not supported", a.OperationType)
+	}
+	if cr.operationType == "*" {
+		cr.operationType = ""
+	}
+	tool, named := a.Params["name"]
+	if len(a.Params) > 1 || len(a.Params) == 1 && !named || named && proto != ProtoMCP {
+		return cr, errors.New("params are supported only as an MCP tool's name")
 	}
 	var err error
-	if proto == ProtoMCP || proto == ProtoJSONRPC {
-		if _, tool := a.Params["name"]; rawM == "" && tool && proto == ProtoMCP {
-			cr.rawMethod, cr.method = "tools/call", "TOOLS/CALL" // "tool: NAME"
-		}
-		if proto == ProtoJSONRPC && cr.rawMethod != "*" && strings.ContainsAny(cr.rawMethod, "*?[") {
-			return compiledL7Rule{}, fmt.Errorf("JSON-RPC method %q: only a name or * is supported", cr.rawMethod)
-		}
-		for k := range a.Params {
-			if strings.Contains(k, ".") {
-				return compiledL7Rule{}, fmt.Errorf("params %q: nested params are not supported", k)
+	if proto == ProtoMCP {
+		if named {
+			if cr.method != "" && cr.method != "*" && cr.method != "tools/call" {
+				return cr, fmt.Errorf("a tool's name does not go with method %q", a.Method)
+			}
+			cr.method = "tools/call"
+			if cr.tools, err = compileMatcher(tool); err != nil {
+				return cr, err
 			}
 		}
-		if cr.rpcMethod, err = CompileRuleGlob(cr.rawMethod, '.'); err != nil {
-			return compiledL7Rule{}, err
+		if cr.method != "*" && (cr.method == "" || strings.ContainsAny(cr.method, `*?[]{}\`)) {
+			return cr, fmt.Errorf("MCP method %q: only a name or * is supported", a.Method)
 		}
-	}
-	if name := strings.TrimSpace(a.OperationName); name != "" {
-		if cr.operationName, err = compileValueGlobs([]string{name}); err != nil {
-			return compiledL7Rule{}, err
+	} else if cr.method = strings.ToUpper(cr.method); cr.method == "" {
+		if proto != ProtoGraphQL {
+			return cr, errors.New("a rule needs a method")
 		}
+		cr.method = "*"
 	}
-	if cr.fields, err = compileValueGlobs(a.Fields); err != nil {
-		return compiledL7Rule{}, err
-	}
-	if cr.query, err = compileMatchers(a.Query); err != nil {
-		return compiledL7Rule{}, err
-	}
-	if cr.params, err = compileMatchers(a.Params); err != nil {
-		return compiledL7Rule{}, err
-	}
+	cr.path = PathMatcher{matchAll: true}
 	if a.Path != "" {
-		pm, err := CompileRuleGlob(a.Path, '/')
-		if err != nil {
-			return compiledL7Rule{}, err
+		if cr.path, err = CompileRuleGlob(a.Path, '/'); err != nil {
+			return cr, err
 		}
-		cr.hasPath = true
-		cr.path = pm
+	}
+	cr.query = make(map[string][]PathMatcher, len(a.Query))
+	for k, qm := range a.Query {
+		if cr.query[k], err = compileMatcher(qm); err != nil {
+			return cr, fmt.Errorf("query %s: %w", k, err)
+		}
 	}
 	return cr, nil
 }
 
-func compileMatchers(in map[string]QueryMatcher) (map[string][]PathMatcher, error) {
-	out := make(map[string][]PathMatcher, len(in))
-	for k, qm := range in {
-		patterns := slices.Clone(qm.Any)
-		if qm.Glob != "" {
-			patterns = append(patterns, qm.Glob)
-		}
-		ms, err := compileValueGlobs(patterns)
+func compileMatcher(qm QueryMatcher) ([]PathMatcher, error) {
+	patterns := slices.Clone(qm.Any)
+	if qm.Glob != "" {
+		patterns = append(patterns, qm.Glob)
+	}
+	if len(patterns) == 0 {
+		return nil, errors.New("a condition without a value")
+	}
+	var out []PathMatcher
+	for _, p := range patterns {
+		m, err := CompileRuleGlob(p, '.')
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", k, err)
+			return nil, err
 		}
-		out[k] = ms
+		out = append(out, m)
 	}
 	return out, nil
 }
 
 // countPathSpecificity is OpenShell's route rank.
-func countPathSpecificity(p string) int {
-	n := 0
-	for _, r := range p {
-		if r != '*' {
-			n++
-		}
-	}
-	return n
+func countPathSpecificity(p string) int { return len([]rune(strings.ReplaceAll(p, "*", ""))) }
+
+// takesProgram: a program that is not known gets only the rules for any program.
+func (ce *compiledEndpoint) takesProgram(binary string) bool {
+	return ce.anyBinary || binary != "" && matchAny(ce.binaries, binary)
 }
 
-func (ce *compiledEndpoint) matchesPortAndBinary(port uint16, binary string) bool {
-	if !slices.Contains(ce.ports, uint32(port)) {
-		return false
-	}
-	if ce.anyBinary || binary == "" {
-		return true
-	}
-	for _, bm := range ce.binaries {
-		if bm.Match(binary) {
-			return true
-		}
-	}
-	return false
-}
-
-// isSpecialized: the protocols whose request bodies are inspected.
-func (ce *compiledEndpoint) isSpecialized() bool {
-	return ce.protocol == ProtoMCP || ce.protocol == ProtoGraphQL || ce.protocol == ProtoJSONRPC
+// inspectsBody: the protocols whose request bodies decide.
+func (ce *compiledEndpoint) inspectsBody() bool {
+	return ce.protocol == ProtoMCP || ce.protocol == ProtoGraphQL
 }

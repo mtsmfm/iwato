@@ -36,7 +36,7 @@ type ConnectDecision struct {
 }
 
 // RequestInput describes an L7 request (HTTP/1.1, HTTP/2, GraphQL, MCP,
-// JSON-RPC, WebSocket upgrade, or WebSocket client frame) evaluated after TLS
+// WebSocket upgrade, or WebSocket client frame) evaluated after TLS
 // termination or on cleartext HTTP.
 type RequestInput struct {
 	Host               string
@@ -46,7 +46,7 @@ type RequestInput struct {
 	RawPath            string      // raw URL path before percent-decoding (e.g. req.URL.EscapedPath())
 	RawQuery           string      // raw URL query string without '?'
 	Headers            http.Header // request headers
-	Body               []byte      // request body when GraphQL / MCP / JSON-RPC / body-rewrite applies
+	Body               []byte      // request body when GraphQL / MCP / body-rewrite applies
 	IsWebSocketUpgrade bool        // true for HTTP GET carrying Upgrade: websocket
 	IsWebSocketFrame   bool        // true for post-upgrade client->server WS frames
 }
@@ -86,8 +86,7 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 		return ConnectDecision{Reason: "protected_iwato_port"}
 	}
 
-	// A host any rule names never falls through to the open network.
-	matched, named := s.endpointsFor(host, ipAddr, in.Port, in.Binary)
+	matched, named := s.endpointsFor(host, in.Port, in.Binary)
 	if len(matched) > 0 {
 		dec := ConnectDecision{
 			Allowed:        true,
@@ -95,21 +94,26 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 			IsIPLiteral:    isIP,
 			LiteralIP:      ipAddr,
 			Port:           in.Port,
-			HostOwned:      named,
-			CredentialMode: credentialModeFor(named),
+			HostOwned:      true,
+			CredentialMode: CredentialModeExplicit,
 		}
 		for _, ce := range matched {
+			if ce.blocked && ce.path.matchAll {
+				return ConnectDecision{Reason: "unsupported_rule", Host: host, Port: in.Port, HostOwned: true, MatchedRules: []string{ce.ruleName}}
+			}
 			if !slices.Contains(dec.MatchedRules, ce.ruleName) {
 				dec.MatchedRules = append(dec.MatchedRules, ce.ruleName)
 			}
-			if !ce.tlsSkip && ce.protocol != ProtoNone {
+			if ce.blocked || len(ce.denies) > 0 || !ce.tlsSkip && ce.protocol != ProtoNone {
 				dec.TerminateTLS = true
 			}
-			dec.ExplicitAllowedIPs = append(dec.ExplicitAllowedIPs, ce.explicitAllowedIPs...)
+			if !ce.denyOnly {
+				dec.ExplicitAllowedIPs = append(dec.ExplicitAllowedIPs, ce.explicitAllowedIPs...)
+			}
 		}
 		if isIP {
 			if err := CheckDestinationIP(ipAddr, in.Port, dec.ExplicitAllowedIPs, s.forbiddenAddrs); err != nil {
-				return ConnectDecision{Reason: "blocked_ip: " + err.Error(), Host: host, Port: in.Port, HostOwned: named}
+				return ConnectDecision{Reason: "blocked_ip: " + err.Error(), Host: host, Port: in.Port, HostOwned: true}
 			}
 		}
 		return dec
@@ -137,38 +141,30 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 }
 
 // endpointsFor returns the endpoints covering a destination, and whether any
-// rule names the host, on whatever port. The hostless rules (allowed_ips only) apply to IP literals no
-// rule names.
-func (s *Snapshot) endpointsFor(host string, ip netip.Addr, port uint16, binary string) (eps []compiledEndpoint, named bool) {
-	for _, ce := range s.hostEndpoints {
-		if ce.hostMatcher.Match(host) {
+// rule names the host, on whatever port or for whatever program: such a host
+// never uses the open network.
+func (s *Snapshot) endpointsFor(host string, port uint16, binary string) (eps []compiledEndpoint, named bool) {
+	for _, ce := range s.endpoints {
+		if ce.host.Match(host) {
 			named = true
-			if ce.matchesPortAndBinary(port, binary) {
+			if !slices.Contains(ce.ports, uint32(port)) {
+				continue
+			}
+			// The denies for some programs also hold for one that is not known.
+			ce.denyOnly = !ce.takesProgram(binary)
+			if !ce.denyOnly || binary == "" && len(ce.denies) > 0 {
 				eps = append(eps, ce)
 			}
 		}
 	}
-	if named || !ip.IsValid() {
-		return eps, named
+	if !slices.ContainsFunc(eps, func(ce compiledEndpoint) bool { return !ce.denyOnly }) {
+		return nil, named
 	}
-	for _, ce := range s.ipEndpoints {
-		if len(ce.explicitAllowedIPs) > 0 && ce.matchesPortAndBinary(port, binary) &&
-			CheckDestinationIP(ip, port, ce.explicitAllowedIPs, s.forbiddenAddrs) == nil {
-			eps = append(eps, ce)
-		}
-	}
-	return eps, false
-}
-
-func credentialModeFor(named bool) CredentialMode {
-	if named {
-		return CredentialModeExplicit
-	}
-	return CredentialModeForbidden
+	return eps, named
 }
 
 // EvaluateRequest executes the pure-Go L7 policy pipeline (Stages 1-5) for an
-// inspected HTTP/1.1, HTTP/2, GraphQL, MCP, JSON-RPC, or WebSocket request.
+// inspected HTTP/1.1, HTTP/2, GraphQL, MCP, or WebSocket request.
 func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	base := RequestDecision{
 		SnapshotRevision: s.revision,
@@ -207,7 +203,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	base.WirePath = wirePath
 	isWS := in.IsWebSocketUpgrade || in.IsWebSocketFrame
 
-	matched, named := s.endpointsFor(host, ipAddr, in.Port, in.Binary)
+	matched, named := s.endpointsFor(host, in.Port, in.Binary)
 	if len(matched) == 0 {
 		if isIP {
 			base.Reason = "direct_ip_denied"
@@ -229,117 +225,79 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	}
 	base.HostOwned = named
 
-	queryVals, queryErr := url.ParseQuery(in.RawQuery)
+	req := request{RequestInput: in, path: reqPath}
+	req.Method = method
+	req.query, req.queryErr = url.ParseQuery(in.RawQuery)
 
-	// 1. A deny on any endpoint covering the path wins, before the candidates
-	// are narrowed by protocol, encoded slash or specificity.
+	// 1. A deny on any endpoint covering the path wins.
 	var onPath []compiledEndpoint
+	inspected, bodySpecificity := false, -1
 	for _, ce := range matched {
-		if !ce.hasEndpointPath || ce.endpointPath.Match(reqPath) {
-			onPath = append(onPath, ce)
-		}
-	}
-	for _, ce := range onPath {
-		if ce.auditOnly || isWS && ce.isSpecialized() || !isWS && ce.protocol == ProtoWebSocket {
+		if !ce.path.Match(reqPath) {
 			continue
 		}
-		if denied, reason := endpointDeniesRequest(&ce, in, method, reqPath, queryVals, queryErr); denied {
-			base.Reason = reason
-			base.MatchedRule = ce.ruleName
-			base.Protocol = ce.protocol
+		if reason := ce.deniesRequest(req); reason != "" {
+			base.Reason, base.MatchedRule, base.Protocol = reason, ce.ruleName, ce.protocol
 			return base
 		}
-	}
-
-	// 2. Narrow to the endpoints that inspect this request. An uninspected one
-	// adds no L7 allow where an inspected one covers the path (ADR 0051), and a
-	// broad REST rule does not bypass a more specific GraphQL, MCP or JSON-RPC one.
-	inspected := slices.ContainsFunc(onPath, func(ce compiledEndpoint) bool { return ce.protocol != ProtoNone })
-	maxSpec := -1
-	for _, ce := range onPath {
-		if !isWS && ce.isSpecialized() {
-			maxSpec = max(maxSpec, ce.pathSpecificity)
+		if ce.denyOnly {
+			continue
 		}
-	}
-	candidates := slices.DeleteFunc(onPath, func(ce compiledEndpoint) bool {
-		return ce.protocol == ProtoNone && inspected ||
-			ce.protocol != ProtoNone && isWS != (ce.protocol == ProtoWebSocket) ||
-			!ce.isSpecialized() && ce.pathSpecificity < maxSpec
-	})
-	if len(candidates) == 0 {
-		base.Reason = "path_not_permitted"
-		if isWS {
-			base.Reason = "websocket_not_permitted"
-		}
-		return base
-	}
-	if hasEncodedSlash(reqPath) {
-		candidates = slices.DeleteFunc(candidates, func(ce compiledEndpoint) bool { return !ce.allowEncodedSlash })
-		if len(candidates) == 0 {
-			base.Reason = "encoded_slash_denied"
-			return base
+		onPath = append(onPath, ce)
+		inspected = inspected || ce.protocol != ProtoNone
+		if ce.inspectsBody() && !isWS {
+			bodySpecificity = max(bodySpecificity, ce.specificity)
 		}
 	}
 
-	// 3. OR-sum of Allows.
-	var allowing []compiledEndpoint
-	var lastDenyReason string
-	for _, ce := range candidates {
-		ok, reason := endpointAllowsRequest(&ce, in, method, reqPath, queryVals, queryErr)
-		if ok || ce.auditOnly {
-			allowing = append(allowing, ce)
-		} else if reason != "" {
-			lastDenyReason = reason
+	// 2. Any endpoint may allow the request, but an uninspected one adds nothing
+	// where an inspected one covers the path (ADR 0051), nor a REST one where a
+	// more specific one inspects the body. Of those that allow it, the most
+	// specific one alone decides everything else (ADR 0022).
+	var chosen *compiledEndpoint
+	reason := "path_not_permitted"
+	conflict := false
+	for i := range onPath {
+		ce := &onPath[i]
+		if ce.protocol == ProtoNone && inspected || !ce.inspectsBody() && ce.specificity < bodySpecificity {
+			continue
 		}
-	}
-	if len(allowing) == 0 {
-		if lastDenyReason == "" {
-			lastDenyReason = "l7_denied"
+		if why := ce.refuses(req); why != "" {
+			reason = why
+			continue
 		}
-		base.Reason = lastDenyReason
-		return base
-	}
-
-	// The most specific allowing endpoint decides the credential (ADR 0022); at
-	// equal specificity a bound one goes first, and two providers conflict.
-	chosen := allowing[0]
-	for _, ce := range allowing[1:] {
 		switch {
-		case ce.pathSpecificity > chosen.pathSpecificity,
-			ce.pathSpecificity == chosen.pathSpecificity && chosen.boundProvider == "":
+		case chosen == nil || ce.specificity > chosen.specificity:
+			chosen, conflict = ce, false
+		case ce.specificity < chosen.specificity || ce.boundProvider == "":
+		case chosen.boundProvider == "":
 			chosen = ce
+		case ce.boundProvider != chosen.boundProvider:
+			conflict = true
 		}
 	}
-	for _, ce := range allowing {
-		if ce.pathSpecificity == chosen.pathSpecificity && ce.boundProvider != "" && ce.boundProvider != chosen.boundProvider {
-			base.Reason = fmt.Sprintf("conflicting_provider_bindings: %s vs %s", chosen.boundProvider, ce.boundProvider)
-			return base
-		}
+	switch {
+	case chosen == nil:
+		base.Reason = reason
+		return base
+	case conflict:
+		base.Reason = "conflicting_provider_bindings"
+		return base
 	}
-
 	if isIP {
-		var ipGrants []netip.Prefix
-		for _, ce := range allowing {
-			ipGrants = append(ipGrants, ce.explicitAllowedIPs...)
-		}
-		if err := CheckDestinationIP(ipAddr, in.Port, ipGrants, s.forbiddenAddrs); err != nil {
+		if err := CheckDestinationIP(ipAddr, in.Port, chosen.explicitAllowedIPs, s.forbiddenAddrs); err != nil {
 			base.Reason = "blocked_ip: " + err.Error()
 			return base
 		}
 	}
-
 	base.Allowed = true
 	base.Protocol = chosen.protocol
-	base.CredentialMode = credentialModeFor(named)
-	if named {
-		base.BoundProvider = chosen.boundProvider
-	}
+	base.CredentialMode = CredentialModeExplicit
+	base.BoundProvider = chosen.boundProvider
 	base.MatchedRule = chosen.ruleName
-	for _, ce := range allowing {
-		base.WebsocketCredentialRewrite = base.WebsocketCredentialRewrite || ce.websocketCredentialRewrite
-		base.RequestBodyCredentialRewrite = base.RequestBodyCredentialRewrite || ce.requestBodyCredentialRewrite
-		base.ExplicitAllowedIPs = append(base.ExplicitAllowedIPs, ce.explicitAllowedIPs...)
-	}
+	base.WebsocketCredentialRewrite = chosen.websocketCredentialRewrite
+	base.RequestBodyCredentialRewrite = chosen.requestBodyCredentialRewrite
+	base.ExplicitAllowedIPs = slices.Clone(chosen.explicitAllowedIPs)
 	return base
 }
 
@@ -368,331 +326,192 @@ func (s *Snapshot) VerifyDestinationIPs(port uint16, explicitAllowed []netip.Pre
 	return out, nil
 }
 
-func endpointDeniesRequest(ce *compiledEndpoint, in RequestInput, method, reqPath string, queryVals url.Values, queryErr error) (bool, string) {
-	if len(ce.denies) == 0 {
-		return false, ""
-	}
-	switch ce.protocol {
-	case ProtoGraphQL:
-		if method == "POST" || (method == "GET" && strings.Contains(in.RawQuery, "query=")) {
-			ops, err := ExtractGraphQLOperations(method, in.Headers.Values("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
-			if err != nil {
-				return true, "invalid_graphql: " + err.Error()
-			}
-			for _, op := range ops {
-				for _, dr := range ce.denies {
-					if matchGraphQLRule(dr, method, reqPath, queryVals, queryErr, op, true) {
-						return true, "explicit_deny"
-					}
-				}
-			}
-			return false, ""
-		}
-	case ProtoMCP, ProtoJSONRPC:
-		if method == "POST" {
-			calls, err := ParseJSONRPCPayload(in.Body, ce.jsonRPCMaxBodyBytes)
-			if err != nil {
-				return true, "invalid_jsonrpc: " + err.Error()
-			}
-			for _, call := range calls {
-				if call.IsResponse {
-					continue
-				}
-				for _, dr := range ce.denies {
-					if matchJSONRPCRule(ce, dr, reqPath, call, true) {
-						return true, "explicit_deny"
-					}
-				}
-			}
-			return false, ""
-		}
-	}
-	for _, dr := range ce.denies {
-		if len(dr.params) > 0 && (ce.protocol == ProtoMCP || ce.protocol == ProtoJSONRPC) {
-			continue // about calls: this request (an event stream, a session's end) has none
-		}
-		if matchPlainRule(dr, method, reqPath, queryVals, queryErr, true) {
-			return true, "explicit_deny"
-		}
-	}
-	return false, ""
+// request is a RequestInput as the rules read it.
+type request struct {
+	RequestInput
+	path     string
+	query    url.Values
+	queryErr error
 }
 
-func endpointAllowsRequest(ce *compiledEndpoint, in RequestInput, method, reqPath string, queryVals url.Values, queryErr error) (bool, string) {
+func (r *request) isWS() bool { return r.IsWebSocketUpgrade || r.IsWebSocketFrame }
+
+// deniesRequest returns why the endpoint refuses the request whatever else allows it,
+// or "".
+func (ce *compiledEndpoint) deniesRequest(req request) string {
+	if ce.blocked {
+		return "unsupported_rule"
+	}
+	if len(ce.denies) == 0 || req.isWS() && ce.inspectsBody() || !req.isWS() && ce.protocol == ProtoWebSocket {
+		return ""
+	}
+	switch {
+	case ce.protocol == ProtoGraphQL && req.Method != "HEAD" && req.Method != "OPTIONS":
+		ops, err := ce.graphQL(req)
+		if err != nil {
+			return err.Error()
+		}
+		for _, r := range ce.denies {
+			if r.matchesHTTP(req, true) && (r.operationType == "" || slices.Contains(ops, r.operationType)) {
+				return "explicit_deny"
+			}
+		}
+		return ""
+	case ce.protocol == ProtoMCP:
+		var calls []mcpCall
+		if req.Method == "POST" {
+			var err error
+			if calls, err = parseMCP(req.Body, ce.maxBodyBytes); err != nil {
+				return err.Error()
+			}
+		}
+		for _, r := range ce.denies {
+			if !r.path.Match(req.path) {
+				continue
+			}
+			// "*" also covers what carries no call: the event stream, a session's end.
+			if r.method == "*" || slices.ContainsFunc(calls, r.matchesCall) {
+				return "explicit_deny"
+			}
+		}
+		return ""
+	}
+	for _, r := range ce.denies {
+		if r.matchesHTTP(req, true) {
+			return "explicit_deny"
+		}
+	}
+	return ""
+}
+
+// refuses returns why the endpoint does not allow the request, or "".
+func (ce *compiledEndpoint) refuses(req request) string {
+	if hasEncodedSlash(req.path) && !ce.allowEncodedSlash {
+		return "encoded_slash_denied"
+	}
+	if ce.protocol != ProtoNone && req.isWS() != (ce.protocol == ProtoWebSocket) {
+		if req.isWS() {
+			return "websocket_not_permitted"
+		}
+		return "path_not_permitted"
+	}
+	allowed := func(r compiledRule) bool { return r.matchesHTTP(req, false) }
 	switch ce.protocol {
 	case ProtoNone:
-		return true, ""
-
+		return ""
 	case ProtoREST:
-		if len(ce.allows) == 0 {
-			if accessAllowsHTTPMethod(ce.access, method) {
-				return true, ""
-			}
-			return false, "method_not_allowed"
+		if accessAllowsHTTPMethod(ce.access, req.Method) || slices.ContainsFunc(ce.allows, allowed) {
+			return ""
 		}
-		for _, ar := range ce.allows {
-			if matchPlainRule(ar, method, reqPath, queryVals, queryErr, false) {
-				return true, ""
-			}
-		}
-		return false, "rest_rule_mismatch"
-
+		return "method_not_allowed"
 	case ProtoWebSocket:
-		if in.IsWebSocketUpgrade {
-			if method != "GET" {
-				return false, "websocket_upgrade_requires_get"
-			}
-			if ce.access == AccessReadOnly || ce.access == AccessReadWrite || ce.access == AccessFull {
-				return true, ""
-			}
-			for _, ar := range ce.allows {
-				if matchPlainRule(ar, "GET", reqPath, queryVals, queryErr, false) {
-					return true, ""
-				}
-			}
-			return false, "websocket_upgrade_denied"
+		if req.IsWebSocketUpgrade && req.Method != "GET" {
+			return "websocket_upgrade_requires_get"
 		}
-		if in.IsWebSocketFrame {
-			if ce.access == AccessReadWrite || ce.access == AccessFull {
-				return true, ""
-			}
-			for _, ar := range ce.allows {
-				if matchPlainRule(ar, method, reqPath, queryVals, queryErr, false) {
-					return true, ""
-				}
-			}
-			return false, "websocket_frame_denied"
+		if ce.access == AccessReadWrite || ce.access == AccessFull || ce.access == AccessReadOnly && req.IsWebSocketUpgrade ||
+			slices.ContainsFunc(ce.allows, allowed) {
+			return ""
 		}
-		return false, "websocket_expected_upgrade_or_frame"
-
+		return "websocket_denied"
 	case ProtoGraphQL:
-		if method == "HEAD" || method == "OPTIONS" {
-			if ce.access != AccessUnspecified {
-				return true, ""
-			}
+		if (req.Method == "HEAD" || req.Method == "OPTIONS") && ce.access != AccessUnspecified {
+			return ""
 		}
-		ops, err := ExtractGraphQLOperations(method, in.Headers.Values("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
+		ops, err := ce.graphQL(req)
 		if err != nil {
-			return false, "invalid_graphql: " + err.Error()
+			return err.Error()
 		}
 		for _, op := range ops {
-			if !graphqlOpAllowed(ce, method, reqPath, queryVals, queryErr, op) {
-				return false, fmt.Sprintf("graphql_%s_denied", op.Type)
+			if ce.access == AccessFull || op == "query" && ce.access != AccessUnspecified || op == "mutation" && ce.access == AccessReadWrite {
+				continue
+			}
+			if !slices.ContainsFunc(ce.allows, func(r compiledRule) bool { return allowed(r) && (r.operationType == "" || r.operationType == op) }) {
+				return "graphql_" + op + "_denied"
 			}
 		}
-		return true, ""
-
+		return ""
 	case ProtoMCP:
-		ver := strings.TrimSpace(in.Headers.Get("MCP-Protocol-Version"))
-		if ver == "" {
-			ver = DefaultMCPProtocolVersion
-		}
-		if len(ce.mcpVersions) > 0 && !slices.Contains(ce.mcpVersions, ver) {
-			return false, "mcp_version_not_allowed"
-		}
-		// Streamable HTTP MCP session GET (SSE) / DELETE / OPTIONS on the MCP path.
-		if method == "GET" || method == "DELETE" || method == "OPTIONS" {
-			return true, ""
-		}
-		if method != "POST" {
-			return false, "mcp_method_not_allowed"
-		}
-		calls, err := ParseJSONRPCPayload(in.Body, ce.jsonRPCMaxBodyBytes)
-		if err != nil {
-			return false, "invalid_mcp_jsonrpc: " + err.Error()
-		}
-		for _, call := range calls {
-			if call.IsResponse {
-				continue
-			}
-			if !mcpCallAllowed(ce, reqPath, call) {
-				return false, "mcp_call_denied: " + call.Method
-			}
-		}
-		return true, ""
-
-	case ProtoJSONRPC:
-		if method != "POST" {
-			return false, "jsonrpc_requires_post"
-		}
-		calls, err := ParseJSONRPCPayload(in.Body, ce.jsonRPCMaxBodyBytes)
-		if err != nil {
-			return false, "invalid_jsonrpc: " + err.Error()
-		}
-		for _, call := range calls {
-			if call.IsResponse {
-				continue
-			}
-			if ce.access == AccessFull {
-				continue
-			}
-			matched := false
-			for _, ar := range ce.allows {
-				if matchJSONRPCRule(ce, ar, reqPath, call, false) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return false, "jsonrpc_call_denied: " + call.Method
-			}
-		}
-		return true, ""
+		return ce.refusesMCP(req)
 	}
-	return false, "unsupported_protocol"
+	return "unsupported_protocol"
+}
+
+func (ce *compiledEndpoint) refusesMCP(req request) string {
+	var calls []mcpCall
+	switch req.Method {
+	case "GET", "DELETE", "OPTIONS": // the event stream, a session's end
+	case "POST":
+		var err error
+		if calls, err = parseMCP(req.Body, ce.maxBodyBytes); err != nil {
+			return err.Error()
+		}
+	default:
+		return "mcp_method_not_allowed"
+	}
+	version := strings.TrimSpace(req.Headers.Get("MCP-Protocol-Version"))
+	// initialize negotiates the version in its body and comes without the header.
+	if initialize := len(calls) == 1 && calls[0].method == "initialize"; version != "" || !initialize {
+		if version == "" {
+			version = DefaultMCPProtocolVersion
+		}
+		if !slices.Contains(ce.mcpVersions, version) {
+			return "mcp_version_not_allowed"
+		}
+	}
+	for _, c := range calls {
+		core := slices.Contains(mcpCoreMethods, c.method)
+		switch {
+		case c.method == mcpToolCall && ce.mcpStrictToolNames && !validMCPToolName(c.tool):
+			return "mcp_tool_name_not_allowed"
+		case ce.access == AccessFull, core && ce.mcpAllowAllKnownMethods:
+			continue
+		}
+		if !slices.ContainsFunc(ce.allows, func(r compiledRule) bool {
+			// A server's own methods are allowed only by name.
+			return r.path.Match(req.path) && r.matchesCall(c) && (r.method != "*" || core || c.method == mcpToolCall)
+		}) {
+			return "mcp_call_denied: " + c.method
+		}
+	}
+	return ""
+}
+
+func (ce *compiledEndpoint) graphQL(req request) ([]string, error) {
+	return graphQLOperations(req.Method, req.Headers.Values("Content-Type"), req.RawQuery, req.Body, ce.maxBodyBytes)
 }
 
 func accessAllowsHTTPMethod(access AccessPreset, method string) bool {
 	switch access {
 	case AccessReadOnly:
-		return method == "GET" || method == "HEAD" || method == "OPTIONS"
+		return slices.Contains([]string{"GET", "HEAD", "OPTIONS"}, method)
 	case AccessReadWrite:
-		return method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "POST" || method == "PUT" || method == "PATCH"
-	case AccessFull:
-		return true
-	default:
-		return false
+		return slices.Contains([]string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"}, method)
 	}
+	return access == AccessFull
 }
 
-// matchPlainRule matches a rule against a request whose body is not inspected.
-// Conditions on a GraphQL operation, params or command cannot be checked there:
-// an allow does not apply, a deny does.
-func matchPlainRule(r compiledL7Rule, method, reqPath string, queryVals url.Values, queryErr error, deny bool) bool {
-	if !deny && (r.operationType != "" || len(r.operationName) > 0 || len(r.fields) > 0 || len(r.params) > 0 || r.command != "") {
-		return false
-	}
-	return matchHTTPRule(r, method, reqPath, queryVals, queryErr, deny)
+func (r compiledRule) matchesCall(c mcpCall) bool {
+	return (r.method == "*" || r.method == c.method) && (r.tools == nil || matchAny(r.tools, c.tool))
 }
 
-// matchHTTPRule: for an allow every value of a query key must match; for a
-// deny one is enough, as is a query that does not parse.
-func matchHTTPRule(r compiledL7Rule, method, reqPath string, queryVals url.Values, queryErr error, deny bool) bool {
+// matchesHTTP: for an allow every value of a query key must match; for a deny
+// one is enough, as is a query that does not parse.
+func (r compiledRule) matchesHTTP(req request, deny bool) bool {
 	// HEAD is GET without the response body, for allows and denies alike.
-	if r.method != "" && r.method != "*" && r.method != method && !(method == "HEAD" && r.method == "GET") {
+	if r.method != "*" && r.method != req.Method && !(req.Method == "HEAD" && r.method == "GET") {
 		return false
 	}
-	if r.hasPath && !r.path.Match(reqPath) {
+	if !r.path.Match(req.path) {
 		return false
 	}
-	if len(r.query) > 0 && queryErr != nil {
+	if len(r.query) > 0 && req.queryErr != nil {
 		return deny
 	}
 	for k, ms := range r.query {
 		matches := func(v string) bool { return matchAny(ms, v) }
 		mismatches := func(v string) bool { return !matches(v) }
-		vals := queryVals[k]
-		if len(vals) == 0 ||
-			deny && !slices.ContainsFunc(vals, matches) ||
-			!deny && slices.ContainsFunc(vals, mismatches) {
-			return false
-		}
-	}
-	return true
-}
-
-func graphqlOpAllowed(ce *compiledEndpoint, method, reqPath string, queryVals url.Values, queryErr error, op ParsedGraphQLOp) bool {
-	switch ce.access {
-	case AccessReadOnly:
-		if op.Type == "query" {
-			return true
-		}
-	case AccessReadWrite:
-		if op.Type == "query" || op.Type == "mutation" {
-			return true
-		}
-	case AccessFull:
-		return true
-	}
-	for _, ar := range ce.allows {
-		if matchGraphQLRule(ar, method, reqPath, queryVals, queryErr, op, false) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchGraphQLRule(r compiledL7Rule, method, reqPath string, queryVals url.Values, queryErr error, op ParsedGraphQLOp, isDeny bool) bool {
-	if !matchHTTPRule(r, method, reqPath, queryVals, queryErr, isDeny) {
-		return false
-	}
-	if r.operationType != "" && r.operationType != "*" && r.operationType != op.Type {
-		return false
-	}
-	if len(r.operationName) > 0 && !matchAny(r.operationName, op.Name) {
-		return false
-	}
-	if len(r.fields) > 0 {
-		permitted := func(f string) bool { return matchAny(r.fields, f) }
-		if isDeny {
-			// One denied top-level field is enough.
-			return slices.ContainsFunc(op.Fields, permitted)
-		}
-		// An allow has to cover every top-level field.
-		return len(op.Fields) > 0 && !slices.ContainsFunc(op.Fields, func(f string) bool { return !permitted(f) })
-	}
-	return true
-}
-
-func mcpCallAllowed(ce *compiledEndpoint, reqPath string, call JSONRPCCall) bool {
-	if call.Method == "tools/call" {
-		toolName := call.Params["name"]
-		if toolName == "" {
-			return false
-		}
-		if ce.mcpStrictToolNames && !IsValidStrictMCPToolName(toolName) {
-			return false
-		}
-		if ce.access == AccessFull {
-			return true
-		}
-		for _, ar := range ce.allows {
-			if matchJSONRPCRule(ce, ar, reqPath, call, false) {
-				return true
-			}
-		}
-		return false
-	}
-	if ce.access == AccessFull {
-		return true
-	}
-	if ce.mcpAllowAllKnownMethods && MCPCoreMethods[call.Method] {
-		return true
-	}
-	for _, ar := range ce.allows {
-		if matchJSONRPCRule(ce, ar, reqPath, call, false) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchJSONRPCRule(ce *compiledEndpoint, r compiledL7Rule, reqPath string, call JSONRPCCall, deny bool) bool {
-	switch {
-	case r.rawMethod == "":
-		if !deny {
-			return false
-		}
-	case ce.protocol == ProtoJSONRPC:
-		if r.rawMethod != "*" && r.rawMethod != call.Method {
-			return false
-		}
-	case !r.rpcMethod.Match(call.Method):
-		return false
-	}
-	// A server's own MCP methods are allowed only by their exact name.
-	if !deny && ce.protocol == ProtoMCP && r.rawMethod != call.Method && !MCPCoreMethods[call.Method] && call.Method != "tools/call" {
-		return false
-	}
-	if r.hasPath && !r.path.Match(reqPath) {
-		return false
-	}
-	for k, ms := range r.params {
-		val, ok := call.Params[k]
-		if !ok && deny && (call.ParamsUnreadable || call.Unreadable[k]) {
-			continue
-		}
-		if !ok || !matchAny(ms, val) {
+		vals := req.query[k]
+		if len(vals) == 0 || deny && !slices.ContainsFunc(vals, matches) || !deny && slices.ContainsFunc(vals, mismatches) {
 			return false
 		}
 	}

@@ -3,7 +3,6 @@ package policy
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -11,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -113,9 +111,9 @@ func TestAllRepoPresetsAndProfilesCompile(t *testing.T) {
 		}
 	}
 
-	snap, err := CompileSnapshot(combined, SnapshotOptions{Revision: 42})
-	if err != nil {
-		t.Fatalf("CompileSnapshot across %d repo rules: %v", len(combined), err)
+	snap, dropped := CompileSnapshot(combined, SnapshotOptions{Revision: 42})
+	if len(dropped) > 0 {
+		t.Fatalf("built-in rules the evaluator does not support: %+v", dropped)
 	}
 	if snap.Revision() != 42 {
 		t.Fatalf("Revision=%d, want 42", snap.Revision())
@@ -183,13 +181,13 @@ func TestNormalizeHostAndPathSecurity(t *testing.T) {
 }
 
 func TestGlobMatchingHostPathAndNoBacktracking(t *testing.T) {
-	if !MatchHost("input-plane.*.modal.com", "input-plane.us-east.modal.com") {
+	if !CompileHostGlob("input-plane.*.modal.com").Match("input-plane.us-east.modal.com") {
 		t.Fatal("expected single-label * to match")
 	}
-	if MatchHost("input-plane.*.modal.com", "input-plane.a.b.modal.com") {
+	if CompileHostGlob("input-plane.*.modal.com").Match("input-plane.a.b.modal.com") {
 		t.Fatal("single-label * must not cross DNS dots")
 	}
-	if !MatchHost("**.modal.com", "input-plane.a.b.modal.com") {
+	if !CompileHostGlob("**.modal.com").Match("input-plane.a.b.modal.com") {
 		t.Fatal("** must cross DNS dots")
 	}
 	rule := func(p string) (PathMatcher, error) { return CompileRuleGlob(p, '/') }
@@ -391,9 +389,9 @@ func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
 		},
 	}
 
-	snap, err := CompileSnapshot(rules, SnapshotOptions{Revision: 7})
-	if err != nil {
-		t.Fatal(err)
+	snap, dropped := CompileSnapshot(rules, SnapshotOptions{Revision: 7})
+	if len(dropped) > 0 {
+		t.Fatal(dropped)
 	}
 
 	// 1. Host-naming jurisdiction: registry.npmjs.org is named by 1-packages.yaml (read-only + advisory POSTs),
@@ -744,12 +742,8 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 	}
 	mcpInit := mcpRules(AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "initialize"}}})
 	mcpAny := mcpRules(AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "*"}}})
-	mcpDenyGlob := mcpRules(AccessFull, nil, L7DenyRule{Method: "resources/*"})
+	mcpDenyAll := mcpRules(AccessFull, nil, L7DenyRule{Method: "*"})
 	mcpDenyTool := mcpRules(AccessFull, nil, L7DenyRule{Params: map[string]QueryMatcher{"name": {Glob: "delete_*"}}})
-	rpc := with(rest, func(e *Endpoint) {
-		e.Protocol = "json-rpc"
-		e.DenyRules = []L7DenyRule{{Method: "transfer", Params: map[string]QueryMatcher{"to": {Glob: "x*"}}}}
-	})
 	call := func(method, params string) string {
 		return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
 	}
@@ -758,9 +752,6 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		e.Rules = []L7Rule{{Allow: &L7Allow{Method: "tools/call", Params: map[string]QueryMatcher{"name": {Glob: "get_*"}}}}}
 	})
 	ws := with(rest, func(e *Endpoint) { e.Protocol = "websocket" })
-	wsQueryOnly := with(ws, func(e *Endpoint) {
-		e.Access, e.Rules = AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "WEBSOCKET_TEXT", OperationType: "query"}}}
-	})
 
 	get := func(path, query string) RequestInput {
 		return RequestInput{Method: "GET", RawPath: path, RawQuery: query}
@@ -784,7 +775,6 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		{"allow * is one segment", []Endpoint{oneLevel}, get("/repos/a/b", ""), false},
 		{"REST deny covers GraphQL", []Endpoint{denyAll, gql}, get("/graphql", "query=%7Ba%7D"), false},
 		{"REST deny covers WebSocket", []Endpoint{denyAll, ws}, RequestInput{Method: "GET", RawPath: "/ws", IsWebSocketUpgrade: true}, false},
-		{"GraphQL conditions do not allow a WebSocket frame", []Endpoint{wsQueryOnly}, RequestInput{Method: "WEBSOCKET_TEXT", RawPath: "/", IsWebSocketFrame: true}, false},
 		{"GraphQL query", []Endpoint{gql}, post("/graphql", "", `{"query":"{a}","operationName":null}`), true},
 		{"GraphQL key alias", []Endpoint{gql}, post("/graphql", "", `{"Query":"mutation{a}","query":"{a}"}`), false},
 		{"GraphQL in URL and body", []Endpoint{gql}, post("/graphql", "query=mutation%7Ba%7D", `{"query":"{a}"}`), false},
@@ -798,19 +788,20 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		{"MCP without options: core method", []Endpoint{mcpInit}, post("/mcp", "", call("resources/read", "{}")), false},
 		{"MCP * allows core", []Endpoint{mcpAny}, post("/mcp", "", call("resources/read", "{}")), true},
 		{"MCP * does not allow an extension", []Endpoint{mcpAny}, post("/mcp", "", call("events/stream", "{}")), false},
-		{"MCP deny glob", []Endpoint{mcpDenyGlob}, post("/mcp", "", call("resources/read", "{}")), false},
+		{"MCP deny * takes a dotted method", []Endpoint{mcpDenyAll}, post("/mcp", "", call("admin.reset", "{}")), false},
+		{"MCP deny * takes the stream", []Endpoint{mcpDenyAll}, get("/mcp", ""), false},
+		{"MCP initialize without the version header", []Endpoint{mcpInit}, RequestInput{Method: "POST", RawPath: "/mcp", Headers: http.Header{}, Body: []byte(call("initialize", `{"protocolVersion":"2025-11-25"}`))}, true},
+		{"MCP other call without the version header", []Endpoint{mcpAny}, RequestInput{Method: "POST", RawPath: "/mcp", Headers: http.Header{}, Body: []byte(call("ping", "{}"))}, false},
+		{"GraphQL: every operation counts", []Endpoint{gql}, post("/graphql", "", `{"query":"query A{a} mutation B{b}","operationName":"A"}`), false},
 		{"MCP deny tool", []Endpoint{mcpDenyTool}, post("/mcp", "", call("tools/call", `{"name":"delete_a"}`)), false},
 		{"MCP deny tool leaves the stream", []Endpoint{mcpDenyTool}, get("/mcp", ""), true},
-		{"JSON-RPC deny: other param", []Endpoint{rpc}, post("/", "", call("transfer", `{"to":"y"}`)), true},
-		{"JSON-RPC deny: positional params", []Endpoint{rpc}, post("/", "", call("transfer", `["x1"]`)), false},
-		{"JSON-RPC deny: array param", []Endpoint{rpc}, post("/", "", call("transfer", `{"to":["x1"]}`)), false},
 		{"GraphQL as a form", []Endpoint{gqlWide}, RequestInput{Method: "POST", RawPath: "/", Headers: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, Body: []byte(`{"query":"{a}"}`)}, false},
 		{"GraphQL minified spread", []Endpoint{gql}, post("/graphql", "", `{"query":"{viewer{id}...F}fragment F on Q{id...G}fragment G on Q{a(n:-1.5e+3)}"}`), true},
 		{"MCP method alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}`), false},
 	} {
-		snap, err := CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: tc.eps}, OpenNetworkRuleName: {}}, SnapshotOptions{})
-		if err != nil {
-			t.Fatal(tc.name, err)
+		snap, dropped := CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: tc.eps}, OpenNetworkRuleName: {}}, SnapshotOptions{})
+		if len(dropped) > 0 {
+			t.Fatal(dropped)
 		}
 		tc.in.Host = "x.example"
 		if tc.in.Port == 0 {
@@ -821,20 +812,6 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		}
 		if got := snap.EvaluateRequest(tc.in); got.Allowed != tc.want {
 			t.Errorf("%s: allowed = %v (%s), want %v", tc.name, got.Allowed, got.Reason, tc.want)
-		}
-	}
-}
-
-func TestHostlessIPRule(t *testing.T) {
-	snap, err := CompileSnapshot(map[string]Rule{"lan": {Binaries: anyProgram, Endpoints: []Endpoint{{Port: 8080, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, AllowedIPs: []string{"192.168.1.5"}}}}}, SnapshotOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for ip, want := range map[string]bool{"192.168.1.5": true, "192.168.1.6": false} {
-		c := snap.EvaluateConnect(ConnectInput{Host: ip, Port: 8080})
-		r := snap.EvaluateRequest(RequestInput{Host: ip, Port: 8080, Method: "GET", RawPath: "/"})
-		if c.Allowed != want || r.Allowed != want || r.CredentialMode != CredentialModeForbidden {
-			t.Errorf("%s: connect %+v, request %+v, want %v", ip, c, r, want)
 		}
 	}
 }
@@ -870,14 +847,25 @@ func TestProgramsAndBindings(t *testing.T) {
 		return Endpoint{Host: "x.example", Port: 443, Path: path, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, CredentialBinding: &CredentialBinding{Provider: provider}}
 	}
 	eval := func(r Rule, path string) RequestDecision {
-		snap, err := CompileSnapshot(map[string]Rule{"r": r}, SnapshotOptions{})
-		if err != nil {
-			t.Fatal(err)
+		snap, dropped := CompileSnapshot(map[string]Rule{"r": r}, SnapshotOptions{})
+		if len(dropped) > 0 {
+			t.Fatal(dropped)
 		}
 		return snap.EvaluateRequest(RequestInput{Host: "x.example", Port: 443, Method: "GET", RawPath: path, Binary: "/usr/bin/curl"})
 	}
 	if d := eval(Rule{Endpoints: []Endpoint{ep("", "p")}}, "/"); d.Allowed {
 		t.Error("a rule without binaries allowed a program")
+	}
+	denyGet := ep("", "")
+	denyGet.CredentialBinding, denyGet.DenyRules = nil, []L7DenyRule{{Method: "GET"}}
+	snap, _ := CompileSnapshot(map[string]Rule{
+		"any": {Binaries: anyProgram, Endpoints: []Endpoint{ep("", "p")}},
+		"git": {Binaries: []Binary{{Path: "/usr/bin/git"}}, Endpoints: []Endpoint{denyGet}},
+	}, SnapshotOptions{})
+	for program, want := range map[string]bool{"/usr/bin/curl": true, "/usr/bin/git": false, "": false} {
+		if d := snap.EvaluateRequest(RequestInput{Host: "x.example", Port: 443, Method: "GET", RawPath: "/", Binary: program}); d.Allowed != want {
+			t.Errorf("a deny for git, program %q: %+v", program, d)
+		}
 	}
 	two := Rule{Binaries: anyProgram, Endpoints: []Endpoint{ep("/**", "p1"), ep("/repos/o/**", "p2")}}
 	if d := eval(two, "/repos/o/r"); d.BoundProvider != "p2" {
@@ -885,6 +873,10 @@ func TestProgramsAndBindings(t *testing.T) {
 	}
 	if d := eval(two, "/other"); d.BoundProvider != "p1" {
 		t.Errorf("elsewhere it is p1: %+v", d)
+	}
+	two.Endpoints[0].RequestBodyCredentialRewrite = true
+	if d := eval(two, "/repos/o/r"); d.RequestBodyCredentialRewrite {
+		t.Error("p2's endpoint did not opt in to rewriting bodies")
 	}
 	same := Rule{Binaries: anyProgram, Endpoints: []Endpoint{ep("/**", "p1"), ep("/**", "p2")}}
 	if d := eval(same, "/"); d.Allowed {
@@ -906,9 +898,9 @@ func TestPrivateDestinations(t *testing.T) {
 		{"approved proposal for the address", Endpoint{Host: "192.168.1.5", AdvisorProposed: true}, false},
 		{"approved with allowed_ips", Endpoint{Host: "192.168.1.5", AdvisorProposed: true, AllowedIPs: []string{"192.168.0.0/16"}}, true},
 	} {
-		snap, err := CompileSnapshot(rule(tc.e), SnapshotOptions{})
-		if err != nil {
-			t.Fatal(err)
+		snap, dropped := CompileSnapshot(rule(tc.e), SnapshotOptions{})
+		if len(dropped) > 0 {
+			t.Fatal(dropped)
 		}
 		if d := snap.EvaluateConnect(ConnectInput{Host: "192.168.1.5", Port: 8080}); d.Allowed != tc.want {
 			t.Errorf("%s: %+v", tc.name, d)
@@ -924,23 +916,44 @@ func TestPrivateDestinations(t *testing.T) {
 	}
 }
 
-func TestGraphQLSharedFragmentsAreLinear(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("{...A0 ...B0}")
-	for i := range 200 {
-		for _, f := range "AB" {
-			fmt.Fprintf(&b, "fragment %c%d on Q{...A%d ...B%d}", f, i, i+1, i+1)
+// What is not supported may cost an allow, never add one.
+func TestUnsupportedPartsAreRefused(t *testing.T) {
+	rest := Endpoint{Host: "x.example", Port: 443, Protocol: "rest", Enforcement: EnforcementEnforce}
+	full := rest
+	full.Access = AccessFull
+	get := L7Rule{Allow: &L7Allow{Method: "GET"}}
+	for _, tc := range []struct {
+		name    string
+		change  func(*Endpoint)
+		blocked bool
+	}{
+		{"allow with fields", func(e *Endpoint) {
+			e.Protocol, e.Rules = "graphql", []L7Rule{{Allow: &L7Allow{OperationType: "query", Fields: []string{"a"}}}}
+		}, false},
+		{"allow with a brace glob", func(e *Endpoint) { e.Rules = []L7Rule{get, {Allow: &L7Allow{Method: "GET", Path: "/{a,b}"}}} }, false},
+		{"audit mode", func(e *Endpoint) { e.Enforcement, e.Rules = EnforcementAudit, []L7Rule{get} }, false},
+		{"deny with a command", func(e *Endpoint) { e.Rules, e.DenyRules = []L7Rule{get}, []L7DenyRule{{Command: "rm"}} }, true},
+		{"deny with an MCP method glob", func(e *Endpoint) {
+			e.Protocol, e.Access, e.DenyRules = "mcp", AccessFull, []L7DenyRule{{Method: "resources/*"}}
+		}, true},
+		{"json-rpc", func(e *Endpoint) { e.Protocol, e.Access = "json-rpc", AccessFull }, true},
+		{"hostless", func(e *Endpoint) { e.Host, e.AllowedIPs = "", []string{"10.0.0.0/8"} }, false},
+		{"hostless with a deny", func(e *Endpoint) { e.Host, e.DenyRules = "", []L7DenyRule{{Method: "PUT"}} }, true},
+	} {
+		e := rest
+		tc.change(&e)
+		put := RequestInput{Host: "x.example", Port: 443, Method: "PUT", RawPath: "/"}
+		snap, dropped := CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{e}}}, SnapshotOptions{})
+		if len(dropped) != 1 || dropped[0].Blocked != tc.blocked {
+			t.Errorf("%s: dropped = %+v, want one, blocked = %v", tc.name, dropped, tc.blocked)
 		}
-	}
-	b.WriteString("fragment A200 on Q{a} fragment B200 on Q{b}")
-	done := make(chan []ParsedGraphQLOp, 1)
-	go func() { ops, _ := parseGraphQLDocument(b.String()); done <- ops }()
-	select {
-	case ops := <-done:
-		if len(ops) != 1 || strings.Join(ops[0].Fields, ",") != "a,b" {
-			t.Errorf("ops = %+v", ops)
+		if d := snap.EvaluateRequest(put); d.Allowed {
+			t.Errorf("%s: allowed %+v", tc.name, d)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("exponential fragment expansion")
+		// Next to a rule that allows everything, only a refused endpoint shows.
+		snap, _ = CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{e, full}}}, SnapshotOptions{})
+		if d := snap.EvaluateRequest(put); tc.blocked && d.Allowed {
+			t.Errorf("%s: a rule beside it got around the refusal", tc.name)
+		}
 	}
 }

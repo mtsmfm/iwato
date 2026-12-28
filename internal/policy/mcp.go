@@ -6,147 +6,89 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-var ErrInvalidJSONRPC = errors.New("invalid JSON-RPC / MCP payload")
+const (
+	DefaultMaxBodyBytes = 64 << 10
+	// DefaultMCPProtocolVersion is what a request without the
+	// MCP-Protocol-Version header speaks.
+	DefaultMCPProtocolVersion = "2025-03-26"
+	mcpToolCall               = "tools/call"
+)
 
-// MCPCoreMethods are the methods an MCP endpoint permits with
-// allow_all_known_mcp_methods. tools/call always needs a rule.
-var MCPCoreMethods = map[string]bool{
-	"initialize":                       true,
-	"ping":                             true,
-	"notifications/initialized":        true,
-	"notifications/cancelled":          true,
-	"notifications/progress":           true,
-	"notifications/roots/list_changed": true,
-	"tools/list":                       true,
-	"resources/list":                   true,
-	"resources/templates/list":         true,
-	"resources/read":                   true,
-	"prompts/list":                     true,
-	"prompts/get":                      true,
-	"completion/complete":              true,
-	"logging/setLevel":                 true,
-	"server/discover":                  true,
+var ErrInvalidMCP = errors.New("invalid MCP message")
+
+// mcpCoreMethods are what allow_all_known_mcp_methods permits. tools/call
+// always needs a rule.
+var mcpCoreMethods = []string{
+	"initialize", "ping", "notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/roots/list_changed",
+	"tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete",
+	"logging/setLevel", "server/discover",
 }
 
-// mcpParamFields are the top-level params of MCP requests a rule may match.
-var mcpParamFields = []string{"name", "arguments", "uri", "cursor", "level", "ref", "argument", "protocolVersion", "capabilities", "clientInfo", "_meta"}
-
-// DefaultMCPProtocolVersion is assumed when an HTTP MCP request omits the
-// MCP-Protocol-Version header.
-const DefaultMCPProtocolVersion = "2025-03-26"
-
-// JSONRPCCall represents one parsed JSON-RPC 2.0 request, notification, or
-// client response item.
-type JSONRPCCall struct {
-	IsResponse bool
-	Method     string
-	Params     map[string]string // top-level scalar string/number/bool params (e.g. "name" for tools/call)
-
-	Unreadable       map[string]bool // params that are objects, arrays or null
-	ParamsUnreadable bool            // params is not an object
+// mcpCall is a request or notification of an MCP message.
+type mcpCall struct {
+	method string
+	tool   string // tools/call; "" when it names none
 }
 
-// ParseJSONRPCPayload validates a JSON-RPC 2.0 HTTP body (single object or
-// non-empty batch array), rejecting duplicate JSON keys at any object nesting
-// level so proxy and upstream parsers cannot disagree on method or tool names.
-func ParseJSONRPCPayload(body []byte, maxBytes uint32) ([]JSONRPCCall, error) {
-	limit := int(maxBytes)
-	if limit <= 0 {
-		limit = DefaultMaxBodyBytes
+// parseMCP returns the calls of an MCP message (one object or a batch); the
+// client's responses are left out. Keys a server could read differently
+// (duplicates, other case) are refused.
+func parseMCP(body []byte, maxBytes uint32) ([]mcpCall, error) {
+	fail := func(format string, args ...any) ([]mcpCall, error) {
+		return nil, fmt.Errorf("%w: "+format, append([]any{ErrInvalidMCP}, args...)...)
 	}
-	if len(body) > limit {
-		return nil, fmt.Errorf("%w: body exceeds %d bytes", ErrInvalidJSONRPC, limit)
+	if err := checkJSON(body, maxBytes); err != nil {
+		return fail("%v", err)
 	}
-	if !utf8.Valid(body) {
-		return nil, fmt.Errorf("%w: body is not valid UTF-8", ErrInvalidJSONRPC)
-	}
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return nil, fmt.Errorf("%w: empty body", ErrInvalidJSONRPC)
-	}
-	if err := rejectDuplicateJSONKeys(trimmed); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidJSONRPC, err)
-	}
-
-	var rawItems []json.RawMessage
-	if trimmed[0] == '[' {
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		if err := dec.Decode(&rawItems); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidJSONRPC, err)
+	items := []json.RawMessage{body}
+	if bytes.TrimSpace(body)[0] == '[' {
+		if err := json.Unmarshal(body, &items); err != nil || len(items) == 0 {
+			return fail("bad batch")
 		}
-		var extra any
-		if dec.Decode(&extra) == nil {
-			return nil, fmt.Errorf("%w: trailing JSON tokens", ErrInvalidJSONRPC)
-		}
-		if len(rawItems) == 0 {
-			return nil, fmt.Errorf("%w: empty batch array", ErrInvalidJSONRPC)
-		}
-	} else if trimmed[0] == '{' {
-		var single json.RawMessage
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		if err := dec.Decode(&single); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidJSONRPC, err)
-		}
-		var extra any
-		if dec.Decode(&extra) == nil {
-			return nil, fmt.Errorf("%w: trailing JSON tokens", ErrInvalidJSONRPC)
-		}
-		rawItems = []json.RawMessage{single}
-	} else {
-		return nil, fmt.Errorf("%w: expected JSON object or array", ErrInvalidJSONRPC)
 	}
-
-	calls := make([]JSONRPCCall, 0, len(rawItems))
-	for i, item := range rawItems {
+	var calls []mcpCall
+	for _, item := range items {
 		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(item, &obj); err != nil {
-			return nil, fmt.Errorf("%w: item %d is not a JSON object", ErrInvalidJSONRPC, i)
+		if err := json.Unmarshal(item, &obj); err != nil || obj == nil {
+			return fail("not an object")
 		}
 		if err := rejectAliases(obj, "jsonrpc", "id", "method", "params", "result", "error"); err != nil {
-			return nil, fmt.Errorf("%w: item %d: %v", ErrInvalidJSONRPC, i, err)
+			return fail("%v", err)
 		}
-		var ver string
-		if rawVer, ok := obj["jsonrpc"]; !ok || json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
-			return nil, fmt.Errorf("%w: item %d missing jsonrpc 2.0", ErrInvalidJSONRPC, i)
+		if string(obj["jsonrpc"]) != `"2.0"` {
+			return fail("not JSON-RPC 2.0")
 		}
-		rawMethod, hasMethod := obj["method"]
-		if !hasMethod {
-			_, hasResult := obj["result"]
-			_, hasError := obj["error"]
-			_, hasID := obj["id"]
-			if hasID && (hasResult != hasError) {
-				calls = append(calls, JSONRPCCall{IsResponse: true})
-				continue
+		rawMethod, ok := obj["method"]
+		if !ok {
+			_, result := obj["result"]
+			_, rpcErr := obj["error"]
+			if _, id := obj["id"]; !id || result == rpcErr {
+				return fail("neither a call nor a response")
 			}
-			return nil, fmt.Errorf("%w: item %d missing method", ErrInvalidJSONRPC, i)
+			continue
 		}
-		var method string
-		if err := json.Unmarshal(rawMethod, &method); err != nil || strings.TrimSpace(method) == "" {
-			return nil, fmt.Errorf("%w: item %d invalid method", ErrInvalidJSONRPC, i)
+		var c mcpCall
+		if err := json.Unmarshal(rawMethod, &c.method); err != nil || c.method == "" {
+			return fail("bad method")
 		}
-		call := JSONRPCCall{Method: method, Params: map[string]string{}, Unreadable: map[string]bool{}}
-		if rawParams, ok := obj["params"]; ok && len(bytes.TrimSpace(rawParams)) > 0 && string(bytes.TrimSpace(rawParams)) != "null" {
-			var pmap map[string]json.RawMessage
-			if err := json.Unmarshal(rawParams, &pmap); err == nil {
-				if err := rejectAliases(pmap, mcpParamFields...); err != nil {
-					return nil, fmt.Errorf("%w: item %d: %v", ErrInvalidJSONRPC, i, err)
-				}
-				for k, rv := range pmap {
-					if s, ok := jsonScalarToString(rv); ok {
-						call.Params[k] = s
-					} else {
-						call.Unreadable[k] = true
-					}
-				}
-			} else {
-				call.ParamsUnreadable = true
+		if c.method == mcpToolCall {
+			var params map[string]json.RawMessage
+			if err := json.Unmarshal(obj["params"], &params); err != nil {
+				return fail("tools/call without params")
+			}
+			if err := rejectAliases(params, "name"); err != nil {
+				return fail("%v", err)
+			}
+			if err := json.Unmarshal(params["name"], &c.tool); err != nil || c.tool == "" {
+				return fail("tools/call without a tool's name")
 			}
 		}
-		calls = append(calls, call)
+		calls = append(calls, c)
 	}
 	return calls, nil
 }
@@ -155,131 +97,70 @@ func ParseJSONRPCPayload(body []byte, maxBytes uint32) ([]JSONRPCCall, error) {
 // Go server's encoding/json would read them as that field.
 func rejectAliases(obj map[string]json.RawMessage, fields ...string) error {
 	for k := range obj {
-		for _, f := range fields {
-			if k != f && strings.EqualFold(k, f) {
-				return fmt.Errorf("key %q is an alias of %q", k, f)
-			}
+		if slices.ContainsFunc(fields, func(f string) bool { return k != f && strings.EqualFold(k, f) }) {
+			return fmt.Errorf("key %q is an alias of a protocol field", k)
 		}
 	}
 	return nil
 }
 
-func jsonScalarToString(raw json.RawMessage) (string, bool) {
-	t := bytes.TrimSpace(raw)
-	if len(t) == 0 {
-		return "", false
+// checkJSON accepts one UTF-8 JSON value within the limit (0: the default)
+// whose objects have no duplicate keys.
+func checkJSON(data []byte, maxBytes uint32) error {
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxBodyBytes
 	}
-	switch t[0] {
-	case '"':
-		var s string
-		if json.Unmarshal(t, &s) == nil {
-			return s, true
-		}
-	case 't', 'f':
-		var b bool
-		if json.Unmarshal(t, &b) == nil {
-			if b {
-				return "true", true
-			}
-			return "false", true
-		}
-	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		var n json.Number
-		dec := json.NewDecoder(bytes.NewReader(t))
-		dec.UseNumber()
-		if dec.Decode(&n) == nil {
-			return n.String(), true
-		}
+	if len(data) > int(maxBytes) {
+		return fmt.Errorf("body exceeds %d bytes", maxBytes)
 	}
-	return "", false
-}
-
-// IsValidStrictMCPToolName checks MCP tool names under strict_tool_names:
-// printable ASCII identifier characters without whitespace, slashes, or control bytes.
-func IsValidStrictMCPToolName(name string) bool {
-	if name == "" || len(name) > 128 {
-		return false
+	if !utf8.Valid(data) {
+		return errors.New("not UTF-8")
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func rejectDuplicateJSONKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	type frame struct {
-		isObj    bool
-		expectK  bool
-		seenKeys map[string]bool
+	if err := checkKeys(dec, 0); err != nil {
+		return err
 	}
-	var stack []frame
-	const maxDepth = 64
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("more than one JSON value")
+	}
+	return nil
+}
 
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
+func checkKeys(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errors.New("JSON nested too deeply")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		if open == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if seen[key.(string)] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key.(string)] = true
 		}
-		if err != nil {
+		if err := checkKeys(dec, depth+1); err != nil {
 			return err
 		}
-
-		// Record key if top of stack is an object awaiting a key.
-		if len(stack) > 0 {
-			top := &stack[len(stack)-1]
-			if top.isObj && top.expectK {
-				if d, ok := tok.(json.Delim); ok && d == '}' {
-					stack = stack[:len(stack)-1]
-					if len(stack) > 0 && stack[len(stack)-1].isObj {
-						stack[len(stack)-1].expectK = true
-					}
-					continue
-				}
-				key, ok := tok.(string)
-				if !ok {
-					return errors.New("expected object key")
-				}
-				if top.seenKeys[key] {
-					return fmt.Errorf("duplicate JSON key %q", key)
-				}
-				top.seenKeys[key] = true
-				top.expectK = false
-				continue
-			}
-		}
-
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{':
-				if len(stack) >= maxDepth {
-					return errors.New("JSON nesting depth exceeded")
-				}
-				stack = append(stack, frame{isObj: true, expectK: true, seenKeys: map[string]bool{}})
-			case '[':
-				if len(stack) >= maxDepth {
-					return errors.New("JSON nesting depth exceeded")
-				}
-				stack = append(stack, frame{isObj: false})
-			case '}', ']':
-				if len(stack) == 0 {
-					return errors.New("unexpected closing delimiter")
-				}
-				stack = stack[:len(stack)-1]
-				if len(stack) > 0 && stack[len(stack)-1].isObj {
-					stack[len(stack)-1].expectK = true
-				}
-			}
-			continue
-		}
-
-		// Scalar value completed; if parent is an object, next token is a key or '}'.
-		if len(stack) > 0 && stack[len(stack)-1].isObj {
-			stack[len(stack)-1].expectK = true
-		}
 	}
+	_, err = dec.Token()
+	return err
+}
+
+// validMCPToolName is strict_tool_names.
+func validMCPToolName(name string) bool {
+	return name != "" && len(name) <= 128 && !strings.ContainsFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-.:", r))
+	})
 }
