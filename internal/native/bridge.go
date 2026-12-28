@@ -28,6 +28,8 @@ const (
 const (
 	bridgeWait = 20 * time.Second // for a new one to answer
 	bridgeEnd  = 2 * time.Second  // for the exec of a closed one to end
+	// Each one is asked every bridgeCheck: an exec can hang without an end.
+	bridgeCheck = 30 * time.Second
 )
 
 type bridgeKey struct{ box, use string }
@@ -143,7 +145,24 @@ func (r *Runtime) connect(ctx context.Context, name string) (*mux.Session, error
 		<-ended
 		return nil, fmt.Errorf("reaching into the sandbox: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
+	go check(s, bridgeCheck, bridgeWait)
 	return s, nil
+}
+
+// check closes s, and with it what waits on it, once it does not answer.
+func check(s *mux.Session, every, wait time.Duration) {
+	for {
+		select {
+		case <-s.Done():
+			return
+		case <-time.After(every):
+		}
+		silent := time.AfterFunc(wait, func() { s.Close() })
+		if st, err := s.Open(); err == nil {
+			_, _, _ = request(context.Background(), st, termd.KindList, nil)
+		}
+		silent.Stop()
+	}
 }
 
 type execPipe struct {

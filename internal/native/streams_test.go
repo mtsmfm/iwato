@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"iwato/internal/dav"
@@ -119,6 +120,38 @@ func TestStreams(t *testing.T) {
 		}
 		stops[len(stops)-1]()
 	}
+}
+
+// TestCheck: a bridge that hangs is given up, one that answers is kept.
+func TestCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, answers := range []bool{true, false} {
+			a, b := net.Pipe()
+			go func() {
+				_ = mux.Serve(b, func(st *mux.Stream) {
+					if answers {
+						_ = termd.WriteJSON(st, termd.KindListed, termd.List{})
+					}
+					<-st.Done()
+				})
+			}()
+			s := mux.Client(a)
+			go check(s, time.Minute, time.Second)
+			time.Sleep(time.Hour)
+			select {
+			case <-s.Done():
+				if answers {
+					t.Error("closed one that answers")
+				}
+			default:
+				if !answers {
+					t.Error("kept one that hangs")
+				}
+			}
+			s.Close()
+			time.Sleep(time.Hour)
+		}
+	})
 }
 
 // streams uses all that the running sandbox name serves.

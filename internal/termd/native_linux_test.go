@@ -165,6 +165,23 @@ func TestServeListener(t *testing.T) {
 	if out, status := run(Run{Cmd: []string{"/nothing"}}, ""); status != -1 || !strings.Contains(out, ErrStart) {
 		t.Error("nothing to run:", out, status)
 	}
+	// All of the output arrives, however late it is read.
+	c = dial()
+	_ = WriteJSON(c, KindRun, Run{Cmd: []string{"/bin/sh", "-c", "yes | head -c 1000000"}})
+	time.Sleep(runGrace + 500*time.Millisecond)
+	for got := 0; ; {
+		kind, p, err := ReadMessage(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == KindExit {
+			if got != 1000000 {
+				t.Error("cut to", got)
+			}
+			break
+		}
+		got += len(p)
+	}
 	// A program ends with its client.
 	c = dial()
 	pidFile := filepath.Join(dir, "pid")

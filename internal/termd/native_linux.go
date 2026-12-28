@@ -43,7 +43,8 @@ const (
 	// goneGrace how long what it sent last has to reach the port.
 	goneCheck = 5 * time.Second
 	goneGrace = 30 * time.Second
-	// runGrace is how long what a program left running may hold its output.
+	// runGrace is how long what a program left running may hold its output
+	// without writing.
 	runGrace = 2 * time.Second
 )
 
@@ -243,38 +244,52 @@ func (n *native) run(c *net.UnixConn, r *bufio.Reader, o Run) *Error {
 	cmd.Env, cmd.Dir = n.environ(o.Env), "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { killSession(cmd.Process.Pid); return nil }
-	cmd.WaitDelay = runGrace
-	out := &outputWriter{c}
-	cmd.Stdout, cmd.Stderr = out, out
+	out, w, err := os.Pipe()
+	if err != nil {
+		return &Error{ErrStart, err.Error()}
+	}
+	defer out.Close()
+	cmd.Stdout, cmd.Stderr = w, w
 	in, err := cmd.StdinPipe()
 	if err == nil {
 		err = cmd.Start()
 	}
+	w.Close()
 	if err != nil {
 		return &Error{ErrStart, err.Error()}
 	}
+	defer context.AfterFunc(n.ctx, func() { c.Close() })()
 	defer onHangUp(c, cancel)()
+	ended, sent := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sent)
+		buf := make([]byte, 32<<10)
+		for {
+			select {
+			case <-ended:
+				_ = out.SetReadDeadline(time.Now().Add(runGrace))
+			default:
+			}
+			m, err := out.Read(buf)
+			if m > 0 && WriteMessage(c, KindOutput, buf[:m]) != nil || err != nil {
+				return
+			}
+		}
+	}()
 	go func() {
 		_, _ = io.Copy(in, r)
 		_ = in.Close()
 	}()
 	_ = cmd.Wait()
+	close(ended)
+	_ = out.SetReadDeadline(time.Now().Add(runGrace))
+	<-sent
 	status := cmd.ProcessState.ExitCode()
 	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		status = 128 + int(ws.Signal())
 	}
 	_ = WriteJSON(c, KindExit, Exit{Status: status})
 	return nil
-}
-
-// outputWriter sends what is written as output messages.
-type outputWriter struct{ w io.Writer }
-
-func (o *outputWriter) Write(p []byte) (int, error) {
-	if err := WriteMessage(o.w, KindOutput, p); err != nil { // a pipe's 32 KiB at most
-		return 0, err
-	}
-	return len(p), nil
 }
 
 // onHangUp calls f once the client of c is gone, unless stop is called before.

@@ -105,7 +105,12 @@ func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Confi
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil || errors.Is(err, ErrStopped) {
+		stopped := false
+		if errors.Is(err, ErrStopped) { // or it was asked before the start
+			now, ierr := r.Box(ctx, name)
+			stopped = ierr == nil && !now.Running
+		}
+		if ctx.Err() != nil || stopped {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			logs, _ := r.Run.Run(ctx, nil, "container", "logs", "--tail", "20", s.ID)
