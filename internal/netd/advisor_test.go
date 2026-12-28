@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +19,8 @@ import (
 	"iwato/internal/policy"
 )
 
-// advised is a sandbox's HTTP client for policy.local.
-func advised(t *testing.T) (s *Server, dir string, call func(method, path, body string) (int, map[string]any), ask func(netproto.Request) (*netproto.Stream, error)) {
+// advisedBox is a sandbox's HTTP client for policy.local.
+func advisedBox(t *testing.T) (s *Server, dir string, call func(method, path, body string) (int, map[string]any), ask func(netproto.Request) (*netproto.Stream, error)) {
 	t.Helper()
 	s, ask, _ = start(t, stallWait)
 	dir = t.TempDir()
@@ -60,7 +62,7 @@ func getRule(host string) string {
 }
 
 func TestAdvisor(t *testing.T) {
-	s, dir, call, ask := advised(t)
+	s, dir, call, ask := advisedBox(t)
 	id := func(v map[string]any) string {
 		ids, _ := v["accepted_chunk_ids"].([]any)
 		if len(ids) != 1 || len(v["rejection_reasons"].([]any)) != 0 {
@@ -132,8 +134,18 @@ func TestAdvisor(t *testing.T) {
 
 	// A netd that does not keep them takes none.
 	s.advisor.setOwner(false)
+	n := s.connections()["box"]
 	if status, v := call("POST", "/v1/proposals", proposal(getRule("c.example"))); status != 503 || v["error"] != "try_again" {
 		t.Error(status, v)
+	}
+	for range 100 {
+		if s.connections()["box"] < n {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.connections()["box"] >= n {
+		t.Error("its connection stays, and the next proposal would come to it")
 	}
 	s.advisor.setOwner(true)
 	s.advisor.remove("box")
@@ -144,7 +156,7 @@ func TestAdvisor(t *testing.T) {
 
 // TestAdvisorRefuses what the owner could not be shown, or would not expect.
 func TestAdvisorRefuses(t *testing.T) {
-	_, _, call, _ := advised(t)
+	_, _, call, _ := advisedBox(t)
 	for _, e := range []string{
 		`{"host":"a.example","port":443,"protocol":"rest"}`,
 		`{"host":"a.example","port":443,"path":"/a"}`,
@@ -158,10 +170,16 @@ func TestAdvisorRefuses(t *testing.T) {
 		`{"host":"a.example","port":443,"protocol":"rest","rules":[{"allow":{"method":"GET","path":"/a\u202eb"}}]}`,
 		`{"host":"a.example","port":443,"protocol":"rest","rules":[{"allow":{"method":"GET","path":"/` + strings.Repeat("a", 600) + `"}}]}`,
 		`{"host":"a.example","port":443,"allowed_ips":["nonsense"]}`,
+		`{"host":"a.example","port":443,"protocol":"rest","access":"full","deny_rules":[{"method":"DELETE","path":"/admin\u3164/**"}]}`,
+		`{"host":"a.example","port":443,"protocol":"rest","access":"full","deny_rules":[{"method":"DELETE","path":"admin/**"}]}`,
+		`{"host":"a.example","ports":[` + strings.Repeat("1,", 40000) + `1]}`,
 	} {
 		if status, v := call("POST", "/v1/proposals", proposal(e)); status != 202 || len(v["accepted_chunk_ids"].([]any)) != 0 || len(v["rejection_reasons"].([]any)) != 1 {
 			t.Errorf("%.100s: %d %v", e, status, v)
 		}
+	}
+	if _, v := call("POST", "/v1/proposals", strings.Replace(proposal(getRule("a.example")), `"ruleName":"r"`, `"ruleName":" `+policy.OpenNetworkRuleName+`"`, 1)); len(v["rejection_reasons"].([]any)) != 1 {
+		t.Error("the open network's name:", v)
 	}
 	for _, b := range []string{"{}", "x", `{"operations":[{}],"approve":true}`} {
 		if status, _ := call("POST", "/v1/proposals", b); status != 400 {
@@ -198,16 +216,36 @@ func TestAdvisorKeepsFew(t *testing.T) {
 		return ids[0]
 	}
 	first := add(0)
-	for i := range maxProposals + 10 {
-		if err := a.decide(Decision{Sandbox: "box", ID: add(i + 1)}); err != nil {
-			t.Fatal(err)
-		}
+	old, _, _ := a.proposals("box")
+	old = slices.Clone(old)
+	for i := range maxProposals - 1 {
+		old = append(old, Proposal{ID: fmt.Sprint(i), Status: rejected, DecidedAt: time.Unix(int64(i), 0)})
+	}
+	b, _ := json.Marshal(old)
+	if err := os.WriteFile(a.path("box"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add(1)
+	if ps, _, err := a.proposals("box"); err != nil || ps[1].ID != "1" {
+		t.Error("not the earliest decision went", err)
 	}
 	if ps, _, err := a.proposals("box"); err != nil || len(ps) != maxProposals || ps[0].ID != first {
 		t.Error(len(ps), err)
 	}
+	// What was decided last stays, however old the proposal.
+	if err := a.decide(Decision{Sandbox: "box", ID: first, Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	add(-1)
+	if ps, _, _ := a.proposals("box"); len(ps) != maxProposals || ps[0].ID != first {
+		t.Error("the last decision is gone")
+	}
 	for i := range maxBlocked + 10 {
 		a.block("box", fmt.Sprint(i), 1, "", "", "")
+	}
+	a.block("huge", strings.Repeat("h", 9999), 1, strings.Repeat("M", 9999), strings.Repeat("/", 9999), strings.Repeat("r", 9999))
+	if b, _ := json.Marshal(a.denials("huge")); len(b) > 2000 {
+		t.Error(len(b), "bytes for one that was blocked")
 	}
 	if d := a.denials("box"); len(d) != maxBlocked || d[0].Host != fmt.Sprint(maxBlocked+9) {
 		t.Error(len(d), d[0])
@@ -217,7 +255,7 @@ func TestAdvisorKeepsFew(t *testing.T) {
 // TestAdvisorStream: a policy that changes leaves policy.local alone, and a
 // sandbox that goes ends it.
 func TestAdvisorStream(t *testing.T) {
-	s, _, _, ask := advised(t)
+	s, _, _, ask := advisedBox(t)
 	c, err := ask(netproto.Request{Sandbox: "box", Secret: "sesame", Kind: netproto.KindPolicy})
 	if err != nil {
 		t.Fatal(err)

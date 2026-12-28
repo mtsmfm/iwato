@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,14 +98,34 @@ type blockedKey struct {
 type advisor struct {
 	dir string
 
-	mu      sync.Mutex
-	owner   bool
-	changed chan struct{} // closed by the next change
-	blocked map[string]map[blockedKey]*Blocked
+	mu    sync.Mutex
+	owner bool
+	boxes map[string]*advised
 }
 
-func newAdvisor(dir string) *advisor {
-	return &advisor{dir: dir, changed: make(chan struct{}), blocked: map[string]map[blockedKey]*Blocked{}}
+type advised struct {
+	proposals []Proposal    // replaced, not changed
+	read      fs.FileInfo   // of the file they are from
+	changed   chan struct{} // closed by the next change
+	blocked   map[blockedKey]*Blocked
+}
+
+func newAdvisor(dir string) *advisor { return &advisor{dir: dir, boxes: map[string]*advised{}} }
+
+// of is what is known of a sandbox, under mu.
+func (a *advisor) of(box string) *advised {
+	b := a.boxes[box]
+	if b == nil {
+		b = &advised{changed: make(chan struct{}), blocked: map[blockedKey]*Blocked{}}
+		a.boxes[box] = b
+	}
+	return b
+}
+
+func (a *advisor) isOwner() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.owner
 }
 
 // setOwner returns once no write is going on.
@@ -119,48 +140,62 @@ func (a *advisor) path(box string) string {
 	return filepath.Join(a.dir, hex.EncodeToString(h[:16])+".json")
 }
 
-func (a *advisor) read(box string) ([]Proposal, error) {
-	b, err := os.ReadFile(a.path(box))
+// load is a sandbox's proposals as its file has them, under mu.
+func (a *advisor) load(box string) (*advised, error) {
+	b := a.of(box)
+	info, err := os.Stat(a.path(box))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		b.proposals, b.read = nil, nil
+		return b, nil
 	}
+	if err != nil || b.read != nil && os.SameFile(info, b.read) && info.ModTime().Equal(b.read.ModTime()) {
+		return b, err
+	}
+	text, err := os.ReadFile(a.path(box))
 	if err != nil {
-		return nil, err
+		return b, err
 	}
 	var ps []Proposal
-	return ps, json.Unmarshal(b, &ps)
+	if err := json.Unmarshal(text, &ps); err != nil {
+		return b, err
+	}
+	b.proposals, b.read = ps, info
+	return b, nil
 }
 
-// change keeps what f makes of a sandbox's proposals unless it fails.
-func (a *advisor) change(box string, f func([]Proposal) ([]Proposal, error)) error {
+// change keeps what f makes of a copy of a sandbox's proposals, when it says
+// that it changed them.
+func (a *advisor) change(box string, f func([]Proposal) ([]Proposal, bool, error)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.owner {
 		return errNotOwner
 	}
-	ps, err := a.read(box)
+	b, err := a.load(box)
 	if err != nil {
 		return err
 	}
-	if ps, err = f(ps); err != nil {
+	ps, changed, err := f(slices.Clone(b.proposals))
+	if err != nil || !changed {
 		return err
 	}
-	b, err := json.Marshal(ps)
+	text, err := json.Marshal(ps)
 	if err != nil {
 		return err
 	}
-	if err := save(a.path(box), b); err != nil {
+	if err := save(a.path(box), text); err != nil {
 		return err
 	}
-	close(a.changed)
-	a.changed = make(chan struct{})
+	b.read = nil // read again when needed
+	close(b.changed)
+	b.changed = make(chan struct{})
 	return nil
 }
 
 func (a *advisor) remove(box string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.blocked, box)
+	delete(a.boxes, box)
 	if a.owner {
 		_ = os.Remove(a.path(box))
 	}
@@ -169,76 +204,77 @@ func (a *advisor) remove(box string) {
 // submit adds what is in ops. ids has the ID of each accepted one, that of the
 // same rule when it waits already.
 func (a *advisor) submit(box, intent string, ops []operation) (ids, refused []string, err error) {
-	err = a.change(box, func(ps []Proposal) ([]Proposal, error) {
-		ids, refused = []string{}, []string{}
-		for i, op := range ops {
-			refuse := func(err error) { refused = append(refused, fmt.Sprintf("operation %d: %v", i, err)) }
-			name, rule, err := op.rule()
-			if err != nil {
-				refuse(err)
-				continue
-			}
-			same, _ := json.Marshal(rule)
+	ids, refused = []string{}, []string{}
+	var asked []Proposal
+	for i, op := range ops {
+		name, rule, err := op.rule()
+		if err != nil {
+			refused = append(refused, fmt.Sprintf("operation %d: %v", i, err))
+			continue
+		}
+		asked = append(asked, Proposal{ID: strings.ToLower(rand.Text()), Intent: intent, Name: name, Rule: rule, CreatedAt: time.Now().UTC(), Status: pending})
+	}
+	err = a.change(box, func(ps []Proposal) ([]Proposal, bool, error) {
+		changed := false
+		for _, n := range asked {
 			waiting, id := 0, ""
 			for _, p := range ps {
 				if p.Status == pending {
 					waiting++
-					if b, _ := json.Marshal(p.Rule); bytes.Equal(b, same) {
+					if reflect.DeepEqual(p.Rule, n.Rule) {
 						id = p.ID
 					}
 				}
 			}
-			switch {
-			case id != "":
-			case waiting >= maxPending:
-				refuse(fmt.Errorf("%d proposals already wait for the owner; wait for a decision", waiting))
+			if id == "" && waiting >= maxPending {
+				refused = append(refused, fmt.Sprintf("%s: %d proposals already wait for the owner; wait for a decision", n.Name, waiting))
 				continue
-			default:
-				id = strings.ToLower(rand.Text())
-				ps = append(ps, Proposal{ID: id, Intent: intent, Name: name, Rule: rule, CreatedAt: time.Now().UTC(), Status: pending})
+			}
+			if id == "" {
+				id, changed = n.ID, true
+				ps = append(ps, n)
 			}
 			ids = append(ids, id)
 		}
 		for len(ps) > maxProposals {
-			i := slices.IndexFunc(ps, func(p Proposal) bool { return p.Status != pending })
-			ps = slices.Delete(ps, i, i+1)
+			first := -1
+			for i, p := range ps {
+				if p.Status != pending && (first < 0 || p.DecidedAt.Before(ps[first].DecidedAt)) {
+					first = i
+				}
+			}
+			ps = slices.Delete(ps, first, first+1)
 		}
-		return ps, nil
+		return ps, changed, nil
 	})
 	return ids, refused, err
 }
 
 func (a *advisor) decide(d Decision) error {
-	return a.change(d.Sandbox, func(ps []Proposal) ([]Proposal, error) {
+	return a.change(d.Sandbox, func(ps []Proposal) ([]Proposal, bool, error) {
 		i := slices.IndexFunc(ps, func(p Proposal) bool { return p.ID == d.ID })
 		if i < 0 {
-			return nil, errors.New("no such proposal")
+			return nil, false, errors.New("no such proposal")
 		}
 		p := &ps[i]
 		switch {
 		case p.Status == approved && !d.Approve:
-			return nil, errors.New("the proposal is approved already")
+			return nil, false, errors.New("the proposal is approved already")
 		case d.Approve:
 			p.Status, p.Reason = approved, ""
 		default:
 			p.Status, p.Reason = rejected, plain(d.Reason, maxIntent)
 		}
 		p.DecidedAt = time.Now().UTC()
-		return ps, nil
+		return ps, true, nil
 	})
 }
 
 func (a *advisor) block(box string, host string, port uint16, method, path, reason string) {
-	if len(path) > maxShown {
-		path = strings.ToValidUTF8(path[:maxShown], "") + "…"
-	}
+	host, method, path, reason = plain(host, 253), plain(method, 32), plain(path, maxShown), plain(reason, maxShown)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	all := a.blocked[box]
-	if all == nil {
-		all = map[blockedKey]*Blocked{}
-		a.blocked[box] = all
-	}
+	all := a.of(box).blocked
 	k, now := blockedKey{host, port, method, path}, time.Now().UTC()
 	b := all[k]
 	if b == nil {
@@ -263,7 +299,7 @@ func (a *advisor) denials(box string) []Blocked {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := []Blocked{}
-	for _, b := range a.blocked[box] {
+	for _, b := range a.of(box).blocked {
 		out = append(out, *b)
 	}
 	slices.SortFunc(out, func(x, y Blocked) int {
@@ -275,8 +311,8 @@ func (a *advisor) denials(box string) []Blocked {
 func (a *advisor) proposals(box string) ([]Proposal, <-chan struct{}, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	ps, err := a.read(box)
-	return ps, a.changed, err
+	b, err := a.load(box)
+	return b.proposals, b.changed, err
 }
 
 // advise is http://policy.local, in the form of OpenShell's, on one connection.
@@ -292,6 +328,9 @@ func (s *Server) adviceFor(box string) http.Handler {
 	a := s.advisor
 	answer := func(w http.ResponseWriter, status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
+		if !a.isOwner() {
+			w.Header().Set("Connection", "close") // the next one goes to the netd that is
+		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
 	}
@@ -463,6 +502,9 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 	}
 	sent := o.AddRule.Rule
 	name = plain(cmp.Or(o.AddRule.RuleName, sent.Name, "proposal"), 128)
+	if name == policy.OpenNetworkRuleName {
+		return "", r, errors.New("the rule's name is reserved")
+	}
 	r.Name = name
 	if n := len(sent.Endpoints); n == 0 || n > 20 {
 		return "", r, errors.New("a rule has 1 to 20 endpoints")
@@ -474,12 +516,12 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		r.Binaries = append(r.Binaries, policy.Binary{Path: plain(b.Path, maxShown)})
 	}
 	for _, e := range sent.Endpoints {
+		if len(e.Ports) > 16 || len(e.Rules) > 128 || len(e.DenyRules) > 16 || len(e.AllowedIPs) > 32 || len(e.Path) > maxShown || len(e.Host) > 253 {
+			return "", r, errors.New("too many items for the owner to be shown; combine paths with * or **, or split the rule")
+		}
 		out := policy.Endpoint{Host: e.Host, Port: e.Port, Ports: e.Ports, Path: e.Path, Protocol: strings.ToLower(e.Protocol), AllowedIPs: e.AllowedIPs, AllowEncodedSlash: e.AllowEncodedSlash, AdvisorProposed: true}
 		if out.Host == "" || len(policy.EffectivePorts(out)) == 0 {
 			return "", r, errors.New("an endpoint needs a host and a port")
-		}
-		if len(policy.EffectivePorts(out)) > 16 || len(e.Rules) > 128 || len(e.DenyRules) > 16 || len(e.AllowedIPs) > 32 || len(e.Path) > maxShown || len(e.Host) > 253 {
-			return "", r, errors.New("too many items for the owner to be shown; combine paths with * or **, or split the rule")
 		}
 		shown := append([]string{e.Host, e.Path}, e.AllowedIPs...)
 		for _, a := range e.Rules {
@@ -488,8 +530,11 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		for _, d := range e.DenyRules {
 			shown = append(shown, d.Method, d.Path)
 		}
-		if slices.ContainsFunc(shown, func(s string) bool { return plain(s, len(s)) != s }) {
-			return "", r, errors.New("a host, method, path or address has characters that cannot be shown")
+		// Requests have no others, and the owner could not tell some from those.
+		if slices.ContainsFunc(shown, func(s string) bool {
+			return strings.ContainsFunc(s, func(c rune) bool { return c <= ' ' || c > '~' })
+		}) {
+			return "", r, errors.New("a host, method, path or address has characters other than printable ASCII; use punycode and percent-encoding")
 		}
 		switch strings.ReplaceAll(strings.ToLower(e.Access), "_", "-") {
 		case "":
@@ -505,6 +550,9 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		match := func(m sentMatch) (sentMatch, error) {
 			if m.Method == "" || m.Path == "" || len(m.Method) > 10 || len(m.Path) > maxShown {
 				return m, errors.New("a rule needs a method and a path, which the owner can be shown")
+			}
+			if m.Path[0] != '/' && m.Path[0] != '*' {
+				return m, errors.New("a path starts with / or *")
 			}
 			return m, nil
 		}
