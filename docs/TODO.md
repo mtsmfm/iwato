@@ -91,7 +91,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] `internal/policy`: `credential_signing` (SigV4) is not part of the decision yet; same change
 - [ ] Show the parts of a sandbox's policy the native runtime drops (`policy.Dropped`), so that the owner can allow them again; with the cutover
 - [ ] `iwato-netd`: end connections whose server is gone (TCP keepalive) or takes no data for long (`TCP_USER_TIMEOUT`), and bound each sandbox's connections, since the relay has no timeout
-- [ ] Put `iwato-init` in its volume from the host (`iwato-init install`), and `/etc/iwato-init.json` in the container
+- [ ] Carry `iwato-init` in the exes (as `internal/termbin` does `iwato-entrypoint`) for `internal/runtimeinstall`; with the cutover
 - [ ] Firefox and Chromium keep CAs of their own (NSS): add the sandbox's; with the cutover
 
 ## On hold

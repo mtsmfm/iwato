@@ -19,7 +19,6 @@ import (
 // The runtime volume (RuntimeDir) holds versions/<build id>/iwato-init and
 // current, a relative link to the version sandboxes start with.
 const (
-	RuntimeDir = "/.iwato"
 	binaryName = "iwato-init"
 	tmpPrefix  = ".tmp-"
 )
