@@ -7,7 +7,8 @@
 //	boot (PID 1, root)    readies the container, starts workload, execs relay
 //	workload -> termd     the sandbox's user, with the write and system call
 //	                      limits: terminals, files and ports (internal/termd)
-//	relay (PID 1)         RelayID: waits for termd, stops it on SIGTERM
+//	relay (PID 1)         RelayID: names and outbound connections, to netd;
+//	                      waits for termd, stops it on SIGTERM
 //	bridge                BridgeID: an exec of Iwato's, to termd's socket
 //
 // Nothing of the image runs before the limits are in place.
@@ -15,6 +16,8 @@ package sandboxinit
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +36,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"iwato/internal/netproto"
 	"iwato/internal/rootsftp"
 	"iwato/internal/termd"
 )
@@ -47,8 +51,12 @@ const (
 	envFile    = userDir + "/env.sh"
 )
 
-// reservedPorts are the relay's, on every address.
+// reservedPorts are the relay's: 80 and 443 on every address.
 var reservedPorts = []uint16{53, 80, 443}
+
+// relayFiles is the number of the first file the relay inherits, far from
+// those the Go runtime has open when boot execs it.
+const relayFiles = 100
 
 // Main runs one command of iwato-init.
 func Main(args []string) error {
@@ -102,6 +110,7 @@ type options struct {
 	id       Identity
 	writable pathList
 	shell    string
+	network  bool
 	child    int
 }
 
@@ -114,6 +123,7 @@ func parse(cmd string, args []string) (options, error) {
 	f.StringVar(&o.id.Home, "home", "/home/dev", "the user's home")
 	f.Var(&o.writable, "writable", "another folder the user may write to (repeated)")
 	f.StringVar(&o.shell, "shell", "", "(from boot)")
+	f.BoolVar(&o.network, "network", false, "(from boot)")
 	f.IntVar(&o.child, "child", 0, "(from boot)")
 	if err := f.Parse(args); err != nil {
 		return o, err
@@ -131,6 +141,9 @@ func parse(cmd string, args []string) (options, error) {
 
 func (o options) args(cmd string) []string {
 	a := []string{cmd, "-user", o.id.User, "-uid", strconv.Itoa(o.id.UID), "-gid", strconv.Itoa(o.id.GID), "-home", o.id.Home, "-shell", o.shell}
+	if o.network {
+		a = append(a, "-network")
+	}
 	for _, p := range o.writable {
 		a = append(a, "-writable", p)
 	}
@@ -167,6 +180,24 @@ func boot(args []string) error {
 	if err := makeRunDir(o.id, self); err != nil {
 		return err
 	}
+	config, err := readConfig(ConfigPath, 0)
+	if err != nil {
+		return err
+	}
+	var files []*os.File // the relay's, after stopW
+	if config != nil {
+		o.network = true
+		if err := installCA(config.CA, systemBundles, caFile, bundleFile); err != nil {
+			return err
+		}
+		if files, err = listenNetwork(*config); err != nil {
+			return err
+		}
+		// In place: the engine mounts the file.
+		if err := os.WriteFile("/etc/resolv.conf", []byte("nameserver 127.0.0.53\n"), 0o644); err != nil {
+			return err
+		}
+	}
 	sock, err := listenRoot(socketPath, BridgeID)
 	if err != nil {
 		return err
@@ -190,14 +221,91 @@ func boot(args []string) error {
 	if err := dropTo(RelayID, RelayID); err != nil {
 		return err
 	}
-	if err := unix.Dup3(int(stopW.Fd()), 3, 0); err != nil && !errors.Is(err, unix.EINVAL) {
-		return err
-	} else if err != nil { // it is 3 already
-		if _, err := unix.FcntlInt(3, unix.F_SETFD, 0); err != nil {
+	for i, f := range append([]*os.File{stopW}, files...) {
+		if fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD, relayFiles+i); err != nil {
 			return err
+		} else if fd != relayFiles+i {
+			return fmt.Errorf("file %d is taken", relayFiles+i)
 		}
 	}
-	return unix.Exec(self, []string{self, "relay", "-child", strconv.Itoa(child.Process.Pid)}, []string{})
+	args = []string{self, "relay", "-child", strconv.Itoa(child.Process.Pid)}
+	if o.network {
+		args = append(args, "-network")
+	}
+	return unix.Exec(self, args, []string{})
+}
+
+// listenNetwork opens the relay's files: its config, then its sockets.
+func listenNetwork(c Config) ([]*os.File, error) {
+	configR, configW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(relayConfig{Sandbox: c.Sandbox, Secret: c.Secret, Run: rand.Text()})
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 4096 { // what a pipe takes with no reader yet
+		return nil, errors.New("the sandbox's id or secret is too long")
+	}
+	if _, err := configW.Write(b); err != nil {
+		return nil, err
+	}
+	configW.Close()
+	files := []*os.File{configR}
+	udp, err := net.ListenPacket("udp4", dnsAddr)
+	if err != nil {
+		return nil, err
+	}
+	f, err := udp.(*net.UDPConn).File()
+	if err != nil {
+		return nil, err
+	}
+	udp.Close()
+	files = append(files, f)
+	for _, addr := range []string{dnsAddr, "0.0.0.0:80", "0.0.0.0:443", proxyAddr} {
+		ln, err := net.Listen("tcp4", addr)
+		if err != nil {
+			return nil, err
+		}
+		if f, err = ln.(*net.TCPListener).File(); err != nil {
+			return nil, err
+		}
+		ln.Close()
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// serveNetwork serves what listenNetwork opened.
+func serveNetwork() error {
+	file := func(i int) *os.File { return os.NewFile(uintptr(relayFiles+1+i), "network") }
+	config := file(0)
+	var c relayConfig
+	err := json.NewDecoder(config).Decode(&c)
+	config.Close()
+	if err != nil {
+		return err
+	}
+	n := newNetwork(openNetd(netproto.SocketPath, NetdID, c))
+	f := file(1)
+	udp, err := net.FilePacketConn(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	go n.names.serveUDP(udp)
+	resolve := func(c *net.TCPConn) { n.names.serveTCP(c) }
+	for i, serve := range []func(*net.TCPConn){resolve, n.transparent, n.transparent, n.proxy} {
+		f := file(2 + i)
+		ln, err := net.FileListener(f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		go n.accept(ln, serve)
+	}
+	return nil
 }
 
 // noCoreDumps: WSLc pipes every dump to a file on the Windows host whatever
@@ -290,7 +398,11 @@ func workload(args []string) error {
 
 // environ is the image's environment as the user's.
 func (o options) environ(image []string) []string {
-	set := []string{"HOME=" + o.id.Home, "USER=" + o.id.User, "LOGNAME=" + o.id.User, "SHELL=" + o.shell}
+	var set []string
+	if o.network {
+		set = append(set, trustEnv...)
+	}
+	set = append(set, "HOME="+o.id.Home, "USER="+o.id.User, "LOGNAME="+o.id.User, "SHELL="+o.shell)
 	path := false
 	out := slices.DeleteFunc(slices.Clone(image), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -350,14 +462,18 @@ func relay(args []string) error {
 	if err != nil {
 		return err
 	}
-	unix.CloseOnExec(3)
 	if err := checkSelf(RelayID, RelayID, false); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	return supervise(o.child, os.NewFile(3, "stop"), stopped, ended)
+	if o.network {
+		if err := serveNetwork(); err != nil {
+			return err
+		}
+	}
+	return supervise(o.child, os.NewFile(relayFiles, "stop"), stopped, ended)
 }
 
 func supervise(child int, stop io.Closer, stopped, ended <-chan os.Signal) error {

@@ -22,6 +22,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "fake-netd" {
+		println(fakeNetd().Error())
+		os.Exit(1)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "limited" {
 		runtime.LockOSThread()
 		if err := errors.Join(noNewPrivs(), restrictWrites(append([]string{os.Args[2]}, devices()...))); err != nil {

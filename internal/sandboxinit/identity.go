@@ -120,12 +120,7 @@ func readTable(path string) ([]string, error) {
 }
 
 func writeTable(path string, lines []string) error {
-	tmp := path + ".iwato"
-	_ = os.Remove(tmp)
-	if err := writeSynced(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return replaceFile(path, []byte(strings.Join(lines, "\n")+"\n"))
 }
 
 // ensureHome makes the home the user's own. Only the folder itself: a new
