@@ -82,12 +82,8 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 	if host == "policy.local" || (isIP && ipAddr == netip.MustParseAddr("127.0.0.55")) {
 		return ConnectDecision{Reason: "reserved_policy_local"}
 	}
-	if isIP {
-		for _, fb := range s.forbiddenAddrs {
-			if fb.Port() == in.Port && (fb.Addr().Unmap() == ipAddr.Unmap() || (fb.Addr().Unmap().IsLoopback() && ipAddr.Unmap().IsLoopback())) {
-				return ConnectDecision{Reason: "protected_iwato_port"}
-			}
-		}
+	if isIP && isForbiddenAddr(ipAddr, in.Port, s.forbiddenAddrs) {
+		return ConnectDecision{Reason: "protected_iwato_port"}
 	}
 
 	// A host any rule names never falls through to the open network.
@@ -124,7 +120,7 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 	}
 
 	// Unowned domain fallback: OpenNetwork permits ports 80 and 443 anonymously, subject to Host Guard.
-	if s.openNetwork && (in.Port == 80 || in.Port == 443) {
+	if s.openNetwork && !named && (in.Port == 80 || in.Port == 443) {
 		return ConnectDecision{
 			Allowed:             true,
 			Host:                host,
@@ -140,17 +136,20 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 	return ConnectDecision{Reason: "no_matching_rule", Host: host, Port: in.Port}
 }
 
-// endpointsFor returns the endpoints covering a destination, and whether they
-// name the host. The hostless rules (allowed_ips only) apply to IP literals no
+// endpointsFor returns the endpoints covering a destination, and whether any
+// rule names the host, on whatever port. The hostless rules (allowed_ips only) apply to IP literals no
 // rule names.
 func (s *Snapshot) endpointsFor(host string, ip netip.Addr, port uint16, binary string) (eps []compiledEndpoint, named bool) {
 	for _, ce := range s.hostEndpoints {
-		if ce.hostMatcher.Match(host) && ce.matchesPortAndBinary(port, binary) {
-			eps = append(eps, ce)
+		if ce.hostMatcher.Match(host) {
+			named = true
+			if ce.matchesPortAndBinary(port, binary) {
+				eps = append(eps, ce)
+			}
 		}
 	}
-	if len(eps) > 0 || !ip.IsValid() {
-		return eps, len(eps) > 0
+	if named || !ip.IsValid() {
+		return eps, named
 	}
 	for _, ce := range s.ipEndpoints {
 		if len(ce.explicitAllowedIPs) > 0 && ce.matchesPortAndBinary(port, binary) &&
@@ -189,13 +188,9 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 		base.Reason = "reserved_policy_local"
 		return base
 	}
-	if isIP {
-		for _, fb := range s.forbiddenAddrs {
-			if fb.Port() == in.Port && (fb.Addr().Unmap() == ipAddr.Unmap() || (fb.Addr().Unmap().IsLoopback() && ipAddr.Unmap().IsLoopback())) {
-				base.Reason = "protected_iwato_port"
-				return base
-			}
-		}
+	if isIP && isForbiddenAddr(ipAddr, in.Port, s.forbiddenAddrs) {
+		base.Reason = "protected_iwato_port"
+		return base
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
@@ -218,7 +213,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 			base.Reason = "direct_ip_denied"
 			return base
 		}
-		if s.openNetwork && (in.Port == 80 || in.Port == 443) {
+		if s.openNetwork && !named && (in.Port == 80 || in.Port == 443) {
 			base.Allowed = true
 			base.NeedsHostGuardCheck = true
 			base.Protocol = ProtoREST
@@ -256,52 +251,37 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 		}
 	}
 
-	var candidates []compiledEndpoint
-	slashDenied := false
+	// 2. Narrow to the endpoints that inspect this request. An uninspected one
+	// adds no L7 allow where an inspected one covers the path (ADR 0051), and a
+	// broad REST rule does not bypass a more specific GraphQL, MCP or JSON-RPC one.
+	inspected := slices.ContainsFunc(onPath, func(ce compiledEndpoint) bool { return ce.protocol != ProtoNone })
+	maxSpec := -1
 	for _, ce := range onPath {
-		if isWS && ce.protocol != ProtoWebSocket && ce.protocol != ProtoNone || !isWS && ce.protocol == ProtoWebSocket {
-			continue
+		if !isWS && ce.isSpecialized() {
+			maxSpec = max(maxSpec, ce.pathSpecificity)
 		}
-		if hasEncodedSlash(reqPath) && !ce.allowEncodedSlash {
-			slashDenied = true
-			continue
-		}
-		candidates = append(candidates, ce)
 	}
+	candidates := slices.DeleteFunc(onPath, func(ce compiledEndpoint) bool {
+		return ce.protocol == ProtoNone && inspected ||
+			ce.protocol != ProtoNone && isWS != (ce.protocol == ProtoWebSocket) ||
+			!ce.isSpecialized() && ce.pathSpecificity < maxSpec
+	})
 	if len(candidates) == 0 {
-		switch {
-		case slashDenied:
-			base.Reason = "encoded_slash_denied"
-		case isWS:
+		base.Reason = "path_not_permitted"
+		if isWS {
 			base.Reason = "websocket_not_permitted"
-		default:
-			base.Reason = "path_not_permitted"
 		}
 		return base
 	}
-
-	// If a specialized L7 protocol contract (MCP, GraphQL, JSON-RPC) matches at
-	// strictly higher path specificity than generic REST endpoints (e.g. /graphql
-	// vs /** on api.github.com, or /v2/mcp/** vs /** on an MCP host), restrict
-	// evaluation to the specialized protocol contract so broad REST rules cannot
-	// bypass GraphQL/MCP inspection.
-	if !isWS {
-		maxSpec := -1
-		for _, ce := range candidates {
-			if ce.isSpecialized() {
-				maxSpec = max(maxSpec, ce.pathSpecificity)
-			}
-		}
-		if maxSpec >= 0 {
-			candidates = slices.DeleteFunc(candidates, func(ce compiledEndpoint) bool {
-				return !ce.isSpecialized() && ce.pathSpecificity < maxSpec
-			})
+	if hasEncodedSlash(reqPath) {
+		candidates = slices.DeleteFunc(candidates, func(ce compiledEndpoint) bool { return !ce.allowEncodedSlash })
+		if len(candidates) == 0 {
+			base.Reason = "encoded_slash_denied"
+			return base
 		}
 	}
 
-	// 2. OR-sum of Allows. If multiple endpoints allow the request, prefer a
-	// bound credentialed endpoint when unambigous; refuse if two allowing
-	// endpoints bind different providers on the exact same request.
+	// 3. OR-sum of Allows.
 	var allowing []compiledEndpoint
 	var lastDenyReason string
 	for _, ce := range candidates {
@@ -320,23 +300,20 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 		return base
 	}
 
-	boundProvider := ""
-	for _, ce := range allowing {
-		if ce.boundProvider == "" {
-			continue
-		}
-		if boundProvider != "" && boundProvider != ce.boundProvider {
-			base.Reason = fmt.Sprintf("conflicting_provider_bindings: %s vs %s", boundProvider, ce.boundProvider)
-			return base
-		}
-		boundProvider = ce.boundProvider
-	}
-
+	// The most specific allowing endpoint decides the credential (ADR 0022); at
+	// equal specificity a bound one goes first, and two providers conflict.
 	chosen := allowing[0]
-	for _, ce := range allowing {
-		if ce.boundProvider != "" {
+	for _, ce := range allowing[1:] {
+		switch {
+		case ce.pathSpecificity > chosen.pathSpecificity,
+			ce.pathSpecificity == chosen.pathSpecificity && chosen.boundProvider == "":
 			chosen = ce
-			break
+		}
+	}
+	for _, ce := range allowing {
+		if ce.pathSpecificity == chosen.pathSpecificity && ce.boundProvider != "" && ce.boundProvider != chosen.boundProvider {
+			base.Reason = fmt.Sprintf("conflicting_provider_bindings: %s vs %s", chosen.boundProvider, ce.boundProvider)
+			return base
 		}
 	}
 
@@ -355,7 +332,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	base.Protocol = chosen.protocol
 	base.CredentialMode = credentialModeFor(named)
 	if named {
-		base.BoundProvider = boundProvider
+		base.BoundProvider = chosen.boundProvider
 	}
 	base.MatchedRule = chosen.ruleName
 	for _, ce := range allowing {
@@ -398,7 +375,7 @@ func endpointDeniesRequest(ce *compiledEndpoint, in RequestInput, method, reqPat
 	switch ce.protocol {
 	case ProtoGraphQL:
 		if method == "POST" || (method == "GET" && strings.Contains(in.RawQuery, "query=")) {
-			ops, err := ExtractGraphQLOperations(method, in.Headers.Get("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
+			ops, err := ExtractGraphQLOperations(method, in.Headers.Values("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
 			if err != nil {
 				return true, "invalid_graphql: " + err.Error()
 			}
@@ -422,7 +399,7 @@ func endpointDeniesRequest(ce *compiledEndpoint, in RequestInput, method, reqPat
 					continue
 				}
 				for _, dr := range ce.denies {
-					if matchJSONRPCRule(dr, reqPath, call) {
+					if matchJSONRPCRule(ce, dr, reqPath, call, true) {
 						return true, "explicit_deny"
 					}
 				}
@@ -431,6 +408,9 @@ func endpointDeniesRequest(ce *compiledEndpoint, in RequestInput, method, reqPat
 		}
 	}
 	for _, dr := range ce.denies {
+		if len(dr.params) > 0 && (ce.protocol == ProtoMCP || ce.protocol == ProtoJSONRPC) {
+			continue // about calls: this request (an event stream, a session's end) has none
+		}
 		if matchPlainRule(dr, method, reqPath, queryVals, queryErr, true) {
 			return true, "explicit_deny"
 		}
@@ -491,7 +471,7 @@ func endpointAllowsRequest(ce *compiledEndpoint, in RequestInput, method, reqPat
 				return true, ""
 			}
 		}
-		ops, err := ExtractGraphQLOperations(method, in.Headers.Get("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
+		ops, err := ExtractGraphQLOperations(method, in.Headers.Values("Content-Type"), in.RawQuery, in.Body, ce.graphqlMaxBodyBytes, ce.graphqlPersisted, ce.persistedQueriesMode)
 		if err != nil {
 			return false, "invalid_graphql: " + err.Error()
 		}
@@ -548,7 +528,7 @@ func endpointAllowsRequest(ce *compiledEndpoint, in RequestInput, method, reqPat
 			}
 			matched := false
 			for _, ar := range ce.allows {
-				if matchJSONRPCRule(ar, reqPath, call) {
+				if matchJSONRPCRule(ce, ar, reqPath, call, false) {
 					matched = true
 					break
 				}
@@ -667,7 +647,7 @@ func mcpCallAllowed(ce *compiledEndpoint, reqPath string, call JSONRPCCall) bool
 			return true
 		}
 		for _, ar := range ce.allows {
-			if matchJSONRPCRule(ar, reqPath, call) {
+			if matchJSONRPCRule(ce, ar, reqPath, call, false) {
 				return true
 			}
 		}
@@ -680,27 +660,39 @@ func mcpCallAllowed(ce *compiledEndpoint, reqPath string, call JSONRPCCall) bool
 		return true
 	}
 	for _, ar := range ce.allows {
-		if matchJSONRPCRule(ar, reqPath, call) {
+		if matchJSONRPCRule(ce, ar, reqPath, call, false) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchJSONRPCRule(r compiledL7Rule, reqPath string, call JSONRPCCall) bool {
-	wantMethod := r.rawMethod
-	if r.command != "" && wantMethod == "" {
-		wantMethod = r.command
+func matchJSONRPCRule(ce *compiledEndpoint, r compiledL7Rule, reqPath string, call JSONRPCCall, deny bool) bool {
+	switch {
+	case r.rawMethod == "":
+		if !deny {
+			return false
+		}
+	case ce.protocol == ProtoJSONRPC:
+		if r.rawMethod != "*" && r.rawMethod != call.Method {
+			return false
+		}
+	case !r.rpcMethod.Match(call.Method):
+		return false
 	}
-	if wantMethod != "" && wantMethod != "*" && wantMethod != call.Method {
+	// A server's own MCP methods are allowed only by their exact name.
+	if !deny && ce.protocol == ProtoMCP && r.rawMethod != call.Method && !MCPCoreMethods[call.Method] && call.Method != "tools/call" {
 		return false
 	}
 	if r.hasPath && !r.path.Match(reqPath) {
 		return false
 	}
 	for k, ms := range r.params {
-		val, exists := call.Params[k]
-		if !exists || !matchAny(ms, val) {
+		val, ok := call.Params[k]
+		if !ok && deny && (call.ParamsUnreadable || call.Unreadable[k]) {
+			continue
+		}
+		if !ok || !matchAny(ms, val) {
 			return false
 		}
 	}

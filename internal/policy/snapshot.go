@@ -42,11 +42,10 @@ type compiledEndpoint struct {
 	access                       AccessPreset
 	allows                       []compiledL7Rule
 	denies                       []compiledL7Rule
-	explicitAllowedIPs           []netip.Prefix // non-empty only when explicitly granted (not AdvisorProposed / OpenNetwork)
+	explicitAllowedIPs           []netip.Prefix
 	allowEncodedSlash            bool
 	websocketCredentialRewrite   bool
 	requestBodyCredentialRewrite bool
-	allowUninspectedCredentials  bool
 	persistedQueriesMode         string
 	graphqlPersisted             map[string]GraphQLOperation
 	graphqlMaxBodyBytes          uint32
@@ -55,12 +54,12 @@ type compiledEndpoint struct {
 	mcpStrictToolNames           bool
 	mcpAllowAllKnownMethods      bool
 	boundProvider                string
-	advisorProposed              bool
 }
 
 type compiledL7Rule struct {
-	rawMethod     string // original case-preserved method for JSON-RPC / MCP
-	method        string // uppercase or "*" or "" for HTTP / WebSocket
+	rawMethod     string      // JSON-RPC and MCP method, in its own case
+	rpcMethod     PathMatcher // rawMethod as MCP's glob
+	method        string      // uppercase or "*" or "" for HTTP / WebSocket
 	hasPath       bool
 	path          PathMatcher
 	command       string
@@ -89,7 +88,7 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 			snap.openNetwork = true
 			continue
 		}
-		anyBin := len(r.Binaries) == 0
+		anyBin := false // without binaries no program is allowed, as in OpenShell
 		var binMatchers []PathMatcher
 		for _, b := range r.Binaries {
 			if b.Path == "" || b.Path == "/**" || b.Path == "**" {
@@ -126,13 +125,10 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 				allowEncodedSlash:            e.AllowEncodedSlash,
 				websocketCredentialRewrite:   e.WebsocketCredentialRewrite,
 				requestBodyCredentialRewrite: e.RequestBodyCredentialRewrite,
-				allowUninspectedCredentials:  e.AllowUninspectedCredentials,
 				persistedQueriesMode:         strings.ToLower(strings.TrimSpace(e.PersistedQueries)),
 				graphqlMaxBodyBytes:          e.GraphqlMaxBodyBytes,
 				jsonRPCMaxBodyBytes:          e.JSONRPCMaxBodyBytes,
 				mcpStrictToolNames:           true,
-				mcpAllowAllKnownMethods:      true,
-				advisorProposed:              e.AdvisorProposed,
 			}
 			if e.CredentialBinding != nil {
 				ce.boundProvider = strings.TrimSpace(e.CredentialBinding.Provider)
@@ -149,12 +145,17 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 				ce.endpointPath = pm
 				ce.pathSpecificity = countPathSpecificity(e.Path)
 			}
-			if len(e.AllowedIPs) > 0 && !e.AdvisorProposed {
+			if len(e.AllowedIPs) > 0 {
 				prefixes, err := ParseAllowedPrefixes(e.AllowedIPs)
 				if err != nil {
 					return nil, fmt.Errorf("rule %s endpoints[%d]: %w", ruleName, idx, err)
 				}
 				ce.explicitAllowedIPs = prefixes
+			}
+			// Writing a rule for an IP address grants that address, private or not;
+			// approving a proposal for one does not (as OpenShell).
+			if _, isIP, ip, err := NormalizeHost(e.Host); err == nil && isIP && !e.AdvisorProposed {
+				ce.explicitAllowedIPs = append(ce.explicitAllowedIPs, netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()))
 			}
 			if len(e.GraphqlPersistedQueries) > 0 {
 				ce.graphqlPersisted = make(map[string]GraphQLOperation, len(e.GraphqlPersistedQueries))
@@ -165,8 +166,6 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 			if e.Mcp != nil {
 				if len(e.Mcp.Versions) > 0 {
 					ce.mcpVersions = slices.Clone(e.Mcp.Versions)
-				} else {
-					ce.mcpVersions = slices.Clone(DefaultPinnedMCPVersions)
 				}
 				if e.Mcp.StrictToolNames != nil {
 					ce.mcpStrictToolNames = *e.Mcp.StrictToolNames
@@ -174,22 +173,23 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 				if e.Mcp.AllowAllKnownMcpMethods != nil {
 					ce.mcpAllowAllKnownMethods = *e.Mcp.AllowAllKnownMcpMethods
 				}
-			} else if proto == ProtoMCP {
-				ce.mcpVersions = slices.Clone(DefaultPinnedMCPVersions)
+			}
+			if proto == ProtoMCP && len(ce.mcpVersions) == 0 {
+				ce.mcpVersions = []string{"2025-11-25"} // OpenShell's default
 			}
 
 			for rIdx, lr := range e.Rules {
 				if lr.Allow == nil {
 					continue
 				}
-				cr, err := compileL7Match(*lr.Allow)
+				cr, err := compileL7Match(*lr.Allow, proto)
 				if err != nil {
 					return nil, fmt.Errorf("rule %s endpoints[%d] rules[%d]: %w", ruleName, idx, rIdx, err)
 				}
 				ce.allows = append(ce.allows, cr)
 			}
 			for dIdx, dr := range e.DenyRules {
-				cr, err := compileL7Match(L7Allow(dr))
+				cr, err := compileL7Match(L7Allow(dr), proto)
 				if err != nil {
 					return nil, fmt.Errorf("rule %s endpoints[%d] deny_rules[%d]: %w", ruleName, idx, dIdx, err)
 				}
@@ -206,8 +206,7 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, er
 	return snap, nil
 }
 
-func (s *Snapshot) Revision() uint64     { return s.revision }
-func (s *Snapshot) HasOpenNetwork() bool { return s.openNetwork }
+func (s *Snapshot) Revision() uint64 { return s.revision }
 
 func parseInspectProtocol(raw string) (InspectProtocol, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -228,7 +227,7 @@ func parseInspectProtocol(raw string) (InspectProtocol, error) {
 	}
 }
 
-func compileL7Match(a L7Allow) (compiledL7Rule, error) {
+func compileL7Match(a L7Allow, proto InspectProtocol) (compiledL7Rule, error) {
 	rawM := strings.TrimSpace(a.Method)
 	cr := compiledL7Rule{
 		rawMethod:     rawM,
@@ -237,6 +236,22 @@ func compileL7Match(a L7Allow) (compiledL7Rule, error) {
 		operationType: strings.ToLower(strings.TrimSpace(a.OperationType)),
 	}
 	var err error
+	if proto == ProtoMCP || proto == ProtoJSONRPC {
+		if _, tool := a.Params["name"]; rawM == "" && tool && proto == ProtoMCP {
+			cr.rawMethod, cr.method = "tools/call", "TOOLS/CALL" // "tool: NAME"
+		}
+		if proto == ProtoJSONRPC && cr.rawMethod != "*" && strings.ContainsAny(cr.rawMethod, "*?[") {
+			return compiledL7Rule{}, fmt.Errorf("JSON-RPC method %q: only a name or * is supported", cr.rawMethod)
+		}
+		for k := range a.Params {
+			if strings.Contains(k, ".") {
+				return compiledL7Rule{}, fmt.Errorf("params %q: nested params are not supported", k)
+			}
+		}
+		if cr.rpcMethod, err = CompileRuleGlob(cr.rawMethod, '.'); err != nil {
+			return compiledL7Rule{}, err
+		}
+	}
 	if name := strings.TrimSpace(a.OperationName); name != "" {
 		if cr.operationName, err = compileValueGlobs([]string{name}); err != nil {
 			return compiledL7Rule{}, err
@@ -278,6 +293,7 @@ func compileMatchers(in map[string]QueryMatcher) (map[string][]PathMatcher, erro
 	return out, nil
 }
 
+// countPathSpecificity is OpenShell's route rank.
 func countPathSpecificity(p string) int {
 	n := 0
 	for _, r := range p {

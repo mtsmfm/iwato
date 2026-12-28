@@ -280,8 +280,6 @@ func CompileHostGlob(pattern string) HostMatcher {
 	return HostMatcher{raw: p, isWild: true, tokens: toks}
 }
 
-func (m HostMatcher) Empty() bool { return m.raw == "" }
-
 func (m HostMatcher) Match(host string) bool {
 	if m.raw == "" {
 		return false

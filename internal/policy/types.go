@@ -121,15 +121,14 @@ type Profile struct {
 // ProfileCredential defines one named secret or attribute of a Profile and the
 // HTTP/JSON slot where handles for it are resolved.
 type ProfileCredential struct {
-	Name         string
-	Description  string
-	EnvVars      []string
-	Required     bool
-	AuthStyle    string // "bearer", "header", "basic", ""
-	HeaderName   string
-	QueryParam   string
-	PathTemplate string
-	Refresh      *RefreshSpec
+	Name        string
+	Description string
+	EnvVars     []string
+	Required    bool
+	AuthStyle   string // "bearer", "header", "basic", ""
+	HeaderName  string
+	QueryParam  string
+	Refresh     *RefreshSpec
 }
 
 // RefreshSpec describes OAuth or token refresh parameters on a ProfileCredential.

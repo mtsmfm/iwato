@@ -12,9 +12,8 @@ import (
 
 var ErrInvalidJSONRPC = errors.New("invalid JSON-RPC / MCP payload")
 
-// MCPCoreMethods are the baseline read/session MCP methods permitted when an
-// MCP endpoint enables allow_all_known_mcp_methods (default true when a
-// tools/call rule is present).
+// MCPCoreMethods are the methods an MCP endpoint permits with
+// allow_all_known_mcp_methods. tools/call always needs a rule.
 var MCPCoreMethods = map[string]bool{
 	"initialize":                       true,
 	"ping":                             true,
@@ -40,16 +39,15 @@ var mcpParamFields = []string{"name", "arguments", "uri", "cursor", "level", "re
 // MCP-Protocol-Version header.
 const DefaultMCPProtocolVersion = "2025-03-26"
 
-// DefaultPinnedMCPVersions is the default version allowlist when MCPOptions
-// omits explicit Versions.
-var DefaultPinnedMCPVersions = []string{"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
-
 // JSONRPCCall represents one parsed JSON-RPC 2.0 request, notification, or
 // client response item.
 type JSONRPCCall struct {
 	IsResponse bool
 	Method     string
 	Params     map[string]string // top-level scalar string/number/bool params (e.g. "name" for tools/call)
+
+	Unreadable       map[string]bool // params that are objects, arrays or null
+	ParamsUnreadable bool            // params is not an object
 }
 
 // ParseJSONRPCPayload validates a JSON-RPC 2.0 HTTP body (single object or
@@ -130,7 +128,7 @@ func ParseJSONRPCPayload(body []byte, maxBytes uint32) ([]JSONRPCCall, error) {
 		if err := json.Unmarshal(rawMethod, &method); err != nil || strings.TrimSpace(method) == "" {
 			return nil, fmt.Errorf("%w: item %d invalid method", ErrInvalidJSONRPC, i)
 		}
-		params := map[string]string{}
+		call := JSONRPCCall{Method: method, Params: map[string]string{}, Unreadable: map[string]bool{}}
 		if rawParams, ok := obj["params"]; ok && len(bytes.TrimSpace(rawParams)) > 0 && string(bytes.TrimSpace(rawParams)) != "null" {
 			var pmap map[string]json.RawMessage
 			if err := json.Unmarshal(rawParams, &pmap); err == nil {
@@ -139,12 +137,16 @@ func ParseJSONRPCPayload(body []byte, maxBytes uint32) ([]JSONRPCCall, error) {
 				}
 				for k, rv := range pmap {
 					if s, ok := jsonScalarToString(rv); ok {
-						params[k] = s
+						call.Params[k] = s
+					} else {
+						call.Unreadable[k] = true
 					}
 				}
+			} else {
+				call.ParamsUnreadable = true
 			}
 		}
-		calls = append(calls, JSONRPCCall{Method: method, Params: params})
+		calls = append(calls, call)
 	}
 	return calls, nil
 }

@@ -3,17 +3,54 @@ package policy
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
-func TestAllRepoPresetsAndProfilesCompileAndRoundTrip(t *testing.T) {
+// parsePreset reads a preset as internal/app does, without its checks.
+func parsePreset(data []byte, params map[string]string) (string, map[string]Rule, error) {
+	text := string(data)
+	for k, v := range params {
+		text = strings.ReplaceAll(text, "${"+k+"}", v)
+	}
+	var doc struct {
+		ID              string
+		NetworkPolicies map[string]struct {
+			Endpoints []yamlEndpointDoc
+			Binaries  []yamlBinaryDoc
+		} `yaml:"network_policies"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return "", nil, err
+	}
+	out := map[string]Rule{}
+	for key, d := range doc.NetworkPolicies {
+		r := Rule{Name: key}
+		for _, b := range d.Binaries {
+			r.Binaries = append(r.Binaries, Binary(b))
+		}
+		for _, ed := range d.Endpoints {
+			ep, err := ed.toEndpoint()
+			if err != nil {
+				return "", nil, err
+			}
+			r.Endpoints = append(r.Endpoints, ep)
+		}
+		out[key] = r
+	}
+	return doc.ID, out, nil
+}
+
+func TestAllRepoPresetsAndProfilesCompile(t *testing.T) {
 	combined := map[string]Rule{}
 
 	presetFiles, err := filepath.Glob("../../presets/*.yaml")
@@ -25,15 +62,15 @@ func TestAllRepoPresetsAndProfilesCompileAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		meta, rules, err := ParsePresetYAML(raw, map[string]string{"repo": "owner/repo"})
+		id, rules, err := parsePreset(raw, map[string]string{"repo": "owner/repo"})
 		if err != nil {
-			t.Fatalf("ParsePresetYAML(%s): %v", path, err)
+			t.Fatalf("parsePreset(%s): %v", path, err)
 		}
-		if meta.ID == "" {
+		if id == "" {
 			t.Fatalf("%s: empty preset id", path)
 		}
 		for k, r := range rules {
-			combined["preset_"+meta.ID+"_"+k] = r
+			combined["preset_"+id+"_"+k] = r
 		}
 	}
 
@@ -46,15 +83,15 @@ func TestAllRepoPresetsAndProfilesCompileAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		meta, rules, err := ParsePresetYAML(raw, map[string]string{"provider": "my-prov"})
+		id, rules, err := parsePreset(raw, map[string]string{"provider": "my-prov"})
 		if err != nil {
-			t.Fatalf("ParsePresetYAML(%s): %v", path, err)
+			t.Fatalf("parsePreset(%s): %v", path, err)
 		}
 		for k, r := range rules {
 			for i := range r.Endpoints {
 				r.Endpoints[i].CredentialBinding = &CredentialBinding{Provider: "my-prov"}
 			}
-			combined["prov_"+meta.ID+"_"+k] = r
+			combined["prov_"+id+"_"+k] = r
 		}
 	}
 
@@ -82,30 +119,6 @@ func TestAllRepoPresetsAndProfilesCompileAndRoundTrip(t *testing.T) {
 	}
 	if snap.Revision() != 42 {
 		t.Fatalf("Revision=%d, want 42", snap.Revision())
-	}
-
-	// Verify canonical YAML round-trip across all combined rules.
-	y1, err := EncodePolicyYAML(3, combined)
-	if err != nil {
-		t.Fatalf("EncodePolicyYAML(1): %v", err)
-	}
-	d1, err := ParsePolicyYAML(y1)
-	if err != nil {
-		t.Fatalf("ParsePolicyYAML(1): %v", err)
-	}
-	y2, err := EncodePolicyYAML(3, d1)
-	if err != nil {
-		t.Fatalf("EncodePolicyYAML(2): %v", err)
-	}
-	if string(y1) != string(y2) {
-		t.Fatalf("YAML round-trip not canonical")
-	}
-	d2, err := ParsePolicyYAML(y2)
-	if err != nil {
-		t.Fatalf("ParsePolicyYAML(2): %v", err)
-	}
-	if !reflect.DeepEqual(d1, d2) {
-		t.Fatal("decoded rules differed after second round-trip")
 	}
 }
 
@@ -290,7 +303,7 @@ func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ghRules, err := ParsePresetYAML(ghRaw, map[string]string{"provider": "gh-main"})
+	_, ghRules, err := parsePreset(ghRaw, map[string]string{"provider": "gh-main"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +318,7 @@ func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, codexRules, err := ParsePresetYAML(codexRaw, map[string]string{"provider": "codex-sub"})
+	_, codexRules, err := parsePreset(codexRaw, map[string]string{"provider": "codex-sub"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +333,7 @@ func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pkgRules, err := ParsePresetYAML(npmRaw, nil)
+	_, pkgRules, err := parsePreset(npmRaw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +368,7 @@ func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
 				Enforcement:       EnforcementEnforce,
 				CredentialBinding: &CredentialBinding{Provider: "atlassian"},
 				Mcp: &MCPOptions{
-					Versions:                DefaultPinnedMCPVersions,
+					Versions:                []string{"2025-03-26", "2025-11-25"},
 					StrictToolNames:         &tr,
 					AllowAllKnownMcpMethods: &tr,
 				},
@@ -704,6 +717,8 @@ func TestSlotBasedCredentialSubstitution(t *testing.T) {
 	}
 }
 
+var anyProgram = []Binary{{Path: "/**"}}
+
 // Requests that would slip past a rule if the policy read them differently from
 // the server behind it.
 func TestRulesCannotBeSidestepped(t *testing.T) {
@@ -718,6 +733,26 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		e.Access, e.Rules = AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "GET", Path: "/repos/*"}}}
 	})
 	gql := with(rest, func(e *Endpoint) { e.Protocol, e.Path, e.Access = "graphql", "/graphql", AccessReadOnly })
+	gqlWide := with(gql, func(e *Endpoint) { e.Path = "/**" })
+	slashREST := with(rest, func(e *Endpoint) { e.Path, e.AllowEncodedSlash = "/**", true })
+	readOnly := with(rest, func(e *Endpoint) { e.Access = AccessReadOnly })
+	l4 := with(rest, func(e *Endpoint) { e.Protocol, e.Access = "", AccessUnspecified })
+	mcpRules := func(access AccessPreset, allow []L7Rule, deny ...L7DenyRule) Endpoint {
+		return with(rest, func(e *Endpoint) {
+			e.Protocol, e.Path, e.Access, e.Rules, e.DenyRules = "mcp", "/mcp/**", access, allow, deny
+		})
+	}
+	mcpInit := mcpRules(AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "initialize"}}})
+	mcpAny := mcpRules(AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "*"}}})
+	mcpDenyGlob := mcpRules(AccessFull, nil, L7DenyRule{Method: "resources/*"})
+	mcpDenyTool := mcpRules(AccessFull, nil, L7DenyRule{Params: map[string]QueryMatcher{"name": {Glob: "delete_*"}}})
+	rpc := with(rest, func(e *Endpoint) {
+		e.Protocol = "json-rpc"
+		e.DenyRules = []L7DenyRule{{Method: "transfer", Params: map[string]QueryMatcher{"to": {Glob: "x*"}}}}
+	})
+	call := func(method, params string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+	}
 	mcp := with(rest, func(e *Endpoint) {
 		e.Protocol, e.Path, e.Access = "mcp", "/mcp", AccessUnspecified
 		e.Rules = []L7Rule{{Allow: &L7Allow{Method: "tools/call", Params: map[string]QueryMatcher{"name": {Glob: "get_*"}}}}}
@@ -756,13 +791,34 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		{"GraphQL twice in URL", []Endpoint{gql}, get("/graphql", "query=%7Ba%7D&query=%7Bb%7D"), false},
 		{"MCP tool", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a"}}`), true},
 		{"MCP params alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a","Name":"delete_a"}}`), false},
+		{"named host on another port, open network", []Endpoint{readOnly}, RequestInput{Method: "GET", RawPath: "/", Port: 80}, false},
+		{"L4 rule adds nothing to an inspected host", []Endpoint{readOnly, l4}, RequestInput{Method: "PUT", RawPath: "/"}, false},
+		{"L4 rule alone", []Endpoint{l4}, RequestInput{Method: "PUT", RawPath: "/"}, true},
+		{"encoded slash does not leave MCP", []Endpoint{mcpInit, slashREST}, post("/mcp/%2F", "", call("events/stream", "{}")), false},
+		{"MCP without options: core method", []Endpoint{mcpInit}, post("/mcp", "", call("resources/read", "{}")), false},
+		{"MCP * allows core", []Endpoint{mcpAny}, post("/mcp", "", call("resources/read", "{}")), true},
+		{"MCP * does not allow an extension", []Endpoint{mcpAny}, post("/mcp", "", call("events/stream", "{}")), false},
+		{"MCP deny glob", []Endpoint{mcpDenyGlob}, post("/mcp", "", call("resources/read", "{}")), false},
+		{"MCP deny tool", []Endpoint{mcpDenyTool}, post("/mcp", "", call("tools/call", `{"name":"delete_a"}`)), false},
+		{"MCP deny tool leaves the stream", []Endpoint{mcpDenyTool}, get("/mcp", ""), true},
+		{"JSON-RPC deny: other param", []Endpoint{rpc}, post("/", "", call("transfer", `{"to":"y"}`)), true},
+		{"JSON-RPC deny: positional params", []Endpoint{rpc}, post("/", "", call("transfer", `["x1"]`)), false},
+		{"JSON-RPC deny: array param", []Endpoint{rpc}, post("/", "", call("transfer", `{"to":["x1"]}`)), false},
+		{"GraphQL as a form", []Endpoint{gqlWide}, RequestInput{Method: "POST", RawPath: "/", Headers: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, Body: []byte(`{"query":"{a}"}`)}, false},
+		{"GraphQL minified spread", []Endpoint{gql}, post("/graphql", "", `{"query":"{viewer{id}...F}fragment F on Q{id...G}fragment G on Q{a(n:-1.5e+3)}"}`), true},
 		{"MCP method alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}`), false},
 	} {
-		snap, err := CompileSnapshot(map[string]Rule{"r": {Endpoints: tc.eps}}, SnapshotOptions{})
+		snap, err := CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: tc.eps}, OpenNetworkRuleName: {}}, SnapshotOptions{})
 		if err != nil {
 			t.Fatal(tc.name, err)
 		}
-		tc.in.Host, tc.in.Port = "x.example", 443
+		tc.in.Host = "x.example"
+		if tc.in.Port == 0 {
+			tc.in.Port = 443
+		}
+		if tc.in.Headers == nil {
+			tc.in.Headers = http.Header{"Content-Type": {"application/json"}, "Mcp-Protocol-Version": {"2025-11-25"}}
+		}
 		if got := snap.EvaluateRequest(tc.in); got.Allowed != tc.want {
 			t.Errorf("%s: allowed = %v (%s), want %v", tc.name, got.Allowed, got.Reason, tc.want)
 		}
@@ -770,7 +826,7 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 }
 
 func TestHostlessIPRule(t *testing.T) {
-	snap, err := CompileSnapshot(map[string]Rule{"lan": {Endpoints: []Endpoint{{Port: 8080, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, AllowedIPs: []string{"192.168.1.5"}}}}}, SnapshotOptions{})
+	snap, err := CompileSnapshot(map[string]Rule{"lan": {Binaries: anyProgram, Endpoints: []Endpoint{{Port: 8080, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, AllowedIPs: []string{"192.168.1.5"}}}}}, SnapshotOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -806,5 +862,85 @@ func TestCredentialHeaderForms(t *testing.T) {
 				t.Errorf("%q became %q (%v), want %q", in, hdr.Get("Authorization"), err, want)
 			}
 		}
+	}
+}
+
+func TestProgramsAndBindings(t *testing.T) {
+	ep := func(path, provider string) Endpoint {
+		return Endpoint{Host: "x.example", Port: 443, Path: path, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, CredentialBinding: &CredentialBinding{Provider: provider}}
+	}
+	eval := func(r Rule, path string) RequestDecision {
+		snap, err := CompileSnapshot(map[string]Rule{"r": r}, SnapshotOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.EvaluateRequest(RequestInput{Host: "x.example", Port: 443, Method: "GET", RawPath: path, Binary: "/usr/bin/curl"})
+	}
+	if d := eval(Rule{Endpoints: []Endpoint{ep("", "p")}}, "/"); d.Allowed {
+		t.Error("a rule without binaries allowed a program")
+	}
+	two := Rule{Binaries: anyProgram, Endpoints: []Endpoint{ep("/**", "p1"), ep("/repos/o/**", "p2")}}
+	if d := eval(two, "/repos/o/r"); d.BoundProvider != "p2" {
+		t.Errorf("the more specific endpoint's provider is p2: %+v", d)
+	}
+	if d := eval(two, "/other"); d.BoundProvider != "p1" {
+		t.Errorf("elsewhere it is p1: %+v", d)
+	}
+	same := Rule{Binaries: anyProgram, Endpoints: []Endpoint{ep("/**", "p1"), ep("/**", "p2")}}
+	if d := eval(same, "/"); d.Allowed {
+		t.Errorf("two providers at one specificity: %+v", d)
+	}
+}
+
+func TestPrivateDestinations(t *testing.T) {
+	rule := func(e Endpoint) map[string]Rule {
+		e.Port = 8080
+		return map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{e}}}
+	}
+	for _, tc := range []struct {
+		name string
+		e    Endpoint
+		want bool
+	}{
+		{"owner's rule for the address", Endpoint{Host: "192.168.1.5"}, true},
+		{"approved proposal for the address", Endpoint{Host: "192.168.1.5", AdvisorProposed: true}, false},
+		{"approved with allowed_ips", Endpoint{Host: "192.168.1.5", AdvisorProposed: true, AllowedIPs: []string{"192.168.0.0/16"}}, true},
+	} {
+		snap, err := CompileSnapshot(rule(tc.e), SnapshotOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := snap.EvaluateConnect(ConnectInput{Host: "192.168.1.5", Port: 8080}); d.Allowed != tc.want {
+			t.Errorf("%s: %+v", tc.name, d)
+		}
+	}
+	any4 := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	own := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:46464")}
+	if CheckDestinationIP(netip.MustParseAddr("0.0.0.0"), 46464, any4, own) == nil {
+		t.Error("0.0.0.0 reaches Iwato's own port")
+	}
+	if IsPublicEgressIP(netip.MustParseAddr("64:ff9b:1:a9fe:a9:fe00:101:101")) {
+		t.Error("local NAT64 can carry a private address")
+	}
+}
+
+func TestGraphQLSharedFragmentsAreLinear(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("{...A0 ...B0}")
+	for i := range 200 {
+		for _, f := range "AB" {
+			fmt.Fprintf(&b, "fragment %c%d on Q{...A%d ...B%d}", f, i, i+1, i+1)
+		}
+	}
+	b.WriteString("fragment A200 on Q{a} fragment B200 on Q{b}")
+	done := make(chan []ParsedGraphQLOp, 1)
+	go func() { ops, _ := parseGraphQLDocument(b.String()); done <- ops }()
+	select {
+	case ops := <-done:
+		if len(ops) != 1 || strings.Join(ops[0].Fields, ",") != "a,b" {
+			t.Errorf("ops = %+v", ops)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exponential fragment expansion")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/url"
 	"slices"
 	"strings"
@@ -22,10 +23,10 @@ type ParsedGraphQLOp struct {
 }
 
 // ExtractGraphQLOperations parses an HTTP GraphQL request (GET query string,
-// application/json body, or application/graphql body) and returns the selected
+// or application/json body) and returns the selected
 // operation(s) to evaluate. If operationName is supplied, only the matching
 // named operation is returned (failing closed if missing or duplicated).
-func ExtractGraphQLOperations(method, contentType, rawQuery string, body []byte, maxBody uint32, persisted map[string]GraphQLOperation, persistedMode string) ([]ParsedGraphQLOp, error) {
+func ExtractGraphQLOperations(method string, contentType []string, rawQuery string, body []byte, maxBody uint32, persisted map[string]GraphQLOperation, persistedMode string) ([]ParsedGraphQLOp, error) {
 	limit := int(maxBody)
 	if limit <= 0 {
 		limit = DefaultMaxBodyBytes
@@ -55,32 +56,34 @@ func ExtractGraphQLOperations(method, contentType, rawQuery string, body []byte,
 			}
 		}
 	} else {
-		ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-		switch ct {
-		case "application/graphql":
-			docQuery = string(body)
-		default:
-			if err := rejectDuplicateJSONKeys(body); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
-			}
-			var env map[string]json.RawMessage
-			if err := json.Unmarshal(body, &env); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
-			}
-			if err := rejectAliases(env, "query", "operationName", "extensions", "variables"); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
-			}
-			for k, dst := range map[string]*string{"query": &docQuery, "operationName": &opName} {
-				if raw, ok := env[k]; ok {
-					if err := json.Unmarshal(raw, dst); err != nil {
-						return nil, fmt.Errorf("%w: %s: %v", ErrInvalidGraphQL, k, err)
-					}
+		// Another type would have the server read other fields from the same bytes.
+		if len(contentType) != 1 {
+			return nil, fmt.Errorf("%w: one Content-Type is required", ErrInvalidGraphQL)
+		}
+		ct, params, err := mime.ParseMediaType(contentType[0])
+		if err != nil || ct != "application/json" || params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") {
+			return nil, fmt.Errorf("%w: Content-Type must be UTF-8 JSON", ErrInvalidGraphQL)
+		}
+		if err := rejectDuplicateJSONKeys(body); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
+		}
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(body, &env); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
+		}
+		if err := rejectAliases(env, "query", "operationName", "extensions", "variables"); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidGraphQL, err)
+		}
+		for k, dst := range map[string]*string{"query": &docQuery, "operationName": &opName} {
+			if raw, ok := env[k]; ok {
+				if err := json.Unmarshal(raw, dst); err != nil {
+					return nil, fmt.Errorf("%w: %s: %v", ErrInvalidGraphQL, k, err)
 				}
 			}
-			if raw := env["extensions"]; len(raw) > 0 {
-				if sha256Hash, err = extractAPQHash(raw); err != nil {
-					return nil, err
-				}
+		}
+		if raw := env["extensions"]; len(raw) > 0 {
+			if sha256Hash, err = extractAPQHash(raw); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -229,9 +232,10 @@ func (l *gqlLexer) nextToken() (string, error) {
 		return "", errors.New("unterminated string")
 	}
 	start := l.i
-	for l.i < len(l.s) {
+	number := c == '-' || c >= '0' && c <= '9'
+	for l.i < len(l.s) && !strings.HasPrefix(l.s[l.i:], "...") {
 		ch := l.s[l.i]
-		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || number && (ch == '-' || ch == '+' || ch == '.') {
 			l.i++
 			continue
 		}
@@ -398,38 +402,24 @@ func parseGraphQLDocument(src string) ([]ParsedGraphQLOp, error) {
 		}
 	}
 
-	var collectFrag func(name string, stack map[string]bool) ([]string, error)
-	collectFrag = func(name string, stack map[string]bool) ([]string, error) {
-		fd, ok := fragments[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown fragment %q", name)
-		}
-		if stack[name] {
-			return nil, fmt.Errorf("cyclic fragment %q", name)
-		}
-		stack[name] = true
-		defer delete(stack, name)
-		out := append([]string(nil), fd.fields...)
-		for _, sub := range fd.spreads {
-			subFields, err := collectFrag(sub, stack)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, subFields...)
-		}
-		return out, nil
-	}
-
 	for _, p := range pending {
-		fields := append([]string(nil), p.op.Fields...)
-		for _, sp := range p.spreads {
-			subFields, err := collectFrag(sp, map[string]bool{})
-			if err != nil {
-				return nil, err
+		// Each fragment once: fragments that share others would otherwise take
+		// exponential time.
+		seen := map[string]bool{}
+		for queue := p.spreads; len(queue) > 0; queue = queue[1:] {
+			name := queue[0]
+			if seen[name] {
+				continue
 			}
-			fields = append(fields, subFields...)
+			seen[name] = true
+			fd, ok := fragments[name]
+			if !ok {
+				return nil, fmt.Errorf("unknown fragment %q", name)
+			}
+			p.op.Fields = append(p.op.Fields, fd.fields...)
+			queue = append(queue, fd.spreads...)
 		}
-		p.op.Fields = uniqueStrings(fields)
+		p.op.Fields = uniqueStrings(p.op.Fields)
 		ops = append(ops, p.op)
 	}
 	return ops, nil
@@ -580,21 +570,7 @@ func isGQLIdent(s string) bool {
 }
 
 func uniqueStrings(in []string) []string {
-	if len(in) <= 1 {
-		return in
-	}
-	var out []string
-	for _, s := range in {
-		found := false
-		for _, cur := range out {
-			if cur == s {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, s)
-		}
-	}
-	return out
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return slices.Compact(out)
 }

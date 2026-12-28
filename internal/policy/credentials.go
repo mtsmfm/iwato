@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -90,7 +91,7 @@ func BuildCredentialTable(instanceKey []byte, attachments []Attachment) (*Creden
 		for _, cred := range att.Profile.Credentials {
 			h := DeriveHandle(instanceKey, att.AttachmentID, cred.Name)
 			hdr := strings.ToLower(strings.TrimSpace(cred.HeaderName))
-			if hdr == "" && cred.QueryParam == "" && cred.PathTemplate == "" {
+			if hdr == "" && cred.QueryParam == "" {
 				hdr = "authorization"
 			}
 			if hdr != "" {
@@ -274,6 +275,9 @@ func (ct *CredentialTable) rewriteJSONBody(body []byte, resolve func(handleRecor
 	dec.UseNumber()
 	if err := dec.Decode(&root); err != nil {
 		return body, nil
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return body, nil // more than one JSON value
 	}
 	changed := false
 	var walk func(v any) (any, error)

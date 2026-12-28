@@ -25,7 +25,6 @@ var (
 	prefixIPv4Multicast     = netip.MustParsePrefix("224.0.0.0/4")
 	prefixIPv4Reserved      = netip.MustParsePrefix("240.0.0.0/4")
 	prefixIPv6NAT64WellKnwn = netip.MustParsePrefix("64:ff9b::/96")
-	prefixIPv6NAT64Local    = netip.MustParsePrefix("64:ff9b:1::/48")
 	prefixIPv6Discard       = netip.MustParsePrefix("100::/64")
 	prefixIPv6Teredo        = netip.MustParsePrefix("2001::/32")
 	prefixIPv6IETF          = netip.MustParsePrefix("2001::/23")
@@ -40,7 +39,7 @@ var (
 
 // IsPublicEgressIP reports whether addr is a globally routable public unicast
 // address safe for unprivileged egress. IPv4-mapped IPv6 (::ffff:a.b.c.d),
-// NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16), and Teredo
+// NAT64 (64:ff9b::/96), 6to4 (2002::/16), and Teredo
 // (2001::/32) addresses are unwrapped or rejected so private/loopback/metadata
 // IPv4 targets cannot be smuggled inside IPv6 literals or AAAA records.
 func IsPublicEgressIP(addr netip.Addr) bool {
@@ -54,7 +53,7 @@ func IsPublicEgressIP(addr netip.Addr) bool {
 	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
 		return false
 	}
-	if prefixIPv6NAT64WellKnwn.Contains(addr) || prefixIPv6NAT64Local.Contains(addr) {
+	if prefixIPv6NAT64WellKnwn.Contains(addr) {
 		raw := addr.As16()
 		embedded := netip.AddrFrom4([4]byte{raw[12], raw[13], raw[14], raw[15]})
 		return isPublicIPv4(embedded)
@@ -137,11 +136,8 @@ func CheckDestinationIP(ip netip.Addr, port uint16, explicitAllowed []netip.Pref
 		return fmt.Errorf("%w: invalid IP", ErrBlockedIP)
 	}
 	canon := ip.Unmap()
-	for _, fb := range forbiddenEndpoints {
-		fbAddr := fb.Addr().Unmap()
-		if fb.Port() == port && (fbAddr == canon || (fbAddr.IsLoopback() && canon.IsLoopback())) {
-			return fmt.Errorf("%w: %s:%d reaches a protected Iwato port", ErrBlockedIP, canon, port)
-		}
+	if isForbiddenAddr(canon, port, forbiddenEndpoints) {
+		return fmt.Errorf("%w: %s:%d reaches a protected Iwato port", ErrBlockedIP, canon, port)
 	}
 	if len(explicitAllowed) > 0 {
 		for _, p := range explicitAllowed {
@@ -155,4 +151,16 @@ func CheckDestinationIP(ip netip.Addr, port uint16, explicitAllowed []netip.Pref
 		return fmt.Errorf("%w: non-public destination %s requires an explicit allowed_ips grant", ErrBlockedIP, canon)
 	}
 	return nil
+}
+
+func isForbiddenAddr(ip netip.Addr, port uint16, forbidden []netip.AddrPort) bool {
+	ip = ip.Unmap()
+	// Linux connects 0.0.0.0 and :: to the local host.
+	local := func(a netip.Addr) bool { return a.IsLoopback() || a.IsUnspecified() }
+	for _, fb := range forbidden {
+		if a := fb.Addr().Unmap(); fb.Port() == port && (a == ip || local(a) && local(ip)) {
+			return true
+		}
+	}
+	return false
 }

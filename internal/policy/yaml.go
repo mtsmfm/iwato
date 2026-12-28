@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,50 +13,6 @@ import (
 
 	"go.yaml.in/yaml/v3"
 )
-
-// PresetMeta holds metadata parsed from presets/*.yaml and presets/providers/*.yaml.
-type PresetMeta struct {
-	ID       string
-	Label    string
-	Note     string
-	Default  bool
-	Requires []string
-	Params   []PresetParam
-}
-
-type PresetParam struct {
-	Name    string
-	Label   string
-	Pattern string
-}
-
-type storePolicyDoc struct {
-	Version         uint32                 `yaml:"version"`
-	NetworkPolicies map[string]yamlRuleDoc `yaml:"network_policies"`
-}
-
-type presetFileDoc struct {
-	ID              string                 `yaml:"id"`
-	Label           string                 `yaml:"label"`
-	Note            string                 `yaml:"note,omitempty"`
-	Default         bool                   `yaml:"default,omitempty"`
-	Requires        []string               `yaml:"requires,omitempty"`
-	Params          []presetParamYAML      `yaml:"params,omitempty"`
-	NetworkPolicies map[string]yamlRuleDoc `yaml:"network_policies"`
-}
-
-type presetParamYAML struct {
-	Name        string `yaml:"name"`
-	Label       string `yaml:"label"`
-	Placeholder string `yaml:"placeholder,omitempty"`
-	Pattern     string `yaml:"pattern"`
-}
-
-type yamlRuleDoc struct {
-	Name      string            `yaml:"name,omitempty"`
-	Endpoints []yamlEndpointDoc `yaml:"endpoints"`
-	Binaries  []yamlBinaryDoc   `yaml:"binaries,omitempty"`
-}
 
 type yamlBindingDoc struct {
 	Provider string `yaml:"provider"`
@@ -131,16 +86,6 @@ func (m *yamlMatcherDoc) UnmarshalYAML(n *yaml.Node) error {
 	return decodeStrictYAMLMap(n, map[string]any{"glob": &m.Glob, "any": &m.Any})
 }
 
-func (m yamlMatcherDoc) MarshalYAML() (any, error) {
-	if len(m.Any) == 0 {
-		return m.Glob, nil
-	}
-	return struct {
-		Glob string   `yaml:"glob,omitempty"`
-		Any  []string `yaml:"any,flow"`
-	}{m.Glob, m.Any}, nil
-}
-
 type yamlBinaryDoc struct{ Path string }
 
 func (b *yamlBinaryDoc) UnmarshalYAML(n *yaml.Node) error {
@@ -149,8 +94,6 @@ func (b *yamlBinaryDoc) UnmarshalYAML(n *yaml.Node) error {
 	}
 	return decodeStrictYAMLMap(n, map[string]any{"path": &b.Path})
 }
-
-func (b yamlBinaryDoc) MarshalYAML() (any, error) { return b.Path, nil }
 
 func decodeStrictYAMLMap(n *yaml.Node, fields map[string]any) error {
 	if n.Kind != yaml.MappingNode {
@@ -167,123 +110,6 @@ func decodeStrictYAMLMap(n *yaml.Node, fields map[string]any) error {
 		}
 	}
 	return nil
-}
-
-// ParsePolicyYAML parses a canonical policy.yaml document (as stored in
-// policies/NAME.git) into pure-Go Rule values without protobuf dependencies.
-func ParsePolicyYAML(data []byte) (map[string]Rule, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	var doc storePolicyDoc
-	if err := dec.Decode(&doc); err != nil {
-		return nil, err
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("expected a single YAML document")
-	}
-	return convertYAMLRules(doc.NetworkPolicies)
-}
-
-// EncodePolicyYAML encodes version and rules into canonical policy.yaml bytes.
-func EncodePolicyYAML(version uint32, rules map[string]Rule) ([]byte, error) {
-	if version == 0 {
-		version = 1
-	}
-	doc := storePolicyDoc{
-		Version:         version,
-		NetworkPolicies: map[string]yamlRuleDoc{},
-	}
-	for _, key := range slices.Sorted(maps.Keys(rules)) {
-		r := rules[key]
-		rd := yamlRuleDoc{
-			Endpoints: make([]yamlEndpointDoc, 0, len(r.Endpoints)),
-			Binaries:  make([]yamlBinaryDoc, 0, len(r.Binaries)),
-		}
-		for _, e := range r.Endpoints {
-			rd.Endpoints = append(rd.Endpoints, toYAMLEndpointDoc(e))
-		}
-		for _, b := range r.Binaries {
-			rd.Binaries = append(rd.Binaries, yamlBinaryDoc{Path: b.Path})
-		}
-		doc.NetworkPolicies[key] = rd
-	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// ParsePresetYAML parses a preset or provider-rule YAML template, validating
-// and substituting ${param} placeholders before decoding strict YAML.
-func ParsePresetYAML(data []byte, params map[string]string) (PresetMeta, map[string]Rule, error) {
-	// First pass: decode header/params after replacing ${name} with safe probe tokens if needed,
-	// or substitute provided params directly after extracting param definitions.
-	expanded := string(data)
-	for k, v := range params {
-		expanded = strings.ReplaceAll(expanded, "${"+k+"}", v)
-	}
-	dec := yaml.NewDecoder(strings.NewReader(expanded))
-	dec.KnownFields(true)
-	var doc presetFileDoc
-	if err := dec.Decode(&doc); err != nil {
-		return PresetMeta{}, nil, err
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return PresetMeta{}, nil, errors.New("expected a single YAML document")
-	}
-	meta := PresetMeta{
-		ID:       doc.ID,
-		Label:    doc.Label,
-		Note:     doc.Note,
-		Default:  doc.Default,
-		Requires: slices.Clone(doc.Requires),
-	}
-	for _, p := range doc.Params {
-		meta.Params = append(meta.Params, PresetParam{Name: p.Name, Label: p.Label, Pattern: p.Pattern})
-		val, ok := params[p.Name]
-		if !ok {
-			return PresetMeta{}, nil, fmt.Errorf("missing preset parameter %q", p.Name)
-		}
-		re, err := regexp.Compile("^(?:" + p.Pattern + ")$")
-		if err != nil || !re.MatchString(val) {
-			return PresetMeta{}, nil, fmt.Errorf("parameter %q=%q does not match %s", p.Name, val, p.Pattern)
-		}
-	}
-	rules, err := convertYAMLRules(doc.NetworkPolicies)
-	if err != nil {
-		return PresetMeta{}, nil, err
-	}
-	return meta, rules, nil
-}
-
-func convertYAMLRules(in map[string]yamlRuleDoc) (map[string]Rule, error) {
-	out := make(map[string]Rule, len(in))
-	for key, d := range in {
-		if d.Name != "" && d.Name != key {
-			return nil, fmt.Errorf("rule %s: name %q mismatches map key", key, d.Name)
-		}
-		r := Rule{Name: key}
-		for _, b := range d.Binaries {
-			r.Binaries = append(r.Binaries, Binary{Path: b.Path})
-		}
-		for i, ed := range d.Endpoints {
-			ep, err := ed.toEndpoint()
-			if err != nil {
-				return nil, fmt.Errorf("rule %s endpoints[%d]: %w", key, i, err)
-			}
-			r.Endpoints = append(r.Endpoints, ep)
-		}
-		out[key] = r
-	}
-	return out, nil
 }
 
 func (e yamlEndpointDoc) toEndpoint() (Endpoint, error) {
@@ -417,93 +243,6 @@ func (m yamlMatchDoc) toL7Allow() (L7Allow, error) {
 	return a, nil
 }
 
-func toYAMLEndpointDoc(e Endpoint) yamlEndpointDoc {
-	d := yamlEndpointDoc{
-		Host:                         e.Host,
-		Path:                         e.Path,
-		Protocol:                     e.Protocol,
-		TLS:                          formatTLSMode(e.TLS),
-		Access:                       formatAccessPreset(e.Access),
-		Enforcement:                  formatEnforcementMode(e.Enforcement),
-		AllowedIPs:                   slices.Clone(e.AllowedIPs),
-		AllowEncodedSlash:            e.AllowEncodedSlash,
-		WebsocketCredentialRewrite:   e.WebsocketCredentialRewrite,
-		RequestBodyCredentialRewrite: e.RequestBodyCredentialRewrite,
-		AllowUninspectedCredentials:  e.AllowUninspectedCredentials,
-		PersistedQueries:             e.PersistedQueries,
-		GraphqlMaxBodyBytes:          e.GraphqlMaxBodyBytes,
-		JSONRPCMaxBodyBytes:          e.JSONRPCMaxBodyBytes,
-		CredentialSigning:            e.CredentialSigning,
-		SigningService:               e.SigningService,
-		SigningRegion:                e.SigningRegion,
-		AdvisorProposed:              e.AdvisorProposed,
-	}
-	if ports := EffectivePorts(e); len(ports) == 1 {
-		d.Port = ports[0]
-	} else {
-		d.Ports = ports
-	}
-	if e.CredentialBinding != nil && e.CredentialBinding.Provider != "" {
-		d.CredentialBinding = &yamlBindingDoc{Provider: e.CredentialBinding.Provider}
-	}
-	toM := func(in map[string]QueryMatcher) map[string]yamlMatcherDoc {
-		if len(in) == 0 {
-			return nil
-		}
-		out := make(map[string]yamlMatcherDoc, len(in))
-		for k, v := range in {
-			out[k] = yamlMatcherDoc{Glob: v.Glob, Any: slices.Clone(v.Any)}
-		}
-		return out
-	}
-	if len(e.Rules) > 0 {
-		rules := make([]yamlL7RuleDoc, 0, len(e.Rules))
-		for _, r := range e.Rules {
-			var rd yamlL7RuleDoc
-			if a := r.Allow; a != nil {
-				rd.Allow = &yamlMatchDoc{
-					Method: a.Method, Path: a.Path, Command: a.Command,
-					Query: toM(a.Query), OperationType: a.OperationType,
-					OperationName: a.OperationName, Fields: slices.Clone(a.Fields),
-					Params: toM(a.Params),
-				}
-			}
-			rules = append(rules, rd)
-		}
-		d.Rules = &rules
-	}
-	if len(e.DenyRules) > 0 {
-		denies := make([]yamlMatchDoc, 0, len(e.DenyRules))
-		for _, a := range e.DenyRules {
-			denies = append(denies, yamlMatchDoc{
-				Method: a.Method, Path: a.Path, Command: a.Command,
-				Query: toM(a.Query), OperationType: a.OperationType,
-				OperationName: a.OperationName, Fields: slices.Clone(a.Fields),
-				Params: toM(a.Params),
-			})
-		}
-		d.DenyRules = &denies
-	}
-	if len(e.GraphqlPersistedQueries) > 0 {
-		d.GraphqlPersistedQueries = make(map[string]yamlGQLOpDoc, len(e.GraphqlPersistedQueries))
-		for k, op := range e.GraphqlPersistedQueries {
-			d.GraphqlPersistedQueries[k] = yamlGQLOpDoc{
-				OperationType: op.OperationType,
-				OperationName: op.OperationName,
-				Fields:        slices.Clone(op.Fields),
-			}
-		}
-	}
-	if m := e.Mcp; m != nil && (len(m.Versions) > 0 || m.StrictToolNames != nil || m.AllowAllKnownMcpMethods != nil) {
-		d.MCP = &yamlMCPDoc{
-			Versions:                slices.Clone(m.Versions),
-			StrictToolNames:         m.StrictToolNames,
-			AllowAllKnownMCPMethods: m.AllowAllKnownMcpMethods,
-		}
-	}
-	return d
-}
-
 // --- Provider Profile YAML Parser (pure Go, zero protobufs) ---
 
 type yamlProfileDoc struct {
@@ -595,15 +334,17 @@ func ParseProfileYAML(data []byte) (*Profile, error) {
 		if cd.Name == "" {
 			return nil, fmt.Errorf("credentials[%d]: missing name", i)
 		}
+		if cd.AuthStyle == "path" || cd.PathTemplate != "" {
+			return nil, fmt.Errorf("credential %s: a credential in the URL path is not supported yet", cd.Name)
+		}
 		pc := ProfileCredential{
-			Name:         cd.Name,
-			Description:  cd.Description,
-			EnvVars:      slices.Clone(cd.EnvVars),
-			Required:     cd.Required,
-			AuthStyle:    cd.AuthStyle,
-			HeaderName:   cd.HeaderName,
-			QueryParam:   cd.QueryParam,
-			PathTemplate: cd.PathTemplate,
+			Name:        cd.Name,
+			Description: cd.Description,
+			EnvVars:     slices.Clone(cd.EnvVars),
+			Required:    cd.Required,
+			AuthStyle:   cd.AuthStyle,
+			HeaderName:  cd.HeaderName,
+			QueryParam:  cd.QueryParam,
 		}
 		if r := cd.Refresh; r != nil {
 			rb, err := parseProfileDur("refresh_before", r.RefreshBefore, r.RefreshBeforeSeconds)
@@ -694,19 +435,6 @@ func parseTLSMode(s string) (TLSMode, error) {
 	}
 }
 
-func formatTLSMode(m TLSMode) string {
-	switch m {
-	case TLSModeSkip:
-		return "skip"
-	case TLSModeTerminate:
-		return "terminate"
-	case TLSModePassthrough:
-		return "passthrough"
-	default:
-		return ""
-	}
-}
-
 func parseAccessPreset(s string) (AccessPreset, error) {
 	switch s {
 	case "":
@@ -722,19 +450,6 @@ func parseAccessPreset(s string) (AccessPreset, error) {
 	}
 }
 
-func formatAccessPreset(a AccessPreset) string {
-	switch a {
-	case AccessReadOnly:
-		return "read-only"
-	case AccessReadWrite:
-		return "read-write"
-	case AccessFull:
-		return "full"
-	default:
-		return ""
-	}
-}
-
 func parseEnforcementMode(s string) (EnforcementMode, error) {
 	switch s {
 	case "":
@@ -745,16 +460,5 @@ func parseEnforcementMode(s string) (EnforcementMode, error) {
 		return EnforcementAudit, nil
 	default:
 		return 0, fmt.Errorf("unknown enforcement %q", s)
-	}
-}
-
-func formatEnforcementMode(m EnforcementMode) string {
-	switch m {
-	case EnforcementEnforce:
-		return "enforce"
-	case EnforcementAudit:
-		return "audit"
-	default:
-		return ""
 	}
 }
