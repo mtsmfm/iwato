@@ -18,9 +18,9 @@ import (
 	"strings"
 	"sync"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"go.yaml.in/yaml/v3"
 
+	"iwato/internal/policy"
 	"iwato/presets"
 )
 
@@ -109,7 +109,7 @@ type networkPreset struct {
 	// Allows is what the rules let through, for the owner to read.
 	Allows []presetAllow `json:"allows"`
 	// rules hold ${NAME} where the parameters go.
-	rules    map[string]v1.NetworkPolicyRule
+	rules    map[string]policy.Rule
 	patterns map[string]*regexp.Regexp
 }
 
@@ -300,7 +300,7 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 		return nil, errCodeEn("preset_label_invalid", nil, "label (200 バイトまで) が要ります。note は 2000 バイトまでです", "label is required (up to 200 bytes); note is up to 2000 bytes", nil)
 	}
 	p := &networkPreset{ID: doc.ID, Label: doc.Label, Note: doc.Note, Default: doc.Default, Requires: doc.Requires, Source: source, Params: []presetParamDoc{}, Hosts: []string{},
-		rules: map[string]v1.NetworkPolicyRule{}, patterns: map[string]*regexp.Regexp{}}
+		rules: map[string]policy.Rule{}, patterns: map[string]*regexp.Regexp{}}
 	if source == "user" {
 		p.ID = userPresetPrefix + doc.ID
 	}
@@ -337,7 +337,7 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 			return nil, errCodeEn("preset_rule_name_mismatch", map[string]any{"rule": key},
 				fmt.Sprintf("規則 %s: name は書かないか、キーと同じにしてください", key), fmt.Sprintf("rule %s: leave out name or make it the key", key), nil)
 		}
-		rule := v1.NetworkPolicyRule{Name: key}
+		rule := policy.Rule{Name: key}
 		if len(d.Endpoints) == 0 || len(d.Binaries) == 0 {
 			return nil, errCodeEn("preset_rule_incomplete", map[string]any{"rule": key},
 				fmt.Sprintf("規則 %s: endpoints と binaries が要ります (binaries がないとどのプログラムも通れません。すべてなら \"/**\")", key),
@@ -348,7 +348,7 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 				return nil, errCodeEn("preset_binary_invalid", map[string]any{"rule": key, "binary": b.Path},
 					fmt.Sprintf("規則 %s: プログラム %q は / で始まる絶対パスにしてください", key, b.Path), fmt.Sprintf("rule %s: program %q must be an absolute path starting with /", key, b.Path), nil)
 			}
-			rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b.Path})
+			rule.Binaries = append(rule.Binaries, policy.Binary{Path: b.Path})
 		}
 		for i, e := range d.Endpoints {
 			if e.CredentialBinding != nil {
@@ -438,7 +438,7 @@ type presetAllowRule struct {
 }
 
 // presetAllows lists the rules by destination, in host order.
-func presetAllows(rules map[string]v1.NetworkPolicyRule) []presetAllow {
+func presetAllows(rules map[string]policy.Rule) []presetAllow {
 	byTarget := map[string]map[string][]string{} // target, path, methods
 	for _, r := range rules {
 		for _, e := range r.Endpoints {
@@ -494,7 +494,7 @@ func presetParamUnknown(rule, name string) error {
 
 // walkPresetStrings replaces the strings parameters go into: the hosts and
 // the paths.
-func walkPresetStrings(r *v1.NetworkPolicyRule, f func(string) string) {
+func walkPresetStrings(r *policy.Rule, f func(string) string) {
 	for i := range r.Endpoints {
 		e := &r.Endpoints[i]
 		e.Host, e.Path = f(e.Host), f(e.Path)
@@ -535,14 +535,14 @@ func (p *networkPreset) checkParams(params map[string]string) error {
 
 // expand is the preset's rules with params in place, each checked as an
 // edit's are.
-func (p *networkPreset) expand(params map[string]string) (map[string]v1.NetworkPolicyRule, error) {
+func (p *networkPreset) expand(params map[string]string) (map[string]policy.Rule, error) {
 	if err := p.checkParams(params); err != nil {
 		return nil, err
 	}
 	return p.build(params)
 }
 
-func (p *networkPreset) build(params map[string]string) (map[string]v1.NetworkPolicyRule, error) {
+func (p *networkPreset) build(params map[string]string) (map[string]policy.Rule, error) {
 	sub := func(s string, name bool) string {
 		return presetPlaceholder.ReplaceAllStringFunc(s, func(m string) string {
 			v := params[m[2:len(m)-1]]
@@ -552,7 +552,7 @@ func (p *networkPreset) build(params map[string]string) (map[string]v1.NetworkPo
 			return v
 		})
 	}
-	out := map[string]v1.NetworkPolicyRule{}
+	out := map[string]policy.Rule{}
 	for key, r := range p.rules {
 		r = cloneRule(r)
 		name := sub(key, true)
@@ -580,12 +580,12 @@ func (p *networkPreset) build(params map[string]string) (map[string]v1.NetworkPo
 
 // presetFitsProviders refuses rules that disagree with each other or with
 // the initial rules of Iwato's providers (OpenShell's endpoint ambiguity).
-func presetFitsProviders(rules map[string]v1.NetworkPolicyRule) error {
+func presetFitsProviders(rules map[string]policy.Rule) error {
 	if a := findEndpointAmbiguities(rules); len(a) > 0 {
 		return errCodeEn("preset_rules_ambiguous", map[string]any{"detail": a[0].String()},
 			"規則どうしで検査のしかたが食い違います: "+a[0].String(), "The rules disagree on how to inspect: "+a[0].String(), nil)
 	}
-	providersOnly := map[string]v1.NetworkPolicyRule{}
+	providersOnly := map[string]policy.Rule{}
 	for _, prof := range providerProfiles {
 		add, err := providerInitialRules(prof.ID, "p")
 		if err != nil {
@@ -621,7 +621,7 @@ func findPreset(id string) *networkPreset {
 }
 
 // presetRefRules are one preset's rules.
-func presetRefRules(ref PresetRef) (map[string]v1.NetworkPolicyRule, error) {
+func presetRefRules(ref PresetRef) (map[string]policy.Rule, error) {
 	p := findPreset(ref.ID)
 	if p == nil {
 		return nil, errCodeEn("preset_unknown", map[string]any{"id": ref.ID},
@@ -648,8 +648,8 @@ func validPresetList(refs []PresetRef) error {
 // name join: their programs and requests are the union. A preset that is
 // gone (the owner's file removed, or one of Iwato's dropped in an update)
 // adds nothing; the rules it put into a policy stay there as plain rules.
-func presetRules(refs []PresetRef) map[string]v1.NetworkPolicyRule {
-	out := map[string]v1.NetworkPolicyRule{}
+func presetRules(refs []PresetRef) map[string]policy.Rule {
+	out := map[string]policy.Rule{}
 	for _, ref := range refs {
 		rules, err := presetRefRules(ref)
 		if err != nil {
@@ -664,12 +664,12 @@ func presetRules(refs []PresetRef) map[string]v1.NetworkPolicyRule {
 				continue
 			}
 			for _, b := range rule.Binaries {
-				if !slices.ContainsFunc(have.Binaries, func(x v1.PolicyNetworkBinary) bool { return x.Path == b.Path }) {
+				if !slices.ContainsFunc(have.Binaries, func(x policy.Binary) bool { return x.Path == b.Path }) {
 					have.Binaries = append(have.Binaries, b)
 				}
 			}
 			for _, e := range rule.Endpoints {
-				i := slices.IndexFunc(have.Endpoints, func(x v1.PolicyNetworkEndpoint) bool { return endpointsOverlapForMerge(x, e) })
+				i := slices.IndexFunc(have.Endpoints, func(x policy.Endpoint) bool { return endpointsOverlapForMerge(x, e) })
 				if i < 0 {
 					have.Endpoints = append(have.Endpoints, e)
 					continue

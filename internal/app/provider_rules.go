@@ -11,9 +11,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
-
+	"iwato/internal/policy"
 	"iwato/presets"
 )
 
@@ -57,7 +55,7 @@ var providerRules struct {
 // adds, every endpoint bound to it: none for a profile Iwato has none for
 // (the owner's, ones imported with OpenShell's CLI, the per-provider ones
 // made before ADR 0022), whose endpoints OpenShell binds itself.
-func providerInitialRules(profile, name string) (map[string]v1.NetworkPolicyRule, error) {
+func providerInitialRules(profile, name string) (map[string]policy.Rule, error) {
 	p, ok := providerRulePresets()[profile]
 	if !ok {
 		var mcp *networkPreset
@@ -72,7 +70,7 @@ func providerInitialRules(profile, name string) (map[string]v1.NetworkPolicyRule
 	}
 	for k, r := range rules {
 		for i := range r.Endpoints {
-			r.Endpoints[i].CredentialBinding = &types.NetworkCredentialBinding{Provider: name}
+			r.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: name}
 		}
 		rules[k] = r
 	}
@@ -81,10 +79,10 @@ func providerInitialRules(profile, name string) (map[string]v1.NetworkPolicyRule
 
 // withProviderInitialRules adds the initial rules of the providers to
 // rules (under a free name when a rule has the name already).
-func withProviderInitialRules(rules map[string]v1.NetworkPolicyRule, list []ProviderInfo, names []string) (map[string]v1.NetworkPolicyRule, error) {
+func withProviderInitialRules(rules map[string]policy.Rule, list []ProviderInfo, names []string) (map[string]policy.Rule, error) {
 	out := cloneRules(rules)
 	if out == nil {
-		out = map[string]v1.NetworkPolicyRule{}
+		out = map[string]policy.Rule{}
 	}
 	for _, name := range names {
 		i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })
@@ -106,10 +104,10 @@ func withProviderInitialRules(rules map[string]v1.NetworkPolicyRule, list []Prov
 
 // withoutProvider removes the endpoints bound to provider, and the rules
 // left without endpoints. changed is false when there were none.
-func withoutProvider(rules map[string]v1.NetworkPolicyRule, provider string) (out map[string]v1.NetworkPolicyRule, changed bool) {
+func withoutProvider(rules map[string]policy.Rule, provider string) (out map[string]policy.Rule, changed bool) {
 	out = cloneRules(rules)
 	for k, r := range out {
-		kept := slices.DeleteFunc(slices.Clone(r.Endpoints), func(e v1.PolicyNetworkEndpoint) bool {
+		kept := slices.DeleteFunc(slices.Clone(r.Endpoints), func(e policy.Endpoint) bool {
 			return e.CredentialBinding != nil && e.CredentialBinding.Provider == provider
 		})
 		if len(kept) == len(r.Endpoints) {
@@ -127,7 +125,7 @@ func withoutProvider(rules map[string]v1.NetworkPolicyRule, provider string) (ou
 }
 
 // boundProviders are the providers the rules bind.
-func boundProviders(rules map[string]v1.NetworkPolicyRule) []string {
+func boundProviders(rules map[string]policy.Rule) []string {
 	var out []string
 	for _, r := range rules {
 		for _, e := range r.Endpoints {
@@ -143,7 +141,7 @@ func boundProviders(rules map[string]v1.NetworkPolicyRule) []string {
 // credentialHost: the endpoint is on one of the hosts the profile's
 // credential is meant for, which may be patterns ("*" within one label, as
 // OpenShell's host patterns).
-func credentialHost(prof providerProfile, e v1.PolicyNetworkEndpoint) bool {
+func credentialHost(prof providerProfile, e policy.Endpoint) bool {
 	host := strings.ToLower(e.Host)
 	for _, port := range effectivePorts(e) {
 		for _, hp := range prof.CredentialHosts {
@@ -174,16 +172,16 @@ func labelGlob(pattern, host string) bool {
 
 // bindable: OpenShell binds a credential only to an endpoint it inspects
 // (L7, TLS terminated).
-func bindable(e v1.PolicyNetworkEndpoint) bool {
+func bindable(e policy.Endpoint) bool {
 	p := strings.ToLower(strings.TrimSpace(e.Protocol))
-	return p != "" && !isExplicitTCP(p) && e.TLS != v1.NetworkTLSModeSkip && !e.AllowUninspectedCredentials
+	return p != "" && !isExplicitTCP(p) && e.TLS != policy.TLSModeSkip && !e.AllowUninspectedCredentials
 }
 
 // offerProvider is the attached provider that can be bound on an
 // endpoint: of one of Iwato's profiles whose credential is meant for the
 // endpoint's host (the first by name when several are). ok is false when
 // none is.
-func offerProvider(e v1.PolicyNetworkEndpoint, list []ProviderInfo, attached []string) (string, bool) {
+func offerProvider(e policy.Endpoint, list []ProviderInfo, attached []string) (string, bool) {
 	if !bindable(e) {
 		return "", false
 	}
@@ -203,7 +201,7 @@ func offerProvider(e v1.PolicyNetworkEndpoint, list []ProviderInfo, attached []s
 // credential by default but could carry an attached provider's: their
 // host is one the provider's credential is meant for (ADR 0022: offered,
 // off by default).
-func credentialOffers(plan v1.NetworkPolicyRule, list []ProviderInfo, attached []string) []ApprovalAttach {
+func credentialOffers(plan policy.Rule, list []ProviderInfo, attached []string) []ApprovalAttach {
 	var out []ApprovalAttach
 	for _, e := range plan.Endpoints {
 		if e.CredentialBinding != nil {
@@ -217,14 +215,14 @@ func credentialOffers(plan v1.NetworkPolicyRule, list []ProviderInfo, attached [
 }
 
 // bindOffers binds the offered endpoints of plan (credentialOffers).
-func bindOffers(plan v1.NetworkPolicyRule, list []ProviderInfo, attached []string) v1.NetworkPolicyRule {
+func bindOffers(plan policy.Rule, list []ProviderInfo, attached []string) policy.Rule {
 	plan = cloneRule(plan)
 	for i, e := range plan.Endpoints {
 		if e.CredentialBinding != nil {
 			continue
 		}
 		if p, ok := offerProvider(e, list, attached); ok {
-			plan.Endpoints[i].CredentialBinding = &types.NetworkCredentialBinding{Provider: p}
+			plan.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: p}
 		}
 	}
 	return plan
@@ -241,7 +239,7 @@ type PolicyBinding struct {
 }
 
 // setBinding changes the binding of the endpoint b names.
-func setBinding(rules map[string]v1.NetworkPolicyRule, b PolicyBinding) (map[string]v1.NetworkPolicyRule, error) {
+func setBinding(rules map[string]policy.Rule, b PolicyBinding) (map[string]policy.Rule, error) {
 	r, ok := rules[b.Rule]
 	if !ok {
 		return nil, errCode("policy_rule_not_found", nil, "この規則はポリシーにありません")
@@ -256,7 +254,7 @@ func setBinding(rules map[string]v1.NetworkPolicyRule, b PolicyBinding) (map[str
 			if !bindable(e) {
 				return nil, errCode("policy_endpoint_not_inspected", nil, "この宛先は要求を検査していません")
 			}
-			r.Endpoints[i].CredentialBinding = &types.NetworkCredentialBinding{Provider: b.Provider}
+			r.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: b.Provider}
 		}
 		rules[b.Rule] = r
 		return rules, nil
@@ -270,7 +268,7 @@ type providerPolicyRuntime interface {
 	// AddProviderRules commits and applies the rules (a provider's
 	// initial rules) under free names, unless an endpoint of the policy is
 	// bound to the provider already (nothing then).
-	AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]v1.NetworkPolicyRule) (PolicyChange, error)
+	AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]policy.Rule) (PolicyChange, error)
 	// RemoveProvider commits and applies the policy without the endpoints
 	// bound to the provider (nothing when there are none).
 	RemoveProvider(ctx context.Context, w Sandbox, provider string) (PolicyChange, error)
@@ -280,7 +278,7 @@ type providerPolicyRuntime interface {
 	// of want to the matching endpoints bound to the provider and adds
 	// the rules it lacks (withProviderEndpoints), nothing when no
 	// MCP one matches.
-	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]v1.NetworkPolicyRule) (PolicyChange, error)
+	SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]policy.Rule) (PolicyChange, error)
 }
 
 // listProvidersFor lists the providers (the fake's in the fake).
@@ -294,8 +292,8 @@ func (o *OpenShell) listProvidersFor(ctx context.Context) ([]ProviderInfo, map[s
 // errNoChange: the change leaves the policy as it is.
 var errNoChange = errors.New("no change")
 
-func (o *OpenShell) AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]v1.NetworkPolicyRule) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Attach provider "+provider, func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+func (o *OpenShell) AddProviderRules(ctx context.Context, w Sandbox, provider string, rules map[string]policy.Rule) (PolicyChange, error) {
+	change, err := o.providerChange(ctx, w, "provider", "Attach provider "+provider, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		if _, bound := withoutProvider(cur, provider); bound {
 			return nil, errNoChange
 		}
@@ -313,7 +311,7 @@ func (o *OpenShell) AddProviderRules(ctx context.Context, w Sandbox, provider st
 }
 
 func (o *OpenShell) RemoveProvider(ctx context.Context, w Sandbox, provider string) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Detach provider "+provider, func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+	change, err := o.providerChange(ctx, w, "provider", "Detach provider "+provider, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		out, changed := withoutProvider(cur, provider)
 		if !changed {
 			return nil, errNoChange
@@ -326,8 +324,8 @@ func (o *OpenShell) RemoveProvider(ctx context.Context, w Sandbox, provider stri
 	return change, err
 }
 
-func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]v1.NetworkPolicyRule) (PolicyChange, error) {
-	change, err := o.providerChange(ctx, w, "provider", "Change the tools provider "+provider+" allows", func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provider string, want map[string]policy.Rule) (PolicyChange, error) {
+	change, err := o.providerChange(ctx, w, "provider", "Change the tools provider "+provider+" allows", func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		out, changed := withProviderEndpoints(cur, provider, want)
 		if !changed {
 			return nil, errNoChange
@@ -345,13 +343,13 @@ func (o *OpenShell) SetProviderEndpoints(ctx context.Context, w Sandbox, provide
 // and path, and adds want's other rules whose endpoint is missing (bound
 // or not). changed is false when no MCP endpoint matches (the owner
 // removed it: it is not put back).
-func withProviderEndpoints(rules map[string]v1.NetworkPolicyRule, provider string, want map[string]v1.NetworkPolicyRule) (out map[string]v1.NetworkPolicyRule, changed bool) {
+func withProviderEndpoints(rules map[string]policy.Rule, provider string, want map[string]policy.Rule) (out map[string]policy.Rule, changed bool) {
 	out = cloneRules(rules)
 	missing := cloneRules(want)
 	for k, r := range out {
 		for i, e := range r.Endpoints {
 			for name, w := range want {
-				j := slices.IndexFunc(w.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
+				j := slices.IndexFunc(w.Endpoints, func(x policy.Endpoint) bool {
 					return strings.EqualFold(x.Host, e.Host) && x.Path == e.Path && slices.Equal(effectivePorts(x), effectivePorts(e))
 				})
 				if j < 0 {
@@ -382,17 +380,17 @@ func (o *OpenShell) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) 
 	if b.Provider != "" {
 		msg = fmt.Sprintf("Attach provider %s's credential to %s:%s%s of rule %s", b.Provider, b.Host, joinPorts(b.Ports), b.Path, b.Rule)
 	}
-	return o.providerChange(ctx, w, "binding", msg, func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+	return o.providerChange(ctx, w, "binding", msg, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		return setBinding(cur, b)
 	})
 }
 
 // providerChange commits and applies change, checked with the providers'
 // rules first as an approval is.
-func (o *OpenShell) providerChange(ctx context.Context, w Sandbox, kind, message string, change func(map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error)) (PolicyChange, error) {
+func (o *OpenShell) providerChange(ctx context.Context, w Sandbox, kind, message string, change func(map[string]policy.Rule) (map[string]policy.Rule, error)) (PolicyChange, error) {
 	note := noteOf(ctx, message)
 	note.Kind = kind
-	version, err := o.changePolicy(ctx, w, note, func(cur map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+	version, err := o.changePolicy(ctx, w, note, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		next, err := change(cloneRules(cur))
 		if err != nil {
 			return nil, err
