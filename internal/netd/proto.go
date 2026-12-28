@@ -62,6 +62,8 @@ type Answer struct {
 	Error string `json:"error,omitempty"`
 	// Locked: this netd waits for Unlock.
 	Locked bool `json:"locked,omitempty"`
+	// Stopping: it was told to end, and takes no new connections.
+	Stopping bool `json:"stopping,omitempty"`
 	// WrongKey: the one sent does not open the files.
 	WrongKey bool `json:"wrong_key,omitempty"`
 	// Dropped are the parts of each sandbox's policy that are not supported.

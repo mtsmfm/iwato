@@ -167,7 +167,7 @@ func TestRun(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	// A stopped one still takes a state, and keeps it.
-	if a := ask1(`{"set":{"sandboxes":[]}}`); a.Error != "" {
+	if a := ask1(`{"set":{"sandboxes":[]}}`); a.Error != "" || !a.Stopping {
 		t.Error(a.Error)
 	}
 	if b, _ := os.ReadFile(state); len(b) == 0 || strings.Contains(string(b), "sandboxes") {

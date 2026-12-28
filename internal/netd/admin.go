@@ -4,6 +4,7 @@ package netd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ type admin struct {
 	mu      sync.Mutex
 	vault   *vault        // nil until unlocked
 	opened  chan struct{} // closed then
+	stop    context.Context
 	server  *Server
 	file    string
 	grants  *grants
@@ -179,7 +181,7 @@ func (a *admin) answer(err error) Answer {
 		}
 		return r
 	}
-	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner()}
+	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner(), Stopping: a.stop != nil && a.stop.Err() != nil}
 	r.Waiting = map[string]int{}
 	for id := range a.ids {
 		ps, _, _ := a.server.advisor.proposals(id)

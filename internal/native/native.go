@@ -43,9 +43,12 @@ type Options struct {
 type Runtime struct {
 	Options
 
-	mu   sync.Mutex // one change of netd's containers or state at a time
-	netd string     // the container new connections go to
-	old  []string   // those that finish theirs
+	changing sync.Mutex // one change of netd's containers or state at a time
+	retired  bool       // the other netds were told to stop; under changing
+
+	mu   sync.Mutex
+	netd string   // the container new connections go to
+	old  []string // those that finish theirs
 }
 
 func New(o Options) *Runtime { return &Runtime{Options: o} }
@@ -92,16 +95,21 @@ func (r *Runtime) ensureVolume(ctx context.Context, name string) error {
 // inspect fills v, unless there is none of that name.
 func (r *Runtime) inspect(ctx context.Context, kind, name string, v any) (ok bool, err error) {
 	out, err := r.Run.Run(ctx, nil, kind, "inspect", "--format", "json", name)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such ") { // removed since it was listed
+	missing := ""
+	if err != nil {
+		missing = strings.ToLower(err.Error())
+	}
+	if strings.Contains(missing, "no such "+kind) { // WSLc's too, when removed since it was listed
 		return false, nil
 	}
 	var list []json.RawMessage
 	if jerr := json.Unmarshal(out, &list); jerr != nil {
 		return false, errors.Join(err, fmt.Errorf("inspecting %s %s: %w", kind, name, jerr))
 	}
-	// None is [] and status 1; any other failure is not taken for that.
+	// None is [] and status 1. Docker prints that also when it does not reach
+	// its engine.
 	var ee *exec.ExitError
-	if len(list) == 0 && errors.As(err, &ee) && ee.ExitCode() == 1 {
+	if len(list) == 0 && errors.As(err, &ee) && ee.ExitCode() == 1 && (!r.Docker || strings.Contains(missing, "not found")) {
 		return false, nil
 	}
 	if err != nil {

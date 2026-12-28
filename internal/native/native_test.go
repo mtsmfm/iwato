@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -26,17 +27,20 @@ type engine struct {
 	network    bool
 	sealed     string // the key netd's files are sealed with
 	calls      []string
+	fail       string // this command fails once
+	down       bool
 }
 
 type fakeContainer struct {
-	name    string
-	labels  map[string]string
-	running bool
-	key     string // unlocked with
-	copied  int
-	sets    int
-	refuses bool
-	stop    chan struct{} // the stopped one's connections have ended
+	name     string
+	labels   map[string]string
+	running  bool
+	key      string // unlocked with
+	copied   int
+	sets     int
+	refuses  bool
+	stopping bool
+	stop     chan struct{} // the stopped one's connections have ended
 }
 
 func newEngine() *engine {
@@ -44,7 +48,7 @@ func newEngine() *engine {
 }
 
 func none() ([]byte, error) {
-	return []byte("[]"), fmt.Errorf("wslc: %w", exec.Command("false").Run())
+	return []byte("[]"), fmt.Errorf("docker: %w: not found", exec.Command("false").Run())
 }
 
 func (e *engine) find(name string) (string, *fakeContainer) {
@@ -73,6 +77,13 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 	last := args[len(args)-1]
 	cmd := args[0] + " " + args[1]
 	e.calls = append(e.calls, cmd)
+	if e.down {
+		return []byte("[]"), fmt.Errorf("docker: %w: Cannot connect to the Docker daemon", exec.Command("false").Run())
+	}
+	if e.fail == cmd {
+		e.fail = ""
+		return nil, errors.New("the engine is busy")
+	}
 	switch cmd {
 	case "volume inspect":
 		if l, ok := e.volumes[last]; ok {
@@ -122,6 +133,7 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 		e.containers[last].running = true
 	case "container stop":
 		c := e.containers[last]
+		c.stopping = true
 		e.mu.Unlock()
 		<-c.stop
 		e.mu.Lock()
@@ -140,7 +152,7 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 		if err := json.Unmarshal(stdin, &q); err != nil {
 			return nil, err
 		}
-		a := netd.Answer{}
+		a := netd.Answer{Stopping: c.stopping}
 		if q.Unlock != nil {
 			if e.sealed != "" && e.sealed != string(q.Unlock) {
 				a.WrongKey, a.Error = true, "another key"
@@ -161,7 +173,7 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 }
 
 func testRuntime(t *testing.T, e *engine, dir, version string) *Runtime {
-	r := New(Options{Run: e, Prefix: "iwato-test", Owner: "me", Image: "image", Dir: dir, InitBinary: []byte("init"), NetdBinary: []byte(version)})
+	r := New(Options{Run: e, Prefix: "iwato-test", Owner: "me", Docker: true, Image: "image", Dir: dir, InitBinary: []byte("init"), NetdBinary: []byte(version)})
 	for _, v := range []string{r.channelVolume(), r.stateVolume()} {
 		if err := r.ensureVolume(t.Context(), v); err != nil {
 			t.Fatal(err)
@@ -170,28 +182,30 @@ func testRuntime(t *testing.T, e *engine, dir, version string) *Runtime {
 	return r
 }
 
-func (e *engine) running() (names []string) {
+func (e *engine) running() (cs []*fakeContainer) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, c := range e.containers {
 		if c.running {
-			names = append(names, c.name)
+			cs = append(cs, c)
 		}
 	}
-	slices.Sort(names)
-	return names
+	return cs
 }
 
-// TestNetd goes through a start, another Iwato's, an update and a lost key.
+// TestNetd goes through a start, another Iwato's, a crash, an update and one
+// back, and a lost key.
 func TestNetd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, dir := newEngine(), t.TempDir()
-		ensure := func(r *Runtime, reset bool) {
+		ensure := func(r *Runtime) *fakeContainer { // the netd in use
 			t.Helper()
-			if got, err := r.EnsureNetd(t.Context()); err != nil || got != reset {
-				t.Fatal(got, err)
+			if err := r.EnsureNetd(t.Context()); err != nil {
+				t.Fatal(err)
 			}
 			synctest.Wait()
+			id, _ := r.current()
+			return e.containers[id]
 		}
 		set := func(r *Runtime) {
 			t.Helper()
@@ -199,62 +213,100 @@ func TestNetd(t *testing.T) {
 				t.Error(err)
 			}
 		}
+		only := func(c *fakeContainer) {
+			t.Helper()
+			if got := e.running(); len(got) != 1 || got[0] != c {
+				t.Errorf("%d run", len(got))
+			}
+		}
 		one := testRuntime(t, e, dir, "one")
-		ensure(one, false)
+		first := ensure(one)
 		n := len(e.calls)
-		if ensure(one, false); len(e.calls) != n+1 {
+		if ensure(one); len(e.calls) != n+1 {
 			t.Error("not cheap:", e.calls[n:])
 		}
 		again := testRuntime(t, e, dir, "one") // Iwato started again
-		ensure(again, false)
-		if got := e.running(); len(got) != 1 {
-			t.Fatal(got)
+		if ensure(again) != first {
+			t.Error("another one")
 		}
+		first.running = false // it crashed
+		old := ensure(again)
+		only(old)
 
-		// It crashed: it is made again, and unlocked.
-		_, c := e.find(one.netdName())
-		c.running = false
-		ensure(again, false)
-		set(again)
-
-		// An update: the old one gets each state until its connections end.
-		_, old := e.find(one.netdName())
+		// An update whose end fails at first: the old one gets each state until
+		// its connections end.
 		two := testRuntime(t, e, dir, "two")
-		ensure(two, false)
-		if got := e.running(); len(got) != 2 {
-			t.Fatal(got)
+		if err := two.EnsureNetd(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		before := old.sets
-		if set(two); old.sets != before+1 {
+		synctest.Wait()
+		second := ensure(two)
+		if before := old.sets; len(e.running()) != 2 || !old.stopping {
+			t.Error("the old one is not told to stop")
+		} else if set(two); old.sets != before+1 {
 			t.Error("the old one did not get the state")
 		}
-		close(old.stop)
-		synctest.Wait()
-		if got := e.running(); !slices.Equal(got, []string{two.netdName()}) {
-			t.Error(got)
-		}
 
-		// An old one that refuses a state goes at once.
-		_, old = e.find(two.netdName())
-		old.refuses = true
+		// Back to the first version while its netd still stops: not that one.
+		back := testRuntime(t, e, dir, "one")
+		third := ensure(back)
+		if third == old || third == second || !second.stopping {
+			t.Error("uses one that stops")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := back.Ask(ctx, netd.Request{Set: &netd.State{}}); err != nil || len(e.running()) != 3 {
+			t.Error("a caller that left breaks the change of the state:", err)
+		}
+		close(old.stop)
+		close(second.stop)
+		synctest.Wait()
+		only(third)
+
+		// Stopping the old one fails at first; one that refuses a state goes at
+		// once, and is not forgotten while it is there.
 		three := testRuntime(t, e, dir, "three")
-		ensure(three, false)
-		set(three)
-		if got := e.running(); !slices.Equal(got, []string{three.netdName()}) {
-			t.Error(got)
+		if _, err := three.startNetd(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		close(old.stop)
+		e.fail = "container list"
+		three.netd, _ = e.find(e.newest())
+		if err := three.EnsureNetd(t.Context()); err == nil {
+			t.Error("the failure is not told")
+		}
+		fourth := ensure(three)
+		third.refuses, e.fail = true, "container remove"
+		if _, err := three.Ask(t.Context(), netd.Request{Set: &netd.State{}}); err == nil {
+			t.Error("an old one goes on with the old state unnoticed")
+		}
+		set(three)
+		only(fourth)
+		close(third.stop)
 		synctest.Wait()
 
-		// The key is lost: everything starts anew, once.
+		// The key is lost: everything starts over.
 		lost := testRuntime(t, e, t.TempDir(), "three")
-		_, c = e.find(three.netdName())
-		c.key = "" // it restarted
-		ensure(lost, true)
-		ensure(lost, false)
-		set(lost)
+		fourth.key = "" // it restarted
+		e.fail = "volume create"
+		if err := lost.EnsureNetd(t.Context()); err == nil {
+			t.Error("the failure is not told")
+		}
+		only(ensure(lost))
+		if e.volumes[lost.stateVolume()][ownerLabel] != "me" {
+			t.Error("the new volume has no label")
+		}
+
+		// One that cannot be read is not replaced.
+		if err := os.WriteFile(lost.keyFile(), []byte("short"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := testRuntime(t, e, lost.Dir, "four").EnsureNetd(t.Context()); err == nil {
+			t.Error("made another key")
+		}
 	})
 }
+
+func (e *engine) newest() string { return fmt.Sprintf("id%d", e.n) }
 
 // TestNotOurs: what another Iwato, or someone else, made is left alone.
 func TestNotOurs(t *testing.T) {
@@ -264,13 +316,18 @@ func TestNotOurs(t *testing.T) {
 	if err := r.ensureVolume(t.Context(), r.stateVolume()); err == nil {
 		t.Error("took another's volume")
 	}
-	e.containers["x"] = &fakeContainer{name: r.netdName(), running: true, labels: map[string]string{ownerLabel: "other"}}
-	if _, err := r.EnsureNetd(t.Context()); err == nil || e.containers["x"] == nil {
-		t.Error("took another's container")
+	delete(e.volumes, r.stateVolume())
+	e.containers["x"] = &fakeContainer{running: true, copied: 1, labels: map[string]string{ownerLabel: "other", roleLabel: roleNetd, versionLabel: r.version()}}
+	if err := r.EnsureNetd(t.Context()); err != nil || e.containers["x"] == nil || r.netd == "x" {
+		t.Error("took another's container:", err)
 	}
 	e.containers["y"] = &fakeContainer{name: r.boxName("a"), labels: map[string]string{ownerLabel: "me", nameLabel: "b"}}
 	if err := r.RemoveBox(t.Context(), "a"); err == nil || e.containers["y"] == nil {
 		t.Error("took another's sandbox")
+	}
+	e.down = true
+	if s, err := r.Box(t.Context(), "gone"); err == nil {
+		t.Error("an engine that is down has no sandbox:", s)
 	}
 }
 

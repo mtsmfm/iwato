@@ -71,8 +71,8 @@ func TestDocker(t *testing.T) {
 	if err := r.Install(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if reset, err := r.EnsureNetd(t.Context()); err != nil || reset {
-		t.Fatal(reset, err)
+	if err := r.EnsureNetd(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	must("container", "create", "--name", server, "--network", r.network(), "--network-alias", "db.example", image,
 		"sh", "-c", `while true; do printf 'HTTP/1.0 200 OK\r\n\r\nhello\n' | nc -l -p 5432; done`)
@@ -134,18 +134,18 @@ func TestDocker(t *testing.T) {
 	// Another version, as an update of Iwato brings, takes over with the state.
 	o.NetdBinary = append(o.NetdBinary[:len(o.NetdBinary):len(o.NetdBinary)], "v2"...)
 	two := New(o)
-	if reset, err := two.EnsureNetd(t.Context()); err != nil || reset {
-		t.Fatal(reset, err)
+	if err := two.EnsureNetd(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	get("after an update")
 	set(two)
 
 	// A lost key: netd starts anew and gets the state again.
 	o.Dir = t.TempDir()
-	must("container", "restart", "--time", "1", two.netdName())
+	must("container", "restart", "--time", "1", two.netd)
 	lost := New(o)
-	if reset, err := lost.EnsureNetd(t.Context()); err != nil || !reset {
-		t.Fatal(reset, err)
+	if err := lost.EnsureNetd(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	set(lost)
 	get("after a lost key")
