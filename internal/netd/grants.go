@@ -175,7 +175,10 @@ func (g *grants) change(id string, f func(*keptGrant) *keptGrant) error {
 		return err
 	}
 	k := f(was)
-	if k == was {
+	g.mu.Lock()
+	unsaved := h.unsaved
+	g.mu.Unlock()
+	if k == was && !unsaved {
 		return nil
 	}
 	return g.store(id, h, k)
@@ -377,12 +380,17 @@ func (g *grants) status() map[string]GrantStatus {
 // keep gets the lock, refreshes the grants that are due until ctx ends, and
 // gives the lock back once everything is saved.
 func (g *grants) keep(ctx context.Context) {
-	lock, err := g.lock(ctx)
-	if err != nil {
-		log.Printf("the grants are not refreshed: %v", err)
-	}
-	if lock == nil {
-		return
+	lock, err := g.lock()
+	for logged := false; err != nil; lock, err = g.lock() {
+		if err != unix.EWOULDBLOCK && !logged {
+			log.Printf("the grants are not refreshed until their lock can be taken: %v", err)
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	defer lock.Close()
 	g.setOwner(true)
@@ -408,29 +416,17 @@ func (g *grants) setOwner(is bool) {
 	g.owner = is
 }
 
-// lock waits for the lock, which ends with the process too. It is nil when ctx
-// ended first.
-func (g *grants) lock(ctx context.Context) (*os.File, error) {
+// lock takes the lock, which ends with the process too.
+func (g *grants) lock() (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(g.dir, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if err != unix.EWOULDBLOCK && err != unix.EINTR {
-			f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, nil
-		case <-time.After(100 * time.Millisecond):
-		}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
 	}
+	return f, nil
 }
 
 // settle saves what could not be. At the end it waits for the changes being

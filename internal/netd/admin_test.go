@@ -46,6 +46,9 @@ func TestApplyCredentials(t *testing.T) {
 	if _, _, err := a.server.boxes["box"].creds.SubstituteRequest(d, h, "", nil); err != nil || h.Get("Authorization") != "Bearer secret" || h.Get("X-Live") != "granted" {
 		t.Error(h, err)
 	}
+	if both := (Request{Set: &State{}, Forget: "g"}); a.do(both) == nil || len(a.ids) != 1 || a.grants.token("g") != "granted" {
+		t.Error("two things in a request")
+	}
 	for _, s := range []State{state(nil, at), state(key, at, at)} {
 		if a.apply(s) == nil {
 			t.Error("accepted")

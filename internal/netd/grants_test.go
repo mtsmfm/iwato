@@ -243,6 +243,50 @@ func TestGrantsHandedOver(t *testing.T) {
 	stopNext()
 }
 
+// TestGrantsBadDisk: a grant that is not saved is not taken for kept however
+// often it is sent, and the lock is taken once it can be.
+func TestGrantsBadDisk(t *testing.T) {
+	dir := t.TempDir()
+	mode := func(m os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(dir, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode(0o500)
+	g := newGrants(dir)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		g.keep(ctx)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	mode(0o700)
+	for range 200 {
+		if g.isOwner() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mode(0o500)
+	n := Grant{ID: "g", TokenURL: "https://a.example", ClientID: "c", RefreshToken: "r", AccessToken: "a", ExpiresAt: g.now().Add(time.Hour)}
+	for range 2 {
+		if err := g.add(n); err == nil || errors.Is(err, errNotOwner) {
+			t.Error("not saved:", err)
+		}
+	}
+	mode(0o700)
+	if err := g.add(n); err != nil {
+		t.Error(err)
+	}
+	if k, err := newGrants(dir).current("g"); err != nil || k == nil || k.RefreshToken != "r" {
+		t.Error(k, err)
+	}
+	stop()
+	<-done
+}
+
 func TestGrantClientSecret(t *testing.T) {
 	for _, basic := range []bool{false, true} {
 		ts := newTokenServer(t)

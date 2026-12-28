@@ -51,7 +51,8 @@ type SandboxState struct {
 }
 
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
-// admin` exec: JSON values, an answer to each request in order.
+// admin` exec: JSON values, an answer to each request in order. A request asks
+// for one thing at most.
 type Request struct {
 	Set     *State `json:"set,omitempty"`
 	Grant   *Grant `json:"grant,omitempty"`   // to keep refreshed from now on
@@ -159,6 +160,28 @@ func (a *admin) apply(s State) error {
 	return nil
 }
 
+func (a *admin) do(q Request) error {
+	n := 0
+	for _, is := range []bool{q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != ""} {
+		if is {
+			n++
+		}
+	}
+	switch {
+	case n > 1:
+		return errors.New("more than one thing in a request")
+	case q.Set != nil:
+		return a.set(*q.Set)
+	case q.Grant != nil:
+		return a.grants.add(*q.Grant)
+	case q.Refresh != "":
+		return a.grants.refresh(q.Refresh, true)
+	case q.Forget != "":
+		return a.grants.forget(q.Forget)
+	}
+	return nil
+}
+
 func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -193,19 +216,7 @@ func (a *admin) serve(ln net.Listener) {
 					_ = out.Encode(a.answer(err))
 					return
 				}
-				if q.Grant != nil {
-					err = a.grants.add(*q.Grant)
-				}
-				if err == nil && q.Set != nil {
-					err = a.set(*q.Set)
-				}
-				if err == nil && q.Refresh != "" {
-					err = a.grants.refresh(q.Refresh, true)
-				}
-				if err == nil && q.Forget != "" {
-					err = a.grants.forget(q.Forget)
-				}
-				if out.Encode(a.answer(err)) != nil {
+				if out.Encode(a.answer(a.do(q))) != nil {
 					return
 				}
 			}
