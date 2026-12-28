@@ -13,6 +13,7 @@ import (
 	"image/png"
 	"io"
 	"iwato/internal/dav"
+	"iwato/internal/netd"
 	"iwato/internal/termsync"
 	"net"
 	"net/url"
@@ -46,6 +47,8 @@ type Fake struct {
 	// drafts are each sandbox's proposals as OpenShell keeps them
 	// (fake_policy.go).
 	drafts map[string][]v1.PolicyChunk
+	// blocked are the requests refused in each sandbox (the terminal's block).
+	blocked map[string][]netd.Blocked
 	// denied is the id of OpenShell's one draft per sandbox and host.
 	denied map[string]string
 	// policies are each sandbox's network policy revisions (fake_policy.go).
@@ -361,7 +364,7 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			response := ""
 			switch {
 			case line == "help":
-				response = "FAKE only: help, agent, propose HOST, proposews HOST, drift [RULE...], echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
+				response = "FAKE only: help, agent, propose HOST, proposews HOST, block HOST [METHOD PATH], oldrule, drift [RULE...], echo TEXT, cd DIR, url, framed, osc8, cclink, ccbold, ccwrap, cctable [N], ccinput, logo, lines, colors, diff, mouse, ccscroll, tui MS [LINES], kitty, clear, exit (or Ctrl-D)\r\n本物のプロセスやサンドボックスは作成しません。"
 			case line == "agent":
 				// An agent that reports its state (OSC 7501): it works,
 				// waits quietly on background work, asks for an approval,
@@ -533,6 +536,10 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				response = t.d.fakeDrift(t.sandbox, strings.Fields(strings.TrimPrefix(line, "drift"))...)
 			case strings.HasPrefix(line, "proposews "):
 				response = t.d.fakeProposeWS(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "proposews ")))
+			case strings.HasPrefix(line, "block "):
+				response = t.d.fakeBlock(t.sandbox, strings.TrimPrefix(line, "block "))
+			case line == "oldrule":
+				response = t.d.fakeOldRule(context.Background(), t.sandbox)
 			case strings.HasPrefix(line, "propose "):
 				// An agent's proposal through policy.local.
 				response = t.d.fakePropose(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "propose ")))

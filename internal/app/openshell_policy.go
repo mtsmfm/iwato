@@ -270,6 +270,7 @@ func endpointPorts(e v1.PolicyNetworkEndpoint) []uint32 {
 //     (allow_HOST_PORT when empty, as the CLI names it); an existing rule
 //     keeps its binaries. Access or Rules inspect the requests, Audit only
 //     logs what they would block.
+//   - "any-program": a rule for every program instead of some.
 //   - "add-allow": methods and paths into an inspected endpoint.
 //   - "remove", "remove-binary", "remove-endpoint": a rule, one of its
 //     binaries, or one of its endpoints.
@@ -308,7 +309,7 @@ func (e PolicyEdit) Validate() error {
 	if !printable(e.Rule, 200) && (e.Op != "add" || e.Rule != "") {
 		return errCode("policy_rule_missing", nil, "規則名を指定してください")
 	}
-	if e.Op != "add" && e.Op != "remove" && e.Op != "remove-binary" {
+	if e.Op != "add" && e.Op != "remove" && e.Op != "remove-binary" && e.Op != "any-program" {
 		if !hostPattern.MatchString(e.Host) {
 			return errCode("policy_host_invalid", map[string]any{"host": fmt.Sprintf("%q", e.Host)}, fmt.Sprintf("ホスト %q は使えません", e.Host))
 		}
@@ -322,7 +323,7 @@ func (e PolicyEdit) Validate() error {
 		}
 	}
 	switch e.Op {
-	case "remove":
+	case "remove", "any-program":
 		return nil
 	case "remove-binary":
 		if !strings.HasPrefix(e.Binary, "/") || !printable(e.Binary, 512) {
@@ -413,7 +414,7 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 		return nil, errCode("policy_rule_not_found", nil, "この規則はポリシーにありません")
 	}
 	var endpoint v1.PolicyNetworkEndpoint
-	if e.Op != "add" && e.Op != "remove" && e.Op != "remove-binary" {
+	if e.Op != "add" && e.Op != "remove" && e.Op != "remove-binary" && e.Op != "any-program" {
 		ports := slices.Sorted(slices.Values(e.Ports))
 		i := slices.IndexFunc(rule.Endpoints, func(x v1.PolicyNetworkEndpoint) bool {
 			return strings.EqualFold(x.Host, e.Host) && slices.Equal(endpointPorts(x), ports)
@@ -433,6 +434,9 @@ func (e PolicyEdit) operations(rules, composed map[string]v1.NetworkPolicyRule) 
 	switch e.Op {
 	case "remove":
 		return []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}}}, nil
+	case "any-program":
+		rule.Binaries = []v1.PolicyNetworkBinary{{Path: everyProgram}}
+		return []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}}, {AddRule: &v1.AddNetworkRule{RuleName: name, Rule: rule}}}, nil
 	case "remove-binary":
 		if !slices.ContainsFunc(rule.Binaries, func(b v1.PolicyNetworkBinary) bool { return b.Path == e.Binary }) {
 			return nil, errCode("policy_binary_not_found", nil, "このプログラムは規則にありません")

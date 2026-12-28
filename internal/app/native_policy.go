@@ -159,6 +159,13 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "add" && !forEveryProgram(r) {
 			edit.Rule = freeRuleName(cur.rules, edit.Rule) // its other endpoints stay closed
 		}
+		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "any-program" {
+			change.Rule = edit.Rule
+			out := maps.Clone(cur.rules)
+			r.Binaries = []policy.Binary{{Path: everyProgram}}
+			out[edit.Rule] = r
+			return out, nil
+		}
 		ops, err := edit.operations(cur.rules, cur.rules)
 		if err != nil {
 			return nil, err
@@ -344,6 +351,9 @@ type DroppedPart struct {
 	Host    string `json:"host,omitempty"`
 	Reason  string `json:"reason"`
 	Blocked bool   `json:"blocked,omitempty"`
+	// Programs: the rule is for some programs only; the edit "any-program"
+	// makes it apply.
+	Programs bool `json:"programs,omitempty"`
 }
 
 func forEveryProgram(r policy.Rule) bool {
@@ -363,7 +373,7 @@ func droppedParts(rules map[string]policy.Rule) []DroppedPart {
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[name]
 		if len(r.Endpoints) > 0 && !forEveryProgram(r) {
-			out = append(out, DroppedPart{Rule: name, Reason: "a rule for some programs only is not supported"})
+			out = append(out, DroppedPart{Rule: name, Reason: "a rule for some programs only is not supported", Programs: true})
 		}
 	}
 	return out

@@ -71,6 +71,7 @@ func TestPolicyEditsBecomeMergeOperations(t *testing.T) {
 		{PolicyEdit{Op: "remove", Rule: "git"}, "remove-rule git"},
 		{PolicyEdit{Op: "remove", Rule: "nope"}, "error: この規則はポリシーにありません"},
 		{PolicyEdit{Op: "remove-binary", Rule: "git", Binary: "/usr/bin/ssh"}, "remove-binary git /usr/bin/ssh"},
+		{PolicyEdit{Op: "any-program", Rule: "nope"}, "error: この規則はポリシーにありません"},
 		{PolicyEdit{Op: "remove-binary", Rule: "git", Binary: "/usr/bin/curl"}, "error: このプログラムは規則にありません"},
 		// Every port of the endpoint, in any order the UI sends them.
 		{PolicyEdit{Op: "remove-endpoint", Rule: "api", Host: "API.example.com", Ports: []uint32{8443, 443}}, "remove-endpoint api api.example.com:443; remove-endpoint api api.example.com:8443"},

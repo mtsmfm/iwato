@@ -11,6 +11,8 @@ import (
 	"time"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
+
+	"iwato/internal/policy"
 )
 
 // OpenShell's audit mode lets every request through and only logs it: no
@@ -253,7 +255,7 @@ func fillObserved(p *CurrentPolicy, lines []v1.LogLine) {
 				k := observedKey{r.Name, strings.ToLower(e.Host), port}
 				// A request goes on the rule's one endpoint for it (a
 				// provider's may have one for /graphql besides).
-				mine := func(d ObservedRequest) bool { return endpointFor(r, e.Host, port, d.Path) == j }
+				mine := func(d ObservedRequest) bool { return endpointFor(r, e.Host, port, d.Path, strings.EqualFold) == j }
 				if e.Enforcement == "audit" {
 					for _, d := range seen.allowed[k] {
 						if mine(d) {
@@ -264,7 +266,7 @@ func fillObserved(p *CurrentPolicy, lines []v1.LogLine) {
 				for _, d := range seen.denied[k] {
 					switch {
 					case d.Kind == "binary":
-						if endpointFor(r, e.Host, port, "") != j || programAllowed(p, e.Host, port, d.Binary) {
+						if endpointFor(r, e.Host, port, "", strings.EqualFold) != j || programAllowed(p, e.Host, port, d.Binary) {
 							continue
 						}
 					case e.Inspect == "" || !mine(d) || allowedNow(p, e.Host, port, d):
@@ -279,13 +281,17 @@ func fillObserved(p *CurrentPolicy, lines []v1.LogLine) {
 	}
 }
 
+func hostMatches(pattern, host string) bool {
+	return strings.EqualFold(pattern, host) || policy.CompileHostGlob(pattern).Match(host)
+}
+
 // endpointFor is the index of the rule's endpoint for host and port that a
 // request on path goes to: one whose path matches, else one without a
 // path (the first; -1 when none). An empty path: the first for the host and port.
-func endpointFor(r PolicyRuleView, host string, port uint32, path string) int {
+func endpointFor(r PolicyRuleView, host string, port uint32, path string, matches func(pattern, host string) bool) int {
 	fallback := -1
 	for i, e := range r.Endpoints {
-		if !strings.EqualFold(e.Host, host) || !slices.Contains(e.Ports, port) {
+		if !matches(e.Host, host) || !slices.Contains(e.Ports, port) {
 			continue
 		}
 		if path == "" {
@@ -311,7 +317,7 @@ func allowedNow(p *CurrentPolicy, host string, port uint32, d ObservedRequest) b
 			continue
 		}
 		for _, e := range r.Endpoints {
-			if e.Inspect != "" && strings.EqualFold(e.Host, host) && slices.Contains(e.Ports, port) && endpointAllows(e, d.Method, d.Path) {
+			if e.Inspect != "" && hostMatches(e.Host, host) && slices.Contains(e.Ports, port) && endpointAllows(e, d.Method, d.Path) {
 				return true
 			}
 		}

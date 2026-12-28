@@ -909,7 +909,7 @@ func (s *Server) checkApproval(ctx context.Context, sb Sandbox, name string, rul
 // checkEdit refuses a hand edit that OpenShell would refuse as ambiguous.
 func (s *Server) checkEdit(ctx context.Context, sb Sandbox, edit PolicyEdit) error {
 	switch edit.Op {
-	case "add", "enforce", "remove-allow", "add-allow":
+	case "add", "enforce", "remove-allow", "add-allow", "any-program":
 	default:
 		return nil // removing never makes endpoints ambiguous
 	}

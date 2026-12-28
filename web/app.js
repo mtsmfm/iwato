@@ -317,7 +317,7 @@
       if (prefill) {
         $('policy-host').value = prefill.host;
         $('policy-ports').value = prefill.ports.join(', ');
-        resetScope('add', 'rules', prefill.rules);
+        resetScope('add', prefill.scope || 'rules', prefill.rules);
       }
     }
     policyFormFor = key;
@@ -2635,6 +2635,11 @@
       this.done.hidden = true;
       // The effective policy: its rules, editable piece by piece.
       this.current = element('section', 'policy-sec policy-current');
+      // What the native runtime refused, and the rules it does not apply.
+      this.blocked = element('section', 'policy-sec policy-blocked');
+      this.blocked.hidden = true;
+      this.dropped = element('section', 'policy-sec policy-dropped');
+      this.dropped.hidden = true;
       // Narrows the effective policy's rules (applyFilter); in the header,
       // which is never rebuilt, so typing in it goes on through renders.
       this.filter = element('input', 'text-input policy-filter');
@@ -2688,7 +2693,7 @@
       this.openNetworkBox = element('section', 'policy-sec policy-open-network');
       this.openNetworkBox.hidden = true;
       this.list = element('div', 'policy-list');
-      this.list.append(this.openNetworkBox, this.pending, this.current, this.rejected);
+      this.list.append(this.openNetworkBox, this.pending, this.blocked, this.dropped, this.current, this.rejected);
       const seg = (key) => {
         const b = button('policy-view-seg', '', () => this.showView(key));
         b.dataset.seg = key;
@@ -2762,6 +2767,9 @@
         rejected: proposals(data.rejected, 'rejected', 200),
         unlinked: proposals(data.unlinked, 'approved', 50),
         policy: this.validatePolicy(data.policy),
+        blocked: list(data.blocked, 200).filter((b) => b && typeof b.host === 'string' && b.port > 0 && b.port < 65536).map((b) => ({ host: text(b.host, 253), port: Number(b.port),
+          method: text(b.method, 32), path: text(b.path, 512), reason: text(b.reason, 512), count: Number(b.count) || 1, last: Number(b.last) || 0 })),
+        dropped: list(data.dropped, 100).filter((d) => d && typeof d.rule === 'string').map((d) => ({ rule: text(d.rule, 200), host: text(d.host, 253), reason: text(d.reason, 512), blocked: d.blocked === true, programs: d.programs === true })),
         // Revisions approvals and edits made, until a while after the sandbox loaded them.
         changes: list(data.changes).filter((c) => c && Number(c.version) > 0).slice(0, 20)
           .map((c) => ({ version: Number(c.version), kind: c.kind === 'approve' ? 'approve' : 'edit', rule: text(c.rule, 200), summary: text(c.summary, 600) }))
@@ -2862,6 +2870,8 @@
       this.renderDrift();
       this.renderOpenNetwork(data);
       this.renderPending(data);
+      this.renderBlocked(data?.blocked || []);
+      this.renderDropped(data?.dropped || []);
       this.renderPolicy(data?.policy);
       this.renderRejected(data);
       if (this.focusing) {
@@ -3930,6 +3940,76 @@
       sync();
       box.append(add);
       return box;
+    }
+
+    // The connections and requests refused because no rule names their host,
+    // by host and port, each with a way to allow it.
+    renderBlocked(list) {
+      const off = this.mutating || !state.authorized;
+      const key = JSON.stringify([list, off, window.IwatoI18n.language(), formatTime(0)]);
+      if (key === this.blockedKey) return;
+      this.blockedKey = key;
+      this.blocked.hidden = !list.length;
+      this.blocked.replaceChildren();
+      if (!list.length) return;
+      const hosts = new Map();
+      for (const b of list) hosts.set(b.host + ':' + b.port, [...(hosts.get(b.host + ':' + b.port) || []), b]);
+      this.blocked.append(element('h4', 'policy-sec-title', t('policy.blocked.title', { count: hosts.size })), element('p', 'panel-meta', t('policy.blocked.note')));
+      for (const [where, items] of hosts) {
+        const box = element('div', 'policy-denied');
+        box.append(element('p', 'policy-blocked-where', where));
+        for (const b of items.slice(0, 10)) {
+          const what = element('div', 'policy-denied-what');
+          what.append(element('span', '', b.method ? b.method + ' ' + pathLabel(b.path) : t('policy.blocked.connection')), element('span', 'panel-meta', '×' + b.count + ' · ' + formatTime(Math.floor(b.last / 1000))));
+          if (b.reason && b.reason !== 'no_matching_rule') what.append(element('span', 'panel-meta policy-denied-reason', b.reason));
+          box.append(what);
+        }
+        if (items.length > 10) box.append(element('p', 'panel-meta', t('policy.more', { count: items.length - 10 })));
+        // A rule changes nothing for these reasons; the form takes no IPv6.
+        const curable = items.filter((b) => !b.host.includes(':') && !/^(blocked_ip|unsupported_rule|protected_iwato_port|invalid_)/.test(b.reason));
+        if (curable.length) {
+          const allow = button('button-start', t('policy.blocked.allow'), () => this.allowBlocked(curable));
+          allow.setAttribute('aria-label', t('policy.blocked.allow.label', { where }));
+          allow.disabled = off;
+          box.append(allow);
+        }
+        this.blocked.append(box);
+      }
+    }
+
+    async allowBlocked(items) {
+      if (this.mutating || !state.authorized) return;
+      const { host, port } = items[0], where = host + ':' + port;
+      const rules = items.filter((b) => b.method).slice(0, 16).map((b) => ({ method: b.method, path: b.path }));
+      const edit = await askPolicyAdd(t('policy.blocked.allow.confirm', { where, sandbox: JSON.stringify(this.sandbox.name) }), this.sandbox.name + '\nblocked\n' + where + '\n' + rules.map((r) => r.method + ' ' + r.path).join('\n'), '',
+        { host, ports: [port], rules, scope: rules.length ? 'rules' : port === 443 || port === 80 ? 'read' : 'all' });
+      if (edit) this.send('add', edit, t('policy.added'));
+    }
+
+    // The parts of the policy that do nothing, and why.
+    renderDropped(list) {
+      const off = this.mutating || !state.authorized;
+      const key = JSON.stringify([list, off, window.IwatoI18n.language()]);
+      if (key === this.droppedKey) return;
+      this.droppedKey = key;
+      this.dropped.hidden = !list.length;
+      this.dropped.replaceChildren();
+      if (!list.length) return;
+      this.dropped.append(element('h4', 'policy-sec-title', t('policy.dropped.title', { count: list.length })), element('p', 'panel-meta', t('policy.dropped.note')));
+      for (const d of list) {
+        const box = element('div', 'policy-denied');
+        box.append(element('p', 'policy-blocked-where', d.rule + (d.host ? ' · ' + d.host : '')),
+          element('p', 'panel-meta policy-denied-reason', d.programs ? t('policy.dropped.programs') : (d.blocked ? t('policy.dropped.blocked') : t('policy.dropped.part')) + d.reason));
+        if (d.programs) {
+          const any = button('button-start', t('policy.dropped.anyProgram'), async () => {
+            if (this.mutating || !state.authorized) return;
+            if (await askConfirm(t('policy.dropped.anyProgram.confirm', { rule: d.rule, sandbox: JSON.stringify(this.sandbox.name) }), { ok: t('policy.add.ok') })) this.send('any-program', { rule: d.rule }, t('policy.dropped.done'));
+          });
+          any.disabled = off;
+          box.append(any);
+        }
+        this.dropped.append(box);
+      }
     }
 
     async addEndpoint(rule) {
