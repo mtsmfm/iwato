@@ -173,8 +173,7 @@ func (s *Server) checkMemory(gib int) error {
 
 // handleCreateSandbox adds a sandbox: its image, presets and providers.
 // Only its home persists (the image convention): a request naming paths to
-// persist is refused unless empty. Nothing is started; 起動 creates it in
-// OpenShell.
+// persist is refused unless empty. Nothing is started; 起動 creates it.
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	if !s.require(w, r, true) {
 		return
@@ -187,7 +186,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		Presets []PresetRef `json:"presets"`
 		// OpenNetwork turns on iwato_open_network in the first policy (ADR 0051).
 		OpenNetwork bool `json:"openNetwork"`
-		// Providers are attached when OpenShell creates the sandbox.
+		// Providers are attached from the first start.
 		Providers []string `json:"providers"`
 		// GPU requests the machine's GPU (resources.gpu).
 		GPU bool `json:"gpu"`
@@ -256,21 +255,19 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 			failErr(w, 409, err)
 			return
 		}
-		// Providers whose rules disagree on an endpoint (OpenShell would
-		// refuse to compose them).
+		// Providers whose rules disagree on an endpoint.
 		for _, name := range body.Providers {
 			chosen = append(chosen, list[slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })])
 		}
 		if vs := s.providersAmbiguities(ctx, chosen); len(vs) > 0 {
-			failCheck(w, errRefused("ambiguous_providers", nil, ambiguityMessage("この組み合わせのプロバイダーは OpenShell に拒否されます", vs, "どちらかだけを選んでください。"), vs, nil))
+			failCheck(w, errRefused("ambiguous_providers", nil, ambiguityMessage("この組み合わせのプロバイダーは使えません", vs, "どちらかだけを選んでください。"), vs, nil))
 			return
 		}
-		// A policy OpenShell already has under this name (normally none:
-		// a new sandbox starts without network rules).
+		// A policy kept under this name (normally none).
 		for _, name := range body.Providers {
 			i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })
 			// The presets' rules are checked below, so only the
-			// gateway's policy is checked here.
+			// kept policy is checked here.
 			conflicts, err := s.conflictsForAttach(ctx, newSandbox(body.Name), list[i])
 			if err != nil {
 				failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
@@ -370,7 +367,7 @@ func (s *Server) forgetSandbox(name string) error {
 
 // defaultConfigPath is where iwato.json is without -config (ADR 0027): in
 // the folder Iwato starts in when one is there (where it always was before),
-// else in the user's config folder, as OpenShell keeps its own: Windows'
+// else in the user's config folder: Windows'
 // %LOCALAPPDATA% (not the roaming %APPDATA%: the sandboxes are this PC's),
 // $XDG_CONFIG_HOME or ~/.config elsewhere, macOS included.
 func defaultConfigPath() (string, error) {

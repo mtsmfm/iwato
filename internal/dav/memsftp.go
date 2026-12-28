@@ -12,7 +12,7 @@ import (
 )
 
 // MemServer is an SFTP server on memory (pkg/sftp's InMemHandler, whose
-// rename refuses an existing destination as OpenShell's does). The fake
+// rename refuses an existing destination as rootsftp's does). The fake
 // and the tests use it in place of a sandbox.
 type MemServer struct{ h sftp.Handlers }
 

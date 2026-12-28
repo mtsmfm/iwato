@@ -139,7 +139,7 @@ var xaiService = deviceService{
 	},
 	startFailed: "oauth_xai_start_failed", startText: "xAI にログインを始められません: ",
 	expired:     "oauth_xai_expired",
-	noRefresh:   coded("oauth_no_refresh", nil, "refresh token がありません (offline_access が許可されませんでした)。ゲートウェイが更新できないので、プロバイダーは作りませんでした。"),
+	noRefresh:   coded("oauth_no_refresh", nil, "refresh token がありません (offline_access が許可されませんでした)。トークンを更新できないので、プロバイダーは作りませんでした。"),
 	refreshCode: "oauth_first_refresh_xai",
 	refreshHint: "xAI が Grok Build の更新の形 (client_id と refresh_token だけ) を受け付けていないかもしれません。",
 	failed: func(err error) (flowText, bool) {
@@ -151,7 +151,7 @@ var xaiService = deviceService{
 		return flowText{}, false
 	},
 	// Grok Build's refresh sends the token's principal for team and
-	// organization sign-ins; the gateway's does not, so only personal
+	// organization sign-ins; Iwato's does not, so only personal
 	// accounts are taken.
 	accept: func(t oauthTokens) (map[string]string, map[string]string, *flowText) {
 		if p := tokenPrincipal(t.AccessToken); p == "Team" || p == "Organization" {

@@ -4,7 +4,6 @@ go 1.27.5
 
 require (
 	fyne.io/systray v1.12.2
-	github.com/ai-openshell/sdk-go v0.1.13
 	github.com/coder/websocket v1.8.17
 	github.com/go-git/go-git/v5 v5.19.5
 	github.com/google/nftables v0.3.0
@@ -17,7 +16,6 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	google.golang.org/grpc v1.86.0
-	google.golang.org/protobuf v1.36.12
 	rsc.io/qr v0.2.0
 	tailscale.com v1.106.7
 )
@@ -76,6 +74,7 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261026165753-2ffab32bce7e // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
 )

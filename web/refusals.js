@@ -1,6 +1,5 @@
-/* OpenShell's refusals in the page's language, pure (no DOM): endpoint
-   ambiguities, credentials that would ride uninspected, and the gateway's
-   own ambiguity refusal. The server sends a code with the pairs and
+/* The policy's refusals in the page's language, pure (no DOM): endpoint
+   ambiguities and credentials that would ride uninspected. The server sends a code with the pairs and
    conflicts (policy_prediction.go, credential_conflicts.go) and its
    Japanese text, which is shown when the page cannot word them. */
 (() => {
@@ -21,7 +20,6 @@
   const fieldLabel = (f) => has('ambiguity.field.' + f) ? t('ambiguity.field.' + f) : f;
   // A value token of policy_prediction.go fieldValue.
   function valueLabel(f, v) {
-    if (f === 'enforcement' && (v === 'enforce' || v === 'audit')) return t('ambiguity.value.' + v);
     if (f === 'tls' && v === 'skip') return t('ambiguity.value.tlsSkip');
     if (f === 'tls' && v === 'default') return t('ambiguity.value.tlsDefault');
     if (v) return v;
@@ -44,7 +42,7 @@
   function fix(code, params, vs) {
     switch (code) {
       case 'ambiguous_approve': return t('ambiguity.fix.approve');
-      case 'ambiguous_attach': return t(vs.every((a) => a.fix === 'enforce') ? 'ambiguity.fix.attachEnforce' : 'ambiguity.fix.attach');
+      case 'ambiguous_attach': return t('ambiguity.fix.attach');
       case 'ambiguous_providers': return t('ambiguity.fix.oneProvider');
       case 'ambiguous_presets': return t('ambiguity.fix.removeOne');
     }
@@ -67,9 +65,6 @@
     return t(attach ? 'credential.attach' : 'error.credential_uninspected', { provider: providerLabel({ name: c.provider, label: c.label, profile: c.profile }), endpoints });
   }
 
-  // The gateway's ambiguity refusal, from its pairs.
-  const gatewayText = (pairs) => pairs.length ? t('ambiguity.gateway', { pairs: sentences(pairs.map(pair)) }) : t('error.gateway_ambiguous');
-
   // The parts of a proposal the page cannot show (proposal_guard.go
   // proposalUnshown: "rules > 128", "host length", "graphql"), and what to
   // do: a count can be proposed again smaller, the rest only written in YAML.
@@ -87,16 +82,11 @@
   }
 
   // The text of a refusal: code and params as the server sent them, with
-  // what came with them (ambiguities, conflicts, the gateway's pairs);
+  // what came with them (ambiguities, conflicts);
   // fallback (the server's text) for what the page cannot word.
   function message(code, params, parts, fallback) {
-    const vs = parts?.ambiguities || [], cs = parts?.conflicts || [], gateway = parts?.gateway;
+    const vs = parts?.ambiguities || [], cs = parts?.conflicts || [];
     if (typeof code !== 'string') return fallback;
-    if (Array.isArray(gateway)) {
-      if (code === 'gateway_ambiguous') return gatewayText(gateway);
-      // The gateway's refusal is the detail of what failed.
-      if (params && typeof params.detail === 'string') params = { ...params, detail: gatewayText(gateway) };
-    }
     // These codes are worded from what came with them, or not at all.
     if (/^ambiguous_[a-z_]+$/.test(code)) return has('error.' + code) && vs.length ? ambiguityMessage(code, params, vs) : fallback;
     if (code === 'provider_attach_refused') {

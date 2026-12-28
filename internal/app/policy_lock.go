@@ -9,12 +9,11 @@ import (
 // (an edit, the YAML editor, approving, rejecting and undoing proposals,
 // presets, a recreate's carried rules, attaching, detaching and fixing
 // providers, and a binding change) holds its sandbox's lock from reading
-// the policy (and the providers it checks against) until the gateway has
+// the policy (and the providers it checks against) until netd has
 // the change, so that no check runs on a policy another writer is about
 // to change. Order: providerMu first, then the sandboxes' locks in name
 // order (lockPolicy takes several in that order); never providerMu while
-// holding a policy lock. Changes made directly in OpenShell (its CLI, the
-// supervisor) are not covered.
+// holding a policy lock.
 type policyLocks struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex

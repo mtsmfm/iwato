@@ -11,12 +11,11 @@
   const allPaths = (p) => p === '/**' || p === '**';
   const presetMethods = { 'read-only': reads, 'read-write': [...reads, 'POST', 'PUT', 'PATCH'], full: [...reads, ...writeMethods] };
 
-  // Inspecting requests suits HTTP(S) only: an endpoint OpenShell already
-  // inspects, or one on a web port.
+  // Inspecting requests suits HTTP(S) only: an endpoint inspected already, or one on a web port.
   function looksHTTP(endpoints) {
     return endpoints.length > 0 && endpoints.every((e) => e.protocol === 'rest' || (e.ports.length > 0 && e.ports.every((p) => [80, 443, 8080, 8443].includes(p))));
   }
-  // Inspected: rest, and not tls: skip (OpenShell then cannot see the requests).
+  // Inspected: rest, and not tls: skip (the requests cannot be seen then).
   const inspectedEndpoint = (e) => e.protocol === 'rest' && e.tls !== 'skip';
   // Inspected by another protocol (inspectedProtocols in
   // providers_registry.go): its rules are not methods and paths, so it is
@@ -27,8 +26,7 @@
   // A checked row that keeps its endpoint (ep) as proposed.
   const asIs = (r) => (r.kind === 'l4' || r.kind === 'kept') && r.checked;
 
-  // A rule's path for the owner: "/" alone is the root only, "/**" (and
-  // OpenShell's "**") every path; they look alike.
+  // A rule's path for the owner: "/" alone is the root only, "/**" (and "**") every path; they look alike.
   function pathLabel(path) {
     if (!path) return t('approve.path.none');
     if (path === '/') return t('approve.path.root');
@@ -52,14 +50,12 @@
   }
 
   // The rows an opened proposal lists, each a method and path on a host,
-  // checked when the approval keeps it. An endpoint OpenShell does not
-  // inspect (its own drafts, mostly) or whose only rule is a GET / nobody
-  // saw (placeholder) lists the methods on every path, reads checked; an
-  // uninspected one also gets a row to allow it as proposed (L4, ep its
-  // index), checked when the port is not a web one. An access preset lists
-  // its methods on every path. A rejected proposal goes as proposed, so it
-  // lists what it allows and an uninspected endpoint is its L4 row alone.
-  // An endpoint of another protocol is one row (kept), checked.
+  // checked when the approval keeps it. An endpoint that is not inspected
+  // lists the methods on every path, reads checked, and gets a row to allow
+  // it as proposed (L4, ep its index), checked when the port is not a web one.
+  // An access preset lists its methods on every path. A rejected proposal goes
+  // as proposed, so it lists what it allows and an uninspected endpoint is its
+  // L4 row alone. An endpoint of another protocol is one row (kept), checked.
   function reviewRows(item) {
     const rows = [];
     const add = (host, method, path, checked) => {
@@ -78,7 +74,7 @@
           l4Row(true);
           continue;
         }
-      } else if (uninspected || item.placeholder || (!e.access && !(e.rules || []).length)) {
+      } else if (uninspected || (!e.access && !(e.rules || []).length)) {
         const web = looksHTTP([e]);
         for (const m of ['GET', 'HEAD', ...writeMethods]) add(host, m, '/**', web && isRead(m));
         if (uninspected) l4Row(!web);
@@ -94,7 +90,7 @@
   // endpoint inspected and enforced with its own rules, all kept.
   function asProposed(item, rows) {
     const eps = item.endpoints || [];
-    return eps.length > 0 && !item.placeholder && eps.every((e) => inspectedEndpoint(e) && e.enforcement === 'enforce' && !e.access && (e.rules || []).length) &&
+    return eps.length > 0 && eps.every((e) => inspectedEndpoint(e) && e.enforcement === 'enforce' && !e.access && (e.rules || []).length) &&
       rows.every((r) => r.kind !== 'rule' || r.checked);
   }
 

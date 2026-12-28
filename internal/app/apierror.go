@@ -26,19 +26,6 @@ func failCode(w http.ResponseWriter, status int, code string, params map[string]
 	jsonResponse(w, status, body)
 }
 
-// failCodeWith is failCode with more fields the page reads (the
-// gateway's refusal: its pairs and raw words).
-func failCodeWith(w http.ResponseWriter, status int, code string, params map[string]any, message string, extra map[string]any) {
-	body := map[string]any{"error": message, "code": code}
-	if len(params) > 0 {
-		body["params"] = params
-	}
-	for k, v := range extra {
-		body[k] = v
-	}
-	jsonResponse(w, status, body)
-}
-
 // rejectCode is reject (server.go) with a code: it also explains the
 // rejection in the log. Never pass tokens, cookies, or CSRF values to it.
 func rejectCode(w http.ResponseWriter, r *http.Request, status int, code, message, reason string) {

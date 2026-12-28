@@ -55,7 +55,7 @@ func run(args []string) (err error) {
 	sessionHours := f.Int("session-hours", 0, "fixes a browser sign-in's lifetime, in hours (1-720; without it the settings' limits: 7 days unused, 30 at most)")
 	browser := f.Bool("browser", browserByDefault(), "open the page in the browser (or the installed app) at start")
 	background := f.Bool("background", false, "started at sign-in: no page, and a taken port is waited for")
-	verbose := f.Bool("verbose", false, "also show the debug log (gateway, driver, image builds, requests) on the console")
+	verbose := f.Bool("verbose", false, "also show the debug log (image builds, requests) on the console")
 	// -fake exists only in builds with the tag uitest (fake_hooks.go).
 	var fakeFlags func() (*fakeRun, error)
 	if fakeHooks != nil {
@@ -488,7 +488,7 @@ func (s *Server) loginBlock(header, reason string, startup bool) string {
 }
 
 // announcePreparation prints the login block again once the image and the
-// gateway are ready or their preparation failed (and again after a retry),
+// runtime are ready or their preparation failed (and again after a retry),
 // so the URL is not buried under the startup's output.
 func (s *Server) announcePreparation(ctx context.Context, w io.Writer, every time.Duration) {
 	announced := false
@@ -543,7 +543,7 @@ and kept in iwato.json ("port"). The page opens in the browser, or in the
 installed app; starting Iwato again opens the running one.
 The console shows the login URL, warnings and errors; the startup checks
 and their fixes are in the UI (Settings). The rest of the log
-(gateway, driver, image builds, requests) goes to iwato.log next to the
+(image builds, requests) goes to iwato.log next to the
 configuration (rotated at 10 MB to iwato.log.1) and to the UI's ログ.
 -verbose also shows it on the console.
   iwato version

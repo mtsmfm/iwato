@@ -80,7 +80,7 @@ func TestDiagnosisDocker(t *testing.T) {
 	}
 	server = "27.5.1"
 	got := checksText(t, diagnose(context.Background(), e, t.TempDir()+"/iwato.json", 1))
-	for _, want := range []string{"warn docker docker_version_context docker_old map[api:1.51 context:colima min:28 version:27.5.1]", "warn engine engine_vm engine_arch map[arch:riscv64 cpus:4 memory:8.0 os:Docker Desktop", "fail engine_config eci eci map[runtime:sysbox-runc]", "warn engine_config docker_desktop host_networking", "ok config config"} {
+	for _, want := range []string{"warn docker docker_version_context docker_old map[api:1.51 context:colima min:28 version:27.5.1]", "warn engine engine_vm engine_arch map[arch:riscv64 cpus:4 memory:8.0 os:Docker Desktop", "warn engine_config eci eci map[runtime:sysbox-runc]", "ok config config"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in\n%s", want, got)
 		}

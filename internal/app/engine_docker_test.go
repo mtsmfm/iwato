@@ -25,8 +25,7 @@ func TestDockerEngineVolume(t *testing.T) {
 			created = true
 			return nil, nil
 		case a[0] == "volume" && a[1] == "inspect" && created:
-			return []byte(`[{"Name":"v","Driver":"local","Options":null,"Labels":{"iwato.owner":"` + e.config.Instance +
-				`","openshell.ai/sandbox-attachable":"true","openshell.ai/sandbox-attachable-workspace":"default"}}]`), nil
+			return []byte(`[{"Name":"v","Driver":"local","Options":null,"Labels":{"iwato.owner":"` + e.config.Instance + `"}}]`), nil
 		}
 		return []byte("[]"), notFound
 	}
@@ -34,7 +33,7 @@ func TestDockerEngineVolume(t *testing.T) {
 		t.Fatal(err, calls)
 	}
 	want := "volume inspect v\nvolume create --label iwato.owner=" + e.config.Instance +
-		" --label iwato.sandbox=dev --label openshell.ai/sandbox-attachable=true --label openshell.ai/sandbox-attachable-workspace=default v\nvolume inspect v"
+		" --label iwato.sandbox=dev v\nvolume inspect v"
 	if got := strings.Join(calls, "\n"); got != want {
 		t.Fatalf("calls:\n%s", got)
 	}

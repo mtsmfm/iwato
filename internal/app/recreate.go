@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Recreating a sandbox (作り直す) deletes it in OpenShell and creates it
+// Recreating a sandbox (作り直す) deletes it and creates it
 // again under the same name from the current image (an existing sandbox
 // keeps its container's image and workspace). What it carries over:
 //
@@ -26,20 +26,17 @@ import (
 //     limits, which the request may change; the paths outside the home
 //     that a sandbox made before the image convention kept (LegacyPersist)
 //     are dropped: only the home persists, and their volumes stay unused;
-//   - the providers: OpenShell's list for the sandbox goes into the
-//     configuration, which the new sandbox is created with;
-//   - the network rules: the latest policy revision (the effective policy
-//     without the providers' _provider_* rules, which come back with the
-//     providers) is saved in the configuration (Carry) and applied to the
+//   - the providers: they are in the configuration;
+//   - the network rules: the latest policy is saved in the configuration (Carry) and applied to the
 //     new sandbox rule by rule, each checked as an edit is
-//     (policy_prediction.go); a rule OpenShell refuses is reported and the
+//     (policy_prediction.go); a refused rule is reported and the
 //     others still go in.
 //
-// The proposals (pending, approved, rejected) are OpenShell's, per sandbox,
+// The proposals (pending, approved, rejected) are the sandbox's
 // and go with it. The policy's repository, with its history, stays.
 
-// CarriedPolicy is the old sandbox's network rules, as OpenShell's SDK
-// types in JSON. Raw, so that a change of those types never keeps the
+// CarriedPolicy is the old sandbox's network rules, in
+// JSON. Raw, so that a change of the types never keeps the
 // configuration from loading.
 type CarriedPolicy struct {
 	Rules json.RawMessage `json:"rules"`
@@ -51,21 +48,14 @@ type CarriedPolicy struct {
 }
 
 // newCarriedPolicy keeps the sandbox's own rules: not the providers' (they
-// come back with the providers), and without the gateway's provenance. The
-// presets' rules the old policy lacks are to be removed. (A preset rule
+// come back with the providers). The presets' rules the old policy lacks are to be removed. (A preset rule
 // that a newer Iwato added to a preset is among them: the recreated sandbox
 // keeps the old one's access.)
 func newCarriedPolicy(rules map[string]policy.Rule, presets []PresetRef) (*CarriedPolicy, error) {
 	keep := map[string]policy.Rule{}
 	for name, r := range rules {
-		if isProviderRule(name) {
-			continue
-		}
 		r = cloneRule(r)
 		r.Name = name
-		for i := range r.Endpoints {
-			r.Endpoints[i].ProviderCredentialed = false
-		}
 		keep[name] = r
 	}
 	b, err := json.Marshal(keep)
@@ -110,15 +100,12 @@ func carrySteps(current, carried map[string]policy.Rule, remove []string, fresh 
 	var steps []carryStep
 	if fresh {
 		for _, name := range remove {
-			if _, ok := current[name]; ok && !isProviderRule(name) {
+			if _, ok := current[name]; ok {
 				steps = append(steps, carryStep{Rule: name, Ops: []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: name}}}})
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(carried)) {
-		if isProviderRule(name) {
-			continue
-		}
 		rule := cloneRule(carried[name])
 		rule.Name = name
 		var ops []policy.MergeOperation
@@ -134,8 +121,8 @@ func carrySteps(current, carried map[string]policy.Rule, remove []string, fresh 
 	return steps
 }
 
-// sameRule compares two rules as the gateway stores them: an empty list,
-// a zero and an absent value are the same (proto3), and so is the name.
+// sameRule compares two rules as the policy stores them: an empty list,
+// a zero and an absent value are the same, and so is the name.
 func sameRule(a, b policy.Rule) bool {
 	a.Name, b.Name = "", ""
 	return reflect.DeepEqual(prunedJSON(a), prunedJSON(b))
@@ -193,23 +180,22 @@ func prune(x any) any {
 }
 
 // CarryFailure is a rule a recreate could not put back, and why: Error
-// in English (it goes to the console too), and for OpenShell's ambiguity
+// in English (it goes to the console too), and for the ambiguity
 // check a code with the pairs the page explains (web/refusals.js).
 type CarryFailure struct {
-	Rule               string             `json:"rule"`
-	Error              string             `json:"error"`
-	Code               string             `json:"code,omitempty"`
-	Params             map[string]any     `json:"params,omitempty"`
-	Ambiguities        []AmbiguityView    `json:"ambiguities,omitempty"`
-	GatewayAmbiguities []GatewayAmbiguity `json:"gatewayAmbiguities,omitempty"`
+	Rule        string          `json:"rule"`
+	Error       string          `json:"error"`
+	Code        string          `json:"code,omitempty"`
+	Params      map[string]any  `json:"params,omitempty"`
+	Ambiguities []AmbiguityView `json:"ambiguities,omitempty"`
 }
 
 // recreateRuntime is what a recreate needs from the runtime besides
-// Start. OpenShell and Fake implement it.
+// Start.
 type recreateRuntime interface {
 	deleteRuntime
-	policyLayersRuntime
-	// Exists says whether OpenShell has the sandbox.
+	policyRulesRuntime
+	// Exists says whether the sandbox was made.
 	Exists(context.Context, Sandbox) (bool, error)
 	// ApplyPolicyOps makes one policy update of merge operations.
 	ApplyPolicyOps(context.Context, Sandbox, []policy.MergeOperation) error
@@ -229,7 +215,7 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 		return nil, fmt.Errorf("サンドボックスを確かめられないので、作り直しません: %s", safeCLIError(err))
 	}
 	if !exists && sb.Carry == nil {
-		return nil, errors.New("このサンドボックスはまだ OpenShell にありません。「起動」で作成してください")
+		return nil, errors.New("このサンドボックスはまだありません。「起動」で作成してください")
 	}
 	if exists {
 		// The rules of an earlier recreate go in before they are read.
@@ -248,7 +234,7 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 				providers = slices.Clone(list)
 			}
 		}
-		base, _, err := rt.PolicyLayers(ctx, sb)
+		base, err := rt.PolicyRules(ctx, sb)
 		if err != nil {
 			return nil, fmt.Errorf("ポリシーを読めないので、作り直しません: %s", safeCLIError(err))
 		}
@@ -275,7 +261,7 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			// stay in the volumes screen, no longer in use.
 			list[i].LegacyPersist = nil
 			// The new sandbox starts with all of them.
-			list[i].ProvidersChangedAt, list[i].ProviderApplying = time.Time{}, nil
+			list[i].ProvidersChangedAt = time.Time{}
 			return list, nil
 		})
 		if err != nil {
@@ -306,8 +292,8 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			return nil, fmt.Errorf("サンドボックスは削除しましたが、作り直せませんでした: %s。ボリュームと引き継ぐ設定 (プロバイダー・ポリシーの規則) は残っているので、「作り直す」か「起動」でもう一度作れます", safeCLIError(startErr))
 		}
 	}
-	// The rules go in even when the start failed: OpenShell has the
-	// sandbox, and its policy is what a repair may need.
+	// The rules go in even when the start failed: the sandbox is
+	// there, and its policy is what a repair may need.
 	failed, err := s.applyCarried(context.WithoutCancel(ctx), sb.Name, true)
 	switch {
 	case startErr != nil:
@@ -318,8 +304,8 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 	return failed, nil
 }
 
-// forgetSandboxSessions drops what Iwato holds for a sandbox that OpenShell
-// deleted and makes again: the file connections, the ingress's connections
+// forgetSandboxSessions drops what Iwato holds for a sandbox that is
+// deleted and made again: the file connections, the ingress's connections
 // and tokens (not its node: the name and URLs stay) and the policy changes
 // it followed.
 func (s *Server) forgetSandboxSessions(name string) {
@@ -354,7 +340,7 @@ func (s *Server) applyCarried(ctx context.Context, name string, fresh bool) ([]C
 		s.clearCarry(name)
 		return nil, errCodeEn("carry_unreadable", map[string]any{"detail": err.Error()}, "引き継いだ規則を読めません: "+err.Error(), "the carried rules are unreadable: "+err.Error(), err)
 	}
-	base, _, err := rt.PolicyLayers(ctx, sb)
+	base, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		return nil, err
 	}
@@ -363,11 +349,11 @@ func (s *Server) applyCarried(ctx context.Context, name string, fresh bool) ([]C
 		if err := ctx.Err(); err != nil {
 			return failed, err
 		}
-		if err := s.checkOps(ctx, sb, step.Ops, "ambiguous_carry", map[string]any{"rule": step.Rule}, "規則 "+step.Rule+" は OpenShell に拒否されるので戻しませんでした"); err != nil {
+		if err := s.checkOps(ctx, sb, step.Ops, "ambiguous_carry", map[string]any{"rule": step.Rule}, "規則 "+step.Rule+" は食い違いがあるので戻しませんでした"); err != nil {
 			f := CarryFailure{Rule: step.Rule, Error: english(err)}
 			var a *errAmbiguity
 			if errors.As(err, &a) {
-				f.Error, f.Code, f.Params, f.Ambiguities = "OpenShell would refuse it: "+a.raw(), a.code, a.params, a.views
+				f.Error, f.Code, f.Params, f.Ambiguities = "it disagrees with another rule: "+a.raw(), a.code, a.params, a.views
 			} else if c := (*codedError)(nil); errors.As(err, &c) && c.code == "policy_unverifiable" {
 				f.Error, f.Code, f.Params = fmt.Sprintf("cannot check the policy: %v", c.params["detail"]), c.code, c.params
 			}
@@ -379,9 +365,6 @@ func (s *Server) applyCarried(ctx context.Context, name string, fresh bool) ([]C
 				return failed, ctx.Err()
 			}
 			f := CarryFailure{Rule: step.Rule, Error: safeCLIError(err)}
-			if j, ok := translateGatewayError(f.Error, s.ruleProviders(ctx, sb)); ok {
-				f.Code, f.GatewayAmbiguities = "gateway_ambiguous", j.pairs
-			}
 			failed = append(failed, f)
 		}
 	}
@@ -456,7 +439,7 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	// As a delete, it gives up a start in progress.
-	op, _, _, busy := s.beginOp(sb.Name, "recreate")
+	op, _, busy := s.beginOp(sb.Name, "recreate")
 	if busy != "" {
 		failBusy(w, busy)
 		return

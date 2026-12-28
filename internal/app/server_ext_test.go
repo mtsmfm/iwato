@@ -65,7 +65,7 @@ func (n *notifyRuntime) DecideProposal(context.Context, Sandbox, string, string,
 
 func TestNotifierDeliversNewItemsOnce(t *testing.T) {
 	rt := &notifyRuntime{}
-	rt.proposals.Pending = []PendingProposal{{ID: strings.Repeat("a", 32), State: "pending-approval", Source: "agent", Summary: "/usr/bin/git → github.com:443"}}
+	rt.proposals.Pending = []PendingProposal{{ID: strings.Repeat("a", 32), State: "pending-approval", Summary: "/usr/bin/git → github.com:443"}}
 	s := newServer(testConfig(), rt, false, "127.0.0.1:1")
 	n := newNotifier(s)
 	w := s.config.Sandboxes[0]
@@ -77,8 +77,7 @@ func TestNotifierDeliversNewItemsOnce(t *testing.T) {
 	if first[0].Path != "/?sandbox="+w.Name+"&tab=policy" {
 		t.Fatal(first[0].Path)
 	}
-	rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat("c", 32), State: "pending-approval", Source: "agent", Summary: "/usr/bin/curl → pypi.org:443"},
-		PendingProposal{ID: strings.Repeat("d", 32), State: "pending-approval", Source: "auto", Summary: "/usr/bin/curl → example.com:443"})
+	rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat("c", 32), State: "pending-approval", Summary: "/usr/bin/curl → pypi.org:443"})
 	second := n.collect(context.Background(), w)
 	if len(second) != 1 || !strings.Contains(second[0].Body, "pypi.org") {
 		t.Fatalf("%+v", second)
@@ -108,7 +107,7 @@ func TestNotifierBatchesWithinTheWindow(t *testing.T) {
 	list := s.sandboxList()
 	poll := func() []PushMessage { return n.batch(n.gather(context.Background(), list)) }
 	add := func(id, summary string) {
-		rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat(id, 32), State: "pending-approval", Source: "agent", Summary: summary})
+		rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat(id, 32), State: "pending-approval", Summary: summary})
 	}
 	add("a", "first")
 	if got := poll(); len(got) != 1 {
@@ -216,7 +215,7 @@ func TestNotifierHoldsBackWhilePresent(t *testing.T) {
 		return n.batch(n.gather(context.Background(), list))
 	}
 	add := func(id string) {
-		rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat(id, 32), State: "pending-approval", Source: "agent", Summary: id})
+		rt.proposals.Pending = append(rt.proposals.Pending, PendingProposal{ID: strings.Repeat(id, 32), State: "pending-approval", Summary: id})
 	}
 	pc, phone := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	add("a")

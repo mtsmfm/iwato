@@ -313,7 +313,6 @@ network_policies:
 `)
 	write("typo.yaml", "id: typo\nlabel: x\nnetwork_policies:\n  r:\n    endpoints: [{host: a.example, port: 443, protocoll: rest}]\n    binaries: [/usr/bin/curl]\n")
 	write("unknown.yaml", "id: unknown\nlabel: x\nnetwork_policies:\n  r_${nope}:\n    endpoints: [{host: a.example, port: 443}]\n    binaries: [/usr/bin/curl]\n")
-	write("provider.yaml", "id: provider\nlabel: x\nnetwork_policies:\n  _provider_x:\n    endpoints: [{host: a.example, port: 443}]\n    binaries: [/usr/bin/curl]\n")
 	write("github.yaml", "id: github\nlabel: x\nnetwork_policies:\n  r:\n    endpoints: [{host: github.com, port: 443, path: /**, protocol: rest, enforcement: enforce, rules: [{allow: {method: GET, path: /o/r/releases/**}}]}]\n    binaries: [/usr/bin/curl]\n")
 	write("audit.yaml", "id: audit\nlabel: x\nnetwork_policies:\n  r:\n    endpoints: [{host: console.vast.ai, port: 443, path: /api/**, protocol: rest, enforcement: audit, rules: [{allow: {method: GET, path: /other}}]}]\n    binaries: [/usr/bin/curl]\n")
 	write("enforced.yaml", "id: enforced\nlabel: x\nnetwork_policies:\n  r:\n    endpoints: [{host: console.vast.ai, port: 443, protocol: rest, enforcement: enforce, rules: [{allow: {method: GET, path: /other}}]}]\n    binaries: [/usr/bin/curl]\n")
@@ -334,11 +333,11 @@ network_policies:
 	if errs[0].Code != "preset_provider_ambiguous" || !strings.Contains(errs[0].Error, "console.vast.ai") || errs[1].Code != "preset_provider_ambiguous" || !strings.Contains(errs[1].Error, "credential_binding") || findPreset("user:enforced") == nil {
 		t.Fatalf("%+v", errs)
 	}
-	if !slices.Equal(bad, []string{"audit.yaml", "github.yaml", "nobin.yaml", "provider.yaml", "typo.yaml", "unknown.yaml"}) {
+	if !slices.Equal(bad, []string{"audit.yaml", "github.yaml", "nobin.yaml", "typo.yaml", "unknown.yaml"}) {
 		t.Fatalf("%+v", errs)
 	}
 	// A coded error goes to the page with its code and params, to the log in English.
-	if e := errs[5]; e.Code != "preset_param_unknown" || e.Params["name"] != "nope" || e.en != "rule r_${nope}: no params named ${nope}" {
+	if e := errs[4]; e.Code != "preset_param_unknown" || e.Params["name"] != "nope" || e.en != "rule r_${nope}: no params named ${nope}" {
 		t.Fatalf("%+v", e)
 	}
 	rules := presetRules([]PresetRef{{ID: "user:packages", Params: map[string]string{"host": "api.example.com"}}})
@@ -396,7 +395,7 @@ func TestPresetRemoval(t *testing.T) {
 	}
 	// Putting a fold back: the changed rule as it was, the new one out.
 	before := map[string]policy.Rule{"hand": base["preset_agents_downloads_claude_ai"]}
-	after := map[string]policy.Rule{"hand": all["preset_agents_downloads_claude_ai"], "new": folded, "_provider_x": folded}
+	after := map[string]policy.Rule{"hand": all["preset_agents_downloads_claude_ai"], "new": folded}
 	got = nil
 	for _, op := range rollbackOps(before, after) {
 		switch {

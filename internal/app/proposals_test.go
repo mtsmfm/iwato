@@ -80,41 +80,6 @@ func TestScopeHostsAndUninspected(t *testing.T) {
 	}
 }
 
-// OpenShell's own proposal with a lone GET / and no samples carries a
-// placeholder, not a request seen; with samples, or from the agent, it is
-// one.
-func TestPlaceholderRoot(t *testing.T) {
-	root := restEndpoint("api.github.com", 443)
-	root.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}
-	chunk := func(rationale string, e policy.Endpoint) policy.Chunk {
-		return policy.Chunk{Rationale: rationale, ProposedRule: &policy.Rule{Endpoints: []policy.Endpoint{e}}}
-	}
-	auto := "Allow mise to connect to api.github.com:443 (HTTPS)."
-	if !placeholderRoot(chunk(auto, root)) {
-		t.Fatal("the mise case")
-	}
-	if placeholderRoot(chunk("Allow mise to connect to api.github.com:443 (HTTPS) with L7 inspection. Allowed paths: GET /.", root)) {
-		t.Fatal("a sampled GET /")
-	}
-	if placeholderRoot(chunk("mise の最新版を調べる", root)) {
-		t.Fatal("the agent's /")
-	}
-	other := root
-	other.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/repos/**"}}}
-	if placeholderRoot(chunk(auto, other)) {
-		t.Fatal("another path")
-	}
-	two := root
-	two.Rules = append(slices.Clone(root.Rules), other.Rules...)
-	if placeholderRoot(chunk(auto, two)) {
-		t.Fatal("two rules")
-	}
-	p := pendingProposal("x", policy.Chunk{Binary: "/usr/local/lib/mise/mise", Rationale: auto, ProposedRule: &policy.Rule{Endpoints: []policy.Endpoint{root}}})
-	if !p.Placeholder || len(p.Rules) != 0 || strings.Contains(p.Summary, "GET /") {
-		t.Fatalf("%+v", p)
-	}
-}
-
 // The page tells what approving as proposed allows from these: an access
 // preset widens past the rules, and an inspected endpoint not set to
 // enforce is audited (OpenShell's default), letting everything through.

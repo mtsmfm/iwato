@@ -14,50 +14,44 @@ import (
 	"time"
 )
 
-// Providers are OpenShell's: a named credential of a profile (provider
-// type) that the gateway keeps, attached to sandboxes, which get it as
-// placeholders that OpenShell's proxy replaces on the profile's endpoints.
+// A provider is a named credential of a profile (provider type), attached
+// to sandboxes, which get it as placeholders that netd replaces on the
+// endpoints bound to it.
 // Iwato creates them from its own profiles (providers_profiles.go), lists
 // them without values, and attaches them per sandbox: when it is created
-// (Sandbox.Providers, which OpenShell gets when it creates the sandbox at
-// the first start) or later.
+// (Sandbox.Providers) or later.
 
-// ProviderInfo is a provider as the gateway lists it: never its values.
+// ProviderInfo is a provider as the runtime lists it: never its values.
 type ProviderInfo struct {
 	Name    string
 	Profile string
 	// Keys are the credentials' names (the environment variables).
 	Keys []string
 	// Config is the provider's non-secret configuration, which the
-	// gateway returns as it is and keeps out of the sandbox.
+	// runtime returns as it is and keeps out of the sandbox.
 	Config    map[string]string
 	CreatedAt time.Time
 }
 
-// providerRuntime manages the gateway's providers. OpenShell and Fake
+// providerRuntime manages the providers. OpenShell and Fake
 // implement it.
 type providerRuntime interface {
-	// ListProviders lists the providers and, for each sandbox OpenShell
+	// ListProviders lists the providers and, for each sandbox it
 	// has, the providers attached to it.
 	ListProviders(context.Context) ([]ProviderInfo, map[string][]string, error)
 	CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error
 	// UpdateProvider merges both maps into the provider's by key.
 	UpdateProvider(ctx context.Context, name string, credentials, config map[string]string) error
 	DeleteProvider(ctx context.Context, name string) error
-	// AttachProvider and DetachProvider change a sandbox OpenShell has;
-	// false when it has none of that name (not created yet). They return
-	// once the gateway took the change, with its receipt when the sandbox
-	// runs and applies it later.
-	AttachProvider(ctx context.Context, sandbox, provider string) (bool, string, error)
-	DetachProvider(ctx context.Context, sandbox, provider string) (bool, string, error)
-	// ProviderReadiness follows a receipt: pending, ready, revoked,
-	// superseded, withheld, failed (with a reason), or gone.
-	ProviderReadiness(ctx context.Context, sandbox, provider, receipt string) (state, reason string, err error)
+	// AttachProvider and DetachProvider change a sandbox that was made;
+	// false when it has none of that name (not created yet).
+	AttachProvider(ctx context.Context, sandbox, provider string) (bool, error)
+	DetachProvider(ctx context.Context, sandbox, provider string) (bool, error)
 }
 
 var providerNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-// maxProviders bounds a sandbox's providers: OpenShell's MAX_PROVIDERS.
+// maxProviders bounds a sandbox's providers.
 const maxProviders = 32
 
 func validProviderList(names []string) error {
@@ -118,7 +112,7 @@ func profileCredentials(p providerProfile, values map[string]string) (map[string
 }
 
 // providerKeys are the environment variables a provider gives a sandbox:
-// its credentials' names, or, when the gateway does not list them, its
+// its credentials' names, or, when the runtime does not list them, its
 // profile's.
 func providerKeys(p ProviderInfo) []string {
 	if len(p.Keys) > 0 {
@@ -135,7 +129,7 @@ func providerKeys(p ProviderInfo) []string {
 }
 
 // providerConflict is the provider in attached that sets an environment
-// variable of adding (OpenShell refuses two such on a sandbox): a sandbox
+// variable of adding (two such are refused on a sandbox): a sandbox
 // gets at most one GitHub provider, one Claude provider.
 func providerConflict(list []ProviderInfo, attached []string, adding string) string {
 	find := func(name string) (ProviderInfo, bool) {
@@ -183,7 +177,7 @@ func conflictError(list []ProviderInfo, adding, other string) error {
 	label := "同じ種類"
 	for _, p := range list {
 		if p.Name == adding {
-			if prof, ok := profileByID(providerBase(p)); ok {
+			if prof, ok := profileByID(p.Profile); ok {
 				label = prof.Label
 			}
 		}
@@ -198,107 +192,24 @@ type ProviderView struct {
 	Keys      []string `json:"keys"`
 	Attached  []string `json:"attached"`
 	CreatedAt string   `json:"createdAt,omitempty"`
-	// Refresh is the gateway's refresh, for the profiles Iwato connects
+	// Refresh is Iwato's refresh, for the profiles Iwato connects
 	// by OAuth.
 	Refresh *RefreshView `json:"refresh,omitempty"`
-	// Applying are the sandboxes that have not applied an attach or
-	// detach of the provider yet, or could not.
-	Applying []ApplyView `json:"applying"`
-	// Legacy is the built-in profile of a provider made with a profile of
-	// its own before ADR 0022 (providerBase): it works as it is, with its
-	// profile's endpoints; the page asks to add it again.
-	Legacy string `json:"legacy,omitempty"`
 	// Retired: its profile is one Iwato no longer offers (retiredProfiles).
 	Retired bool `json:"retired,omitempty"`
 	// MCP: a server connected by its URL (mcp_servers.go).
 	MCP *MCPView `json:"mcp,omitempty"`
 }
 
-// ApplyView is a provider change a sandbox is applying: state pending,
-// withheld or failed.
-type ApplyView struct {
-	Sandbox string `json:"sandbox"`
-	Attach  bool   `json:"attach"`
-	State   string `json:"state"`
-	Reason  string `json:"reason,omitempty"`
-}
-
-// providerApplying asks OpenShell about the pending provider changes and
-// forgets those the sandboxes applied (or that a later change replaced).
-// It returns what remains, by provider.
-func (s *Server) providerApplying(ctx context.Context, rt providerRuntime) map[string][]ApplyView {
-	type result struct {
-		sandbox, provider, receipt, state, reason string
-	}
-	var results []result
-	for _, sb := range s.sandboxList() {
-		for _, a := range sb.ProviderApplying {
-			if a.State != "" {
-				continue
-			}
-			state, reason, err := rt.ProviderReadiness(ctx, sb.Name, a.Provider, a.Receipt)
-			if err != nil {
-				log.Printf("sandbox %s: provider %s: readiness: %v", sb.Name, a.Provider, english(err))
-				continue
-			}
-			switch state {
-			case "ready", "revoked", "superseded", "gone":
-				results = append(results, result{sb.Name, a.Provider, a.Receipt, "", ""})
-			case "withheld", "failed":
-				log.Printf("sandbox %s: provider %s: OpenShell could not apply the change (%s, %s)", sb.Name, a.Provider, state, reason)
-				results = append(results, result{sb.Name, a.Provider, a.Receipt, state, safeCode(reason)})
-			}
-		}
-	}
-	if len(results) > 0 {
-		err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
-			for i := range list {
-				for _, r := range results {
-					if list[i].Name != r.sandbox {
-						continue
-					}
-					j := slices.IndexFunc(list[i].ProviderApplying, func(a ProviderApply) bool { return a.Provider == r.provider && a.Receipt == r.receipt })
-					if j < 0 {
-						continue
-					}
-					if r.state == "" {
-						list[i].ProviderApplying = slices.Delete(list[i].ProviderApplying, j, j+1)
-					} else {
-						list[i].ProviderApplying[j].State, list[i].ProviderApplying[j].Reason = r.state, r.reason
-					}
-				}
-				if len(list[i].ProviderApplying) == 0 {
-					list[i].ProviderApplying = nil
-				}
-			}
-			return list, nil
-		})
-		if err != nil {
-			log.Printf("provider changes: %v", english(err))
-		}
-	}
-	out := map[string][]ApplyView{}
-	for _, sb := range s.sandboxList() {
-		for _, a := range sb.ProviderApplying {
-			st := a.State
-			if st == "" {
-				st = "pending"
-			}
-			out[a.Provider] = append(out[a.Provider], ApplyView{Sandbox: sb.Name, Attach: a.Attach, State: st, Reason: a.Reason})
-		}
-	}
-	return out
-}
-
-// sandboxProviders are the providers attached to each sandbox: OpenShell's
+// sandboxProviders are the providers attached to each sandbox: the runtime's
 // for the sandboxes it has, the configuration's for those not created yet.
-func sandboxProviders(sandboxes []Sandbox, inOpenShell map[string][]string) map[string][]string {
+func sandboxProviders(sandboxes []Sandbox, made map[string][]string) map[string][]string {
 	out := map[string][]string{}
-	for name, list := range inOpenShell {
+	for name, list := range made {
 		out[name] = list
 	}
 	for _, sb := range sandboxes {
-		if _, ok := inOpenShell[sb.Name]; !ok {
+		if _, ok := made[sb.Name]; !ok {
 			out[sb.Name] = sb.Providers
 		}
 	}
@@ -306,32 +217,17 @@ func sandboxProviders(sandboxes []Sandbox, inOpenShell map[string][]string) map[
 }
 
 func (s *Server) providerState(ctx context.Context, rt providerRuntime) ([]ProviderInfo, map[string][]string, error) {
-	r := readsOf(ctx)
-	if r != nil {
-		r.mu.Lock()
-		read, list, attached := r.provRead, r.provList, r.attached
-		r.mu.Unlock()
-		if read {
-			return list, attached, nil
-		}
-	}
-	list, inOpenShell, err := rt.ListProviders(ctx)
+	list, made, err := rt.ListProviders(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	attached := sandboxProviders(s.sandboxList(), inOpenShell)
-	if r != nil {
-		r.mu.Lock()
-		r.provRead, r.provList, r.attached = true, list, attached
-		r.mu.Unlock()
-	}
-	return list, attached, nil
+	return list, sandboxProviders(s.sandboxList(), made), nil
 }
 
 // handleProviders serves GET /api/providers (the profiles and the
 // providers, without values), POST /api/providers (create),
 // POST /api/providers/NAME/update, POST /api/providers/NAME/delete and,
-// for the gateway-refreshed ones, POST /api/providers/NAME/rotate.
+// for the refreshed ones, POST /api/providers/NAME/rotate.
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/providers"), "/")
 	rt, hasRT := s.rt.(providerRuntime)
@@ -355,11 +251,10 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, 200, resp)
 			return
 		}
-		applying := s.providerApplying(ctx, rt)
 		views := []ProviderView{}
 		for _, p := range list {
-			v := ProviderView{Name: p.Name, Profile: p.Profile, Keys: append([]string{}, p.Keys...), Attached: []string{}, Applying: append([]ApplyView{}, applying[p.Name]...)}
-			v.Legacy, v.Retired = legacyBase(p), retiredProfiles[p.Profile]
+			v := ProviderView{Name: p.Name, Profile: p.Profile, Keys: append([]string{}, p.Keys...), Attached: []string{}}
+			v.Retired = retiredProfiles[p.Profile]
 			if m, ok := mcpServerOf(p.Profile); ok && m.Provider == p.Name {
 				v.MCP = m.view()
 			}
@@ -373,9 +268,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			}
 			sort.Strings(v.Attached)
 			sort.Strings(v.Keys)
-			if base := providerBase(p); profileOAuth(base) || base == s.xaiProfile() {
+			if base := p.Profile; profileOAuth(base) || base == s.xaiProfile() {
 				if ref, ok := rt.(providerRefresher); ok {
-					if info, err := ref.RefreshStatus(ctx, p.Name, s.refreshKey(providerBase(p))); err != nil {
+					if info, err := ref.RefreshStatus(ctx, p.Name, s.refreshKey(p.Profile)); err != nil {
 						v.Refresh = &RefreshView{Status: "unknown", Error: truncate(safeCLIError(err), 300)}
 					} else {
 						v.Refresh = refreshView(info)
@@ -478,7 +373,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		}
 		prof, ok := profileByID(list[i].Profile)
 		if !ok {
-			failCode(w, 409, "provider_not_iwato", nil, "Iwato のプロファイルではないプロバイダーは変更できません (openshell provider update を使ってください)")
+			failCode(w, 409, "provider_not_iwato", nil, "Iwato のプロファイルではないプロバイダーは変更できません")
 			return
 		}
 		if body.Name != "" || body.Profile != "" {
@@ -486,7 +381,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prof.OAuth {
-			failCode(w, 409, "provider_value_refreshed", nil, "ゲートウェイが更新している値は変更できません。「再接続」を使ってください")
+			failCode(w, 409, "provider_value_refreshed", nil, "Iwato が更新している値は変更できません。「再接続」を使ってください")
 			return
 		}
 		creds, err := profileCredentials(prof, body.Values)
@@ -499,8 +394,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "rotate":
-		// The gateway mints a new access token now (as `openshell provider
-		// refresh rotate`): checks the grant without waiting for the expiry.
+		// A new access token now: checks the grant without waiting for the expiry.
 		list, _, err := rt.ListProviders(ctx)
 		if err != nil {
 			fail(w, 409, safeCLIError(err))
@@ -512,11 +406,11 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ref, ok := rt.(providerRefresher)
-		if base := providerBase(list[i]); !ok || !(profileOAuth(base) || base == s.xaiProfile()) {
-			failCode(w, 409, "provider_not_refreshed", nil, "ゲートウェイが更新するプロバイダーではありません")
+		if base := list[i].Profile; !ok || !(profileOAuth(base) || base == s.xaiProfile()) {
+			failCode(w, 409, "provider_not_refreshed", nil, "トークンを更新するプロバイダーではありません")
 			return
 		}
-		key := s.refreshKey(providerBase(list[i]))
+		key := s.refreshKey(list[i].Profile)
 		info, err := ref.RotateRefresh(ctx, name, key)
 		if err != nil {
 			log.Printf("provider %s: rotate: %v", name, english(err))
@@ -534,7 +428,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, 200, map[string]any{"ok": true, "refresh": refreshView(info)})
 		return
 	case "delete":
-		// As OpenShell: a provider attached to a sandbox is not deleted;
+		// A provider attached to a sandbox is not deleted;
 		// the owner detaches it first, knowing which sandboxes lose it.
 		list, attached, err := s.providerState(ctx, rt)
 		if err != nil {
@@ -561,8 +455,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		lastRetired := i >= 0 && retiredProfiles[list[i].Profile] && !slices.ContainsFunc(list, func(p ProviderInfo) bool { return p.Name != name && p.Profile == list[i].Profile })
 		if i >= 0 && mcpProfileID(name) == list[i].Profile {
 			s.disconnectMCPServer(ctx, name)
-		} else if i >= 0 && (legacyBase(list[i]) != "" || lastRetired) {
-			// Its own profile, made before ADR 0022, goes with it.
+		} else if i >= 0 && lastRetired {
 			if store, ok := s.rt.(profileStore); ok {
 				if err := store.DeleteProviderProfile(ctx, list[i].Profile); err != nil {
 					log.Printf("provider %s: delete the profile %s: %v", name, list[i].Profile, safeText(english(err)))
@@ -574,19 +467,19 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 // retiredProfiles are built-in profiles Iwato no longer offers
-// (docs/TODO.md). Their providers made before stay in the gateway until the
+// (docs/TODO.md). Their providers made before stay until the
 // owner deletes them: the page says so, they cannot be attached again, and
-// the profile goes from the gateway with the last of them.
+// the profile goes with the last of them.
 var retiredProfiles = map[string]bool{"iwato-antigravity-subscription": true, "iwato-openai": true, "iwato-atlassian": true}
 
-// profileOAuth: the gateway refreshes the credential of the profile's
+// profileOAuth: Iwato refreshes the credential of the profile's
 // providers.
 func profileOAuth(id string) bool {
 	p, _ := profileByID(id)
 	return p.OAuth
 }
 
-// refreshKey is the credential the gateway refreshes for a provider of
+// refreshKey is the credential Iwato refreshes for a provider of
 // the profile (the tests' copies of the OAuth profiles included).
 func (s *Server) refreshKey(profile string) string {
 	if profile == s.xaiProfile() {
@@ -599,9 +492,7 @@ func (s *Server) refreshKey(profile string) string {
 // (POST /api/sandboxes/NAME/providers/attach|detach with {"provider"}).
 // The provider's initial rules go into the policy after the attach, its
 // bound endpoints out of it before the detach (provider_rules.go). It
-// answers once the gateway took the change; a running sandbox applies it
-// on its next settings poll, which the provider list follows
-// (ProviderView.Applying, 反映待ち). Processes that run already keep their
+// answers once the change applies. Processes that run already keep their
 // environment: the change reaches terminals and processes started
 // afterwards.
 func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, parts []string) {
@@ -615,11 +506,8 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 	}
 	var body struct {
 		Provider string `json:"provider"`
-		// Mode (fix only): "remove" the conflicting endpoints, or
-		// "enforce" the audited ones (keeping their rules).
-		Mode string `json:"mode"`
 	}
-	if decode(w, r, &body) != nil || !providerNamePattern.MatchString(body.Provider) || (body.Mode != "" && body.Mode != "remove" && body.Mode != "enforce") {
+	if decode(w, r, &body) != nil || !providerNamePattern.MatchString(body.Provider) {
 		fail(w, 400, "invalid provider name")
 		return
 	}
@@ -640,7 +528,7 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 	}
 	current := attached[sb.Name]
 	if parts[2] == "fix" {
-		s.fixCredentialConflicts(w, ctx, sb, list, body.Provider, body.Mode == "enforce")
+		s.fixCredentialConflicts(w, ctx, sb, list, body.Provider)
 		return
 	}
 	attach := parts[2] == "attach"
@@ -652,7 +540,6 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var applied bool
-	var receipt string
 	if attach {
 		if err := checkProviders(list, []string{body.Provider}); err != nil {
 			failErr(w, 409, err)
@@ -678,8 +565,8 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(cerr)}, "ポリシーを確かめられません: "+safeCLIError(cerr))
 			return
 		}
-		// An endpoint the provider's rule would make ambiguous (another
-		// enforcement, say) makes OpenShell refuse the attach.
+		// An endpoint the provider's rule would make ambiguous refuses
+		// the attach.
 		ambiguities, aerr := s.attachAmbiguities(ctx, sb, list[i])
 		if aerr != nil {
 			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(aerr)}, "ポリシーを確かめられません: "+safeCLIError(aerr))
@@ -694,7 +581,7 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 			failErr(w, 500, ierr)
 			return
 		}
-		applied, receipt, err = rt.AttachProvider(ctx, sb.Name, body.Provider)
+		applied, err = rt.AttachProvider(ctx, sb.Name, body.Provider)
 		// Attached already, it gets its rules again when none is left (a
 		// detach that took them out but failed to detach).
 		if err == nil && (applied || stored) && len(initial) > 0 {
@@ -702,41 +589,32 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 				// Without its rules the provider would be attached but
 				// reach nothing: taken off again (unless it was before).
 				if !slices.Contains(current, body.Provider) {
-					if _, _, derr := rt.DetachProvider(ctx, sb.Name, body.Provider); derr != nil {
+					if _, derr := rt.DetachProvider(ctx, sb.Name, body.Provider); derr != nil {
 						log.Printf("sandbox %s: provider %s: detach after the policy failed: %v", sb.Name, body.Provider, safeText(english(derr)))
 					}
 				}
-				s.failGateway(ctx, w, sb, perr)
+				failPolicy(w, perr)
 				return
-			}
-			// The policy change supersedes the attach's receipt: follow the
-			// state that has both.
-			if obs, ok := s.rt.(providerObserver); ok && receipt != "" {
-				if r, oerr := obs.ObserveProvider(ctx, sb.Name, body.Provider); oerr == nil && r != "" {
-					receipt = r
-				} else if oerr != nil {
-					log.Printf("sandbox %s: provider %s: follow the attach: %v", sb.Name, body.Provider, safeText(english(oerr)))
-				}
 			}
 		}
 	} else {
-		// OpenShell refuses detaching a provider the policy binds.
+		// The policy binds only attached providers.
 		if stored {
 			if perr := s.removeProviderRules(ctx, sb, body.Provider); perr != nil {
-				s.failGateway(ctx, w, sb, perr)
+				failPolicy(w, perr)
 				return
 			}
 		}
-		applied, receipt, err = rt.DetachProvider(ctx, sb.Name, body.Provider)
+		applied, err = rt.DetachProvider(ctx, sb.Name, body.Provider)
 	}
 	// Saved but not applied in time still changes what restarts get.
 	if err != nil && !applied {
-		s.failGateway(ctx, w, sb, err)
+		failPolicy(w, err)
 		return
 	}
 	changed := applied && running
-	// The configuration keeps the list for creating the sandbox in
-	// OpenShell (its first start, or again after a failure).
+	// The configuration keeps the list for creating the sandbox
+	// (its first start, or again after a failure).
 	serr := s.updateSandboxes(func(sandboxes []Sandbox) ([]Sandbox, error) {
 		for i := range sandboxes {
 			if sandboxes[i].Name != sb.Name {
@@ -753,21 +631,11 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 			if changed {
 				sandboxes[i].ProvidersChangedAt = time.Now().UTC()
 			}
-			// The running sandbox applies it on its own: follow the receipt
-			// (a newer change of the provider replaces the older).
-			pending := slices.DeleteFunc(slices.Clone(sandboxes[i].ProviderApplying), func(a ProviderApply) bool { return a.Provider == body.Provider })
-			if changed && receipt != "" {
-				pending = append(pending, ProviderApply{Provider: body.Provider, Attach: attach, Receipt: receipt, At: time.Now().UTC()})
-			}
-			if len(pending) == 0 {
-				pending = nil
-			}
-			sandboxes[i].ProviderApplying = pending
 		}
 		return sandboxes, nil
 	})
 	if serr != nil {
-		failCode(w, 500, "provider_config_unsaved", map[string]any{"detail": serr.Error()}, "OpenShell では変更しましたが、設定に保存できませんでした: "+serr.Error())
+		failCode(w, 500, "provider_config_unsaved", map[string]any{"detail": serr.Error()}, "変更しましたが、設定に保存できませんでした: "+serr.Error())
 		return
 	}
 	if err != nil {
@@ -781,7 +649,7 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 // clearProvidersChanged forgets a provider change once the sandbox
 // stopped or started again.
 func (s *Server) clearProvidersChanged(name string) {
-	if sb, ok := s.lookupSandbox(name); !ok || (sb.ProvidersChangedAt.IsZero() && len(sb.ProviderApplying) == 0) {
+	if sb, ok := s.lookupSandbox(name); !ok || sb.ProvidersChangedAt.IsZero() {
 		return
 	}
 	err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
@@ -789,7 +657,6 @@ func (s *Server) clearProvidersChanged(name string) {
 			if list[i].Name == name {
 				// A start gives the sandbox all its providers at once.
 				list[i].ProvidersChangedAt = time.Time{}
-				list[i].ProviderApplying = nil
 			}
 		}
 		return list, nil
@@ -835,7 +702,7 @@ func (s *Server) forgetProvidersChanged(name string, at time.Time) {
 
 // terminalStarts tells when each of a sandbox's terminals started (false
 // when unknown: main without a terminal daemon, the sandbox's main
-// process). OpenShell and Fake implement it.
+// process). Native and Fake implement it.
 type terminalStarts interface {
 	TerminalStarted(Sandbox, string) (time.Time, bool)
 }
@@ -863,10 +730,8 @@ func (s *Server) providerOutdated(sb Sandbox, names []string) []string {
 // that conflict with the provider (POST .../providers/fix), so that it can
 // be attached: the provider adds its own inspected rule for its programs.
 // Programs of the removed endpoints lose them; the page says which. An
-// endpoint the provider's rule would make ambiguous is removed too. With
-// enforce, one that only audits where the provider enforces is switched
-// to enforce instead, with the requests it allows now.
-func (s *Server) fixCredentialConflicts(w http.ResponseWriter, ctx context.Context, sb Sandbox, list []ProviderInfo, provider string, enforce bool) {
+// endpoint the provider's rule would make ambiguous is removed too.
+func (s *Server) fixCredentialConflicts(w http.ResponseWriter, ctx context.Context, sb Sandbox, list []ProviderInfo, provider string) {
 	i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == provider })
 	if i < 0 {
 		failCode(w, 404, "provider_missing", map[string]any{"name": provider}, "プロバイダー "+provider+" がありません")
@@ -887,10 +752,6 @@ func (s *Server) fixCredentialConflicts(w http.ResponseWriter, ctx context.Conte
 		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 		return
 	}
-	if enforce && slices.ContainsFunc(ambiguities, func(v AmbiguityView) bool { return v.Fix != "enforce" }) {
-		failCode(w, 409, "provider_fix_enforce_insufficient", nil, "遮断に切り替えるだけでは直らない宛先があります。規則から外してください")
-		return
-	}
 	var edits []PolicyEdit
 	add := func(e PolicyEdit) {
 		if !slices.ContainsFunc(edits, func(x PolicyEdit) bool {
@@ -903,31 +764,14 @@ func (s *Server) fixCredentialConflicts(w http.ResponseWriter, ctx context.Conte
 		add(PolicyEdit{Op: "remove-endpoint", Rule: c.Rule, Host: c.Host, Ports: c.Ports})
 	}
 	for _, v := range ambiguities {
-		if isProviderRule(v.Rule) {
-			failCode(w, 409, "provider_rules_disagree", map[string]any{"detail": v.Raw}, "プロバイダーどうしの規則が食い違います: "+v.Raw)
-			return
-		}
-		e := PolicyEdit{Op: "remove-endpoint", Rule: v.Rule, Host: v.Host, Ports: v.EndpointPorts}
-		if enforce {
-			e.Op, e.Keep = "enforce", true
-		}
-		add(e)
+		add(PolicyEdit{Op: "remove-endpoint", Rule: v.Rule, Host: v.Host, Ports: v.EndpointPorts})
 	}
 	for _, edit := range edits {
 		change, err := pol.EditPolicy(ctx, sb, edit)
 		if err != nil {
-			// The gateway's ambiguity refusal: its pairs, which the page
-			// puts in detail's place.
-			msg, extra := safeCLIError(err), map[string]any{}
-			if j, ok := translateGatewayError(msg, s.ruleProviders(ctx, sb)); ok {
-				msg, extra["gatewayAmbiguities"], extra["raw"] = j.text, j.pairs, msg
-			}
+			msg := safeCLIError(err)
 			params := map[string]any{"rule": edit.Rule, "host": edit.Host, "detail": msg}
-			if edit.Op == "enforce" {
-				failCodeWith(w, 409, "provider_fix_enforce_failed", params, "規則 "+edit.Rule+" の "+edit.Host+" を遮断に切り替えられませんでした: "+msg, extra)
-			} else {
-				failCodeWith(w, 409, "provider_fix_remove_failed", params, "規則 "+edit.Rule+" の "+edit.Host+" を外せませんでした: "+msg, extra)
-			}
+			failCode(w, 409, "provider_fix_remove_failed", params, "規則 "+edit.Rule+" の "+edit.Host+" を外せませんでした: "+msg)
 			return
 		}
 		s.recordPolicyChange(sb.Name, change)
@@ -936,19 +780,11 @@ func (s *Server) fixCredentialConflicts(w http.ResponseWriter, ctx context.Conte
 	jsonResponse(w, 200, map[string]any{"ok": true, "removed": conflicts, "fixed": ambiguities})
 }
 
-// providerObserver follows a running sandbox's current state of a
-// provider: the receipt for ProviderReadiness. OpenShell and Fake.
-type providerObserver interface {
-	ObserveProvider(ctx context.Context, sandbox, provider string) (string, error)
-}
-
 var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // handleProviderProfile serves GET /api/provider-profiles/ID: the profile
-// as YAML in OpenShell's format. Iwato's own are its files as shipped
-// (source "iwato"); others, imported with OpenShell's CLI, are read from
-// the gateway and rendered (source "gateway").
-// A custom one is source "custom". POSTs add, replace or delete custom
+// as YAML in OpenShell's format: Iwato's own as shipped (source "iwato") or
+// a custom one (source "custom"). POSTs add, replace or delete custom
 // profiles (handleCustomProfile).
 func (s *Server) handleProviderProfile(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // asking is Native with these proposals waiting for (or refused by) the owner.
@@ -27,7 +25,7 @@ func asking(t *testing.T, chunks ...policy.Chunk) (*Native, *fakeNetd) {
 }
 
 func TestNarrowedApprovalInspectsRequests(t *testing.T) {
-	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending", Binary: "/usr/lib/git-core/git-remote-http",
+	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending",
 		ProposedRule: &policy.Rule{Name: "git", Endpoints: []policy.Endpoint{{Host: "github.com", Port: 443}}}})
 	w, ctx := newSandbox("dev"), t.Context()
 	scope := &ProposalScope{Rules: []ProposalRule{{Method: "*", Path: "/owner/repo.git/**"}}}
@@ -53,7 +51,7 @@ func TestProposalAllowedIPsShowAndSurviveNarrowing(t *testing.T) {
 		{Host: "", Port: 8080, AllowedIPs: []string{"10.0.0.0/8", "fd00::/8"}},
 		{Host: "plain.example", Port: 443},
 	}}
-	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending", Binary: "/usr/bin/curl", ProposedRule: rule})
+	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending", ProposedRule: rule})
 	w, ctx := newSandbox("dev"), t.Context()
 	v, err := o.Proposals(ctx, w)
 	if err != nil {
@@ -89,7 +87,7 @@ func TestApprovalSetsProgramsAndReadOnlyPaths(t *testing.T) {
 	bin := "/sandbox/.claude/downloads/claude-2.1.293-linux-x64"
 	rule := &policy.Rule{Name: "raw", Binaries: []policy.Binary{{Path: bin}}, Endpoints: []policy.Endpoint{{Host: "raw.githubusercontent.com", Port: 443, Ports: []uint32{443}, AllowedIPs: []string{"10.0.0.0/8"},
 		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/a/b/install.sh"}}}}}}
-	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending", Binary: bin, ProposedRule: rule})
+	o, f := asking(t, policy.Chunk{ID: "c1", Status: "pending", ProposedRule: rule})
 	w, ctx := newSandbox("dev"), t.Context()
 	v, err := o.Proposals(ctx, w)
 	if err != nil {
@@ -141,7 +139,7 @@ func TestApprovalSetsProgramsAndReadOnlyPaths(t *testing.T) {
 // a bound one cannot, and says so.
 func TestApprovalCredentialChoice(t *testing.T) {
 	bound := policy.Endpoint{Host: "api.example.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Path: "/**",
-		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/**"}}}, CredentialBinding: &types.NetworkCredentialBinding{Provider: "work"}}
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/**"}}}, CredentialBinding: &policy.CredentialBinding{Provider: "work"}}
 	rest := func(rules ...policy.L7Rule) *policy.Rule {
 		e := policy.Endpoint{Host: "api.example.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Rules: rules}
 		if len(rules) == 0 {
@@ -150,8 +148,8 @@ func TestApprovalCredentialChoice(t *testing.T) {
 		return &policy.Rule{Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{e}}
 	}
 	o, f := asking(t,
-		policy.Chunk{ID: "narrow", Status: "rejected", RuleName: "narrow", Binary: "/usr/bin/curl", ProposedRule: rest(policy.L7Rule{Allow: &policy.L7Allow{Method: "POST", Path: "/x"}})},
-		policy.Chunk{ID: "whole", Status: "pending", RuleName: "whole", Binary: "/usr/bin/curl", ProposedRule: rest()},
+		policy.Chunk{ID: "narrow", Status: "rejected", RuleName: "narrow", ProposedRule: rest(policy.L7Rule{Allow: &policy.L7Allow{Method: "POST", Path: "/x"}})},
+		policy.Chunk{ID: "whole", Status: "pending", RuleName: "whole", ProposedRule: rest()},
 	)
 	w, ctx := newSandbox("dev"), t.Context()
 	if _, err := o.changePolicy(ctx, w, PolicyNote{Kind: "attach"}, func(*storedPolicy) (map[string]policy.Rule, error) {
@@ -190,9 +188,9 @@ func TestApprovalAllowsEveryProgram(t *testing.T) {
 		return &policy.Rule{Name: "gh", Binaries: []policy.Binary{{Path: "/usr/bin/gh"}, {Path: "/**"}}, Endpoints: []policy.Endpoint{{Host: "api.github.com", Port: 443}}}
 	}
 	o, f := asking(t,
-		policy.Chunk{ID: "c1", Status: "pending", Binary: "/usr/bin/gh", ProposedRule: rule()},
-		policy.Chunk{ID: "c2", Status: "pending", Binary: "/usr/bin/gh", ProposedRule: rule()},
-		policy.Chunk{ID: "c3", Status: "pending", Binary: "/usr/bin/gh", ProposedRule: &policy.Rule{Name: "one", Binaries: []policy.Binary{{Path: "/usr/bin/gh"}}}},
+		policy.Chunk{ID: "c1", Status: "pending", ProposedRule: rule()},
+		policy.Chunk{ID: "c2", Status: "pending", ProposedRule: rule()},
+		policy.Chunk{ID: "c3", Status: "pending", ProposedRule: &policy.Rule{Name: "one", Binaries: []policy.Binary{{Path: "/usr/bin/gh"}}}},
 	)
 	w, ctx := newSandbox("dev"), t.Context()
 	decide := func(id string, scope *ProposalScope) error {

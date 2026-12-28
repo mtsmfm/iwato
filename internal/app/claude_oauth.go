@@ -109,9 +109,9 @@ var claudeService = codeService{
 		return coded("oauth_claude_denied", map[string]any{"code": code}, "Claude で許可されませんでした ("+code+")。")
 	},
 	expired:     "oauth_claude_expired",
-	noRefresh:   coded("oauth_claude_no_refresh", nil, "refresh token がありません。ゲートウェイが更新できないので、プロバイダーは作りませんでした。"),
+	noRefresh:   coded("oauth_claude_no_refresh", nil, "refresh token がありません。トークンを更新できないので、プロバイダーは作りませんでした。"),
 	refreshCode: "oauth_first_refresh_claude",
-	refreshHint: "Anthropic がゲートウェイの更新の形 (フォーム形式) を受け付けていないかもしれません。",
+	refreshHint: "Anthropic が Iwato の更新の形 (フォーム形式) を受け付けていないかもしれません。",
 }
 
 func (s *Server) handleClaudeOAuth(w http.ResponseWriter, r *http.Request) {

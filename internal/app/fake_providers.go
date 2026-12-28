@@ -112,16 +112,12 @@ func (d *Fake) DeleteProvider(ctx context.Context, name string) error {
 	return d.native.DeleteProvider(ctx, name)
 }
 
-func (d *Fake) AttachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+func (d *Fake) AttachProvider(ctx context.Context, sandbox, provider string) (bool, error) {
 	return d.native.AttachProvider(ctx, sandbox, provider)
 }
 
-func (d *Fake) DetachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+func (d *Fake) DetachProvider(ctx context.Context, sandbox, provider string) (bool, error) {
 	return d.native.DetachProvider(ctx, sandbox, provider)
-}
-
-func (d *Fake) ProviderReadiness(ctx context.Context, sandbox, provider, receipt string) (string, string, error) {
-	return d.native.ProviderReadiness(ctx, sandbox, provider, receipt)
 }
 
 // TerminalStarted tells when the fake terminal started.
@@ -134,7 +130,7 @@ func (d *Fake) TerminalStarted(w Sandbox, name string) (time.Time, bool) {
 
 // PutProviderProfile refuses a profile with the description "fake: reject".
 func (d *Fake) PutProviderProfile(ctx context.Context, p providerProfile) error {
-	if p.proto().Description == "fake: reject" {
+	if p.profile().Description == "fake: reject" {
 		return fmt.Errorf("endpoints: update would leave static provider credentials without an authorized endpoint on sandbox 'dev'")
 	}
 	return d.native.PutProviderProfile(ctx, p)

@@ -275,10 +275,7 @@
     const rules = scopeChoice() === 'rules';
     $('approve-rules').hidden = !rules;
     $('approve-add-rule').hidden = !rules;
-    $('policy-audit').disabled = scopeChoice() === 'all';
     if (rules && !$('approve-rules').children.length) {
-      // The methods and paths the audit log already names are the
-      // starting point.
       if (scopeSeed.length) for (const r of scopeSeed) addScopeRule(r.method, r.path);
       else addScopeRule();
     }
@@ -286,7 +283,7 @@
   for (const radio of scopeRadios) radio.addEventListener('change', showScopeRules);
   $('approve-add-rule').addEventListener('click', () => addScopeRule().querySelector?.('input')?.focus?.());
   // The narrowing serves two dialogs (data-mode): add (an endpoint, with
-  // the access presets and audit) and allow (methods and paths only).
+  // the access presets) and allow (methods and paths only).
   // policyFormFor keeps an add's input for a retry after an error, until
   // another dialog opens.
   let policyFormFor = '';
@@ -295,7 +292,6 @@
     scopeSeed = seed;
     $('approve-rules').textContent = '';
     for (const radio of scopeRadios) radio.checked = radio.value === choice;
-    $('policy-audit').checked = false;
     showScopeRules();
   }
   function scopeRules() {
@@ -338,7 +334,6 @@
     const access = { read: 'read-only', readwrite: 'read-write', full: 'full' }[choice];
     if (access) edit.access = access;
     if (choice === 'rules') edit.rules = scopeRules();
-    if (choice !== 'all' && $('policy-audit').checked) edit.audit = true;
     return edit;
   }
   function resetPolicyForm() { policyFormFor = ''; }
@@ -583,11 +578,9 @@
     });
   }
 
-  // The badges count only the agent's proposals: OpenShell drafts one from
-  // every blocked connection (source 'auto'), which stay listed in the policy
-  // tab but would keep the badges lit.
+  // What the badges count.
   function agentPending(snapshot) {
-    return (snapshot?.pending || []).filter((p) => p.source === 'agent').length;
+    return snapshot?.pending.length || 0;
   }
 
   // The page title (and an installed app's badge) count the agent's
@@ -683,12 +676,10 @@
       if (!response.ok) {
         // Details the page can act on (credential conflicts: the rules named).
         const conflicts = validConflicts(data.conflicts);
-        // Endpoints OpenShell would find ambiguous (the rules named), and
-        // the pairs of the gateway's own refusal.
+        // Endpoints that disagree (the rules named).
         const ambiguities = validAmbiguities(data.ambiguities);
-        const gateway = validGatewayAmbiguities(data.gatewayAmbiguities);
         const message = typeof data.error === 'string'
-          ? window.IwatoRefusals.message(data.code, data.params, { conflicts, ambiguities, gateway }, data.error.slice(0, 1000))
+          ? window.IwatoRefusals.message(data.code, data.params, { conflicts, ambiguities }, data.error.slice(0, 1000))
           : t('app.httpError', { status: response.status });
         const error = new Error(message);
         error.status = response.status;
@@ -725,21 +716,12 @@
     return {
       rule: text(a.rule, 200), endpoint: text(a.endpoint, 600), provider: provider(a.provider), with: text(a.with, 200), withEndpoint: text(a.withEndpoint, 600), withProvider: provider(a.withProvider),
       diffs: ambiguityDiffs(a.diffs), details: strings(a.details, 10, 600), raw: text(a.raw, 2000), host: text(a.host, 253), endpointPorts: (Array.isArray(a.endpointPorts) ? a.endpointPorts : []).filter(Number.isInteger).slice(0, 16),
-      binaries: strings(a.binaries, 16, 512), audited: a.audited === true, fix: a.fix === 'enforce' ? 'enforce' : '', access: text(a.access, 20),
+      binaries: strings(a.binaries, 16, 512), access: text(a.access, 20),
       allows: (Array.isArray(a.allows) ? a.allows : []).filter((r) => r && typeof r.path === 'string').slice(0, 32).map((r) => ({ method: text(r.method, 10), path: text(r.path, 512) }))
     };
   }
 
-  // The pairs of the gateway's ambiguity refusal (policy_prediction.go
-  // GatewayAmbiguity); null when there are none.
-  function validGatewayAmbiguities(list) {
-    if (!Array.isArray(list)) return null;
-    return list.filter((a) => a && typeof a.rule === 'string').slice(0, 20).map((a) => ({
-      rule: text(a.rule, 200), provider: ambiguityProvider(a.provider), with: text(a.with, 200), withProvider: ambiguityProvider(a.withProvider), endpoint: text(a.endpoint, 600), diffs: ambiguityDiffs(a.diffs)
-    }));
-  }
-
-  // An error with the gateway's own words folded away under it.
+  // An error with its raw text folded away under it.
   function errorContent(node, message, raw) {
     node.textContent = message;
     if (!raw || !message) return;
@@ -989,7 +971,7 @@
       if (error.status === 401 || error.status === 403) invalidateSession();
     }
   }
-  // OpenShell's providers (/api/providers): the profiles Iwato offers and
+  // The providers (/api/providers): the profiles Iwato offers and
   // the providers, never their values. Values are typed into password
   // inputs, sent once and cleared.
   const providerView = { profiles: [], list: [], error: '' };
@@ -1007,14 +989,12 @@
     }));
     providerView.list = (Array.isArray(data.providers) ? data.providers : []).filter((p) => p && typeof p.name === 'string' && providerNamePattern.test(p.name)).slice(0, 200).map((p) => ({
       name: p.name, profile: text(p.profile, 128), createdAt: text(p.createdAt, 64),
-      // kind: the profile the page groups it under (one with its own
-      // profile, made before ADR 0022, under the built-in one: legacy).
-      kind: p.mcp ? 'iwato-mcp' : text(p.legacy || p.profile, 128), legacy: Boolean(p.legacy), retired: p.retired === true,
+      // kind: the profile the page groups it under.
+      kind: p.mcp ? 'iwato-mcp' : text(p.profile, 128), retired: p.retired === true,
       // A server connected by its URL: the URL, the command, its tools.
       mcp: p.mcp && typeof p.mcp === 'object' ? mcpServerView(p.mcp) : null,
       keys: (Array.isArray(p.keys) ? p.keys : []).filter((k) => typeof k === 'string').slice(0, 16).map((k) => k.slice(0, 64)),
       attached: (Array.isArray(p.attached) ? p.attached : []).filter((s) => typeof s === 'string').slice(0, 64).map((s) => s.slice(0, 64)),
-      applying: (Array.isArray(p.applying) ? p.applying : []).filter((a) => a && typeof a.sandbox === 'string').slice(0, 64).map((a) => ({ sandbox: a.sandbox.slice(0, 64), attach: a.attach === true, state: text(a.state, 32), reason: text(a.reason, 200) })),
       refresh: p.refresh && typeof p.refresh === 'object' ? {
         status: text(p.refresh.status, 64), recovery: text(p.refresh.recovery, 64), failureCode: text(p.refresh.failureCode, 64), error: text(p.refresh.error, 300),
         expiresAt: text(p.refresh.expiresAt, 64), nextRefreshAt: text(p.refresh.nextRefreshAt, 64), lastRefreshAt: text(p.refresh.lastRefreshAt, 64)
@@ -1125,7 +1105,7 @@
   const connectKey = (profile) => 'providers.connect.' + (['xai', 'codex', 'claude'].includes(profile?.oauthFlow) ? profile.oauthFlow : 'mcp');
   // The sign-ins with a pasted code (/api/oauth/KIND, code_flow.go).
   const codeFlows = ['claude'];
-  // The gateway's refresh of an OAuth provider, in words.
+  // The refresh of an OAuth provider, in words.
   const shortTime = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? window.IwatoI18n.date(t, { dateStyle: 'short', timeStyle: 'short' }) : ''; };
   function needsReauthorization(r) {
     return !!r && (r.status === 'reauthorization_required' || r.recovery === 'reauthorize' || r.status === 'not_configured');
@@ -1143,17 +1123,6 @@
       default: return t('providers.refresh.state', { status: r.status || t('providers.refresh.unknown') }) + (r.error ? ' (' + r.error + ')' : '');
     }
   }
-  // An attach or detach a running sandbox has not applied yet (OpenShell's
-  // supervisor picks it up on its next poll), or could not apply.
-  function applyNote(a, withSandbox) {
-    const what = (withSandbox ? a.sandbox + ': ' : '') + t(a.attach ? 'providers.change.attach' : 'providers.change.detach');
-    const failed = a.state === 'failed' || a.state === 'withheld';
-    const note = element('span', 'panel-meta provider-applying', failed
-      ? t('providers.apply.failed', { what, detail: a.state + (a.reason ? ', ' + a.reason : '') })
-      : t('providers.apply.pending', { what }));
-    note.dataset.state = failed ? 'failed' : 'pending';
-    return note;
-  }
   // A command to copy (the sandbox-side guide).
   function guideBox(intro, command) {
     const box = element('div', 'provider-guide');
@@ -1166,8 +1135,7 @@
   }
 
   // A profile as YAML in OpenShell's format (/api/provider-profiles/ID):
-  // Iwato's file as shipped, or a profile the gateway holds (imported with
-  // OpenShell's CLI) rendered by Iwato. Read-only, with a copy button.
+  // Iwato's or the owner's file. Read-only, with a copy button.
   let profileYAMLRequest = 0;
   const profileCode = {};
   function closeProfileYAML() {
@@ -1194,7 +1162,7 @@
       const data = await api('/api/provider-profiles/' + encodeURIComponent(id));
       if (seq !== profileYAMLRequest) return;
       const yaml = typeof data.yaml === 'string' ? data.yaml.slice(0, 200000) : '';
-      const source = ['iwato', 'custom'].includes(data.source) ? data.source : 'gateway';
+      const source = data.source === 'custom' ? 'custom' : 'iwato';
       const tag = element('span', 'tag-source', t('providers.yaml.source.' + source));
       tag.dataset.source = source;
       title.append(tag);
@@ -1213,7 +1181,7 @@
   }
 
   // A profile in a YAML editor, in the YAML box: save checks it on
-  // the server (Iwato's and OpenShell's checks) and shows the refusal here.
+  // the server (its checks) and shows the refusal here.
   function openYAMLEditor({ title, note, yaml, save, extra = [] }) {
     profileYAMLRequest++;
     const box = $('provider-yaml');
@@ -1377,7 +1345,7 @@
         input.type = 'checkbox';
         input.value = name;
         input.checked = m.allowedTools.includes(name);
-        // OpenShell's strict_tool_names: the rule cannot name it.
+        // The rule cannot name it.
         input.disabled = !/^[A-Za-z0-9_.-]{1,128}$/.test(name);
         label.append(input, element('span', '', name));
         list.append(label);
@@ -1761,9 +1729,7 @@
         const info = element('div', 'volume-info');
         info.append(element('span', 'volume-path', p.name),
           element('span', 'panel-meta', (profile.id ? '' : p.profile + ' · ') + (p.keys.join(', ') || t('providers.noValues')) + ' · ' + (p.attached.length ? t('providers.attachedTo', { sandboxes: p.attached.join(', ') }) : t('providers.attachedNone'))));
-        if (p.legacy) info.append(element('span', 'panel-meta provider-access-summary', t('providers.legacy')));
         if (p.retired) info.append(element('span', 'panel-meta provider-retired', t('providers.retired')));
-        for (const a of p.applying) info.append(applyNote(a, true));
         if (p.mcp) info.append(element('span', 'panel-meta provider-mcp-url', p.mcp.url), mcpToolsBox(p.mcp, p.name));
         if (profile.oauth) {
           const r = element('span', 'panel-meta provider-refresh', refreshText(p.refresh));
@@ -1783,7 +1749,7 @@
         save.type = 'submit';
         edit.append(save);
         edit.addEventListener('submit', (event) => { event.preventDefault(); updateProvider(p, inputs, edit); });
-        if (known && !known.oauth && !p.legacy) actions.append(button('button-subtle', t('providers.changeValue'), () => { edit.hidden = !edit.hidden; if (edit.hidden) clearValues(inputs); }));
+        if (known && !known.oauth) actions.append(button('button-subtle', t('providers.changeValue'), () => { edit.hidden = !edit.hidden; if (edit.hidden) clearValues(inputs); }));
         const remove = button('button-disconnect', t('common.delete'), () => deleteProvider(p));
         remove.disabled = p.attached.length > 0;
         if (remove.disabled) remove.title = t('providers.detachFirst');
@@ -1865,7 +1831,7 @@
     }
     await refreshProviders();
   }
-  // The gateway refreshes now: checks the grant (and the server's rotation).
+  // Refreshes now: checks the grant (and the server's rotation).
   async function rotateProvider(p) {
     if (!state.authorized) return;
     $('provider-status').textContent = t('providers.rotating', { name: p.name });
@@ -2308,7 +2274,6 @@
         status: typeof item.status === 'string' ? item.status : 'error',
         detail: typeof item.detail === 'string' ? item.detail : '',
         restartPending: item.restartPending === true,
-        recreateToUpdate: item.recreateToUpdate === true,
         imageOutdated: item.imageOutdated === true,
         gpu: item.gpu === true,
         cpus: Number.isInteger(item.cpus) && item.cpus > 0 ? item.cpus : 0,
@@ -2569,8 +2534,8 @@
   function bufferText(terminal) { return terminal.textLines().join('\n') + '\n'; }
 
   const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
-  // An endpoint's allowed_ips, as openshell_proposals.go says it
-  // (allowedIPsLabel): OpenShell refuses internal addresses by default; with
+  // An endpoint's allowed_ips, as the server says it (allowedIPsLabel):
+  // internal addresses are refused by default; with
   // allowed_ips the host must resolve into the list, internal ones included,
   // and a host-less endpoint lets any host that resolves into it through.
   const allowedIPsLabel = (host, ips) => host
@@ -2606,12 +2571,9 @@
   // The providers' credentials of an approved rule, as the server lists them.
   const credentialList = (value) => (Array.isArray(value) ? value.slice(0, 32) : []).filter((a) => a && typeof a.provider === 'string' && typeof a.host === 'string').map((a) => ({ provider: text(a.provider, 64), host: text(a.host, 253), path: text(a.path, 512), required: a.required === true }));
 
-  // The sandbox's network policy as OpenShell keeps it, in three lists:
-  // the proposals (OpenShell's draft chunks: the agent's, through Policy
-  // Advisor, and OpenShell's own from blocked connections) waiting for the
-  // owner; the effective policy, each rule with where it came from (a
-  // provider, approved proposals, or by hand); and the rejected proposals.
-  // Iwato keeps none of it.
+  // The sandbox's network policy: the agent's proposals waiting for the
+  // owner; the policy, each rule with where it came from (an approved
+  // proposal, a preset, or by hand); and the rejected proposals.
   class PolicyPanel {
     constructor(sandbox) {
       this.sandbox = sandbox;
@@ -2624,7 +2586,7 @@
       // The proposals being approved: out of the list, the panel still in use.
       this.approving = new Set();
       // The proposals this page approved or rejected, by when they count
-      // again: out of the list, the badges and the line until OpenShell no
+      // again: out of the list, the badges and the line until the server no
       // longer lists them as waiting.
       this.decided = new Map();
       // The batch's checkboxes the owner touched, by proposal.
@@ -2644,8 +2606,7 @@
       this.pending = element('section', 'policy-sec policy-pending');
       this.error = element('div', 'panel-error');
       this.error.hidden = true;
-      // What a decision did; an approval reaches the sandbox only at its
-      // next settings poll (about every 10 seconds).
+      // What a decision did.
       this.done = element('p', 'panel-meta proposal-done');
       this.done.setAttribute('role', 'status');
       this.done.hidden = true;
@@ -2686,20 +2647,10 @@
       this.yamlBox = element('div', 'policy-yaml');
       this.yamlEd = null;
       this.rejected = element('section', 'policy-sec policy-rejected');
-      // A change made outside Iwato (ADR 0022): import it, or put Iwato's back.
-      this.drift = element('div', 'policy-drift');
-      this.drift.setAttribute('role', 'status');
-      this.drift.hidden = true;
-      this.store = null;
       // The opened proposal, and the host checks of the proposals' hosts.
       this.selected = '';
       this.wanted = '';
       this.reviewing = null;
-      // OpenShell's drafts, folded unless opened in this browser.
-      this.draftSelected = '';
-      this.draftReviewing = null;
-      this.draftsOpen = false;
-      try { this.draftsOpen = localStorage.getItem('iwato-policy-drafts') === 'open'; } catch (_) { /* storage unavailable */ }
       this.hostChecks = new Map();
       // The rejected proposal opened to approve it.
       this.rejectedId = '';
@@ -2726,7 +2677,7 @@
       const row = element('div', 'policy-bar-row');
       row.append(group, this.filterBox, this.refreshButton);
       this.bar = element('div', 'policy-bar');
-      this.bar.append(row, this.status, this.error, this.done, this.drift);
+      this.bar.append(row, this.status, this.error, this.done);
       this.root.append(this.bar, this.list, this.yamlBox);
       this.view = 'list';
       try { if (localStorage.getItem('iwato-policy-view') === 'yaml') this.view = 'yaml'; } catch (_) { /* storage unavailable */ }
@@ -2747,16 +2698,14 @@
         return value.slice(0, max);
       };
       const methodPaths = (value, max, name) => list(value, max, name).filter((r) => r && typeof r.path === 'string' && typeof r.method === 'string').map((r) => ({ method: text(r.method, 10), path: text(r.path, 512) }));
-      return { id: p.id, digest: /^[0-9a-f]{64}$/.test(p.digest) ? p.digest : '', rejected: p.state === 'rejected', unshown, summary: text(p.summary, 600), createdAt: Number(p.createdAt), source: p.source === 'auto' ? 'auto' : 'agent', intent: text(p.intent, 600), notes: text(p.notes, 600), rule: text(p.rule, 200),
-        hits: Number(p.hits) || 0, firstSeen: Number(p.firstSeen) || 0, lastSeen: Number(p.lastSeen) || 0,
+      return { id: p.id, digest: /^[0-9a-f]{64}$/.test(p.digest) ? p.digest : '', rejected: p.state === 'rejected', unshown, summary: text(p.summary, 600), createdAt: Number(p.createdAt), intent: text(p.intent, 600), rule: text(p.rule, 200),
         rules: methodPaths(p.rules, lim.rules, 'rules'),
         allowedIps: list(p.allowedIps, lim.endpoints, 'endpoints').filter((x) => x && typeof x.host === 'string').map((x) => ({ host: text(x.host, 253), ips: allowedIPsList(x.ips) })).filter((x) => x.ips.length),
         binaries: list(p.binaries, lim.binaries + 1, 'binaries').filter((b) => typeof b === 'string' && b).map((b) => text(b, 512)),
         endpoints: list(p.endpoints, lim.endpoints, 'endpoints').filter((e) => e && typeof e.host === 'string').map((e) => ({ host: text(e.host, 253), ports: list(e.ports, lim.ports, 'ports').map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536), protocol: text(e.protocol, 20), access: text(e.access, 20), enforcement: text(e.enforcement, 20),
           tls: text(e.tls, 20), path: text(e.path, 512), rules: methodPaths(e.rules, lim.rules, 'rules'), deny: methodPaths(e.deny, lim.deny, 'deny_rules'), allowedIps: allowedIPsList(e.allowedIps), credential: text(e.credential, 100),
           allowEncodedSlash: e.allowEncodedSlash === true, websocketCredentialRewrite: e.websocketCredentialRewrite === true, requestBodyCredentialRewrite: e.requestBodyCredentialRewrite === true, allowUninspectedCredentials: e.allowUninspectedCredentials === true })),
-        decidedAt: Number(p.decidedAt) || 0, hitsAfter: Number.isInteger(p.hitsAfter) ? p.hitsAfter : -1, seenAfter: p.seenAfter === true,
-        auto: ['superseded', 'covered'].includes(p.auto) ? p.auto : '', lost: p.lost === true, ruleExists: p.ruleExists === true, placeholder: p.placeholder === true,
+        decidedAt: Number(p.decidedAt) || 0,
         // The providers' credentials the approved endpoints carry by
         // default (attach) and can carry (offer): ADR 0022.
         attach: credentialList(p.attach), offer: credentialList(p.offer) };
@@ -2770,23 +2719,19 @@
       for (const k of Object.keys(policyGuard.limits)) if (Number.isInteger(lim[k]) && lim[k] > 0 && lim[k] <= 256) policyGuard.limits[k] = lim[k];
       policyGuard.gateways = list(data.hostGateways, 50).filter((g) => typeof g === 'string' && g).map((g) => text(g, 253).toLowerCase());
       policyGuard.listenPort = Number.isInteger(data.listenPort) && data.listenPort > 0 && data.listenPort < 65536 ? data.listenPort : 0;
-      const raw = (value) => Array.isArray(value) ? value : [];
       const proposals = (value, state, max) => list(value, max).filter((p) => p && /^[a-f0-9]{32}$/.test(p.id) && p.state === state).map((p) => this.validateProposal(p));
       return {
         available: data.available === true, error: text(data.error, 1000),
         notCreated: data.notCreated === true,
         openNetwork: data.openNetwork === true,
-        // The agent's proposals first: OpenShell's drafts can number in the
-        // hundreds and must not push them out of the list.
-        pending: [...proposals(raw(data.pending).filter((p) => p?.source !== 'auto'), 'pending-approval', 50),
-          ...proposals(raw(data.pending).filter((p) => p?.source === 'auto').slice(-50), 'pending-approval', 50)],
+        pending: proposals(data.pending, 'pending-approval', 50),
         rejected: proposals(data.rejected, 'rejected', 200),
         unlinked: proposals(data.unlinked, 'approved', 50),
         policy: this.validatePolicy(data.policy),
         blocked: list(data.blocked, 200).filter((b) => b && typeof b.host === 'string' && b.port > 0 && b.port < 65536).map((b) => ({ host: text(b.host, 253), port: Number(b.port),
           method: text(b.method, 32), path: text(b.path, 512), reason: text(b.reason, 512), count: Number(b.count) || 1, last: Number(b.last) || 0 })),
         dropped: list(data.dropped, 100).filter((d) => d && typeof d.rule === 'string').map((d) => ({ rule: text(d.rule, 200), host: text(d.host, 253), reason: text(d.reason, 512), blocked: d.blocked === true, programs: d.programs === true })),
-        // Revisions approvals and edits made, until a while after the sandbox loaded them.
+        // What approvals and edits changed, for a while.
         changes: list(data.changes).filter((c) => c && Number(c.version) > 0).slice(0, 20)
           .map((c) => ({ version: Number(c.version), kind: c.kind === 'approve' ? 'approve' : 'edit', rule: text(c.rule, 200), summary: text(c.summary, 600) }))
       };
@@ -2798,65 +2743,45 @@
       const methodPaths = (value) => list(value, 32).filter((x) => x && typeof x.path === 'string').map((x) => ({ method: text(x.method, 10), path: text(x.path, 512) }));
       const strings = (value, max, len) => list(value, max).filter((b) => typeof b === 'string' && b).map((b) => text(b, len));
       return {
-        version: Number(policy.version) || 0, active: Number(policy.active) || 0, loaded: policy.loaded === true, loadError: text(policy.loadError, 500),
+        version: Number(policy.version) || 0,
         rules: list(policy.rules, 80).filter((r) => r && typeof r.name === 'string' && r.name).map((r) => ({
           name: text(r.name, 200),
-          source: ['provider', 'proposal', 'hand', 'open-network'].includes(r.source) ? r.source : 'hand',
-          provider: r.provider && typeof r.provider.name === 'string' ? { name: text(r.provider.name, 100), profile: text(r.provider.profile, 100), label: text(r.provider.label, 100) } : null,
-          chunks: list(r.chunks, 20).filter((c) => c && /^[a-f0-9]{32}$/.test(c.id)).map((c) => ({ id: c.id, binary: text(c.binary, 512), binaries: strings(c.binaries, 8, 512),
-            source: c.source === 'auto' ? 'auto' : 'agent', intent: text(c.intent, 600), decidedAt: Number(c.decidedAt) || 0,
-            removesRule: c.removesRule === true, drops: strings(c.drops, 20, 300) })),
+          source: ['proposal', 'hand', 'open-network'].includes(r.source) ? r.source : 'hand',
+          chunk: r.chunk && /^[a-f0-9]{32}$/.test(r.chunk.id) ? { id: r.chunk.id, intent: text(r.chunk.intent, 600), decidedAt: Number(r.chunk.decidedAt) || 0, drops: strings(r.chunk.drops, 20, 300) } : null,
           presets: list(r.presets, 8).filter((x) => x && typeof x.id === 'string').map((x) => ({ id: text(x.id, 60), label: text(x.label, 400) })),
           binaries: list(r.binaries, 20).filter((b) => typeof b === 'string').map((b) => text(b, 300)),
           endpoints: list(r.endpoints, 20).filter((e) => e && typeof e.host === 'string').map((e) => ({
             host: text(e.host, 253), ports: list(e.ports, 16).map(Number).filter((n) => n > 0 && n < 65536), path: text(e.path, 512),
-            inspect: text(e.inspect, 20), enforcement: text(e.enforcement, 20), access: text(e.access, 20), credential: text(e.credential, 64), offer: text(e.offer, 64),
+            inspect: text(e.inspect, 20), access: text(e.access, 20), credential: text(e.credential, 64), offer: text(e.offer, 64),
             rules: methodPaths(e.rules), deny: methodPaths(e.deny), allowedIps: allowedIPsList(e.allowedIps),
-            observed: list(e.observed, 50).filter((x) => x && typeof x.path === 'string').map((x) => ({ method: text(x.method, 10), path: text(x.path, 512), binary: text(x.binary, 512), count: Number(x.count) || 0, last: Number(x.last) || 0 })),
-            denied: list(e.denied, 100).filter((x) => x && typeof x.path === 'string' && (x.kind === 'binary' ? typeof x.binary === 'string' && x.binary : x.path)).map((x) => ({ kind: x.kind === 'binary' ? 'binary' : 'request', method: text(x.method, 10), path: text(x.path, 512), binary: text(x.binary, 512), count: Number(x.count) || 0, last: Number(x.last) || 0, reason: text(x.reason, 300) }))
+            denied: list(e.denied, 100).filter((x) => x && typeof x.path === 'string' && x.path).map((x) => ({ method: text(x.method, 10), path: text(x.path, 512), count: Number(x.count) || 0, last: Number(x.last) || 0, reason: text(x.reason, 300) }))
           }))
         }))
       };
     }
 
-    // Where a change made in Iwato stands: the sandbox loads a new revision
-    // at its settings poll (about every 10 seconds), a stopped one when it
-    // starts.
-    changeState(change, policy) {
-      if (policy && policy.active >= change.version) return 'applied';
-      if (policy && policy.loadError && policy.version >= change.version) return 'failed';
-      if (this.sandbox.status !== 'running') return 'on-start';
-      return 'pending';
-    }
-
-    // Whether a change waits for the sandbox to load it (the tab polls faster then).
-    waiting() {
-      const data = this.snapshot;
-      return Boolean(data && data.changes.some((c) => this.changeState(c, data.policy) === 'pending'));
-    }
-
-    // Whether the tab follows closely: a change waits, or the owner acted
-    // within the last half minute (what follows from it shows soon).
+    // Whether the owner acted within the last half minute: what follows from
+    // it shows soon (the tab polls faster then).
     following() {
-      return this.waiting() || Date.now() - (this.actedAt || 0) < 30000;
+      return Date.now() - (this.actedAt || 0) < 30000;
     }
 
-    changeBadge(change, policy) {
-      const st = this.changeState(change, policy);
-      const done = change.kind === 'approve' ? t('policy.change.approved') : t('policy.change.changed');
-      const label = { pending: t('policy.change.pending', { done }), 'on-start': t('policy.change.onStart', { done }), applied: t('policy.change.applied'), failed: t('policy.change.failed', { error: policy?.loadError || '' }) }[st];
+    // A change just made, shown for a few seconds, fading.
+    changeBadge(change) {
+      this.appliedSeen = this.appliedSeen || new Map();
+      if (!this.appliedSeen.has(change.version)) this.appliedSeen.set(change.version, Date.now());
+      if (!this.appliedShown(change)) return null;
+      const label = t('policy.change.applied');
       const badge = element('span', 'apply-badge', label);
-      badge.dataset.state = st;
       badge.title = t('policy.version', { version: change.version }) + ' · ' + label;
-      if (st === 'applied') {
-        // Shown green for a few seconds after this page saw it loaded, fading.
-        this.appliedSeen = this.appliedSeen || new Map();
-        if (!this.appliedSeen.has(change.version)) this.appliedSeen.set(change.version, Date.now());
-        if (Date.now() - this.appliedSeen.get(change.version) > 9000) return null;
-        badge.style.opacity = this.appliedOpacity(change.version);
-        this.fading.push([badge, change.version]);
-      }
+      badge.style.opacity = this.appliedOpacity(change.version);
+      this.fading.push([badge, change.version]);
       return badge;
+    }
+
+    appliedShown(change) {
+      const seen = this.appliedSeen?.get(change.version);
+      return seen === undefined || Date.now() - seen <= 9000;
     }
 
     appliedOpacity(version) {
@@ -2867,14 +2792,10 @@
       const data = this.snapshot;
       this.onChange?.();
       let label = t('policy.status.check');
-      // The waiting state (and its colour) is for the agent's proposals,
-      // as the badges (agentPending); OpenShell's automatic ones are noted.
       const agent = agentPending(data);
-      const auto = (data?.pending.length || 0) - agent;
       if (data) {
         if (!data.available) label = data.error ? t('policy.status.unavailable') : t('policy.status.notReady');
-        else if (agent) label = t('policy.status.waiting', { count: agent }) + (auto ? t('policy.status.alsoAuto', { count: auto }) : '');
-        else if (auto) label = t('policy.status.onlyAuto', { count: auto });
+        else if (agent) label = t('policy.status.waiting', { count: agent });
         else label = t('policy.status.none');
         // Proposals come only from a running sandbox; the policy is kept
         // (and editable) while it is stopped, failed or being made.
@@ -2883,20 +2804,12 @@
       if (this.mutating || this.approving.size) label = t('policy.status.sending');
       if (this.status.textContent !== label) this.status.textContent = label;
       this.root.dataset.state = agent ? 'pending-approval' : data?.available ? 'ready' : 'unavailable';
-      this.renderDrift();
       this.renderOpenNetwork(data);
       this.renderPending(data);
       this.renderBlocked(data?.blocked || []);
       this.renderDropped(data?.dropped || []);
       this.renderPolicy(data?.policy);
       this.renderRejected(data);
-      if (this.focusing) {
-        const node = [...this.current.querySelectorAll('.policy-rule')].find((n) => n.dataset.rule === this.focusing);
-        if (node) {
-          this.focusing = '';
-          (node.querySelector('.policy-observed') || node).scrollIntoView({ block: 'center' });
-        }
-      }
       this.refreshButton.disabled = !state.authorized || this.mutating || this.disposed;
       if (this.view === 'yaml') this.renderYAML();
       this.renderSegments();
@@ -2958,102 +2871,59 @@
       return node;
     }
 
-    sourceTag(source) {
-      const tag = element('span', 'policy-src', source === 'auto' ? t('policy.source.auto') : t('policy.source.agent'));
-      tag.dataset.source = source;
-      return tag;
-    }
-
     // A rejected proposal, with its review when opened (review).
     proposalNode(p, review) {
       const row = element('div', 'proposal-item');
       row.dataset.kind = 'rejected';
       const meta = element('p', 'panel-meta proposal-meta');
-      meta.append(this.sourceTag(p.source));
-      let when = t('policy.rejectedAt', { time: clockTime(p.decidedAt, true) });
-      if (p.auto) when += t('policy.autoRejected', { why: p.auto === 'covered' ? t('policy.autoRejected.covered') : t('policy.autoRejected.superseded') });
-      if (p.hitsAfter > 0) when += t('policy.hitsAfter', { count: p.hitsAfter, time: clockTime(p.lastSeen) });
-      else if (p.hitsAfter < 0 && p.seenAfter) when += t('policy.seenAfter', { time: clockTime(p.lastSeen) });
-      const after = element('span', 'proposal-after', when);
-      after.dataset.after = String(p.hitsAfter > 0 || p.seenAfter);
-      meta.append(after);
+      meta.append(element('span', 'proposal-after', t('policy.rejectedAt', { time: clockTime(p.decidedAt, true) })));
       const approve = button('button-start', t('policy.approveRejected'), () => this.openRejected(p));
       approve.disabled = this.mutating || !state.authorized;
       const actions = element('div', 'panel-buttons');
       actions.append(approve);
       row.append(this.proposalWhat(p), meta);
-      if (p.lost) {
-        const lost = element('p', 'panel-meta proposal-after proposal-lost', t('policy.lost.item'));
-        lost.dataset.after = 'true';
-        row.append(lost);
-      }
       if (review) {
         row.append(review);
         return row;
       }
       if (p.intent) row.append(element('p', 'proposal-intent', t('policy.quote', { text: p.intent })));
-      if (p.notes) row.append(element('p', 'panel-meta proposal-notes', t('policy.notes', { notes: p.notes })));
       row.append(actions);
       return row;
     }
 
-    // The proposals waiting: the agent's, and under them OpenShell's drafts
-    // from blocked connections, folded (they come with every blocked
-    // connection). Each is a list to pick from and the one opened beside it
-    // (ADR 0022). Only the lists are rebuilt, so the opened one keeps the
+    // The proposals waiting: a list to pick from and the one opened beside it
+    // (ADR 0022). Only the list is rebuilt, so the opened one keeps the
     // keyboard (the reason being typed).
     renderPending(data) {
       if (!data?.available) {
         this.pending.replaceChildren();
-        this.pendingParts = this.reviewing = this.draftReviewing = null;
+        this.pendingParts = this.reviewing = null;
         return;
       }
       if (!this.pendingParts) {
         const title = element('h4', 'policy-sec-title');
         const none = element('p', 'panel-meta');
-        const lost = element('p', 'panel-meta proposal-after policy-lost');
-        lost.dataset.after = 'true';
-        const agent = this.pendingGroup('agent');
-        const draftGroup = this.pendingGroup('auto');
-        const toggle = button('policy-drafts-toggle', '', () => {
-          this.draftsOpen = !this.draftsOpen;
-          try { localStorage.setItem('iwato-policy-drafts', this.draftsOpen ? 'open' : 'closed'); } catch (_) { /* storage unavailable */ }
-          this.render();
-        });
-        const note = element('p', 'panel-meta policy-drafts-note');
-        const drafts = element('div', 'policy-drafts');
-        drafts.append(toggle, note, draftGroup.layout);
-        this.pending.append(title, lost, none, agent.layout, drafts);
-        this.pendingParts = { title, lost, none, agent, draftGroup, toggle, note, drafts };
+        const group = this.pendingGroup();
+        this.pending.append(title, none, group.layout);
+        this.pendingParts = { title, none, group };
       }
       const parts = this.pendingParts;
-      const lost = data.rejected.filter((p) => p.lost);
-      parts.lost.hidden = !lost.length;
-      parts.lost.textContent = lost.length ? t('policy.lost.notice', { count: lost.length, hosts: window.IwatoI18n.list(lost.map((p) => this.proposalWhere(p))) }) : '';
-      const agent = data.pending.filter((p) => p.source === 'agent');
-      const drafts = data.pending.filter((p) => p.source !== 'agent');
+      const items = data.pending;
       // The list's poll can know a proposal before this snapshot does.
-      if (agent.some((p) => p.id === this.wanted)) { this.selected = this.wanted; this.wanted = null; }
-      if (drafts.some((p) => p.id === this.wanted)) { this.draftSelected = this.wanted; this.wanted = null; this.draftsOpen = true; }
-      parts.title.textContent = t('policy.pending.title', { count: agent.length });
-      parts.none.textContent = drafts.length ? t('policy.pending.noneAgent') : t('policy.pending.none');
-      parts.none.hidden = agent.length > 0;
-      parts.drafts.hidden = !drafts.length;
-      parts.toggle.textContent = (this.draftsOpen ? '▾ ' : '▸ ') + t('policy.drafts.title', { count: drafts.length });
-      parts.toggle.setAttribute('aria-expanded', String(this.draftsOpen));
-      parts.note.textContent = t('policy.drafts.note');
-      parts.note.hidden = !this.draftsOpen;
-      this.renderGroup(parts.agent, agent, true);
-      this.renderGroup(parts.draftGroup, drafts, this.draftsOpen);
+      if (items.some((p) => p.id === this.wanted)) { this.selected = this.wanted; this.wanted = null; }
+      parts.title.textContent = t('policy.pending.title', { count: items.length });
+      parts.none.textContent = t('policy.pending.none');
+      parts.none.hidden = items.length > 0;
+      this.renderGroup(parts.group, items);
     }
 
-    // A list of proposals waiting, with its checkboxes and its own すべて選ぶ,
+    // The list of the proposals waiting, with its checkboxes and すべて選ぶ,
     // まとめて却下 and まとめて承認.
-    pendingGroup(kind) {
-      const g = { kind, items: [], slot: kind === 'auto' ? 'draftReviewing' : 'reviewing', sel: kind === 'auto' ? 'draftSelected' : 'selected' };
+    pendingGroup() {
+      const g = { items: [] };
       g.list = element('div', 'review-list');
       g.list.setAttribute('role', 'list');
-      g.all = button('button-disconnect review-reject-all', '', () => this.rejectAll(g.items, kind));
+      g.all = button('button-disconnect review-reject-all', '', () => this.rejectAll(g.items));
       g.many = button('button-start review-approve-many', '', () => this.approveMany(g.items));
       const foot = element('div', 'review-list-foot');
       foot.append(g.all, g.many);
@@ -3067,33 +2937,31 @@
       const side = element('div', 'review-side');
       side.append(head, g.list, foot);
       g.layout = element('div', 'review-layout');
-      g.layout.dataset.group = kind;
       g.layout.append(side);
       return g;
     }
 
-    renderGroup(g, items, shown) {
+    renderGroup(g, items) {
       g.items = items;
-      g.layout.hidden = !items.length || !shown;
+      g.layout.hidden = !items.length;
       if (!items.length) {
-        this[g.slot]?.node.remove();
-        this[g.slot] = null;
+        this.reviewing?.node.remove();
+        this.reviewing = null;
         return;
       }
       for (const p of items) this.checkHosts(p);
-      if (!shown) return;
-      if (!items.some((p) => p.id === this[g.sel])) this[g.sel] = items[0].id;
+      if (!items.some((p) => p.id === this.selected)) this.selected = items[0].id;
       let focusLater = null;
       const focused = g.list.contains(document.activeElement) ? document.activeElement : null;
       const refocus = focused?.dataset ? [focused.dataset.review, focused.dataset.pick] : [];
       g.list.replaceChildren(...items.map((p) => {
-        const item = button('review-item', '', () => { this[g.sel] = p.id; this.wanted = null; this.render(); this[g.slot]?.node.scrollIntoView?.({ block: 'nearest' }); });
+        const item = button('review-item', '', () => { this.selected = p.id; this.wanted = null; this.render(); this.reviewing?.node.scrollIntoView?.({ block: 'nearest' }); });
         item.className = 'review-item';
         item.dataset.review = p.id;
-        item.setAttribute('aria-current', String(p.id === this[g.sel]));
+        item.setAttribute('aria-current', String(p.id === this.selected));
         const chips = element('span', 'review-chips');
         chips.append(...this.reviewChips(p).map(([level, label]) => { const c = element('span', 'review-chip', label); c.dataset.level = level; return c; }));
-        item.append(element('span', 'review-item-host', this.proposalWhere(p)), element('span', 'review-item-src', (p.source === 'auto' ? t('policy.source.auto') : t('policy.source.agent')) + ' · ' + t('policy.hits', { count: p.hits })), chips);
+        item.append(element('span', 'review-item-host', this.proposalWhere(p)), element('span', 'review-item-src', p.intent || clockTime(p.createdAt, true)), chips);
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.dataset.pick = p.id;
@@ -3123,8 +2991,8 @@
       g.all.disabled = this.mutating || !state.authorized;
       g.many.textContent = this.batchChecking ? t('review.many.checking') : t('review.approveMany', { count: chosen });
       g.many.disabled = !chosen || this.batchChecking || this.mutating || !state.authorized;
-      const old = this[g.slot]?.node;
-      const node = this.reviewNode(g.slot, items.find((p) => p.id === this[g.sel]));
+      const old = this.reviewing?.node;
+      const node = this.reviewNode('reviewing', items.find((p) => p.id === this.selected));
       if (node !== old || node.parentNode !== g.layout) {
         old?.remove();
         g.layout.append(node);
@@ -3175,16 +3043,15 @@
       const node = element('section', 'review-detail');
       node.setAttribute('aria-label', t('review.label', { where: this.proposalWhere(p) }));
       const title = element('div', 'review-title');
-      title.append(element('h5', 'review-host', this.proposalWhere(p)), this.sourceTag(p.source));
+      title.append(element('h5', 'review-host', this.proposalWhere(p)));
       const why = element('p', 'review-why');
-      why.append(element('span', 'review-label', t('review.why')), element('span', '', p.intent || (p.source === 'auto' ? t('review.why.auto') : p.summary)));
+      why.append(element('span', 'review-label', t('review.why')), element('span', '', p.intent || p.summary));
       node.append(title, why);
-      if (p.notes) node.append(element('p', 'panel-meta proposal-notes', t('policy.notes', { notes: p.notes })));
       const meta = element('dl', 'review-meta');
       const fact = (label, value) => meta.append(element('dt', '', label), element('dd', '', value));
       fact(t('review.program'), (p.binaries.join(', ') || '-') + t('review.program.note'));
       fact(t('review.inspect'), p.endpoints.some((e) => e.protocol !== 'rest' || e.tls === 'skip') ? t('review.inspect.none') : t('review.inspect.rest'));
-      fact(t('review.seen'), t('policy.hits', { count: p.hits }) + (p.firstSeen ? t('policy.firstSeen', { time: clockTime(p.firstSeen) }) : '') + (p.lastSeen ? t('policy.lastSeen', { time: clockTime(p.lastSeen) }) : ''));
+      fact(t('review.asked'), clockTime(p.createdAt, true) || '-');
       node.append(meta);
       // The rules to keep.
       const rules = element('div', 'review-sec');
@@ -3330,8 +3197,8 @@
     }
 
     // The rule the approval writes, as policy.yaml will hold it, read from
-    // the server once the checkboxes settle; it also says when OpenShell
-    // would refuse it.
+    // the server once the checkboxes settle; it also says when it would be
+    // refused.
     previewReview(r) {
       if (!r.built?.scope || this.mutating || !state.authorized) return;
       const body = { requestId: r.p.id, digest: r.p.digest, scope: r.built.scope };
@@ -3364,8 +3231,7 @@
     }
 
     // An approval holds nothing back: the proposals sent leave the list at
-    // once and the owner goes on with the others, now and while the sandbox
-    // loads the change (nothing waits for that). The server's policy lock
+    // once and the owner goes on with the others. The server's policy lock
     // takes the requests in turn. done words the answer.
     async sendApproval(ids, path, body, done) {
       if (this.disposed || !state.authorized) return;
@@ -3390,7 +3256,6 @@
       } finally {
         for (const id of ids) this.approving.delete(id);
         this.actedAt = Date.now();
-        this.storeAt = -1;
         // A read begun before the answer may still list them as waiting.
         this.generation += 1;
         if (!this.disposed) {
@@ -3409,7 +3274,7 @@
     }
 
     // Proposals sent for a decision leave the badges and the line at once
-    // (they stay listed as waiting until OpenShell has decided them).
+    // (they stay listed as waiting until the server has decided them).
     decide(ids) {
       const until = Date.now() + 120000;
       for (const id of ids) this.decided.set(id, until);
@@ -3423,7 +3288,7 @@
       if (!this.disposed) this.refresh();
     }
 
-    // A decided proposal counts again once OpenShell stops listing it as
+    // A decided proposal counts again once the server stops listing it as
     // waiting (decided here or elsewhere) or after 2 minutes.
     settle(pending) {
       const listed = new Set(pending.map((p) => p.id));
@@ -3548,10 +3413,10 @@
       if (failed && (failed.status === 400 || failed.status === 409)) this.forgetDecided([r.p.id]);
     }
 
-    // Every proposal of a list, rejected one by one after a confirmation.
-    async rejectAll(items, kind) {
+    // Every proposal waiting, rejected one by one after a confirmation.
+    async rejectAll(items) {
       if (this.mutating || !state.authorized || !items.length) return;
-      if (!(await askConfirm(t(kind === 'auto' ? 'review.rejectAll.confirmDrafts' : 'review.rejectAll.confirm', { count: items.length, sandbox: JSON.stringify(this.sandbox.name) }), { ok: t('review.rejectAll'), danger: true }))) return;
+      if (!(await askConfirm(t('review.rejectAll.confirm', { count: items.length, sandbox: JSON.stringify(this.sandbox.name) }), { ok: t('review.rejectAll'), danger: true }))) return;
       const path = '/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/proposals/reject';
       const ids = items.map((p) => p.id);
       this.decide(ids);
@@ -3602,8 +3467,7 @@
     renderOpenNetwork(data) {
       const show = Boolean(data && (data.available || data.notCreated));
       const on = Boolean(data?.openNetwork);
-      const drifted = this.store?.state === 'drift';
-      const key = show ? JSON.stringify([on, drifted, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
+      const key = show ? JSON.stringify([on, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
       if (key === this.openNetworkKey) return;
       this.openNetworkKey = key;
       this.openNetworkBox.hidden = !show;
@@ -3615,7 +3479,7 @@
       const badge = element('span', 'policy-src policy-open-network-state', t(on ? 'policy.openNetwork.on' : 'policy.openNetwork.off'));
       badge.dataset.source = on ? 'open-network' : 'hand';
       const toggle = button(on ? 'button-subtle' : 'button-start', t(on ? 'policy.openNetwork.disable' : 'policy.openNetwork.enable'), () => this.setOpenNetwork(!on));
-      toggle.disabled = this.mutating || !state.authorized || drifted;
+      toggle.disabled = this.mutating || !state.authorized;
       head.append(title, badge, toggle);
       const note = element('p', 'panel-meta', t(on ? 'policy.openNetwork.noteOn' : 'policy.openNetwork.noteOff'));
       this.openNetworkBox.append(head, note);
@@ -3626,7 +3490,7 @@
       const ok = await askConfirm(t(enabled ? 'policy.openNetwork.confirmOn' : 'policy.openNetwork.confirmOff', { sandbox: JSON.stringify(this.sandbox.name) }),
         { ok: t(enabled ? 'policy.openNetwork.enable' : 'policy.openNetwork.disable'), danger: !enabled });
       if (!ok) return;
-      await this.post('/policy/open-network', { enabled }, t(enabled ? 'policy.openNetwork.doneOn' : 'policy.openNetwork.doneOff') + t('policy.applySoon'), (result) => {
+      await this.post('/policy/open-network', { enabled }, t(enabled ? 'policy.openNetwork.doneOn' : 'policy.openNetwork.doneOff'), (result) => {
         if (result?.onCreate) this.done.textContent = t(enabled ? 'policy.openNetwork.doneOnCreate' : 'policy.openNetwork.doneOffCreate');
       });
     }
@@ -3636,11 +3500,7 @@
       // A large policy takes long to build, and the tab re-reads it every
       // few seconds: rebuilt only when what it shows changed.
       const changes = this.snapshot?.changes || [];
-      const shown = changes.map((c) => {
-        const st = this.changeState(c, policy);
-        const seen = this.appliedSeen?.get(c.version);
-        return st === 'applied' ? (seen === undefined || Date.now() - seen <= 9000 ? 'fading' : 'gone') : st;
-      });
+      const shown = changes.map((c) => this.appliedShown(c));
       const key = policy ? JSON.stringify([policy, changes, shown, this.snapshot?.unlinked, this.mutating, state.authorized, [...this.opened],
         this.sandbox.status, window.IwatoI18n.language(), formatTime(0)]) : '';
       if (key === this.policyKey) {
@@ -3651,7 +3511,6 @@
       this.fading = [];
       this.current.replaceChildren();
       if (!policy) return;
-      const loadState = policy.loadError ? t('policy.load.failed', { error: policy.loadError }) : policy.loaded ? t('policy.load.loaded') : this.sandbox.status === 'running' ? t('policy.load.waiting') : t('policy.load.onStart');
       const head = element('div', 'policy-current-head');
       const add = button('button-subtle', t('policy.addRule'), () => this.addEndpoint(null));
       const history = button('button-subtle', t('policy.history'), () => this.openHistory());
@@ -3662,31 +3521,30 @@
       const unlinked = this.snapshot?.unlinked || [];
       const title = element('h4', 'policy-sec-title policy-current-title', t('policy.current.title', { count: policy.rules.length }));
       head.append(title, add, presets, history);
-      const meta = element('p', 'panel-meta', t('policy.version', { version: policy.version }) + ' · ' + loadState);
+      const meta = element('p', 'panel-meta', t('policy.version', { version: policy.version }));
       // On a phone the rules fold to a line each: what waits, at a glance.
       const counts = element('p', 'panel-meta policy-counts');
-      const waiting = (this.snapshot?.changes || []).filter((c) => ['pending', 'on-start'].includes(this.changeState(c, policy))).length;
-      counts.textContent = [waiting && t('policy.counts.waiting', { count: waiting }), unlinked.length && t('policy.counts.unlinked', { count: unlinked.length })].filter(Boolean).join(' · ');
+      counts.textContent = unlinked.length ? t('policy.counts.unlinked', { count: unlinked.length }) : '';
       counts.hidden = !counts.textContent;
       this.current.append(head, meta, counts);
-      this.current.append(...this.ruleNodes(policy, true));
+      this.current.append(...this.ruleNodes(policy));
       for (const u of unlinked) this.current.append(this.unlinkedNode(u));
       this.applyFilter();
       // A change whose rule is gone (or unknown) shows on the header.
       const names = new Set(policy.rules.map((r) => r.name));
       for (const c of this.snapshot?.changes || []) {
         if (names.has(c.rule)) continue;
-        const badge = this.changeBadge(c, policy);
+        const badge = this.changeBadge(c);
         if (badge) meta.append(badge);
       }
     }
 
-    // An approved proposal whose rule was taken out by hand: OpenShell
-    // keeps it approved, so the same request is not proposed again.
+    // An approved proposal whose rule was taken out by hand: it stays
+    // approved, so the same request is not proposed again.
     unlinkedNode(u) {
       const row = element('div', 'policy-rule policy-unlinked');
       const head = element('div', 'policy-current-head');
-      head.append(element('p', 'policy-rule-name', u.rule + ' — ' + (u.ruleExists ? t('policy.unlinked.noBinary') : t('policy.unlinked.noRule'))));
+      head.append(element('p', 'policy-rule-name', u.rule + ' — ' + t('policy.unlinked.noRule')));
       const restore = button('button-subtle', t('policy.unlinked.restore'), () => this.undo(u, null, true));
       restore.disabled = this.mutating || !state.authorized;
       head.append(restore);
@@ -3696,11 +3554,10 @@
       return row;
     }
 
-    // The rules as rows; editable ones have buttons to take each piece out
-    // (the last of a kind goes with its endpoint or rule) and to add more.
-    // A provider's rule is read-only; one from approved proposals is
-    // undone proposal by proposal, not taken out.
-    ruleNodes(policy, editable) {
+    // The rules as rows, with buttons to take each piece out (the last of a
+    // kind goes with its endpoint or rule) and to add more. A rule from an
+    // approved proposal is undone, not taken out.
+    ruleNodes(policy) {
       if (!policy.rules.length) return [element('p', 'panel-meta', t('policy.rules.none'))];
       const off = this.mutating || !state.authorized;
       // removeLabel: the remove button's accessible name.
@@ -3717,12 +3574,11 @@
       };
       const base = (path) => path === '/**' ? t('policy.allPrograms') : path.slice(path.lastIndexOf('/') + 1);
       return (policy.rules || []).map((r) => {
-        const edits = editable && r.source !== 'provider';
-        const chunks = r.chunks || [];
+        const chunk = r.chunk;
         const row = element('div', 'policy-rule');
         row.dataset.rule = r.name;
         row.dataset.source = r.source || 'hand';
-        row.searchText = [r.name, r.provider?.name, ...r.presets.map(presetName), ...r.binaries, ...r.endpoints.flatMap((e) =>
+        row.searchText = [r.name, ...r.presets.map(presetName), ...r.binaries, ...r.endpoints.flatMap((e) =>
           [e.host + ':' + e.ports.join(','), e.path, e.credential, ...e.rules.concat(e.deny).map((x) => x.method + ' ' + x.path)])].filter(Boolean).join('\n').toLowerCase();
         row.dataset.open = String(this.opened.has(r.name));
         const head = element('div', 'policy-current-head');
@@ -3734,15 +3590,11 @@
           const tag = element('span', 'policy-src', t('policy.src.openNetwork'));
           tag.dataset.source = 'open-network';
           title.append(tag);
-        } else if (r.source === 'provider') {
-          const tag = element('span', 'policy-src', r.provider ? t('policy.src.providerNamed', { name: r.provider.name + (r.provider.label ? ' (' + r.provider.label + ')' : '') }) : t('policy.src.provider'));
-          tag.dataset.source = 'provider';
-          title.append(tag);
         } else if (r.presets.length) {
           const tag = element('span', 'policy-src', t('policy.src.preset', { name: window.IwatoI18n.list(r.presets.map(presetName)) }));
           tag.dataset.source = 'preset';
           title.append(tag);
-        } else if (editable && !chunks.length) {
+        } else if (!chunk) {
           const tag = element('span', 'policy-src', t('policy.src.hand'));
           tag.dataset.source = 'hand';
           title.append(tag);
@@ -3755,99 +3607,83 @@
           tag.title = t('policy.src.credential.title', { name, hosts: [...new Set(bound.filter((e) => e.credential === name).map((e) => e.host + e.path))].join(', ') });
           title.append(tag);
         }
-        const change = editable ? (this.snapshot?.changes || []).filter((c) => c.rule === r.name).at(-1) : null;
-        const badge = change && this.changeBadge(change, policy);
+        const change = (this.snapshot?.changes || []).filter((c) => c.rule === r.name).at(-1);
+        const badge = change && this.changeBadge(change);
         if (badge) title.append(badge);
         head.append(title);
-        if (edits) {
-          if (r.source !== 'open-network') {
-            const addTo = button('button-subtle policy-addto', t('policy.addEndpoint'), () => this.addEndpoint(r));
-            addTo.disabled = off;
-            head.append(addTo);
-          }
-          if (!chunks.length) {
-            const remove = button('button-subtle', t('policy.remove'), () => this.edit('remove', { rule: r.name }, t('policy.remove.rule.confirm', { rule: r.name }), t('policy.remove.rule.effect')));
-            remove.disabled = off;
-            remove.setAttribute('aria-label', t('policy.remove.rule', { rule: r.name }));
-            head.append(remove);
-          }
+        if (r.source !== 'open-network') {
+          const addTo = button('button-subtle policy-addto', t('policy.addEndpoint'), () => this.addEndpoint(r));
+          addTo.disabled = off;
+          head.append(addTo);
         }
-        if (editable) {
-          // Folded on a phone: open it, or undo its one proposal from here.
-          const open = button('button-subtle policy-open', this.opened.has(r.name) ? t('common.close') : t('policy.open'), () => {
-            if (this.opened.has(r.name)) this.opened.delete(r.name); else this.opened.add(r.name);
-            this.render();
-          });
-          open.setAttribute('aria-label', t(this.opened.has(r.name) ? 'policy.close.rule' : 'policy.open.rule', { rule: r.name }));
-          head.append(open);
-          if (chunks.length === 1) {
-            const quick = button('button-subtle policy-quick', t('policy.undo'), () => this.undo(chunks[0], r, false));
-            quick.disabled = off;
-            quick.setAttribute('aria-label', t('policy.undo.rule', { rule: r.name }));
-            head.append(quick);
-          }
+        if (!chunk) {
+          const remove = button('button-subtle', t('policy.remove'), () => this.edit('remove', { rule: r.name }, t('policy.remove.rule.confirm', { rule: r.name }), t('policy.remove.rule.effect')));
+          remove.disabled = off;
+          remove.setAttribute('aria-label', t('policy.remove.rule', { rule: r.name }));
+          head.append(remove);
+        }
+        // Folded on a phone: open it, or undo its proposal from here.
+        const open = button('button-subtle policy-open', this.opened.has(r.name) ? t('common.close') : t('policy.open'), () => {
+          if (this.opened.has(r.name)) this.opened.delete(r.name); else this.opened.add(r.name);
+          this.render();
+        });
+        open.setAttribute('aria-label', t(this.opened.has(r.name) ? 'policy.close.rule' : 'policy.open.rule', { rule: r.name }));
+        head.append(open);
+        if (chunk) {
+          const quick = button('button-subtle policy-quick', t('policy.undo'), () => this.undo(chunk, r, false));
+          quick.disabled = off;
+          quick.setAttribute('aria-label', t('policy.undo.rule', { rule: r.name }));
+          head.append(quick);
         }
         row.append(head);
         // The folded line (a phone shows it instead of the body).
         const hosts = r.endpoints.map((e) => e.host || t('policy.anyHost'));
-        const audited = r.endpoints.filter((e) => e.enforcement === 'audit').reduce((n, e) => n + e.observed.length, 0);
         const denied = r.endpoints.reduce((n, e) => n + e.denied.length, 0);
         const fold = (r.binaries.length ? r.binaries.map(base).join(', ') : t('policy.allPrograms')) + ' → ' + hosts[0] + (hosts.length > 1 ? t('policy.more', { count: hosts.length - 1 }) : '') +
-          (r.endpoints.some((e) => e.enforcement === 'audit') ? t('policy.fold.audit', { count: audited }) : '') + (denied ? t('policy.fold.denied', { count: denied }) : '') + (chunks.length ? (chunks.length > 1 ? t('policy.fold.proposals', { count: chunks.length }) : t('policy.fold.proposal')) : '');
-        if (editable) row.append(element('p', 'panel-meta policy-rule-fold', fold));
+          (denied ? t('policy.fold.denied', { count: denied }) : '') + (chunk ? t('policy.fold.proposal') : '');
+        row.append(element('p', 'panel-meta policy-rule-fold', fold));
         const body = element('div', 'policy-rule-body');
-        if (r.source === 'provider') body.append(element('p', 'panel-meta policy-provider-note', t('policy.provider.note')));
-        for (const c of chunks) {
-          const chunk = element('div', 'policy-chunk');
-          // Approvals are for every program (ADR 0022): the proposing one is named.
-          const what = c.binaries.includes('/**') ? c.binary : (c.binaries.join(', ') || c.binary);
+        if (chunk) {
           const from = element('span', 'policy-src', t('policy.src.proposal'));
-          from.dataset.source = c.source;
-          chunk.append(from, element('span', 'policy-chunk-text', what + (c.intent ? ' ' + t('policy.quote', { text: c.intent }) : '') + ' · ' + t('policy.chunk.approvedAt', { time: clockTime(c.decidedAt, true) })));
-          if (edits) {
-            const undo = button('button-subtle', t('policy.undo'), () => this.undo(c, r, false));
-            undo.disabled = off;
-            undo.setAttribute('aria-label', t('policy.undo.proposal', { binary: c.binary || c.binaries[0] || '' }));
-            chunk.append(undo);
-          }
-          body.append(chunk);
+          from.dataset.source = 'agent';
+          const undo = button('button-subtle', t('policy.undo'), () => this.undo(chunk, r, false));
+          undo.disabled = off;
+          undo.setAttribute('aria-label', t('policy.undo.proposal', { rule: r.name }));
+          const box = element('div', 'policy-chunk');
+          box.append(from, element('span', 'policy-chunk-text', (chunk.intent ? t('policy.quote', { text: chunk.intent }) + ' · ' : '') + t('policy.chunk.approvedAt', { time: clockTime(chunk.decidedAt, true) })), undo);
+          body.append(box);
         }
-        // Programs from proposals show on their lines; the rest (by hand)
-        // come out one by one.
-        const claimed = new Set(chunks.flatMap((c) => [c.binary, ...c.binaries]).filter((b) => b !== '/**'));
         if (!r.binaries.length) body.append(line('policy-binary', t('policy.allPrograms')));
         for (const b of r.binaries) {
-          if (claimed.has(b)) continue;
-          body.append(line('policy-binary', b === '/**' ? t('policy.allPrograms') : b, edits && r.binaries.length > 1 && (() => this.edit('remove-binary', { rule: r.name, binary: b }, t('policy.remove.binary.confirm', { rule: r.name, binary: b }), t('policy.remove.binary.effect'))), t('policy.remove.binary', { binary: b })));
+          body.append(line('policy-binary', b === '/**' ? t('policy.allPrograms') : b, r.binaries.length > 1 && (() => this.edit('remove-binary', { rule: r.name, binary: b }, t('policy.remove.binary.confirm', { rule: r.name, binary: b }), t('policy.remove.binary.effect'))), t('policy.remove.binary', { binary: b })));
         }
         for (const e of r.endpoints) {
           const where = (e.host || t('policy.anyHost')) + (e.ports.length ? ':' + e.ports.join(',') : '') + (e.path ? ' ' + e.path : '');
           const target = { rule: r.name, host: e.host, ports: e.ports };
           const endpoint = element('div', 'policy-endpoint');
-          endpoint.append(line('policy-host', where + (e.inspect ? t('policy.inspect', { mode: e.enforcement === 'audit' ? t('policy.inspect.audit') : t('policy.inspect.enforce') }) : t('policy.inspect.none')),
-            edits && r.endpoints.length > 1 && (() => this.edit('remove-endpoint', target, t('policy.remove.endpoint.confirm', { rule: r.name, where }), t('policy.remove.endpoint.effect'))), t('policy.remove.endpoint', { where })));
+          endpoint.append(line('policy-host', where + t(e.inspect ? 'policy.inspect' : 'policy.inspect.none'),
+            r.endpoints.length > 1 && (() => this.edit('remove-endpoint', target, t('policy.remove.endpoint.confirm', { rule: r.name, where }), t('policy.remove.endpoint.effect'))), t('policy.remove.endpoint', { where })));
           if (r.source === 'open-network') endpoint.append(line('policy-allowed-ips', t('policy.openNetwork.summary')));
           else if (e.allowedIps.length) endpoint.append(line('policy-allowed-ips', allowedIPsLabel(e.host, e.allowedIps)));
           if (e.access) endpoint.append(line('policy-allow', accessLabel(e.access) || e.access));
           for (const x of e.rules) {
             const label = (x.method === '*' ? t('policy.method.all') : x.method) + ' ' + pathLabel(x.path);
-            endpoint.append(line('policy-allow', label, edits && (e.rules.length > 1 || e.access) && (() => this.edit('remove-allow', { ...target, rules: [x] }, t('policy.remove.allow.confirm', { where, label }), t('policy.remove.allow.effect'))), t('policy.remove.allow', { label })));
+            endpoint.append(line('policy-allow', label, (e.rules.length > 1 || e.access) && (() => this.edit('remove-allow', { ...target, rules: [x] }, t('policy.remove.allow.confirm', { where, label }), t('policy.remove.allow.effect'))), t('policy.remove.allow', { label })));
           }
           for (const x of e.deny) endpoint.append(line('policy-deny', t('policy.deny', { what: (x.method === '*' ? t('policy.method.all') : x.method) + ' ' + pathLabel(x.path) })));
-          if (edits && e.inspect) {
+          if (e.inspect) {
             const more = button('button-subtle policy-more', t('policy.addAllow'), () => this.addAllow(r, e));
             more.disabled = off;
             endpoint.append(more);
           }
           // A provider's credential on this endpoint, or off it (ADR 0022).
-          if (edits && (e.credential || e.offer)) {
+          if ((e.credential || e.offer)) {
             const provider = e.credential || e.offer;
             const toggle = button('button-subtle policy-binding', t(e.credential ? 'policy.binding.remove' : 'policy.binding.add', { provider }), () => this.setBinding(r, e, e.credential ? '' : provider));
             toggle.disabled = off;
             endpoint.append(toggle);
           }
-          if (edits && e.enforcement === 'audit') endpoint.append(this.observedNode(r, e, off));
-          if (editable && e.denied.length) endpoint.append(this.deniedNode(r, e, off));
+          if (e.denied.length) endpoint.append(this.deniedNode(r, e, off));
           body.append(endpoint);
         }
         row.append(body);
@@ -3855,46 +3691,10 @@
       });
     }
 
-    // An audited endpoint lets everything through and only logs it: the
-    // requests it logged, to enforce it with the chosen ones. They are
-    // read from the sandbox's log through the gateway (its last 2000
-    // lines), never kept.
-    observedNode(rule, e, off) {
-      const box = element('div', 'policy-observed');
-      const where = e.host + ':' + e.ports.join(',');
-      box.append(element('p', 'panel-meta', e.observed.length
-        ? t('policy.observed') : t('policy.observed.none')));
-      const picks = e.observed.map((x) => {
-        const row = element('label', 'policy-observed-item');
-        const check = document.createElement('input');
-        check.type = 'checkbox';
-        check.checked = true;
-        check.disabled = off;
-        row.append(check, element('span', '', x.method + ' ' + pathLabel(x.path)), element('span', 'panel-meta', '×' + x.count + (x.binary ? ' · ' + x.binary : '') + ' · ' + formatTime(Math.floor(x.last / 1000))));
-        box.append(row);
-        return { check, rule: { method: x.method, path: x.path } };
-      });
-      const enforce = button('button-start', t('policy.enforce'), async () => {
-        if (this.mutating || !state.authorized) return;
-        const seed = picks.filter((p) => p.check.checked).map((p) => p.rule);
-        const rules = await askAllow(t('policy.enforce.confirm', { rule: rule.name, where }), seed, t('policy.enforce.ok'));
-        if (rules?.length) this.send('enforce', { rule: rule.name, host: e.host, ports: e.ports, rules }, t('policy.enforce.done'));
-      });
-      enforce.disabled = off;
-      box.append(enforce);
-      return box;
-    }
-
-    // Requests the endpoint denied (and still would), and programs its rule
-    // refused: OpenShell makes no proposal for a denied method or path
-    // (the agent is to propose, and may not). Read from the sandbox's log
-    // through the gateway (its last 2000 lines), never kept. A provider's
-    // rule cannot change: a rule by hand for the same host takes them
-    // instead.
+    // Requests the endpoint denied (and still would), to allow.
     deniedNode(rule, e, off) {
       const box = element('div', 'policy-denied');
       const where = e.host + ':' + e.ports.join(',');
-      const provider = rule.source === 'provider';
       box.append(element('p', 'panel-meta', t('policy.denied')));
       const reasonLabel = (reason) => {
         if (reason === 'explicit_deny') return t('policy.denied.denyRule');
@@ -3905,22 +3705,14 @@
       for (const x of e.denied) {
         const row = element('label', 'policy-denied-item');
         const what = element('div', 'policy-denied-what');
-        if (x.kind === 'binary') {
-          row.dataset.kind = 'binary';
-          what.append(element('span', '', t('policy.program', { binary: x.binary })), element('span', 'panel-meta', '×' + x.count + ' · ' + formatTime(Math.floor(x.last / 1000))));
-          what.append(element('span', 'panel-meta policy-denied-reason', t('policy.denied.binary')));
-          row.append(what);
-          box.append(row);
-          continue;
-        }
         const check = document.createElement('input');
         check.type = 'checkbox';
         const blocked = x.reason === 'explicit_deny';
         check.disabled = off || blocked;
-        what.append(element('span', '', x.method + ' ' + pathLabel(x.path)), element('span', 'panel-meta', '×' + x.count + (x.binary ? ' · ' + x.binary : '') + ' · ' + formatTime(Math.floor(x.last / 1000))));
+        what.append(element('span', '', x.method + ' ' + pathLabel(x.path)), element('span', 'panel-meta', '×' + x.count + ' · ' + formatTime(Math.floor(x.last / 1000))));
         if (x.reason) what.append(element('span', 'panel-meta policy-denied-reason', reasonLabel(x.reason)));
         // Kept checked across the tab's re-reads.
-        const key = [rule.name, e.host, e.ports.join(','), x.method, x.path, x.binary].join('\n');
+        const key = [rule.name, e.host, e.ports.join(','), x.method, x.path].join('\n');
         this.deniedPicked = this.deniedPicked || new Set();
         check.checked = !check.disabled && this.deniedPicked.has(key);
         check.addEventListener('change', () => { if (check.checked) this.deniedPicked.add(key); else this.deniedPicked.delete(key); });
@@ -3930,26 +3722,14 @@
       }
       if (!picks.length) return box;
       const chosen = () => picks.filter((p) => p.check.checked);
-      const add = button('button-start', provider ? t('policy.addRule') : t('policy.denied.allow'), async () => {
+      const add = button('button-start', t('policy.denied.allow'), async () => {
         if (this.mutating || !state.authorized) return;
         const seed = chosen().map((p) => ({ method: p.x.method, path: p.x.path }));
         if (!seed.length) return;
-        if (provider) {
-          // The same host by hand: enforcing with methods and paths, as
-          // the provider's rule does (OpenShell refuses two rules for one
-          // host that inspect differently).
-          const programs = [...new Set(chosen().map((p) => p.x.binary).filter(Boolean))];
-          const edit = await askPolicyAdd(t('policy.denied.providerAdd', { rule: rule.name, where, sandbox: JSON.stringify(this.sandbox.name) }),
-            this.sandbox.name + '\ndenied\n' + rule.name + '\n' + where + '\n' + seed.map((r) => r.method + ' ' + r.path).join('\n'), '',
-            { host: e.host, ports: e.ports, binaries: programs.length ? programs : rule.binaries, rules: seed });
-          if (edit) this.send('add', edit, t('policy.added'));
-          return;
-        }
         const preset = e.access ? t('policy.denied.preset', { access: accessLabel(e.access) || e.access, methods: ({ 'read-only': 'GET・HEAD・OPTIONS', 'read-write': 'GET・HEAD・OPTIONS・POST・PUT・PATCH', full: t('policy.access.full') }[e.access] || e.access) }) : '';
         const rules = await askAllow(t('policy.denied.allow.confirm', { rule: rule.name, where, preset }), seed);
         if (rules?.length) this.send('add-allow', { rule: rule.name, host: e.host, ports: e.ports, rules }, t('policy.added'));
       });
-      if (provider) add.setAttribute('aria-label', t('policy.denied.addRule.label'));
       const sync = () => { add.disabled = off || !chosen().length; };
       for (const p of picks) p.check.addEventListener('change', sync);
       sync();
@@ -4046,7 +3826,7 @@
       const where = e.host + ':' + e.ports.join(',') + (e.path ? ' ' + e.path : '');
       const question = provider ? t('policy.binding.add.confirm', { provider, where, rule: rule.name }) : t('policy.binding.remove.confirm', { provider: e.credential, where, rule: rule.name });
       if (!(await askConfirm(question, { ok: provider ? t('policy.binding.add.ok') : t('policy.binding.remove.ok'), danger: !provider }))) return;
-      this.post('/policy/binding', { rule: rule.name, host: e.host, ports: e.ports, path: e.path, provider }, t('policy.binding.done') + t('policy.applySoon'));
+      this.post('/policy/binding', { rule: rule.name, host: e.host, ports: e.ports, path: e.path, provider }, t('policy.binding.done'));
     }
 
     async edit(op, body, question, effect) {
@@ -4055,27 +3835,23 @@
       this.send(op, body, t('policy.removed'));
     }
 
-    // Undoing an approved proposal (chunk link c of rule r): its programs
-    // go out of the rule and OpenShell puts it back to pending. With
-    // restore (an unlinked proposal c), its rule goes back first, so that
-    // the undo has it to take out.
+    // Undoing an approved proposal (c of rule r): its rule goes and it
+    // waits again. With restore, an unlinked proposal waits again.
     async undo(c, r, restore) {
       if (this.mutating || !state.authorized) return;
       let question;
       if (restore) {
         question = t('policy.restore.confirm', { proposal: (c.binaries[0] || '') + ' → ' + c.endpoints.map((e) => e.host + ':' + e.ports.join(',')).join(', '), rule: c.rule, sandbox: JSON.stringify(this.sandbox.name) });
       } else {
-        question = t('policy.undo.confirm', { rule: r.name, binary: c.binary || c.binaries[0], sandbox: JSON.stringify(this.sandbox.name) });
-        if (c.removesRule) question += t('policy.undo.removesRule', { rule: r.name });
-        else question += t('policy.undo.programs', { binaries: c.binaries.concat(c.binary).filter((b, i, a) => b && a.indexOf(b) === i && r.binaries.includes(b)).join(', ') });
-        if (c.removesRule && c.drops.length) question += t('policy.undo.drops', { endpoints: c.drops.join(', ') });
+        question = t('policy.undo.confirm', { rule: r.name, sandbox: JSON.stringify(this.sandbox.name) });
+        if (c.drops.length) question += t('policy.undo.drops', { endpoints: c.drops.join(', ') });
       }
       if (!(await askConfirm(question, { ok: restore ? t('policy.restore.ok') : t('policy.undo'), danger: !restore }))) return;
       this.post('/proposals/' + (restore ? 'restore' : 'undo'), { requestId: c.id }, restore ? t('policy.restore.done') : t('policy.undo.done'));
     }
 
     async send(op, body, doneText) {
-      await this.post('/policy/' + op, body, doneText + t('policy.applySoon'), () => { if (op === 'add') resetPolicyForm(); });
+      await this.post('/policy/' + op, body, doneText, () => { if (op === 'add') resetPolicyForm(); });
     }
 
     // One owner action: the page waits for it, then reads the lists again.
@@ -4102,8 +3878,6 @@
       } finally {
         this.mutating = false;
         this.actedAt = Date.now();
-        // A drift shows (or goes) with what the action did.
-        this.storeAt = -1;
         if (!this.disposed) { this.snapshot = null; this.render(); await this.refresh(); }
       }
       return failed;
@@ -4307,7 +4081,7 @@
       this.loadPresets();
     }
 
-    // The latest revision's network_policies, to edit, and the rest read-only.
+    // The policy's network_policies, to edit.
     async loadYAML() {
       const token = (this.yamlLoading = {});
       this.renderYAML();
@@ -4315,9 +4089,9 @@
       try {
         const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/policy/yaml');
         const yaml = text(data?.yaml, 300000);
-        ed = { version: Number(data?.version) || 0, yaml, original: yaml, fixed: text(data?.fixed, 20000), error: '' };
+        ed = { version: Number(data?.version) || 0, yaml, original: yaml, error: '' };
       } catch (error) {
-        ed = { version: 0, yaml: '', original: '', fixed: '', error: t('policy.yaml.loadFailed', { message: error.message }) };
+        ed = { version: 0, yaml: '', original: '', error: t('policy.yaml.loadFailed', { message: error.message }) };
       }
       if (this.disposed || this.yamlLoading !== token) return;
       this.yamlLoading = null;
@@ -4335,12 +4109,11 @@
     }
 
     // The YAML view: its actions over the editor, the editor filling the
-    // rest, the fixed settings folded under it. Built once per loaded YAML
+    // rest. Built once per loaded YAML
     // (re-renders only update it, so the editor keeps the focus).
     renderYAML() {
       const ed = this.yamlEd;
       const area = keepCode(this, 'yamlCode', ed, () => ({ value: ed.yaml, readOnly: !ed.version, label: t('policy.yaml.label'), className: 'policy-yaml-editor', onChange: (v) => { ed.yaml = v; this.renderSegments(); this.renderYAMLState(); } }));
-      const fixedCode = keepCode(this, 'yamlFixed', ed?.fixed ? ed : null, () => ({ value: ed.fixed, readOnly: true, label: t('policy.yaml.fixed') }));
       if (this.yamlBuilt !== (ed || this.yamlLoading)) {
         this.yamlBuilt = ed || this.yamlLoading;
         this.yamlBox.replaceChildren();
@@ -4361,13 +4134,6 @@
         const err = element('p', 'panel-meta preset-error');
         err.setAttribute('role', 'alert');
         this.yamlBox.append(head, stale, err, area.dom);
-        if (fixedCode) {
-          const fixed = element('details', 'policy-yaml-fixed');
-          fixed.append(bind(element('summary'), 'policy.yaml.fixed'), fixedCode.dom);
-          // Measured once it shows.
-          fixed.addEventListener('toggle', () => fixedCode.refresh());
-          this.yamlBox.append(fixed);
-        }
         this.yamlParts = { title, check, reload, stale, staleText, err };
       }
       this.renderYAMLState();
@@ -4418,13 +4184,12 @@
           .map((g) => t('policy.yaml.gateway', { rule: text(g.rule, 200), host: text(g.host, 253) || t('policy.anyHost'), gateway: text(g.gateway, 253) })).join('\n');
         if (!(await askConfirm(t('policy.yaml.confirm', { sandbox: JSON.stringify(this.sandbox.name), changes }) + (tokens ? '\n\n' + tokens : '') + (gateways ? '\n\n' + gateways : ''), { ok: t('policy.yaml.apply') }))) return;
         this.mutating = true;
-        const applied = await send(true);
+        await send(true);
         // The applied YAML is read again (its new version).
         this.yamlEd = null;
         ed.busy = false;
         this.loadYAML();
-        // A change made elsewhere during the save may have been replaced.
-        this.done.textContent = applied?.warningCode ? window.IwatoI18n.serverError(applied.warningCode, applied.params, text(applied.warning, 600)) : t('policy.yaml.done');
+        this.done.textContent = t('policy.yaml.done');
         this.done.hidden = false;
         clearTimeout(this.doneTimer);
         this.doneTimer = setTimeout(() => { this.done.hidden = true; }, 30000);
@@ -4519,72 +4284,6 @@
       }
     }
 
-    // Whether OpenShell's policy was changed outside Iwato (policy/store),
-    // read again when the policy's version changes.
-    async loadStore() {
-      try {
-        const data = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/policy/store');
-        if (this.disposed) return;
-        const names = (l) => (Array.isArray(l) ? l : []).filter((n) => typeof n === 'string').slice(0, 200).map((n) => n.slice(0, 200));
-        const d = data?.drift && typeof data.drift === 'object' ? data.drift : null;
-        const drift = d && {
-          openshellOnly: names(d.openshellOnly), iwatoOnly: names(d.iwatoOnly), changed: names(d.changed),
-          revisions: (Array.isArray(d.revisions) ? d.revisions : []).filter((r) => r && typeof r === 'object').slice(0, 10).map((r) => ({
-            version: Number(r.version) || 0, at: text(r.at, 40), commit: /^[0-9a-f]{40}$/.test(r.commit) ? r.commit : '', base: r.base === true, unknown: r.unknown === true,
-            added: names(r.added), removed: names(r.removed), changed: names(r.changed)
-          }))
-        };
-        this.store = { state: text(data?.state, 20), version: Number(data?.version) || 0, head: /^[0-9a-f]{40}$/.test(data?.head?.sha) ? data.head.sha : '', drift };
-      } catch (_) {
-        this.store = null;
-      }
-      this.renderDrift();
-    }
-
-    renderDrift() {
-      const drift = this.store?.state === 'drift' && this.snapshot?.available;
-      this.drift.hidden = !drift;
-      if (!drift) return;
-      const off = this.mutating || !state.authorized;
-      const words = element('span', 'policy-drift-text');
-      words.append(element('strong', '', t('drift.title')), element('span', '', ' ' + t('drift.text', { version: this.store.version, sha: this.store.head.slice(0, 7) })));
-      // What each choice does, and OpenShell's versions since Iwato's last
-      // one: who changed what, and when.
-      const d = this.store.drift;
-      const details = element('div', 'policy-drift-details');
-      if (d) {
-        for (const [key, rules] of [['drift.iwatoOnly', d.iwatoOnly], ['drift.openshellOnly', d.openshellOnly], ['drift.changed', d.changed]]) {
-          if (rules.length) details.append(element('div', '', t(key, { rules: rules.join(', ') })));
-        }
-        if (d.revisions.length) {
-          // Open as the owner left it: the panel draws again while it follows.
-          const box = element('details', 'policy-drift-revisions');
-          box.open = this.driftOpen === true;
-          box.addEventListener('toggle', () => { this.driftOpen = box.open; });
-          const list = element('ul');
-          for (const r of d.revisions) {
-            const what = r.unknown ? t('drift.revision.unknown') : [['drift.revision.added', r.added], ['drift.revision.removed', r.removed], ['drift.revision.changed', r.changed]]
-              .filter(([, rules]) => rules.length).map(([key, rules]) => t(key, { rules: rules.join(', ') })).join(' / ') || t('drift.revision.same');
-            const who = (r.commit ? t('drift.revision.iwato', { sha: r.commit.slice(0, 7) }) : t('drift.revision.other')) + (r.base ? t('drift.revision.base') : '');
-            list.append(element('li', '', t('drift.revision', { version: r.version, time: shortTime(r.at), who, what })));
-          }
-          box.append(element('summary', '', t('drift.revisions')), list);
-          details.append(box);
-        }
-      }
-      const take = button('button-subtle', t('drift.import'), async () => {
-        const lost = this.store?.drift?.iwatoOnly || [];
-        if (lost.length && !(await askConfirm(t('drift.import.confirm', { sandbox: JSON.stringify(this.sandbox.name), rules: lost.join(', ') }), { ok: t('drift.import'), danger: true }))) return;
-        this.post('/policy/store/import', {}, t('drift.import.done'));
-      });
-      const overwrite = button('button-subtle', t('drift.overwrite'), async () => {
-        if (!(await askConfirm(t('drift.overwrite.confirm', { sandbox: JSON.stringify(this.sandbox.name) }), { ok: t('drift.overwrite'), danger: true }))) return;
-        this.post('/policy/store/overwrite', {}, t('drift.overwrite.done'));
-      });
-      take.disabled = overwrite.disabled = off;
-      this.drift.replaceChildren(words, take, overwrite, ...(details.children.length ? [details] : []));
-    }
-
     // Status errors come with each refresh; an owner action's error stays
     // until the next action, or the refresh that follows it would erase it.
     showError(message) {
@@ -4637,13 +4336,11 @@
           this.snapshot = this.validate(data);
           if (this.snapshot.available) this.settle(this.snapshot.pending);
           this.dropApproving();
-          this.waitingAgent = this.snapshot.pending.filter((p) => p.source === 'agent');
+          this.waitingAgent = this.snapshot.pending;
           this.showError(this.snapshot.error);
-          // An open history follows new revisions, and so does the drift.
+          // An open history follows new versions.
           const version = this.snapshot.policy?.version;
           if (!this.history.hidden && version !== this.historyAt) { this.historyAt = version; this.loadHistory(); }
-          // While approvals go, OpenShell's merges look like a drift.
-          if (this.snapshot.available && version !== this.storeAt && !this.approving.size) { this.storeAt = version; this.loadStore(); }
         } catch (error) {
           if (this.disposed || epoch !== this.generation) return;
           this.clear(t('policy.loadFailed', { message: error.message }));
@@ -4662,29 +4359,15 @@
       if (this.disposed || this.mutating || this.refreshing || this.approving.size) return;
       const pending = list.filter((p) => p && /^[a-f0-9]{32}$/.test(p.id) && p.state === 'pending-approval').map((p) => this.validateProposal(p));
       this.settle(pending);
-      this.waitingAgent = this.undecided(pending).filter((p) => p.source === 'agent');
+      this.waitingAgent = this.undecided(pending);
       this.onChange?.();
-    }
-
-    // Opens a rule and brings it into view once listed (the provider panel
-    // sends the owner here to enforce an audited endpoint).
-    focusRule(name, note) {
-      this.opened.add(name);
-      this.focusing = name;
-      this.filter.value = '';
-      this.applyFilter();
-      if (this.view !== 'list') { this.view = 'list'; this.applyView(); }
-      this.done.textContent = note;
-      this.done.hidden = !note;
-      clearTimeout(this.doneTimer);
-      this.render();
     }
 
     dispose() {
       this.disposed = true;
       this.closeDialog();
       this.clear();
-      for (const key of ['yamlCode', 'yamlFixed', 'presetCode']) keepCode(this, key, null);
+      for (const key of ['yamlCode', 'presetCode']) keepCode(this, key, null);
     }
   }
 
@@ -5322,8 +5005,7 @@
     return (Array.isArray(list) ? list : []).filter((f) => f && typeof f.rule === 'string').slice(0, 50).map((f) => ({
       rule: text(f.rule, 200),
       error: window.IwatoRefusals.message(f.code, f.params, {
-        ambiguities: Array.isArray(f.ambiguities) ? f.ambiguities.filter((a) => a && typeof a.rule === 'string').slice(0, 20).map(validAmbiguity) : null,
-        gateway: validGatewayAmbiguities(f.gatewayAmbiguities)
+        ambiguities: Array.isArray(f.ambiguities) ? f.ambiguities.filter((a) => a && typeof a.rule === 'string').slice(0, 20).map(validAmbiguity) : null
       }, text(f.error, 1000))
     }));
   }
@@ -5331,7 +5013,7 @@
     return t('recreate.notCarried', { rules: failed.map((f) => f.rule + ' — ' + f.error).join(' / ') });
   }
 
-  // Recreating a sandbox (作り直す): OpenShell deletes it and Iwato creates
+  // Recreating a sandbox (作り直す): Iwato deletes it and creates
   // it again under the same name from the current image, with its volumes,
   // providers, network rules and settings (recreate.go). It asks for the
   // name, as a delete does, and says what is kept and what is lost.
@@ -5464,8 +5146,8 @@
   }
 
   // A sandbox's providers: attach and detach. A change reaches the
-  // processes started afterwards (OpenShell puts the variables into new
-  // processes only), so after one on a running sandbox the panel offers to
+  // processes started afterwards (new processes
+  // only get the variables), so after one on a running sandbox the panel offers to
   // restart it now; あとで leaves the card marked 再起動待ち.
   class ProviderPanel {
     constructor(card) {
@@ -5527,8 +5209,7 @@
       const name = this.card.sandbox.name;
       const attached = providerView.list.filter((p) => p.attached.includes(name));
       const nodes = [];
-      // Providers of profiles Iwato does not ship (imported with
-      // OpenShell's CLI, or of a profile Iwato no longer has) go under
+      // Providers of a profile Iwato no longer has go under
       // その他, so that they can still be detached.
       for (const profile of providerView.profiles.concat([{ id: '', label: t('providers.other') }])) {
         const list = providerView.list.filter((p) => profile.id ? p.kind === profile.id : !providerView.profiles.some((x) => x.id === p.kind));
@@ -5545,10 +5226,7 @@
           row.dataset.attached = String(on);
           const info = element('div', 'volume-info');
           const head = element('span', 'volume-path', p.name);
-          const applying = p.applying.find((a) => a.sandbox === name);
-          if (applying && applying.state === 'pending') head.append(element('span', 'tag-applying', t('card.providers.applying')));
           info.append(head, element('span', 'panel-meta', on ? t('card.providers.attached') : holder ? t('card.providers.detachOther', { name: holder.name }) : (profile.id ? '' : p.profile + ' · ') + p.keys.join(', ')));
-          if (applying && applying.state !== 'pending') info.append(applyNote(applying, false));
           if (profile.oauth && needsReauthorization(p.refresh)) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.reauthorize')));
           if (!profile.oauth && profile.id && !p.keys.length) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.noValues')));
           const action = on ? button('button-disconnect', t('policy.remove'), () => this.change(p, false)) : button('button-subtle', t('card.providers.attach'), () => this.change(p, true));
@@ -5561,23 +5239,11 @@
       }
       if (!nodes.length) nodes.push(element('p', 'panel-meta', t('card.providers.none')));
       this.list.replaceChildren(...nodes);
-      // While the sandbox applies a change, look again (反映待ち goes away).
-      if (this.applyTimer) clearTimeout(this.applyTimer);
-      this.applyTimer = 0;
-      if (!this.root.hidden && providerView.list.some((p) => p.applying.some((a) => a.sandbox === name && a.state === 'pending'))) {
-        this.applyTimer = setTimeout(async () => {
-          this.applyTimer = 0;
-          if (this.root.hidden) return;
-          try { await loadProviders(); this.render(); } catch (_) { /* the next open reads it again */ }
-        }, 3000);
-      }
     }
 
     // Why the provider cannot be attached yet, with the fixes: endpoints
     // that would carry its credential uninspected (removed), and endpoints
-    // its rule would make ambiguous (an audited one switched to enforce,
-    // here with the requests it allows now or in the policy tab from the
-    // ones it logged; or removed).
+    // its rule would make ambiguous (removed too).
     showConflicts(p, conflicts = [], ambiguities = []) {
       const list = element('ul', 'conflict-list');
       for (const c of conflicts) {
@@ -5590,23 +5256,11 @@
         list.append(item);
       }
       const choice = element('div', 'login-form');
-      const enforceable = ambiguities.length > 0 && ambiguities.every((a) => a.fix === 'enforce');
-      if (enforceable) {
-        choice.append(button('button-start', t('card.providers.fix.enforce'), () => this.fix(p, 'enforce')));
-        const audited = ambiguities.find((a) => a.audited);
-        if (audited) {
-          choice.append(button('button-subtle', t('card.providers.fix.fromLog'), () => {
-            this.conflictBox.hidden = true;
-            this.close();
-            this.card.showPolicyRule(audited.rule, t('card.providers.fix.fromLog.note', { rule: audited.rule, host: audited.host, provider: p.name }));
-          }));
-        }
-      }
-      choice.append(button(enforceable ? 'button-subtle' : 'button-start', t('card.providers.fix.remove'), () => this.fix(p, 'remove')));
+      choice.append(button('button-start', t('card.providers.fix.remove'), () => this.fix(p)));
       choice.append(button('button-subtle', t('providers.oauth.cancel'), () => { this.conflictBox.hidden = true; }));
       const intro = [];
       if (conflicts.length) intro.push(t('card.providers.conflicts.intro', { name: p.name }));
-      if (ambiguities.length) intro.push(t('card.providers.ambiguities.intro', { name: p.name }) + t(enforceable ? 'card.providers.ambiguities.enforce' : 'card.providers.ambiguities.remove'));
+      if (ambiguities.length) intro.push(t('card.providers.ambiguities.intro', { name: p.name }) + t('card.providers.ambiguities.remove'));
       this.conflictBox.replaceChildren(element('p', 'panel-meta', intro.join('\n')), list, choice);
       this.conflictBox.hidden = false;
     }
@@ -5619,15 +5273,15 @@
       return true;
     }
 
-    async fix(p, mode = 'remove') {
+    async fix(p) {
       const name = this.card.sandbox.name;
       if (!state.authorized || this.busy) return;
       this.conflictBox.hidden = true;
-      this.status.textContent = mode === 'enforce' ? t('card.providers.enforcing') : t('card.providers.removing');
+      this.status.textContent = t('card.providers.removing');
       try {
-        await api('/api/sandboxes/' + encodeURIComponent(name) + '/providers/fix', { method: 'POST', body: JSON.stringify({ provider: p.name, mode }), timeoutMs: 70000 });
+        await api('/api/sandboxes/' + encodeURIComponent(name) + '/providers/fix', { method: 'POST', body: JSON.stringify({ provider: p.name }), timeoutMs: 70000 });
       } catch (error) {
-        this.status.textContent = t(mode === 'enforce' ? 'card.providers.enforceFailed' : 'card.providers.removeFailed', { message: error.message });
+        this.status.textContent = t('card.providers.removeFailed', { message: error.message });
         if (error.status === 401 || error.status === 403) invalidateSession();
         return;
       }
@@ -5756,9 +5410,9 @@
       header.append(titleWrap, this.badge, this.restartBadge, this.resRow.root);
       this.detail = element('p', 'card-detail');
       const toolbar = element('div', 'card-toolbar');
-      // Made with an older supervisor or sandbox image than new sandboxes get: recreating updates them.
-      this.recreateBadge = bind(button('badge badge-recreate', '', () => { if (this.recreation.root.hidden) this.toggleSide(this.recreation); }), 'card.recreateToUpdate');
-      bindAttribute(this.recreateBadge, 'title', 'card.recreateToUpdate.title');
+      // Made with an older sandbox image than new sandboxes get: recreating updates it.
+      this.recreateBadge = bind(button('badge badge-recreate', '', () => { if (this.recreation.root.hidden) this.toggleSide(this.recreation); }), 'card.imageOutdated');
+      bindAttribute(this.recreateBadge, 'title', 'card.imageOutdated.title');
       this.recreateBadge.hidden = true;
       this.restartBadge.after(this.recreateBadge);
       // Only the step the sandbox needs next stays in view; the rarer views
@@ -5950,7 +5604,7 @@
       this.nav.append(this.navDot, this.navTitle, this.navPending, this.navStop, arrow);
       $('sandbox-nav').append(this.nav, this.termTabs);
       this.navRecreate = element('span', 'recreate-mark', '↻');
-      bindAttribute(this.navRecreate, 'title', 'card.recreateToUpdate.title');
+      bindAttribute(this.navRecreate, 'title', 'card.imageOutdated.title');
       this.navRecreate.hidden = true;
       this.navStop.after(this.navRecreate);
     }
@@ -5982,12 +5636,6 @@
       if (!this.menuDismiss) return;
       document.removeEventListener('pointerdown', this.menuDismiss, true);
       this.menuDismiss = null;
-    }
-
-    // The policy tab with one rule open and in view, and a note on top.
-    showPolicyRule(rule, note) {
-      this.selectTab('policy');
-      this.policy.focusRule(rule, note);
     }
 
     // Side by side: the editor on the left (its file tree at the card's
@@ -6474,8 +6122,7 @@
     }
 
     // The policy tab's and the sidebar entry's badges count the agent's
-    // proposals waiting for the owner (not OpenShell's automatic ones;
-    // agentPending).
+    // proposals waiting for the owner.
     renderTabs() {
       if (!this.policy) return;
       const count = this.policy.waitingAgent?.length || 0;
@@ -6637,7 +6284,7 @@
       this.nav.setAttribute('aria-label', t('card.nav', { name: sandbox.name }));
       const currentStatus = this.starting ? 'starting' : this.stopping ? 'stopping' : sandbox.status;
       // A sandbox that is not running shows the start placeholder; once it
-      // exists in OpenShell (stopped, failed, being made) its policy tab
+      // exists (stopped, failed, being made) its policy tab
       // stays, so a policy that keeps it from starting can be fixed.
       this.root.dataset.collapsed = String(sandbox.status !== 'running');
       this.root.dataset.created = String(sandbox.status !== 'not-created');
@@ -6652,10 +6299,7 @@
       this.filesShown = sandbox.status;
       this.badge.textContent = statusKeys[currentStatus] ? t(statusKeys[currentStatus]) : currentStatus;
       this.badge.dataset.state = currentStatus;
-      this.recreateBadge.hidden = this.navRecreate.hidden = !sandbox.recreateToUpdate && !sandbox.imageOutdated;
-      const recreateTitle = !sandbox.imageOutdated ? 'card.recreateToUpdate.title' : sandbox.recreateToUpdate ? 'card.recreateToUpdate.both' : 'card.imageOutdated.title';
-      bindAttribute(this.recreateBadge, 'title', recreateTitle);
-      bindAttribute(this.navRecreate, 'title', recreateTitle);
+      this.recreateBadge.hidden = this.navRecreate.hidden = !sandbox.imageOutdated;
       const pending = sandbox.status === 'running' && sandbox.restartPending === true;
       const shownPending = pending && !this.restarting;
       if (shownPending !== !this.restartBadge.hidden && sandbox.status === 'running') this.termsLoaded = false;
@@ -6801,7 +6445,6 @@
         const result = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/stop', { method: 'POST', body: '{}', timeoutMs: 310000 });
         if (result.ok !== true) throw new Error(t('card.stop.unknownResult'));
         if (this.disposed) return false;
-        if (result.canceled === true) this.showError(typeof result.detail === 'string' ? window.IwatoI18n.serverError(result.code, null, result.detail.slice(0, 1000)) : t('card.startCanceled'));
         await refreshSandboxes({ force: true });
         return true;
       } catch (error) {

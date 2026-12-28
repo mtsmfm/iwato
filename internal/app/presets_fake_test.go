@@ -32,7 +32,7 @@ func TestPresetInstancesAndFolds(t *testing.T) {
 	}
 	ctx := context.Background()
 	sb, _ := s.lookupSandbox("dev")
-	rules, _, _ := d.PolicyLayers(ctx, sb)
+	rules, _ := d.PolicyRules(ctx, sb)
 	want, _ := presetRefRules(PresetRef{ID: "user:mirror", Params: map[string]string{"repo": "o/a"}})
 	if !samePresetRule(rules["mirror_o_a"], want["mirror_o_a"]) || rules["mirror_o_b"].Name == "" {
 		t.Fatalf("%+v", rules)
@@ -40,7 +40,7 @@ func TestPresetInstancesAndFolds(t *testing.T) {
 	if code, body := do("POST", "/api/sandboxes/dev/presets/remove", ref("o/b")); code != 200 || !strings.Contains(body, `"kept":[]`) {
 		t.Fatal(code, body)
 	}
-	rules, _, _ = d.PolicyLayers(ctx, sb)
+	rules, _ = d.PolicyRules(ctx, sb)
 	if _, ok := rules["mirror_o_b"]; ok || !samePresetRule(rules["mirror_o_a"], want["mirror_o_a"]) {
 		t.Fatalf("%+v", rules)
 	}
@@ -61,11 +61,11 @@ func TestPresetInstancesAndFolds(t *testing.T) {
 	if _, err := d.ApplyPolicyChange(ctx, sb, []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: "allow_registry_npmjs_org_443"}}, {AddRule: &policy.AddRule{RuleName: "hand_npm", Rule: hand}}}); err != nil {
 		t.Fatal(err)
 	}
-	before, _, _ := d.PolicyLayers(ctx, sb)
+	before, _ := d.PolicyRules(ctx, sb)
 	if code, body := do("POST", "/api/sandboxes/dev/presets/apply", `"packages"`); code != 409 || !strings.Contains(body, "preset_packages_registry_npmjs_org → ") || !strings.Contains(body, "hand_npm") {
 		t.Fatal(code, body)
 	}
-	after, _, _ := d.PolicyLayers(ctx, sb)
+	after, _ := d.PolicyRules(ctx, sb)
 	if len(rollbackOps(before, after)) != 0 {
 		t.Fatal("the refused preset changed the policy")
 	}
@@ -89,14 +89,14 @@ func TestGonePreset(t *testing.T) {
 	os.Remove(filepath.Join(dir, "shared.yaml"))
 	ctx := context.Background()
 	sb, _ := s.lookupSandbox("dev")
-	before, _, _ := d.PolicyLayers(ctx, sb)
+	before, _ := d.PolicyRules(ctx, sb)
 	if code, body := do("GET", "/api/sandboxes/dev/presets", ""); code != 200 || !strings.Contains(body, `"id":"user:shared","label":"user:shared","missing":true`) {
 		t.Fatal(code, body)
 	}
 	if code, body := do("POST", "/api/sandboxes/dev/presets/remove", `"user:shared"`); code != 200 || !strings.Contains(body, `"kept":[]`) {
 		t.Fatal(code, body)
 	}
-	after, _, _ := d.PolicyLayers(ctx, sb)
+	after, _ := d.PolicyRules(ctx, sb)
 	if _, ok := after["allow_claude_ai_443"]; !ok || len(rollbackOps(before, after)) != 0 {
 		t.Fatalf("the policy changed: %v", after)
 	}
@@ -135,7 +135,7 @@ func TestApplyAndRemovePresets(t *testing.T) {
 	}
 	ctx := context.Background()
 	sb, _ := s.lookupSandbox("dev")
-	base, _, _ := d.PolicyLayers(ctx, sb)
+	base, _ := d.PolicyRules(ctx, sb)
 	if _, ok := base["mirror_mtsmfm_iwato"]; !ok || len(sb.Presets) != 1 {
 		t.Fatalf("%v %+v", base, sb.Presets)
 	}
@@ -146,7 +146,7 @@ func TestApplyAndRemovePresets(t *testing.T) {
 		t.Fatal(code, body)
 	}
 	sb, _ = s.lookupSandbox("dev")
-	base, _, _ = d.PolicyLayers(ctx, sb)
+	base, _ = d.PolicyRules(ctx, sb)
 	if _, ok := base["mirror_mtsmfm_iwato"]; ok || len(sb.Presets) != 0 {
 		t.Fatalf("%v %+v", base, sb.Presets)
 	}

@@ -23,34 +23,31 @@ import (
 // The reset (設定の「すべて消す」, POST /api/reset) deletes everything Iwato
 // made, so that the next preparation is a first run:
 //
-//   - every sandbox (those configured and any other the gateway has) with
+//   - every sandbox (those configured and any other of this instance) with
 //     its volumes (the home's, and an older sandbox's paths outside it,
 //     LegacyPersist), and the volumes left over (this configuration's, by
 //     the owner label, such as those a recreate no longer mounts);
-//   - the gateway: its container, its state volume (the PKI, the
-//     providers' credentials, the policies), its network and its image, and
-//     what the WSLc driver made for the namespace;
+//   - netd: its container, its volume (the providers' credentials), the
+//     networks and the policies;
 //   - Iwato's sandbox image (only the one images.json records: the tag is
 //     not the instance's own) and the images it replaced;
-//   - the secrets in the configuration's folder: openshell/gateway-tls and
-//     driver-tls, the driver's state, the Tailscale secret and nodes (logged
-//     out first, as a delete does), the Web Push key and subscriptions, the
-//     logins and the WebDAV app passwords. The sandboxes and the providers'
-//     scopes leave iwato.json. On macOS the Keychain item that encrypts the
-//     secret files goes too;
+//   - the secrets in the configuration's folder: the Tailscale secret and
+//     nodes (logged out first, as a delete does), the Web Push key and
+//     subscriptions, the logins and the WebDAV app passwords. The sandboxes
+//     and the providers leave iwato.json. On macOS the Keychain item that
+//     encrypts the secret files goes too;
 //   - the OAuth flows in progress: canceled first, so none creates a
-//     provider in the fresh gateway.
+//     provider afterwards.
 //
 // It keeps Iwato's executable, the logs, the engine itself (WSLc's session
 // and its VHDX, which keeps the blocks of the deleted guest volumes until
-// it is compacted), images the owner named for a sandbox, OpenShell's own
-// runtime images, and by default the owner's files (presets/, profiles/)
+// it is compacted), images the owner named for a sandbox, and by default the owner's files (presets/, profiles/)
 // and iwato.json's other settings; ownerFiles deletes those too (the
 // settings go back to their defaults, apart from what names this instance
 // and its engine).
 //
 // Every login ends: the console prints a new login URL. Then Iwato prepares
-// the images and the gateway again, as on its first start.
+// itself again, as on its first start.
 
 // deleteSecretKey removes the key of the protected secret files (tests replace it).
 var deleteSecretKey = protect.DeleteKey
@@ -89,10 +86,10 @@ func failedTo(code string, params map[string]any, what string, err error) []rese
 	return []resetWarn{resetWarning(code, p, what+": "+safeText(english(err)))}
 }
 
-// resetRuntime removes what the runtime made (OpenShell, Fake) and then
+// resetRuntime removes what the runtime made and then
 // prepares it again.
 type resetRuntime interface {
-	// Reset deletes the sandboxes, the gateway, the images and the
+	// Reset deletes the sandboxes, netd, the images and the
 	// volumes, reporting each step; it returns what it could not do.
 	Reset(ctx context.Context, sandboxes []Sandbox, step func(code string, params map[string]any, text string)) []resetWarn
 	// PrepareAgain starts the preparation of a first run.
@@ -233,11 +230,11 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// resetBlocked refuses a reset while the images or the gateway are being
+// resetBlocked refuses a reset while the images are being
 // prepared or the standard image is pulled: those would write again what
 // the reset removes.
 const (
-	resetWaitPrep   = "準備が終わってからリセットしてください (イメージ・ゲートウェイの準備中です)"
+	resetWaitPrep   = "準備が終わってからリセットしてください (イメージなどの準備中です)"
 	resetWaitUpdate = "標準イメージの更新が終わってからリセットしてください"
 )
 
@@ -261,7 +258,7 @@ func (s *Server) resetBlocked() string {
 // reset does the work of POST /api/reset. An error means nothing was
 // deleted (a sandbox was busy); the warnings are what could not be done.
 func (s *Server) reset(ctx context.Context, rt resetRuntime, ownerFiles bool) ([]resetWarn, error) {
-	// No OAuth flow creates a provider in the fresh gateway.
+	// No OAuth flow creates a provider afterwards.
 	s.cancelOAuthFlows(true)
 	// No sandbox is created (or its volume removed) meanwhile, and none is
 	// started, stopped or deleted: each is claimed (a start is canceled).
@@ -275,7 +272,7 @@ func (s *Server) reset(ctx context.Context, rt resetRuntime, ownerFiles bool) ([
 		}
 	}()
 	for _, sb := range list {
-		op, _, _, busy := s.beginOp(sb.Name, "reset")
+		op, _, busy := s.beginOp(sb.Name, "reset")
 		if busy != "" {
 			return nil, errCodeEn("reset_sandbox_busy", map[string]any{"sandbox": sb.Name, "busy": busy, "op": busyCode(busy)}, fmt.Sprintf("サンドボックス %s: %s。終わってからリセットしてください", sb.Name, busy), "sandbox "+sb.Name+" is busy; reset when it is done", nil)
 		}
@@ -311,7 +308,7 @@ func (s *Server) reset(ctx context.Context, rt resetRuntime, ownerFiles bool) ([
 	s.bootstrap, s.bootstrapUntil = randomHex(32), time.Now().Add(10*time.Minute)
 	s.mu.Unlock()
 	// One started meanwhile, while a login still was (its handover's
-	// gateway calls end with its context).
+	// the runtime's calls end with its context).
 	s.cancelOAuthFlows(false)
 	for _, w := range warnings {
 		noticef("reset: %s", w.text)

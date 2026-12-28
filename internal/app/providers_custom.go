@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"log"
 	"net/http"
 	"os"
@@ -10,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 )
 
 // Custom provider profiles: whole profiles the owner writes as YAML (in
@@ -19,8 +18,7 @@ import (
 // <config folder>/profiles/ID.yaml, which Iwato loads when it starts (so
 // they can be edited outside Iwato too) and imports with its own profiles.
 // The ids starting with iwato- are Iwato's. A custom profile passes the
-// same checks as a scoped provider's (checkProfile) before the gateway,
-// which lints it again, imports it.
+// same checks as a scoped provider's (checkProfile).
 
 const customProfileGroup = "custom"
 
@@ -28,15 +26,15 @@ const customProfileGroup = "custom"
 const maxCustomProfiles = 40
 
 // parseCustomProfile reads a custom profile and its entry for the page.
-func parseCustomProfile(b []byte) (*pb.ProviderProfile, providerProfile, error) {
+func parseCustomProfile(b []byte) (*policy.Profile, providerProfile, error) {
 	if len(b) > maxProfileYAML {
 		return nil, providerProfile{}, errCode("yaml_too_large", nil, "YAML が大きすぎます")
 	}
-	m, err := parseProfileYAML(b)
+	m, err := policy.ParseProfileYAML(b)
 	if err != nil {
 		return nil, providerProfile{}, errCode("profile_yaml_invalid", map[string]any{"detail": err.Error()}, "YAML を読めません: "+err.Error())
 	}
-	if m.Id == "iwato" || strings.HasPrefix(m.Id, "iwato-") {
+	if m.ID == "iwato" || strings.HasPrefix(m.ID, "iwato-") {
 		return nil, providerProfile{}, errCode("profile_id_reserved", nil, "iwato- で始まる id は Iwato のプロファイル用です。別の id にしてください")
 	}
 	if err := checkProfile(m); err != nil {
@@ -45,11 +43,11 @@ func parseCustomProfile(b []byte) (*pb.ProviderProfile, providerProfile, error) 
 	if len(m.Credentials) == 0 || len(m.Credentials) > 8 {
 		return nil, providerProfile{}, errCode("profile_credentials_count", nil, "credentials は 1 個から 8 個にしてください")
 	}
-	p := providerProfile{ID: m.Id, Label: truncate(m.DisplayName, 100), Group: customProfileGroup, Note: truncate(m.Description, 500), Custom: true,
-		DefaultName: providerNameBase(m.Id), yaml: b}
+	p := providerProfile{ID: m.ID, Label: truncate(m.DisplayName, 100), Group: customProfileGroup, Note: truncate(m.Description, 500), Custom: true,
+		DefaultName: providerNameBase(m.ID), yaml: b}
 	for i, c := range m.Credentials {
-		if c.Refresh != nil || c.TokenGrant != nil {
-			return nil, providerProfile{}, errCode("profile_credential_refresh", map[string]any{"index": i}, fmt.Sprintf("credentials[%d]: Iwato が値を入れるだけの認証情報にしてください (refresh や token_grant は OpenShell の CLI で)", i))
+		if c.Refresh != nil || c.TokenGrant {
+			return nil, providerProfile{}, errCode("profile_credential_refresh", map[string]any{"index": i}, fmt.Sprintf("credentials[%d]: Iwato が値を入れるだけの認証情報にしてください (refresh や token_grant は使えません)", i))
 		}
 		if len(c.EnvVars) == 0 {
 			return nil, providerProfile{}, errCode("profile_credential_env", map[string]any{"index": i}, fmt.Sprintf("credentials[%d]: env_vars を書いてください (サンドボックスに渡る環境変数です)", i))
@@ -83,7 +81,7 @@ func (s *Server) customProfileFile(id string) string {
 }
 
 // loadProfiles registers the custom profiles and the MCP servers'
-// (mcp_servers.go) before Iwato prepares OpenShell (which imports them).
+// (mcp_servers.go) before the runtime prepares (which imports them).
 func (s *Server) loadProfiles() {
 	s.loadMCPServers()
 	dir := s.profileDir()
@@ -112,12 +110,12 @@ func (s *Server) loadProfiles() {
 			err = errors.New("too large")
 		}
 		var p providerProfile
-		var m *pb.ProviderProfile
+		var m *policy.Profile
 		if err == nil {
 			m, p, err = parseCustomProfile(b)
 		}
-		if err == nil && m.Id != id {
-			err = fmt.Errorf("its id is %s, not the file's name", m.Id)
+		if err == nil && m.ID != id {
+			err = fmt.Errorf("its id is %s, not the file's name", m.ID)
 		}
 		if err != nil {
 			log.Printf("custom provider profile %s: %v", e.Name(), english(err))
@@ -202,7 +200,7 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 			return
 		}
 		if err := store.DeleteProviderProfile(ctx, id); err != nil {
-			failCode(w, 409, "openshell_refused", map[string]any{"detail": safeCLIError(err)}, "OpenShell が受け付けませんでした: "+safeCLIError(err))
+			failCode(w, 409, "provider_refused", map[string]any{"detail": safeCLIError(err)}, "変更できませんでした: "+safeCLIError(err))
 			return
 		}
 		if f := s.customProfileFile(id); f != "" {
@@ -217,11 +215,11 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 	}
 	b := []byte(body.YAML)
 	m, p, err := parseCustomProfile(b)
-	// OpenShell withholds a credential no endpoint is bound to, and Iwato
+	// A credential goes only to an endpoint bound to it, and Iwato
 	// adds rules only for its own profiles (provider_rules.go). Checked here
 	// only: a file saved before still loads, to be fixed or deleted here.
 	if err == nil && len(m.Endpoints) == 0 {
-		err = errCode("profile_endpoints_none", nil, "endpoints を書いてください: OpenShell は、宛先に結びついていない認証情報をサンドボックスに渡しません")
+		err = errCode("profile_endpoints_none", nil, "endpoints を書いてください: 認証情報は、書いた宛先にだけ付けられます")
 	}
 	if err != nil {
 		failErr(w, 400, err)
@@ -238,35 +236,35 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 			return
 		}
 		for _, sb := range s.sandboxList() {
-			if slices.ContainsFunc(list, func(x ProviderInfo) bool { return x.Profile == m.Id && slices.Contains(attached[sb.Name], x.Name) }) {
+			if slices.ContainsFunc(list, func(x ProviderInfo) bool { return x.Profile == m.ID && slices.Contains(attached[sb.Name], x.Name) }) {
 				users = append(users, sb.Name)
 			}
 		}
 		defer s.lockPolicy(users...)()
 	}
-	if _, ok := profileByID(m.Id); !ok && len(customProfiles()) >= maxCustomProfiles {
+	if _, ok := profileByID(m.ID); !ok && len(customProfiles()) >= maxCustomProfiles {
 		failCode(w, 409, "profile_custom_too_many", map[string]any{"max": maxCustomProfiles}, fmt.Sprintf("カスタムのプロファイルは %d 個までです", maxCustomProfiles))
 		return
 	}
 	if err := store.PutProviderProfile(ctx, p); err != nil {
-		failCode(w, 409, "openshell_refused", map[string]any{"detail": safeCLIError(err)}, "OpenShell が受け付けませんでした: "+safeCLIError(err))
+		failCode(w, 409, "provider_refused", map[string]any{"detail": safeCLIError(err)}, "変更できませんでした: "+safeCLIError(err))
 		return
 	}
-	file := s.customProfileFile(m.Id)
+	file := s.customProfileFile(m.ID)
 	if file != "" {
 		if err := writeProfileFile(file, b); err != nil {
-			failCode(w, 500, "profile_file_unsaved", map[string]any{"detail": err.Error()}, "OpenShell には取り込みましたが、ファイルに保存できませんでした: "+err.Error())
+			failCode(w, 500, "profile_file_unsaved", map[string]any{"detail": err.Error()}, "取り込みましたが、ファイルに保存できませんでした: "+err.Error())
 			return
 		}
 	}
 	registerProfile(p)
 	if n, ok := s.rt.(*Native); ok {
 		if err := n.Sync(ctx, true); err != nil {
-			log.Printf("the provider profile %s is applied later: %v", m.Id, english(err))
+			log.Printf("the provider profile %s is applied later: %v", m.ID, english(err))
 		}
 		for _, name := range users {
 			n.giveEnv(ctx, name)
 		}
 	}
-	jsonResponse(w, 200, map[string]any{"ok": true, "id": m.Id, "file": file})
+	jsonResponse(w, 200, map[string]any{"ok": true, "id": m.ID, "file": file})
 }

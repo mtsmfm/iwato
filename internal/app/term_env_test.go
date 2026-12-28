@@ -110,8 +110,7 @@ func TestTermEnvFile(t *testing.T) {
 
 func TestHasClaudeSignIn(t *testing.T) {
 	list := []ProviderInfo{
-		{Name: "token", Profile: legacyProfileID("iwato-claude", "token")},
-		{Name: "login", Profile: legacyProfileID(claudeSubscriptionProfileID, "login")},
+		{Name: "token", Profile: "iwato-claude"},
 		{Name: "old", Profile: claudeSubscriptionProfileID},
 	}
 	for _, c := range []struct {
@@ -120,7 +119,6 @@ func TestHasClaudeSignIn(t *testing.T) {
 	}{
 		{nil, false},
 		{[]string{"token"}, false},
-		{[]string{"login"}, true},
 		{[]string{"old"}, true},
 	} {
 		if got := hasClaudeSignIn(list, c.attached); got != c.want {

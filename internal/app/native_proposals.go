@@ -38,9 +38,6 @@ func (n *Native) asked(ctx context.Context, w Sandbox) ([]policy.Chunk, []netd.B
 	}
 	var chunks []policy.Chunk
 	for _, p := range a.Proposals {
-		if isProviderRule(p.Name) { // no name of a stored rule
-			p.Name = "proposed" + p.Name
-		}
 		rule := cloneRule(p.Rule)
 		rule.Name = p.Name
 		chunks = append(chunks, policy.Chunk{ID: p.ID, Status: p.Status, RuleName: p.Name, ProposedRule: &rule, Rationale: p.Intent, CreatedAt: p.CreatedAt, DecidedAt: p.DecidedAt, RejectionReason: p.Reason})
@@ -107,8 +104,7 @@ func (n *Native) Proposals(ctx context.Context, w Sandbox) (ProposalView, error)
 	}
 	slices.SortStableFunc(v.Pending, func(a, b PendingProposal) int { return cmp.Compare(a.CreatedAt, b.CreatedAt) })
 	slices.SortStableFunc(v.Rejected, func(a, b RejectedProposal) int { return cmp.Compare(b.DecidedAt, a.DecidedAt) })
-	v.Policy = policyView(p.status(), p.rules)
-	v.Policy.base, v.Policy.effective = p.rules, p.rules
+	v.Policy = policyView(p.version, p.rules)
 	v.Unlinked = linkChunks(v.Policy, chunks)
 	v.Blocked = showBlocked(v.Policy, p.at, blocked)
 	v.Dropped = droppedParts(p.rules)
@@ -124,7 +120,7 @@ func showBlocked(p *CurrentPolicy, since time.Time, blocked []netd.Blocked) []Bl
 		port, last := uint32(b.Port), b.Last.UnixMilli()
 		before := b.Last.Before(since.Add(2 * time.Second)) // a commit's time has whole seconds
 		if b.Method != "" {
-			d := ObservedRequest{Method: b.Method, Path: b.Path, Count: b.Count, Last: last, Reason: b.Reason}
+			d := DeniedRequest{Method: b.Method, Path: b.Path, Count: b.Count, Last: last, Reason: b.Reason}
 			if before && allowedNow(p, b.Host, port, d) {
 				continue
 			}
@@ -132,7 +128,7 @@ func showBlocked(p *CurrentPolicy, since time.Time, blocked []netd.Blocked) []Bl
 			for i, r := range p.Rules {
 				if j := endpointFor(r, b.Host, port, b.Path, hostMatches); j >= 0 && r.Endpoints[j].Inspect != "" {
 					e := &p.Rules[i].Endpoints[j]
-					if found = true; len(e.Denied) < maxObserved {
+					if found = true; len(e.Denied) < maxDenied {
 						e.Denied = append(e.Denied, d)
 					}
 				}

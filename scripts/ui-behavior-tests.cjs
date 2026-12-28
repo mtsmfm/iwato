@@ -61,7 +61,7 @@ const response = (data, status = 200, headers = {}) => {
 async function environment({touch = false, fullscreen = true, noSandboxes = false, token = true, fake = true, status = 'not-created', unauthorized = false, savedTerm = null, search = '', terms = null, push = false, subscriptionKey = null, androidApp = false, androidFirefox = false, languages = ['ja-JP'], signedIn = !token, fonts = null, connection = null, styleSheets = null, FontFace: MockFontFace = null} = {}) {
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-agent', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
-    'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'policy-audit', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'images-takeover', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
+    'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'images-takeover', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
     'provider-button', 'provider-panel', 'provider-close', 'provider-status', 'provider-list', 'provider-form', 'provider-profile', 'provider-note', 'provider-hint', 'provider-name', 'provider-url', 'provider-values', 'provider-submit', 'provider-form-status', 'create-providers', 'create-presets', 'create-open-network', 'create-open-network-label', 'create-open-network-note', 'create-gpu', 'create-gpu-label', 'create-recreate-note', 'create-cpus', 'create-cpus-label', 'create-cpus-value', 'create-memory', 'create-memory-label', 'create-memory-value', 'provider-oauth', 'provider-yaml', 'provider-profile-yaml', 'provider-custom-add',
     'settings-button', 'settings-panel', 'settings-body', 'settings-close', 'policy-host-risk', 'update-button', 'res-totals', 'usage-totals', 'menu-usage', 'shortcut-toast'];
   const els = Object.fromEntries(ids.map(id => [id, new Element()]));
@@ -162,7 +162,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path.startsWith('/api/files')) return filesHandler ? filesHandler(path, opt) : response({keys: [], publicOrigin: '', localOrigin: 'http://127.0.0.1:8765', available: true});
       if (path.startsWith('/api/volumes')) return volumeHandler ? volumeHandler(path, opt) : response({volumes: []});
       if (path.startsWith('/api/provider') || path.startsWith('/api/oauth/') || path.includes('/providers/')) return providerHandler ? providerHandler(path, opt) : response({profiles: [], providers: []});
-      if (path.startsWith('/api/log')) return path.includes('after=') ? response({lines: ['gateway: <b>ready</b>'], next: 3}) : response({lines: ['WSLc のドライバを起動しています…', 'building iwato-sandbox'], next: 2});
+      if (path.startsWith('/api/log')) return path.includes('after=') ? response({lines: ['runtime: <b>ready</b>'], next: 3}) : response({lines: ['イメージを確かめています…', 'building iwato-sandbox'], next: 2});
       if (path === '/api/push') return response(push ? {available: true, publicKey: 'B'.repeat(87)} : {available: false});
       if (/^\/api\/push\/(un)?subscribe$/.test(path)) return response({ok: true});
       if (path === '/api/presence') return response({ok: true});
@@ -175,7 +175,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       if (path.startsWith('/api/update')) return updateHandler ? updateHandler(path, opt) : response({enabled: false, current: {version: '0.3.0'}});
       if (path === '/api/reset') return resetHandler ? resetHandler(path, opt) : response({running: false});
       if (path === '/api/images' || path === '/api/images/update') return imagesHandler ? imagesHandler(path, opt) : response({available: false});
-      if (path === '/api/checks') return response({checks: [{level: 'ok', name: 'docker', detail: 'docker_version_context', params: {version: '28.3.0', api: '1.51', context: 'colima'}}, {level: 'warn', name: 'engine_config', detail: 'docker_desktop', hint: 'host_networking'}, {level: 'ok', name: 'config', detail: 'config', params: {path: '/x/iwato.json', count: 1}}]});
+      if (path === '/api/checks') return response({checks: [{level: 'ok', name: 'docker', detail: 'docker_version_context', params: {version: '28.3.0', api: '1.51', context: 'colima'}}, {level: 'warn', name: 'engine_config', detail: 'eci', hint: 'eci', params: {runtime: 'sysbox-runc'}}, {level: 'ok', name: 'config', detail: 'config', params: {path: '/x/iwato.json', count: 1}}]});
       if (path.endsWith('/delete')) { sandbox.status = 'not-created'; return response({ok: true}); }
       if (path.endsWith('/recreate')) { sandbox.status = 'running'; return response({ok: true, failed: [{rule: 'allow_x_443', error: 'refused <b>'}]}); }
       if (path.endsWith('/stop')) { if (stopHandler) return stopHandler(path); sandbox.status = 'stopped'; return response({ok: true}); }
@@ -304,7 +304,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const failed = await environment(); failed.setFailStart(true); failed.buttons()[0].click(); await flush(); assert.equal(failed.card().children[6].hidden, false); assert(failed.card().children[6].children[0].textContent.includes('<img src=x')); failed.card().children[6].children[1].listeners.click(); assert.equal(failed.card().children[6].hidden, true, 'the close button closes the error'); assert.equal(failed.buttons()[0].disabled, false);
   ok('start errors remain literal text; retry controls restored');
 
-  const proposal = {id: 'a'.repeat(32), digest: 'd'.repeat(64), state: 'pending-approval', summary: '/usr/bin/git → github.com:443 <img src=x onerror=alert(1)>', createdAt: 1791036300, intent: 'push <b>it</b>', hits: 2,
+  const proposal = {id: 'a'.repeat(32), digest: 'd'.repeat(64), state: 'pending-approval', summary: '/usr/bin/git → github.com:443 <img src=x onerror=alert(1)>', createdAt: 1791036300, intent: 'push <b>it</b>',
     binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/o/r.git/info/refs'}, {method: 'POST', path: '/o/r.git/git-receive-pack'}]}]};
   const proposalItem = {available: true, pending: [proposal, {id: 'bad', state: 'pending-approval', summary: 'x'}], recent: [{decision: 'rejected', host: 'evil.example', summary: '/usr/bin/curl → evil.example:443 <b>x</b>', at: 1}, {decision: 'approved', host: 'pypi.org', summary: '', at: 2}]};
   const policyRefresh = (env) => env.policy().children[0].children[0].children[2];
@@ -313,13 +313,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const nodes = (n) => [n, ...n.children.flatMap(nodes)];
   const texts = (n) => nodes(n).map((x) => x.textContent).filter(Boolean).join('\n');
   const find = (n, label) => nodes(n).find((x) => x.tagName === 'button' && (x.textContent === label || x.attributes['aria-label'] === label));
-  // The panel: 0 the header (0 the switch and refresh, 1 status, 2 error, 3 done, 4 drift; error and done move into an open dialog), 1 the lists (0 open network, 1 waiting, 2 the policy, 3 rejected), 2 the YAML.
+  // The panel: 0 the header (0 the switch and refresh, 1 status, 2 error, 3 done; error and done move into an open dialog), 1 the lists (0 open network, 1 waiting, 2 the policy, 3 rejected), 2 the YAML.
   // The history and the presets open in a dialog on app-shell.
   const policyDialog = (env) => env.els['app-shell'].children.find((n) => n.className.includes('policy-dialog'));
   const pendingSec = (env) => env.policy().children[1].children[1];
   const pendingItems = (env) => nodes(pendingSec(env)).filter((n) => n.className === 'review-item');
   const review = (env) => nodes(pendingSec(env)).find((n) => n.className === 'review-detail');
-  const draftsToggle = (env) => nodes(pendingSec(env)).find((n) => n.className === 'button policy-drafts-toggle');
   const boxes = (env) => nodes(review(env)).filter((n) => n.type === 'checkbox');
   const ruleRows = (env) => nodes(review(env)).filter((n) => n.className === 'review-rule').map((r) => [r.children[0].checked, texts(r).replace(/\n/g, ' '), r.dataset.off]);
   const toggle = (box) => { box.checked = !box.checked; box.listeners.change(); };
@@ -335,12 +334,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(eg.confirmations.length, 0, 'approving the opened proposal needs no further question');
   assert.equal(mutations(eg).length, 1); const approveReq = mutations(eg)[0]; assert.equal(approveReq.path, '/api/sandboxes/api/proposals/approve'); assert.equal(approveReq.method, 'POST');
   assert.deepEqual(JSON.parse(approveReq.body), {requestId: 'a'.repeat(32), digest: 'd'.repeat(64), scope: {}}, 'as proposed: the request ID and the digest shown'); assert.equal(approveReq.headers['X-CSRF-Token'], 'csrf123');
-  assert.equal(eg.policy().children[0].children[3].hidden, false); assert.match(eg.policy().children[0].children[3].textContent, /10 秒ほど/, 'an approval says it takes a moment to reach the sandbox');
+  assert.equal(eg.policy().children[0].children[3].hidden, false); assert.match(eg.policy().children[0].children[3].textContent, /承認しました。/);
   eg.card().children[2].children[0].children[1].click(); await flush(); assert(eg.intervals.some((i) => i.ms === 2000 && !i.cleared), 'the policy tab follows closely just after the owner acted');
   ok('the policy tab opens a proposal beside the list and approves it as proposed for every program, with its request ID and digest');
 
   // The read after a decision no longer lists the proposal (the page shows a
-  // proposal it sent only once OpenShell has stopped listing it); the next
+  // proposal it sent only once the server has stopped listing it); the next
   // brings it back, so one page tries several approvals.
   const approveEnv = async (pending, more = {}) => { const env = await environment({fake: false}); let decided = false; env.setProposalHandler((path) => /\/(approve|reject)$/.test(path) ? (decided = true, response({ok: true})) : /\/preview$/.test(path) ? response({attach: pending.attach, offer: pending.offer, yaml: 'allow_x:\n  endpoints: []\n'}) : decided ? (decided = false, response({...proposalItem, pending: [], ...more})) : response({...proposalItem, pending: [pending], ...more})); await readPolicy(env); env.rereads = true; return env; };
   {
@@ -358,12 +357,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const none = await approveEnv(proposal);
     for (const b of boxes(none)) toggle(b);
     assert.equal(find(review(none), '承認').disabled, true); assert.match(texts(review(none)), /1 つ以上チェック/);
-    // OpenShell's L4 draft: GET and HEAD on every path, writes and L4 unchecked.
-    const l4 = await approveEnv({...proposal, source: 'auto', intent: '', binaries: ['/usr/bin/node'], endpoints: [{host: 'cdn.example', ports: [443]}]});
-    assert.equal(review(l4), undefined, 'OpenShell\'s drafts are folded'); assert.match(texts(pendingSec(l4)), /^承認待ち \(0\)\nエージェントの提案はありません。/);
-    draftsToggle(l4).click(); await flush();
+    // An uninspected endpoint: GET and HEAD on every path, writes and L4 unchecked.
+    const l4 = await approveEnv({...proposal, intent: '', binaries: ['/usr/bin/node'], endpoints: [{host: 'cdn.example', ports: [443]}]});
     assert.deepEqual(ruleRows(l4).map((r) => r[0] + ' ' + r[1]), ['true GET /** (すべて)', 'true HEAD /** (すべて)', 'false POST /** (すべて)', 'false PUT /** (すべて)', 'false PATCH /** (すべて)', 'false DELETE /** (すべて)', 'false 検査せずにすべての通信を通す (L4) — cdn.example']);
-    assert.match(texts(review(l4)), /OpenShell が止めた接続から作った下書き/);
     await runTimers(l4);
     assert.match(texts(review(l4)), /提案は L4/);
     toggle(boxes(l4)[2]); await runTimers(l4);
@@ -384,7 +380,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     toggle(boxes(two)[1]); await approveFirst(two);
     assert.deepEqual(scopeOf(two).scope.rules, [{method: 'GET', path: '/**', host: 'a.example'}, {method: 'OPTIONS', path: '/**', host: 'a.example'}, {method: '*', path: '/x/**', host: 'b.example'}]);
   }
-  ok('unchecked rules leave the approval; L4 drafts start with GET and HEAD, writes and L4 unchecked; the preview follows the checkboxes');
+  ok('unchecked rules leave the approval; uninspected endpoints start with GET and HEAD, writes and L4 unchecked; the preview follows the checkboxes');
   {
     // A provider's credential: on where the approved endpoint takes
     // requests from a bound one, offered off where its host is one the
@@ -443,7 +439,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.deepEqual(scopeOf(env), {requestId: 'a'.repeat(32), digest: 'd'.repeat(64), reason: '不要です'});
     const before = mutations(env).length;
     find(pendingSec(env), 'まとめて却下').click(); await flush();
-    // The one rejected stays out while OpenShell still lists it as waiting.
+    // The one rejected stays out while the server still lists it as waiting.
     assert.match(env.confirmations.at(-1), /承認待ちの提案 1 件をすべて却下/); assert.equal(mutations(env).length, before, 'cancelled: nothing sent');
     env.setConfirm(true); find(pendingSec(env), 'まとめて却下').click(); await flush();
     assert.deepEqual(mutations(env).slice(before).map((r) => JSON.parse(r.body).digest), ['e'.repeat(64)]);
@@ -498,7 +494,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(A.pathLabel('/'), '/ (ルートだけ)'); assert.equal(A.pathLabel('/**'), '/** (すべて)'); assert.equal(A.pathLabel('**'), '** (すべて)'); assert.equal(A.pathLabel('/v1/**'), '/v1/**');
   assert.equal(A.toggleSegment('/a/b/c', '/a/b/c', 0), '/*/b/c'); assert.equal(A.toggleSegment('/*/b/c', '/a/b/c', 0), '/**'); assert.equal(A.toggleSegment('/**', '/a/b/c', 0), '/a/b/c');
   assert.equal(A.toggleSegment('/a/**', '/a/**', 1), '/a/*', 'a ** typed by hand turns into *');
-  // The placeholder (a GET / nobody saw) lists the methods on every path, reads checked.
   const ws = {endpoints: [{host: 'api.example', ports: [443], protocol: 'websocket', access: 'read-only', enforcement: 'enforce', path: '/ws/**'}]};
   const wsRows = A.reviewRows(ws);
   assert.deepEqual(plain(wsRows.map((r) => [r.kind, r.protocol, r.label, r.checked])), [['kept', 'websocket', 'api.example/ws/** (read-only)', true]], 'a websocket endpoint is one row, not REST methods');
@@ -513,9 +508,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const wsRestRows = A.reviewRows(wsRest);
   wsRestRows.find((r) => r.method === 'POST').checked = false;
   assert.deepEqual(plain(A.reviewScope(wsRest, wsRestRows)).scope, {uninspected: [1], rules: [{method: 'GET', path: '/a'}]}, 'narrowing the REST endpoint keeps the websocket one as proposed');
-  const ph = plain(A.reviewRows({placeholder: true, endpoints: [{host: 'api.github.com', ports: [443], protocol: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/'}]}]}));
-  assert.deepEqual(ph.map((r) => r.checked + ' ' + r.method + ' ' + r.path), ['true GET /**', 'true HEAD /**', 'false POST /**', 'false PUT /**', 'false PATCH /**', 'false DELETE /**']);
-  assert.deepEqual(plain(A.reviewScope({placeholder: true, endpoints: [{host: 'h', ports: [443], protocol: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/'}]}]}, ph)).scope.rules, [{method: 'GET', path: '/**'}, {method: 'HEAD', path: '/**'}], 'never exactly / unless proposed by the agent');
   // Audited as proposed: enforced with its rules.
   const audited = {endpoints: [{host: 'h', ports: [443], protocol: 'rest', enforcement: 'audit', rules: [{method: 'GET', path: '/a'}]}]};
   assert.deepEqual(plain(A.reviewScope(audited, A.reviewRows(audited))).scope, {rules: [{method: 'GET', path: '/a'}]});
@@ -541,18 +533,17 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(plain(A.broadWrites([{kind: 'rule', host: '*.example.com', method: 'POST', path: '/a', checked: true, write: true}, {kind: 'rule', host: 'h', method: 'PUT', path: '/a', checked: true, write: true}, {kind: 'rule', host: 'h', method: '*', path: '**', checked: true, write: true}])), ['POST *.example.com/a', 'すべて h**'], 'a wildcard host or every path');
   ok('approve.js: the rows, the scope (as proposed when nothing was narrowed, the 16 limit), the host warnings, broad writes');
   }
-  const withPolicy = {...proposalItem, policy: {version: 3, loaded: false, rules: [{name: 'git', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], inspect: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '/o/r.git/**'}, {method: '*', path: '/o/r.git/info/**'}], deny: [{method: 'DELETE', path: '/**'}], allowedIps: ['100.64.0.0/10', 42, '']}]},
-    {name: 'api', presets: [{id: 'packages', label: 'パッケージ'}], binaries: ['/usr/bin/curl', '/usr/bin/wget'], endpoints: [{host: 'api.example.com', ports: [443, 8443], inspect: 'rest', enforcement: 'audit', access: 'read-only', rules: []}, {host: 'example.com', ports: [80], inspect: '', rules: []}]}]}};
+  const withPolicy = {...proposalItem, policy: {version: 3, rules: [{name: 'git', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], inspect: 'rest', rules: [{method: 'GET', path: '/o/r.git/**'}, {method: '*', path: '/o/r.git/info/**'}], deny: [{method: 'DELETE', path: '/**'}], allowedIps: ['100.64.0.0/10', 42, '']}]},
+    {name: 'api', presets: [{id: 'packages', label: 'パッケージ'}], binaries: ['/usr/bin/curl', '/usr/bin/wget'], endpoints: [{host: 'api.example.com', ports: [443, 8443], inspect: 'rest', access: 'read-only', rules: []}, {host: 'example.com', ports: [80], inspect: '', rules: []}]}]}};
   const pol = await environment({fake: false, status: 'running'}); const shaA = '1'.repeat(40), shaB = '2'.repeat(40);
-  let drifted = false, driftDetails;
+  let version = 3;
   pol.setProposalHandler((path) => path.endsWith('/policy/commits') ? response({commits: [{sha: shaA, time: 9, subject: 'Approve proposal x <b>', kind: 'approve'}, {sha: shaB, time: 8, subject: 'Start from the presets packages', kind: 'import', root: true}, {sha: 'bad'}]})
     : path.endsWith('/policy/commits/' + shaA) ? response({commit: {sha: shaA}, diff: '--- a/policy.yaml\n+++ b/policy.yaml\n@@ -1 +1,2 @@\n network_policies:\n+  x: {}\n-  y: {}'})
-    : path.endsWith('/policy/store') ? response(drifted ? {state: 'drift', version: 7, head: {sha: shaA}, drift: driftDetails} : {state: 'synced', version: 3})
-    : /\/policy\/[a-z-]+$/.test(path) || path.endsWith('/revert') || path.endsWith('/import') || path.endsWith('/overwrite') ? response({ok: true}) : response(drifted ? {...withPolicy, policy: {...withPolicy.policy, version: 7}} : withPolicy));
+    : /\/policy\/[a-z-]+$/.test(path) || path.endsWith('/revert') ? response({ok: true}) : response({...withPolicy, policy: {...withPolicy.policy, version}}));
   await readPolicy(pol);
   const current = pol.policy().children[1].children[4];
   const listed = texts(current);
-  for (const want of ['版 3 · サンドボックスへの反映待ち', 'git', '/usr/bin/git', 'github.com:443 · 検査 (遮断)', 'GET /o/r.git/**', 'すべて /o/r.git/info/**', '拒否: DELETE /** (すべて)', '解決先 IP を 100.64.0.0/10 に限定 (内部アドレスも許可)', 'api.example.com:443,8443 · 検査 (監査 · すべて通す)', '読み取りだけ', 'example.com:80 · すべてのメソッドとパス']) assert(listed.split('\n').includes(want), want + ' in\n' + listed);
+  for (const want of ['版 3', 'git', '/usr/bin/git', 'github.com:443 · 要求を検査', 'GET /o/r.git/**', 'すべて /o/r.git/info/**', '拒否: DELETE /** (すべて)', '解決先 IP を 100.64.0.0/10 に限定 (内部アドレスも許可)', 'api.example.com:443,8443 · 要求を検査', '読み取りだけ', 'example.com:80 · すべてのメソッドとパス']) assert(listed.split('\n').includes(want), want + ' in\n' + listed);
   // The last of a kind goes with its endpoint or rule: no × for it.
   assert.equal(find(current, 'プログラム /usr/bin/git を外す'), undefined); assert.equal(find(current, '宛先 github.com:443 を外す'), undefined);
   assert(find(current, 'プログラム /usr/bin/curl を外す') && find(current, '宛先 example.com:80 を外す'));
@@ -569,7 +560,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     filter.value = 'パッケージ'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api'], 'the preset\'s name');
     filter.value = 'zzz'; filter.listeners.input(); assert.deepEqual(shownRules(), []); assert.equal(count(), '合う規則はありません');
     const gitRow = () => pol.policy().children[1].children[4].children.find((n) => n.dataset.rule === 'git'); const row = gitRow();
-    drifted = true; await readPolicy(pol); drifted = false; await readPolicy(pol);
+    version = 4; await readPolicy(pol);
     assert.notEqual(gitRow(), row, 'rendered again'); assert.deepEqual(shownRules(), [], 'kept by a render');
     assert(nodes(pol.policy().children[0]).includes(filter), 'the filter stays in the header: typing goes on');
     filter.value = ''; filter.listeners.input(); assert.deepEqual(shownRules(), ['git', 'api']); assert.equal(count(), '');
@@ -585,18 +576,18 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(JSON.parse(posted('remove-endpoint')[0].body), {rule: 'api', host: 'api.example.com', ports: [443, 8443]});
   find(pol.policy().children[1].children[4], 'プログラム /usr/bin/wget を外す').click(); await flush();
   assert.deepEqual(JSON.parse(posted('remove-binary')[0].body), {rule: 'api', binary: '/usr/bin/wget'});
-  assert.match(pol.policy().children[0].children[3].textContent, /外しました。.*10 秒ほど/);
+  assert.match(pol.policy().children[0].children[3].textContent, /外しました。/);
   ok('the policy tab lists the rules piece by piece and takes out a rule, a program, an endpoint, or a method and path after a confirmation');
   // Adding: the endpoint form, then the approve dialog's narrowing.
   pol.setConfirmHandler((question) => {
     if (!/規則を追加します/.test(question)) return true;
     assert.equal(pol.els['policy-form'].hidden, false); assert.equal(pol.els['approve-scope'].dataset.mode, 'add'); assert.equal(pol.els['policy-form'].dataset.mode, 'rule');
     pol.els['policy-host'].value = ' api.example.org '; pol.els['policy-ports'].value = '443, 8443';
-    pol.els['approve-scope-all'].checked = false; pol.els['approve-scope-readwrite'].checked = true; pol.els['policy-audit'].checked = true;
+    pol.els['approve-scope-all'].checked = false; pol.els['approve-scope-readwrite'].checked = true;
     return true;
   });
   find(pol.policy().children[1].children[4], '規則を追加').click(); await flush();
-  assert.deepEqual(JSON.parse(posted('add')[0].body), {rule: '', host: 'api.example.org', ports: [443, 8443], anyBinary: true, access: 'read-write', audit: true});
+  assert.deepEqual(JSON.parse(posted('add')[0].body), {rule: '', host: 'api.example.org', ports: [443, 8443], anyBinary: true, access: 'read-write'});
   assert.equal(pol.els['policy-form'].hidden, true); assert.equal(pol.els['approve-scope'].hidden, true);
   pol.setConfirmHandler((question) => {
     assert.match(question, /規則「git」に宛先を追加します/); assert.equal(pol.els['policy-form'].dataset.mode, 'endpoint'); assert.equal(pol.els['policy-rule'].value, 'git');
@@ -617,26 +608,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('adding a rule, an endpoint of a rule, or methods and paths posts what the dialog says');
   {
   // Requests an inspected endpoint denied (no proposal comes of them):
-  // picked ones go into the allow dialog; a provider's rule takes a rule
-  // by hand for the same host instead.
-  const denied = {...proposalItem, policy: {version: 4, loaded: true, active: 4, rules: [
-    {name: 'ci', source: 'hand', binaries: ['/usr/bin/curl'], endpoints: [{host: 'ci.example', ports: [443], inspect: 'rest', enforcement: 'enforce', access: 'read-only', rules: [], denied: [
-      {method: 'POST', path: '/api/builds', binary: '/usr/bin/curl', count: 3, last: 1700000000000, reason: 'method_not_allowed'},
+  // picked ones go into the allow dialog.
+  const denied = {...proposalItem, policy: {version: 4, rules: [
+    {name: 'ci', source: 'hand', binaries: ['/usr/bin/curl'], endpoints: [{host: 'ci.example', ports: [443], inspect: 'rest', access: 'read-only', rules: [], denied: [
+      {method: 'POST', path: '/api/builds', count: 3, last: 1700000000000, reason: 'method_not_allowed'},
       {method: 'DELETE', path: '/api/x', count: 1, last: 1700000000000, reason: 'explicit_deny'},
-      {kind: 'binary', method: '', path: '', binary: '/usr/bin/wget', count: 2, last: 1700000000000, reason: "binary '/usr/bin/wget' not allowed in policy 'ci'"},
-      {method: 'GET', path: 7}, 'bad']}]},
-    {name: '_provider_github', source: 'provider', binaries: ['/usr/bin/gh', '/usr/bin/git'], endpoints: [{host: 'api.github.com', ports: [443], inspect: 'rest', enforcement: 'enforce', access: 'read-only', rules: [], denied: [
-      {method: 'POST', path: '/repos/o/r/releases', binary: '/usr/bin/gh', count: 1, last: 1700000000000, reason: 'path_not_permitted'}]}]}]}};
+      {method: 'GET', path: 7}, 'bad']}]}]}};
   const den = await environment({fake: false, status: 'running'});
   den.setProposalHandler((path) => /\/policy\/[a-z-]+$/.test(path) ? response({ok: true}) : response(denied));
   await readPolicy(den);
   const cur = () => den.policy().children[1].children[4];
   const shown = texts(cur());
-  for (const want of ['止められたリクエスト:', 'POST /api/builds', '×3 · /usr/bin/curl · ', '許可にないメソッドとパスです', '拒否の規則に当たりました (許可を足しても通りません)', 'プログラム /usr/bin/wget', 'POST /repos/o/r/releases']) assert(shown.includes(want), want + ' in\n' + shown);
+  for (const want of ['止められたリクエスト:', 'POST /api/builds', '×3 · ', '許可にないメソッドとパスです', '拒否の規則に当たりました (許可を足しても通りません)']) assert(shown.includes(want), want + ' in\n' + shown);
   const items = nodes(cur()).filter((x) => x.className === 'policy-denied-item');
-  assert.equal(items.length, 4, 'malformed entries are dropped');
+  assert.equal(items.length, 2, 'malformed entries are dropped');
   const boxes = items.map((x) => x.children.find((c) => c.type === 'checkbox'));
-  assert.equal(boxes[1].disabled, true, 'a deny rule wins: no allow helps'); assert.equal(boxes[2], undefined, 'a program refused has no checkbox');
+  assert.equal(boxes[1].disabled, true, 'a deny rule wins: no allow helps');
   const addBtn = find(cur(), '選んだものを許可に追加'); assert.equal(addBtn.disabled, true, 'nothing picked yet');
   boxes[0].checked = true; boxes[0].listeners.change(); assert.equal(addBtn.disabled, false);
   let seeded;
@@ -656,26 +643,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(seeded, ['POST', '/api/builds']);
   const postedTo = (op) => den.requests.filter((r) => r.path === '/api/sandboxes/api/policy/' + op);
   assert.deepEqual(JSON.parse(postedTo('add-allow')[0].body), {rule: 'ci', host: 'ci.example', ports: [443], rules: [{method: 'POST', path: '/api/*'}]});
-  // The provider's: a new rule by hand, enforcing with the methods and paths.
-  const provBoxes = nodes(cur()).filter((x) => x.className === 'policy-denied-item').map((x) => x.children.find((c) => c.type === 'checkbox'));
-  provBoxes[3].checked = true; provBoxes[3].listeners.change();
-  assert.equal(find(cur(), '選んだものを許可に追加').disabled, true, 'the hand rule\'s button follows its own picks');
-  den.setConfirmHandler((question) => {
-    assert.match(question, /プロバイダーの規則「_provider_github」は変えられないので、同じ宛先 api\.github\.com:443 に規則を追加します/);
-    assert.match(question, /遮断モードでメソッドとパスを指定/);
-    assert.equal(den.els['policy-form'].dataset.mode, 'rule'); assert.equal(den.els['policy-host'].value, 'api.github.com'); assert.equal(den.els['policy-ports'].value, '443');
-    assert.equal(den.els['approve-scope-rules'].checked, true); assert.equal(den.els['policy-audit'].checked, false);
-    return true;
-  });
-  den.els['approve-rules'].children = []; // the stand-in's textContent = '' keeps children
-  const provAdd = find(cur(), '止められたリクエストから規則を追加'); assert.equal(provAdd.textContent, '規則を追加');
-  provAdd.click(); await flush();
-  assert.deepEqual(JSON.parse(postedTo('add').at(-1).body), {rule: '', host: 'api.github.com', ports: [443], anyBinary: true, rules: [{method: 'POST', path: '/repos/o/r/releases'}]});
-  ok('denied requests list under their endpoint; picked ones go into add-allow, a provider\'s into a new rule by hand');
+  ok('denied requests list under their endpoint; picked ones go into add-allow');
   }
   find(pol.policy().children[1].children[4], '履歴').click(); await flush();
   const hist = nodes(policyDialog(pol)).find((n) => n.className === 'policy-history'); assert.equal(hist.hidden, false);
-  assert.equal(policyDialog(pol).attributes['aria-modal'], 'true'); assert.equal(pol.policy().children[0].children.length, 3, 'the error and done lines moved into the dialog');
+  assert.equal(policyDialog(pol).attributes['aria-modal'], 'true'); assert.equal(pol.policy().children[0].children.length, 2, 'the error and done lines moved into the dialog');
   assert.equal(pol.requests.at(-1).path, '/api/sandboxes/api/policy/commits');
   assert.match(texts(hist), /1111111\nApprove proposal x <b>/); assert.equal(nodes(hist).filter((x) => x.className === 'policy-commit').length, 2, 'malformed commits are dropped');
   assert.equal(find(hist, '2222222 を取り消す'), undefined, 'the first commit cannot be reverted');
@@ -690,39 +662,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   find(policyDialog(pol), '閉じる').click();
   assert.equal(policyDialog(pol), undefined); assert.equal(hist.hidden, true); assert.match(pol.policy().children[0].children[3].textContent, /取り消しました。/, 'the done line went back');
   ok('the history opens in a dialog, lists the commits, shows a diff and reverts one after a question');
-  {
-    // A change made outside Iwato: the banner, import, overwrite after a question.
-    drifted = true; await readPolicy(pol); await flush();
-    const banner = pol.policy().children[0].children[4];
-    assert.equal(banner.hidden, false); assert.match(texts(banner), /Iwato の外でポリシーが変更されました。/); assert.match(texts(banner), /版 \(7\) が、Iwato が最後に入れた版 \(1111111\)/);
-    find(banner, '取り込む').click(); await flush();
-    assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/import') && r.method === 'POST').length, 1);
-    pol.setConfirm(false); find(pol.policy().children[0].children[4], 'Iwato の版で上書き').click(); await flush();
-    assert.match(pol.confirmations.at(-1), /Iwato の外での変更は消えます/); assert.equal(pol.requests.filter((r) => r.path.endsWith('/overwrite')).length, 0);
-    pol.setConfirm(true); find(pol.policy().children[0].children[4], 'Iwato の版で上書き').click(); await flush();
-    assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/overwrite')).length, 1);
-    // What each choice does and OpenShell's versions since Iwato's; an
-    // import that removes rules asks first, naming them.
-    driftDetails = {iwatoOnly: ['agy', 'git_push'], openshellOnly: ['outside'], changed: ['git'], revisions: [
-      {version: 7, at: '2026-12-16T10:00:00Z', added: ['outside'], removed: ['agy', 'git_push'], changed: ['git']},
-      {version: 6, at: '2026-12-16T09:00:00Z', added: [], removed: [], changed: []},
-      {version: 5, at: '2026-12-16T08:00:00Z', unknown: true, added: [], removed: [], changed: []},
-      {version: 4, at: '2026-12-16T07:00:00Z', commit: shaA, base: true, added: ['agy'], removed: [], changed: []}]};
-    drifted = false; await readPolicy(pol); await flush(); drifted = true; await readPolicy(pol); await flush();
-    const shown = texts(pol.policy().children[0].children[4]);
-    for (const want of ['取り込むと消え、上書きすると戻る規則: agy, git_push', '取り込むと加わり、上書きすると消える規則: outside', '中身が違う規則 (取り込むと OpenShell の、上書きすると Iwato の中身になります): git',
-      'Iwato の版と同じ規則だった版以降の OpenShell の版 (新しい順)', 'Iwato 以外): 追加 outside / 削除 agy, git_push / 変更 git', 'Iwato 以外): ネットワークの規則は前の版と同じ', 'Iwato 以外): 前の版と比べられません',
-      'Iwato の版 1111111・Iwato の版と同じ規則): 追加 agy']) {
-      assert.ok(shown.includes(want), want + ' in ' + shown);
-    }
-    pol.setConfirm(false); find(pol.policy().children[0].children[4], '取り込む').click(); await flush();
-    assert.match(pol.confirmations.at(-1), /規則 agy, git_push が消えます/); assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/import')).length, 1);
-    pol.setConfirm(true); find(pol.policy().children[0].children[4], '取り込む').click(); await flush();
-    assert.equal(pol.requests.filter((r) => r.path.endsWith('/policy/store/import')).length, 2);
-    drifted = false; await readPolicy(pol); await flush();
-    assert.equal(pol.policy().children[0].children[4].hidden, true, 'synced: no banner');
-  }
-  ok('a drift shows a banner with what import and overwrite do, OpenShell\'s versions since Iwato\'s, and asks before an import removes rules');
   find(pol.policy().children[1].children[4], 'プリセット').click(); await flush(); await flush();
   const presetBox = () => nodes(policyDialog(pol)).find((x) => x.className === 'policy-presets');
   assert.match(texts(presetBox()), /パッケージのダウンロード/); assert.match(texts(presetBox()), /読めないプリセット bad\.yaml: field x not found/); assert.match(texts(presetBox()), /読めないプリセット odd\.yaml: 規則 r: \$\{x\} という params はありません/, 'a coded file error is worded by the page');
@@ -770,7 +709,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
   {
     // The line and the badges leave out what this page sent for approval,
-    // while it is sent and until OpenShell stops listing it as waiting.
+    // while it is sent and until the server stops listing it as waiting.
     const waits = [deferred(), deferred()]; let sent = 0; const second = {...proposal, id: 'b'.repeat(32), digest: 'e'.repeat(64), endpoints: [{...proposal.endpoints[0], host: 'pypi.org'}]};
     const env = await environment({fake: false, status: 'running'}); env.setConfirm(true);
     env.setProposalHandler((path) => path.endsWith('/approve') ? waits[sent++].promise : /\/preview$/.test(path) ? response({yaml: 'x: 1\n'}) : response({...proposalItem, pending: [proposal, second]})); await readPolicy(env);
@@ -787,8 +726,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(bar.hidden, true); assert.equal(badge().hidden, true); assert.match(texts(pendingSec(env)), /^承認待ち \(0\)\n/);
     env.setSandboxHandler(() => response({fake: false, sandboxes: [{name: 'api', status: 'running', detail: '', pending: []}]})); await env.tickPoll();
     env.setSandboxHandler(() => response({fake: false, sandboxes: [{name: 'api', status: 'running', detail: '', pending: [second]}]})); await env.tickPoll();
-    assert.equal(bar.hidden, false, 'once OpenShell stopped listing it, it counts again'); assert.equal(badge().textContent, '1');
-    ok('the line, the badge and the title leave out the proposals sent for approval until OpenShell has decided them');
+    assert.equal(bar.hidden, false, 'once the server stopped listing it, it counts again'); assert.equal(badge().textContent, '1');
+    ok('the line, the badge and the title leave out the proposals sent for approval until the server has decided them');
   }
   {
     // A batch's starting choices are the opened proposal's.
@@ -827,7 +766,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const pairReq = pair.requests.find(r => r.path === '/api/pair'); assert.equal(pairReq.method, 'POST'); assert.equal(pairReq.headers['X-CSRF-Token'], 'csrf123');
   assert.match(pair.els['pair-url'].textContent, /#token=b{64}$/); assert.equal(pair.els['pair-panel'].hidden, false); assert.equal(pair.els['pair-qr'].src, 'data:image/png;base64,iVBORw0KGgo='); assert.equal(pair.els['pair-qr'].hidden, false); pair.els['pair-close'].click(); assert.equal(pair.els['pair-qr'].hidden, true); assert.equal(pair.els['pair-url'].textContent, ''); assert.equal(pair.els['pair-panel'].hidden, true);
   ok('pairing issues a link only through an authenticated CSRF POST and can be dismissed');
-  const tabbed = await environment({fake: false, status: 'stopped'}); tabbed.setProposalHandler(() => response({...proposalItem, pending: [{...proposal, id: 'c'.repeat(32), source: 'auto', summary: '/usr/bin/curl → auto.example:443', endpoints: []}, ...proposalItem.pending]})); await readPolicy(tabbed);
+  const tabbed = await environment({fake: false, status: 'stopped'}); tabbed.setProposalHandler(() => response({...proposalItem, pending: proposalItem.pending})); await readPolicy(tabbed);
   const [termTab, policyTab, , portsTab, viewTab] = tabbed.card().children[2].children[0].children; assert.deepEqual(tabbed.card().children[2].children[0].children.map((t) => t.textContent), ['ターミナル', 'ポリシー', 'ファイル', 'ポート', '']); assert.equal(viewTab.hidden, true);
   { const views = nodes(tabbed.card()).filter((n) => n.dataset?.view); assert.deepEqual(views.map((n) => [n.textContent, n.getAttribute('role'), n.parent.className]), [['リンク', 'menuitem', 'card-menu'], ['テキスト', 'menuitem', 'card-menu'], ['ネットワークドライブ', 'menuitem', 'card-menu'], ['リソース', 'menuitem', 'card-menu']], 'the rarer views are in the ⋯ menu');
     views[2].click(); assert.equal(tabbed.card().dataset.tab, 'files'); assert.equal(viewTab.hidden, false); assert.equal(viewTab.textContent, 'ネットワークドライブ', 'the open one shows as the current tab'); assert.equal(views[2].getAttribute('aria-current'), 'true'); assert.equal(termTab.getAttribute('aria-selected'), 'false');
@@ -838,24 +777,17 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     bar.children[2].click(); assert.equal(bar.hidden, true, 'あとで hides it'); await tabbed.tickPoll(); assert.equal(bar.hidden, true, 'until a new proposal arrives'); }
   ok('the tab row has the terminal, the policy, the editor and the ports; the other views open from the ⋯ menu; a line tells about waiting proposals');
   assert.equal(tabbed.card().dataset.tab, 'terminal'); assert.equal(termTab.getAttribute('aria-selected'), 'true');
-  assert.equal(policyTab.children[0].hidden, false); assert.equal(policyTab.children[0].textContent, '1', 'OpenShell\'s automatic proposals are not counted'); assert.equal(tabbed.document.title, '(1) Iwato');
+  assert.equal(policyTab.children[0].hidden, false); assert.equal(policyTab.children[0].textContent, '1'); assert.equal(tabbed.document.title, '(1) Iwato');
   { const navBadge = tabbed.els['sandbox-nav'].children.find((n) => n.className.includes('nav-sandbox')).children[2]; assert.equal(navBadge.className, 'tab-badge'); assert.equal(navBadge.hidden, false); assert.equal(navBadge.textContent, '1', 'the sidebar entry shows which sandbox waits'); assert.equal(navBadge.title, 'エージェントの提案が承認待ち: 1 件'); }
-  assert.deepEqual(pendingItems(tabbed).map((n) => n.children[1].textContent), ['エージェントの提案 · 2 回'], 'OpenShell\'s drafts are folded under the agent\'s proposals'); assert.equal(draftsToggle(tabbed).textContent, '▸ OpenShell が自動で作った下書き (1)'); assert.equal(draftsToggle(tabbed).attributes['aria-expanded'], 'false');
-  assert.match(tabbed.policy().children[0].children[1].textContent, /^ポリシーの提案が承認を待っています \(1\) · ほかに OpenShell の下書き 1 件/);
-  draftsToggle(tabbed).click(); await flush();
-  { const groups = nodes(pendingSec(tabbed)).filter((n) => n.className === 'review-layout'); const of = (g) => nodes(g).filter((n) => n.className === 'review-item').map((n) => n.children[1].textContent);
-    assert.deepEqual(groups.map(of), [['エージェントの提案 · 2 回'], ['OpenShell の自動提案 · 2 回']], 'opened, the drafts are a list of their own'); assert.match(texts(groups[1]), /auto\.example/);
-    assert.equal(groups.filter((g) => nodes(g).some((n) => n.className === 'review-detail')).length, 2, 'each list opens one'); }
-  draftsToggle(tabbed).click(); await flush();
+  assert.equal(tabbed.policy().children[0].children[1].textContent.replace(/ · .*/, ''), 'ポリシーの提案が承認を待っています (1)');
   const readsBeforeTab = proposalReads(tabbed).length; policyTab.click(); await flush(); assert.equal(tabbed.card().dataset.tab, 'policy'); assert.equal(policyTab.getAttribute('aria-selected'), 'true'); assert.equal(termTab.getAttribute('aria-selected'), 'false'); assert(proposalReads(tabbed).length > readsBeforeTab);
   assert.equal(tabbed.intervals.filter((i) => !i.cleared && i.ms !== 3000 && i.ms !== 4000 && i.ms !== 60000).length, 1, 'the policy tab follows proposals with the sandbox list (every 10 seconds) while nothing waits');
   const readsFollowing = proposalReads(tabbed).length; await tabbed.tickPoll(); assert(proposalReads(tabbed).length > readsFollowing);
   termTab.click(); assert.equal(tabbed.card().dataset.tab, 'terminal');
-  tabbed.setProposalHandler(() => response({...proposalItem, pending: [{...proposal, source: 'auto'}]})); await readPolicy(tabbed); assert.equal(policyTab.children[0].hidden, true); assert.notEqual(tabbed.policy().dataset.state, 'pending-approval', 'only automatic proposals are not the waiting state'); assert.match(tabbed.policy().children[0].children[1].textContent, /^エージェントの提案はありません · OpenShell の下書き 1 件/);
   { // Hidden, the tab follows the list's pending proposals, without reading the whole policy.
     const listWith = (pending) => () => response({fake: false, sandboxes: [{name: 'api', status: 'running', detail: '', pending}]});
     const bar = tabbed.card().children.find((n) => n.className === 'proposal-bar'); let reads = proposalReads(tabbed).length;
-    tabbed.setSandboxHandler(listWith([...proposalItem.pending, {...proposal, id: 'e'.repeat(32)}, {...proposal, id: 'f'.repeat(32), source: 'auto'}])); await tabbed.tickPoll();
+    tabbed.setSandboxHandler(listWith([...proposalItem.pending, {...proposal, id: 'e'.repeat(32)}])); await tabbed.tickPoll();
     assert.equal(policyTab.children[0].textContent, '2'); assert.equal(tabbed.document.title, '(2) Iwato'); assert.equal(bar.hidden, false, 'a new proposal brings the line back'); assert.equal(proposalReads(tabbed).length, reads);
     // 確認 opens the proposal the line names, which the tab's last read does not have yet.
     tabbed.setProposalHandler(() => response({...proposalItem, pending: [...proposalItem.pending, {...proposal, id: 'e'.repeat(32)}]}));
@@ -1261,9 +1193,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
 
   const logs = await environment({fake: false}); assert.equal(logs.els['log-button'].hidden, false); logs.els['log-panel'].hidden = true;
   logs.els['log-button'].listeners.click(); await flush();
-  assert.equal(logs.els['log-panel'].hidden, false); assert.equal(logs.els['log-text'].textContent, 'WSLc のドライバを起動しています…\nbuilding iwato-sandbox');
+  assert.equal(logs.els['log-panel'].hidden, false); assert.equal(logs.els['log-text'].textContent, 'イメージを確かめています…\nbuilding iwato-sandbox');
   const follow = [...logs.timeouts.values()].find((t) => t.ms === 2000); assert(follow, 'the open log view follows the log'); follow.fn(); await flush();
-  assert(logs.requests.some((r) => r.path === '/api/log?after=2')); assert.match(logs.els['log-text'].textContent, /gateway: <b>ready<\/b>$/, 'log lines stay literal text');
+  assert(logs.requests.some((r) => r.path === '/api/log?after=2')); assert.match(logs.els['log-text'].textContent, /runtime: <b>ready<\/b>$/, 'log lines stay literal text');
   logs.els['log-close'].listeners.click(); assert.equal(logs.els['log-panel'].hidden, true);
   ok('the log view shows what Iwato logs and follows it while open');
 
@@ -2387,7 +2319,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
 
   {
-  // Providers made before ADR 0022 (a profile of their own) are listed under their type and marked; GitHub's group says what the proxy cannot narrow; custom profiles.
+  // GitHub's group says what the proxy cannot narrow; custom profiles.
   const find = (node, pred) => { if (pred(node)) return node; for (const c of node.children) { const f = find(c, pred); if (f) return f; } return null; };
   const byText = (node, t) => find(node, (n) => n.tagName === 'button' && n.textContent === t);
   const profiles = [{id: 'iwato-github', label: 'GitHub', group: 'ソース管理', credentials: [{name: 'token', label: 'トークン'}]},
@@ -2401,20 +2333,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       return response({ok: true, id: 'my-api'});
     }
     if (path.startsWith('/api/provider-profiles/')) return response({id: 'my-api', source: 'custom', yaml: 'id: my-api\n'});
-    return response({profiles, providers: [{name: 'github-personal', profile: 'iwato-github', keys: ['GH_TOKEN'], attached: []},
-      {name: 'github-work', profile: 'iwato-github-for-github-work', legacy: 'iwato-github', keys: ['GH_TOKEN'], attached: ['api'], applying: [{sandbox: 'api', attach: true, state: 'pending'}]}]});
+    return response({profiles, providers: [{name: 'github-personal', profile: 'iwato-github', keys: ['GH_TOKEN'], attached: []}]});
   };
   const pv = await environment({fake: false, status: 'running'}); pv.setProviderHandler(handler);
   pv.els['provider-button'].listeners.click(); await flush();
   const group = pv.els['provider-list'].children[0];
-  const [, personal, , work] = group.children;
   const limit = group.children.at(-1);
   assert.match(limit.textContent, /GraphQL の引数と push するブランチを絞れません/);
-  assert.equal(personal.children[0].children.length, 2, 'a current provider has no mark');
-  assert.match(work.children[0].children[2].textContent, /追加し直してください/);
-  assert.match(work.children[0].children[3].textContent, /api: .*反映待ち/);
-  assert.ok(byText(personal, '値を変更')); assert.equal(byText(work, '値を変更'), null, 'a provider made before keeps its values');
-  ok('a provider made before ADR 0022 is marked, under its type; GitHub notes what the proxy cannot narrow');
+  ok('GitHub notes what the proxy cannot narrow');
   const box = pv.els['provider-yaml'];
 
   // Custom profiles: added as YAML (refusals inline), edited from the selector.
@@ -2563,17 +2489,17 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
 
   {
-  // OpenShell refused the configuration: the start ends with its reason, and the card shows it whole.
-  const reason = "OpenShell がサンドボックスの設定を受け付けません: credentialed endpoint 'api.anthropic.com:443' in rule 'allow_api_anthropic_com_443' uses L4-only";
+  // The start failed: it ends with its reason, and the card shows it whole.
+  const reason = 'イメージ ghcr.io/x/y を取得できません: manifest unknown';
   const ff = await environment({fake: false, status: 'stopped'});
   ff.setStartHandler(() => { ff.sandbox.status = 'error'; ff.sandbox.detail = reason; return response({error: reason}, 500); });
   ff.buttons()[0].click(); await flush();
-  assert.match(ff.card().children[6].children[0].textContent, /^起動できませんでした: OpenShell がサンドボックスの設定を受け付けません/);
+  assert.match(ff.card().children[6].children[0].textContent, /^起動できませんでした: イメージ ghcr\.io\/x\/y を取得できません/);
   assert.equal(ff.card().children[1].textContent, reason, 'the card shows the reason once the start failed');
   assert.equal(ff.card().children[1].dataset.state, 'error');
   assert.equal(ff.card().children[0].children[1].textContent, 'エラー');
   assert.equal(ff.buttons()[0].disabled, false, 'the owner can start again after fixing it');
-  ok('a start OpenShell refuses ends with its reason, shown on the card');
+  ok('a failed start ends with its reason, shown on the card');
   }
 
   {
@@ -2586,11 +2512,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(st.disabled, true); assert.equal(st.textContent, '起動中…');
   assert.equal(stop.disabled, false); assert.equal(stop.textContent, '起動を中止');
   assert.equal(other.card().children[1].textContent, 'Pulling image');
-  other.setStopHandler(() => response({ok: true, canceled: true, detail: '起動を待つのをやめました。OpenShell は準備中のサンドボックスを止められません。'}));
+  other.setStopHandler(() => { other.sandbox.status = 'stopped'; return response({ok: true}); });
   other.setConfirm(true); stop.click(); await flush();
   assert.match(other.confirmations.at(-1), /起動を中止しますか/);
   assert(other.requests.some((r) => r.path === '/api/sandboxes/api/stop' && r.method === 'POST'));
-  assert.match(other.card().children[6].children[0].textContent, /^起動を待つのをやめました/);
+  assert.equal(other.card().children[0].children[1].textContent, '停止中');
   ok('a start in progress elsewhere shows 起動中; 起動を中止 gives it up');
   }
 
@@ -2599,20 +2525,19 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const own = await environment({fake: false, status: 'stopped'});
   const pending = deferred();
   own.setStartHandler(() => pending.promise);
-  own.setStopHandler(() => { pending.resolve(response({error: '起動を待つのをやめました'}, 500)); return response({ok: true, canceled: true, detail: '起動を待つのをやめました。'}); });
+  own.setStopHandler(() => { pending.resolve(response({error: '起動を待つのをやめました'}, 500)); return response({ok: true}); });
   const [st, stop] = own.buttons();
   st.click(); await flush();
   assert.equal(stop.disabled, false); assert.equal(stop.textContent, '起動を中止'); assert.equal(own.buttons()[4].disabled, false, 'delete stays available');
   own.setConfirm(true); stop.click(); await flush();
-  assert.equal(own.card().children[6].children[0].textContent, '起動を待つのをやめました。');
+  assert.equal(own.card().children[6].hidden, true);
   assert.equal(st.disabled, false); assert.equal(st.textContent, '起動');
   ok('giving up this page\'s own start shows no start error');
   }
 
   {
-  // The three lists, all from OpenShell: waiting (source, count, times,
-  // intent), the effective policy (a provider's rule read-only, rules from
-  // proposals undone proposal by proposal, by hand taken out), an approved
+  // The three lists: waiting (time, intent), the policy (rules from
+  // proposals undone, by hand taken out), an approved
   // proposal without its rule, and the rejected ones (newest 10, then more).
   const nodes = (n) => [n, ...n.children.flatMap(nodes)];
   const texts = (n) => nodes(n).map((x) => x.textContent).filter(Boolean).join('\n');
@@ -2622,68 +2547,61 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // today's (shown as HH:MM) whenever the tests run.
   const noon = new Date(); noon.setHours(12, 0, 0, 0);
   const now = Math.floor(noon.getTime() / 1000);
-  const rejected = Array.from({length: 12}, (_, i) => ({id: String(i + 10).repeat(16), digest: String(i % 10).repeat(64), state: 'rejected', source: 'auto', summary: 'r' + i, binaries: ['/usr/bin/curl'], endpoints: [{host: 'r' + i + '.example', ports: [443]}], decidedAt: now - 1800 * (i + 1), lastSeen: now - 60, hits: 3, hitsAfter: i === 0 ? 2 : -1, seenAfter: i === 0, auto: i === 1 ? 'covered' : ''}));
+  const rejected = Array.from({length: 12}, (_, i) => ({id: String(i + 10).repeat(16), digest: String(i % 10).repeat(64), state: 'rejected', summary: 'r' + i, binaries: ['/usr/bin/curl'], endpoints: [{host: 'r' + i + '.example', ports: [443]}], decidedAt: now - 1800 * (i + 1)}));
   const data = {available: true, changes: [],
-    pending: [{id: id('a'), state: 'pending-approval', source: 'agent', intent: 'clone <b>iwato</b>', summary: 's', rule: 'allow_github_com_443', hits: 3, firstSeen: now - 240, lastSeen: now - 60, binaries: ['/usr/lib/git-core/git-remote-http'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest'}], rules: [{method: 'GET', path: '/'}]},
-      {id: id('b'), state: 'pending-approval', source: 'auto', intent: 'ignored? no: shown only for agents', summary: 's2', hits: 37, firstSeen: now - 9000, lastSeen: now - 30, binaries: ['/sandbox/claude'], endpoints: [{host: 'http-intake.logs.example', ports: [443]}]}],
+    pending: [{id: id('a'), state: 'pending-approval', intent: 'clone <b>iwato</b>', summary: 's', rule: 'allow_github_com_443', createdAt: now - 240, binaries: ['/usr/lib/git-core/git-remote-http'], endpoints: [{host: 'github.com', ports: [443], protocol: 'rest'}], rules: [{method: 'GET', path: '/'}]},
+      {id: id('b'), state: 'pending-approval', summary: 's2', createdAt: now - 9000, binaries: ['/sandbox/claude'], endpoints: [{host: 'http-intake.logs.example', ports: [443]}]}],
     rejected,
-    unlinked: [{id: id('c'), state: 'approved', source: 'auto', summary: 'm', rule: 'allow_mise', binaries: ['/usr/local/bin/mise'], endpoints: [{host: 'mise.jdx.dev', ports: [443]}], decidedAt: now - 86400 * 3, ruleExists: false}],
-    policy: {version: 23, active: 23, loaded: true, rules: [
+    unlinked: [{id: id('c'), state: 'approved', summary: 'm', rule: 'allow_mise', binaries: ['/usr/local/bin/mise'], endpoints: [{host: 'mise.jdx.dev', ports: [443]}], decidedAt: now - 86400 * 3}],
+    policy: {version: 23, rules: [
       {name: 'allow_api', source: 'proposal', binaries: ['/usr/bin/gh', '/usr/bin/git'], endpoints: [{host: 'api.github.com', ports: [443]}],
-        chunks: [{id: id('d'), binary: '/usr/bin/gh', binaries: ['/usr/bin/gh'], source: 'agent', intent: 'PR を見る', decidedAt: now - 86400 * 2, removesRule: false}, {id: id('e'), binary: '/usr/bin/git', binaries: ['/usr/bin/git'], source: 'auto', decidedAt: now - 86400, removesRule: false}]},
+        chunk: {id: id('d'), intent: 'PR を見る', decidedAt: now - 86400 * 2}},
       {name: 'allow_npm', source: 'proposal', binaries: ['/n/*/bin/node'], endpoints: [{host: 'registry.npmjs.org', ports: [443]}, {host: 'npm.pkg.github.com', ports: [443]}],
-        chunks: [{id: id('f'), binary: '/n/22/bin/node', binaries: ['/n/*/bin/node'], source: 'auto', decidedAt: now - 300, removesRule: true, drops: ['npm.pkg.github.com:443']}]},
-      {name: 'allow_pypi', source: 'hand', binaries: ['/usr/bin/python3.*'], endpoints: [{host: 'pypi.org', ports: [443]}]},
-      {name: '_provider_github_personal', source: 'provider', provider: {name: 'github-personal', profile: 'iwato-github', label: 'GitHub'}, binaries: ['/usr/bin/gh', '/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443], path: '/**', inspect: 'rest', enforcement: 'enforce', rules: [{method: 'GET', path: '**'}]}, {host: 'api.github.com', ports: [443]}]}]}};
+        chunk: {id: id('f'), decidedAt: now - 300, drops: ['npm.pkg.github.com:443']}},
+      {name: 'allow_pypi', source: 'hand', binaries: ['/usr/bin/python3.*'], endpoints: [{host: 'pypi.org', ports: [443]}]}]}};
   const lists = await environment({fake: false, status: 'running'});
   vm.runInContext(`(() => { const D = Date, at = ${noon.getTime()}; globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(at); } static now() { return at; } }; })()`, lists.context);
   lists.setProposalHandler((path) => /\/proposals\/[a-z]+$/.test(path) ? response({ok: true}) : response(data));
   await readPolicy(lists);
   const [pend, cur, rej] = [1, 4, 5].map((i) => lists.policy().children[1].children[i]);
-  nodes(pend).find((n) => n.className === 'button policy-drafts-toggle').click(); await flush();
   const items = nodes(pend).filter((n) => n.className === 'review-item');
   const opened = nodes(pend).find((n) => n.className === 'review-detail');
-  assert.match(texts(pend), /^承認待ち \(1\)/); assert.match(texts(pend), /\n▾ OpenShell が自動で作った下書き \(1\)\n/);
-  assert.match(texts(items[0]), /^github\.com\nエージェントの提案 · 3 回/);
-  assert.match(texts(opened), /\/usr\/lib\/git-core\/git-remote-http \(参考/); assert.match(texts(opened), /3 回 · 初回 \d\d:\d\d · 最後 \d\d:\d\d/); assert.match(texts(opened), /clone <b>iwato<\/b>/);
-  assert.match(texts(items[1]), /OpenShell の自動提案 · 37 回/);
-  ok('waiting proposals show the source, OpenShell\'s count and times, and the agent\'s intent as literal text');
+  assert.match(texts(pend), /^承認待ち \(2\)/);
+  assert.match(texts(items[0]), /^github\.com\nclone <b>iwato<\/b>/);
+  assert.match(texts(opened), /\/usr\/lib\/git-core\/git-remote-http \(参考/); assert.match(texts(opened), /依頼された時刻\n(?:.*\n)?\d\d:\d\d/); assert.match(texts(opened), /clone <b>iwato<\/b>/);
+  assert.match(texts(items[1]), /^http-intake\.logs\.example\n\d\d:\d\d/);
+  ok('waiting proposals show when they were made and the agent\'s intent as literal text');
   const rule = (name) => cur.children.find((n) => n.className === 'policy-rule' && n.children[0].children[0].children[0].textContent === name);
-  // A provider's rule: labelled, read-only.
-  const prov = rule('_provider_github_personal');
-  assert.match(texts(prov), /プロバイダー github-personal \(GitHub\)/); assert.match(texts(prov), /外すにはプロバイダーを外す/); assert.match(texts(prov), /github\.com:443 \/\*\* · 検査 \(遮断\)/);
-  assert(!nodes(prov).some((n) => n.tagName === 'button' && !['開く'].includes(n.textContent)), 'a provider rule has no edit buttons');
   // From proposals: no 外す, one 取り消す per proposal; the approved glob.
   const api = rule('allow_api');
   assert.equal(find(api, '外す'), undefined); assert.equal(find(api, '規則「allow_api」を外す'), undefined);
-  assert.match(texts(api), /提案から\n\/usr\/bin\/gh 「PR を見る」 · \d\d\/\d\d \d\d:\d\d 承認/);
-  assert.equal(find(api, 'プログラム /usr/bin/gh を外す'), undefined, 'a proposal\'s program comes out with 取り消す only');
+  assert.match(texts(api), /提案から\n「PR を見る」 · \d\d\/\d\d \d\d:\d\d 承認/);
   assert.match(texts(rule('allow_npm')), /\/n\/\*\/bin\/node/);
   assert(find(rule('allow_pypi'), '規則「allow_pypi」を外す') && /手で追加/.test(texts(rule('allow_pypi'))), 'by hand: 外す as before');
-  lists.setConfirm(false); find(api, '提案 /usr/bin/gh を取り消す').click(); await flush();
+  lists.setConfirm(false); find(api, '規則「allow_api」の提案を取り消す').click(); await flush();
   assert.equal(lists.requests.filter((r) => r.path.endsWith('/proposals/undo')).length, 0, 'undoing asks first');
-  assert.match(lists.confirmations.at(-1), /承認待ちに戻ります。\n規則からプログラム \/usr\/bin\/gh が外れます/); assert.doesNotMatch(lists.confirmations.at(-1), /規則ごと/);
+  assert.match(lists.confirmations.at(-1), /承認待ちに戻ります。$/);
   lists.setConfirm(true);
-  find(rule('allow_npm'), '提案 /n/22/bin/node を取り消す').click(); await flush();
+  find(rule('allow_npm'), '規則「allow_npm」の提案を取り消す').click(); await flush();
   const asked = lists.confirmations.at(-1);
-  assert.doesNotMatch(asked, /プログラム .* が外れます/); assert.match(asked, /規則ごと消えます/); assert.match(asked, /一緒に消えます: npm\.pkg\.github\.com:443/);
+  assert.match(asked, /一緒に消えます: npm\.pkg\.github\.com:443/);
   const undo = lists.requests.filter((r) => r.path === '/api/sandboxes/api/proposals/undo');
   assert.equal(undo.length, 1); assert.deepEqual(JSON.parse(undo[0].body), {requestId: id('f')}); assert.equal(undo[0].headers['X-CSRF-Token'], 'csrf123');
   assert.match(lists.policy().children[0].children[3].textContent, /取り消しました。提案は承認待ちに戻りました/);
-  ok('the policy labels provider rules read-only, undoes a proposal (listing the endpoints that go with the rule), and takes out rules by hand');
+  ok('the policy undoes a proposal (listing the endpoints that go with the rule), and takes out rules by hand');
   // Approved without its rule: put back and undone.
   const cur2 = lists.policy().children[1].children[4];
   const unl = cur2.children.find((n) => n.className === 'policy-rule policy-unlinked');
-  assert.match(texts(unl), /allow_mise — 規則がありません/); assert.match(texts(unl), /このままだと同じ通信の提案は OpenShell から出ません/);
+  assert.match(texts(unl), /allow_mise — 規則がありません/); assert.match(texts(unl), /このままだと同じ提案はもう出ません/);
   find(unl, '規則を戻して取り消す').click(); await flush();
   assert.match(lists.confirmations.at(-1), /規則「allow_mise」を戻してから取り消し/);
   assert.deepEqual(JSON.parse(lists.requests.filter((r) => r.path === '/api/sandboxes/api/proposals/restore')[0].body), {requestId: id('c')});
   assert.match(texts(lists.policy().children[1].children[4]), /規則なし 1/, 'the folded header counts it');
   ok('an approved proposal without its rule offers to put the rule back and undo');
-  // Rejected: newest 10, then the rest; hits since; OpenShell's own.
+  // Rejected: newest 10, then the rest.
   const rejItems = () => lists.policy().children[1].children[5].children.filter((n) => n.className === 'proposal-item');
   assert.equal(rejItems().length, 10); assert.match(texts(lists.policy().children[1].children[5]), /^却下した提案 \(12\)/);
-  assert.match(texts(rejItems()[0]), /に却下 · 却下後も 2 回、最後は \d\d:\d\d/); assert.match(texts(rejItems()[1]), /OpenShell が自動で却下 \(承認済みの提案と同じ宛先\)/); assert.doesNotMatch(texts(rejItems()[2]), /却下後も/);
+  assert.match(texts(rejItems()[0]), /に却下/);
   find(lists.policy().children[1].children[5], 'もっと見る (ほか 2 件)').click(); await flush();
   assert.equal(rejItems().length, 12);
   find(rejItems()[0], '承認する').click(); await flush();
@@ -2692,13 +2610,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   find(rejItems()[0], '承認').click(); await flush();
   const appr = lists.requests.filter((r) => r.path === '/api/sandboxes/api/proposals/approve');
   assert.deepEqual(JSON.parse(appr.at(-1).body), {requestId: rejected[0].id, digest: rejected[0].digest, scope: {}});
-  ok('the rejected list shows the newest 10 then more, the hits since, OpenShell\'s own rejections, and approves as proposed');
+  ok('the rejected list shows the newest 10 then more, and approves as proposed');
   }
 
   {
   // A stopped (or failed) sandbox keeps its policy tab: the policy can be fixed before starting.
   const pol = await environment({fake: false, status: 'stopped'});
-  pol.setProposalHandler(() => response({available: true, pending: [], recent: [], policy: {version: 3, loaded: true, rules: [{name: 'allow_api_anthropic_com_443', binaries: [], endpoints: [{host: 'api.anthropic.com', ports: [443]}]}]}}));
+  pol.setProposalHandler(() => response({available: true, pending: [], recent: [], policy: {version: 3, rules: [{name: 'allow_api_anthropic_com_443', binaries: [], endpoints: [{host: 'api.anthropic.com', ports: [443]}]}]}}));
   assert.equal(pol.card().dataset.created, 'true'); assert.equal(pol.card().dataset.collapsed, 'true');
   const tabs = pol.card().children[2].children[0].children;
   assert.equal(tabs[1].disabled, false); assert.equal(nodes(pol.card()).find((n) => n.dataset?.view === 'links').disabled, true, 'links need a running terminal');
@@ -2716,35 +2634,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
 
   {
-  // An approval or edit shows 反映待ち until the sandbox loads its revision, then 反映済み.
+  // An approval or edit shows 反映済み on its rule for a few seconds, and on the header when its rule is gone.
   const ap = await environment({fake: false, status: 'running'});
   const nodes = (n) => [n, ...n.children.flatMap(nodes)];
-  let policy = {version: 6, active: 4, loaded: false, rules: [{name: 'github', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443]}]}]};
-  const changes = [{version: 5, kind: 'approve', rule: 'github', summary: '/usr/bin/git → github.com:443'}, {version: 6, kind: 'edit', rule: 'gone'}];
-  ap.setProposalHandler(() => response({available: true, pending: [], recent: [{decision: 'approved', host: 'github.com', summary: '/usr/bin/git → github.com:443', at: 9}], policy, changes}));
-  const badges = () => { const all = []; const walk = (n) => { if (n.className === 'apply-badge') all.push(n); n.children.forEach(walk); }; walk(ap.policy()); return all; };
+  const policy = {version: 6, rules: [{name: 'github', binaries: ['/usr/bin/git'], endpoints: [{host: 'github.com', ports: [443]}]}]};
+  let changes = [{version: 5, kind: 'approve', rule: 'github', summary: '/usr/bin/git → github.com:443'}, {version: 6, kind: 'edit', rule: 'gone'}];
+  ap.setProposalHandler(() => response({available: true, pending: [], recent: [], policy, changes}));
+  const badges = () => nodes(ap.policy()).filter((n) => n.className === 'apply-badge').map((b) => [b.parent.className, b.textContent]);
   ap.card().children[2].children[0].children[1].click(); await flush();
-  assert.deepEqual(badges().map((b) => [b.parent.className, b.textContent, b.dataset.state]), [
-    ['panel-meta', '変更済み · 反映待ち', 'pending'], ['policy-rule-title', '承認済み · 反映待ち', 'pending']]);
-  assert.equal(nodes(ap.policy()).find((n) => n.className === 'panel-meta policy-counts').textContent, '反映待ち 2', 'the folded list says what waits');
-  const live = () => ap.intervals.filter((i) => !i.cleared && i.ms === 2000).map((i) => i.ms);
-  assert.deepEqual(live(), [2000], 'the tab polls every 2 seconds while a change waits');
-  policy = {...policy, active: 6, loaded: true};
-  await ap.intervals.find((i) => !i.cleared && i.ms === 2000).fn(); await flush();
-  assert.deepEqual(badges().map((b) => [b.textContent, b.dataset.state]), [['反映済み', 'applied'], ['反映済み', 'applied']]);
-  assert.deepEqual(live(), [], 'and with the sandbox list once it is loaded');
-  policy = {...policy, active: 4, loaded: false, loadError: 'invalid rule'};
-  await ap.tickPoll();
-  assert.equal(badges()[0].textContent, '反映できませんでした: invalid rule'); assert.equal(badges()[0].dataset.state, 'failed');
-  policy = {...policy, loadError: ''}; ap.sandbox.status = 'stopped';
-  await ap.tickPoll();
-  assert.equal(badges()[1].textContent, '承認済み · 起動時に反映'); assert.match(texts(ap.policy().children[1].children[4]), /版 6 · 起動時に反映/);
-  assert.deepEqual(live(), [], 'a stopped sandbox loads it when it starts: no faster polling');
-  ok('a change shows 反映待ち until the sandbox loads it, then 反映済み; 起動時に反映 while stopped; the load error');
+  assert.deepEqual(badges(), [['panel-meta', '反映済み'], ['policy-rule-title', '反映済み']]);
+  changes = []; await ap.tickPoll();
+  assert.deepEqual(badges(), []);
+  ok('a change shows 反映済み on its rule, or on the header when the rule is gone');
   }
 
   {
-  // An MCP server by its URL: connected by OAuth (no value), the gateway's refresh state, 再接続, the flow with a pasted callback.
+  // An MCP server by its URL: connected by OAuth (no value), the refresh state, 再接続, the flow with a pasted callback.
   const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); n.children.forEach((c) => walk(c, pred, out)); return out; };
   const byText = (root, t) => walk(root, (n) => n.textContent === t)[0];
   const mcpURL = 'https://mcp.atlassian.com/v2/mcp?tools=all';
@@ -2781,13 +2686,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.match(workRow.className, /provider-row-stacked/, 'its buttons go under it');
   workGuide.open = true; workGuide.listeners.toggle();
   const refreshOf = (row) => walk(row, (n) => /provider-refresh/.test(n.className))[0];
-  assert.match(refreshOf(workRow).textContent, /ゲートウェイが更新しています · 期限/); assert.equal(refreshOf(workRow).dataset.reauthorize, 'false');
+  assert.match(refreshOf(workRow).textContent, /Iwato が更新しています · 期限/); assert.equal(refreshOf(workRow).dataset.reauthorize, 'false');
   assert.match(refreshOf(ossRow).textContent, /再認可が必要です \(oauth_invalid_grant\)/); assert.equal(refreshOf(ossRow).dataset.reauthorize, 'true');
   assert.deepEqual(ossRow.children[1].children.map((b) => b.textContent), ['再接続', '削除', 'プロファイルを YAML で見る'], 'no 値を変更 for a refreshed credential');
   assert.match(ossRow.children[1].children[0].className, /button-primary/);
   assert.deepEqual(workRow.children[1].children.map((b) => b.textContent), ['今すぐ更新', '再接続', '削除', 'プロファイルを YAML で見る']);
   workRow.children[1].children[0].click(); await flush();
-  assert.equal(posts.at(-1).path, '/api/providers/atlassian-work/rotate'); assert.match(at.els['provider-status'].textContent, /atlassian-work のアクセストークンをゲートウェイが更新しました/);
+  assert.equal(posts.at(-1).path, '/api/providers/atlassian-work/rotate'); assert.match(at.els['provider-status'].textContent, /atlassian-work のアクセストークンを更新しました/);
   // The other tools: the owner allows them in a dialog (a policy proposal cannot name an MCP tool),
   // and methods beyond the core by name, one per line.
   let shown = null;
@@ -2830,12 +2735,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const paste = walk(box, (n) => n.className === 'login-form provider-paste')[0];
   paste.children[0].value = 'http://127.0.0.1:50123/callback?code=abc&state=s'; paste.listeners.submit({preventDefault() {}}); await flush();
   assert.deepEqual(posts.at(-1).body, {url: 'http://127.0.0.1:50123/callback?code=abc&state=s'}); assert.equal(paste.children[0].value, '', 'the pasted URL is cleared');
-  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /ゲートウェイに渡しています/);
+  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /トークンを受け取っています/);
   // The page polls until the flow ends; done shows the tools and the sandbox-side command.
   flow = {...flow, status: 'done', message: '接続しました。', refresh: {status: 'refreshed', expiresAt: '2026-10-08T05:00:00Z'}, server: server('atlassian-new')};
   const listed = at.requests.filter((r) => r.path === '/api/providers').length;
   const poll = [...at.timeouts.entries()].find(([, t]) => t.ms === 1500); assert.ok(poll, 'polls the flow'); at.timeouts.delete(poll[0]); poll[1].fn(); await flush();
-  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^接続しました。ゲートウェイが更新しています/);
+  assert.match(walk(box, (n) => /provider-oauth-status/.test(n.className))[0].textContent, /^接続しました。Iwato が更新しています/);
   const tools = walk(box, (n) => n.className === 'provider-mcp-tools')[0];
   assert.equal(tools.children[1].textContent, 'ツール: 2 個のうち 1 個を許可', 'its tools counted, not listed'); assert.match(tools.children[2].textContent, /「許可するツールを選ぶ」で変えられます/);
   assert.equal(walk(box, (n) => n.className === 'provider-guide-command')[0].textContent, guideOf('atlassian-new'));
@@ -2914,34 +2819,6 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   }
 
   {
-  // Attach answers at once; the card's panel shows 反映待ち until the running sandbox applied it, and a failure with its reason.
-  const profiles = [{id: 'iwato-claude', label: 'Claude Code', note: '', credentials: [{name: 'oauth_token', label: 't'}]}, {id: 'iwato-github', label: 'GitHub', note: '', credentials: [{name: 'token', label: 't'}]}];
-  let applying = [{sandbox: 'api', attach: true, state: 'pending'}];
-  let ghApplying = [{sandbox: 'api', attach: false, state: 'failed', reason: 'supervisor_rejected'}];
-  const handler = (path, opt) => {
-    if (opt?.method === 'POST') return response({ok: true, restart: true});
-    return response({profiles, providers: [{name: 'claude', profile: 'iwato-claude', keys: ['CLAUDE_CODE_OAUTH_TOKEN'], attached: ['api'], applying}, {name: 'github-work', profile: 'iwato-github', keys: ['GH_TOKEN'], attached: [], applying: ghApplying}]});
-  };
-  const ap = await environment({fake: false, status: 'running'}); ap.setProviderHandler(handler);
-  const menuItem = (card, key) => { let found; const w = (n) => { if (n.dataset?.action === key) found = n; n.children.forEach(w); }; w(card); return found; };
-  menuItem(ap.card(), 'providers').click(); await flush();
-  const list = () => ap.side('provider-panel').children[5];
-  const claudeRow = () => list().children[0].children[1];
-  assert.equal(claudeRow().children[0].children[0].children[0].textContent, '反映待ち');
-  const ghRow = list().children[1].children[1];
-  assert.match(ghRow.children[0].children[2].textContent, /外す変更をサンドボックスが反映できませんでした \(failed, supervisor_rejected\)/); assert.equal(ghRow.children[0].children[2].dataset.state, 'failed');
-  const timer = [...ap.timeouts.entries()].find(([, t]) => t.ms === 3000); assert.ok(timer, 'looks again while a change is pending');
-  applying = []; ap.timeouts.delete(timer[0]); timer[1].fn(); await flush();
-  assert.equal(claudeRow().children[0].children[0].children.length, 0, '反映待ち goes once applied');
-  assert.equal([...ap.timeouts.values()].filter((t) => t.ms === 3000).length, 0, 'no more polling');
-  // The global panel names the sandbox.
-  ap.els['provider-button'].listeners.click(); await flush();
-  const gh = ap.els['provider-list'].children[1].children[1];
-  assert.match(gh.children[0].children[2].textContent, /^api: 外す変更をサンドボックスが反映できませんでした/);
-  ok('反映待ち on the card until the sandbox applies a change; a failure keeps its reason');
-  }
-
-  {
   // A rule that would carry the credential uninspected: the attach is refused with the rules named; the fix removes them and attaches.
   const profiles = [{id: 'iwato-claude', label: 'Claude Code', note: '', credentials: [{name: 'oauth_token', label: 't'}]}];
   let attached = []; let conflict = true; const posts = [];
@@ -2954,7 +2831,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       }
       if (path.endsWith('/providers/fix')) { conflict = false; return response({ok: true, removed: []}); }
     }
-    return response({profiles, providers: [{name: 'claude', profile: 'iwato-claude', keys: ['CLAUDE_CODE_OAUTH_TOKEN'], attached, applying: []}]});
+    return response({profiles, providers: [{name: 'claude', profile: 'iwato-claude', keys: ['CLAUDE_CODE_OAUTH_TOKEN'], attached}]});
   };
   const cf = await environment({fake: false, status: 'running'}); cf.setProviderHandler(handler);
   const menuItem = (card, key) => { let found; const w = (n) => { if (n.dataset?.action === key) found = n; n.children.forEach(w); }; w(card); return found; };
@@ -2971,22 +2848,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
 
   {
   // An endpoint the provider's rule would make ambiguous: named with what
-  // differs and what it allows now; switched to enforce as is, or removed.
+  // differs and what it allows; the fix removes it.
   const profiles = [{id: 'iwato-github', label: 'GitHub', note: '', credentials: [{name: 'token', label: 't'}]}];
   let attached = []; let conflict = true; const posts = [];
-  const amb = {rule: 'gh', endpoint: 'api.github.com:443', with: '_provider_github_personal', withProvider: {name: 'github-personal', label: 'GitHub'}, details: ['検査のモード: gh は 監査 (audit)、_provider_github_personal は 遮断 (enforce)'],
-    host: 'api.github.com', endpointPorts: [443], binaries: ['/usr/bin/gh'], audited: true, fix: 'enforce', allows: [{method: 'GET', path: '/'}, {method: 'GET', path: '/**'}]};
-  let ambiguities = [amb];
+  const amb = {rule: 'gh', endpoint: 'api.github.com:443', with: 'provider_github_personal', withProvider: {name: 'github-personal', label: 'GitHub'}, details: ['検査の種類 (protocol): gh は graphql、provider_github_personal は rest'],
+    host: 'api.github.com', endpointPorts: [443], binaries: ['/usr/bin/gh'], allows: [{method: 'GET', path: '/'}, {method: 'GET', path: '/**'}]};
+  const ambiguities = [amb];
   const handler = (path, opt) => {
     if (opt?.method === 'POST') {
       posts.push([path, JSON.parse(opt.body)]);
       if (path.endsWith('/providers/attach')) {
-        if (conflict) return response({error: 'github-personal を付けると OpenShell に拒否されます…', ambiguities}, 409);
+        if (conflict) return response({error: 'github-personal は付けられません…', ambiguities}, 409);
         attached = ['api']; return response({ok: true, restart: false});
       }
       if (path.endsWith('/providers/fix')) { conflict = false; return response({ok: true}); }
     }
-    return response({profiles, providers: [{name: 'github-personal', profile: 'iwato-github', keys: ['GH_TOKEN'], attached, applying: []}]});
+    return response({profiles, providers: [{name: 'github-personal', profile: 'iwato-github', keys: ['GH_TOKEN'], attached}]});
   };
   const af = await environment({fake: false, status: 'running'}); af.setProviderHandler(handler);
   const menuItem = (card, key) => { let found; const w = (n) => { if (n.dataset?.action === key) found = n; n.children.forEach(w); }; w(card); return found; };
@@ -2994,24 +2871,16 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const panel = af.side('provider-panel'); const [, , , conflictBox, status, list] = panel.children;
   list.children[0].children[1].children[1].click(); await flush();
   assert.equal(conflictBox.hidden, false); assert.match(status.textContent, /github-personal はまだ付けていません/);
-  assert.equal(conflictBox.children[1].children[0].textContent, '規則 gh: api.github.com:443 — 検査のモード: gh は 監査 (audit)、_provider_github_personal は 遮断 (enforce) · 今の許可: GET / (ルートだけ), GET /** (すべて)');
-  assert.deepEqual(conflictBox.children[2].children.map((b) => b.textContent), ['今の許可のまま遮断に切り替えて付ける', '記録から選んで遮断に切り替える (「ポリシー」タブ)', 'この宛先を規則から外して付ける', 'やめる']);
-  conflictBox.children[2].children[0].click(); await flush();
-  assert.deepEqual(posts.map((p) => p[0].split('/').pop() + (p[1].mode ? ':' + p[1].mode : '')), ['attach', 'fix:enforce', 'attach'], 'enforce, then attach again');
-  assert.match(status.textContent, /github-personal を付けました/);
-  // Not fixable by enforcing (another protocol): only removing.
-  attached = []; conflict = true; posts.length = 0; ambiguities = [{...amb, fix: '', audited: false, details: ['検査の種類 (protocol): gh は graphql、_provider_github_personal は rest'], allows: [], access: 'read-only'}];
-  menuItem(af.card(), 'providers').click(); await flush(); menuItem(af.card(), 'providers').click(); await flush();
-  list.children[0].children[1].children[1].click(); await flush();
+  assert.equal(conflictBox.children[1].children[0].textContent, '規則 gh: api.github.com:443 — 検査の種類 (protocol): gh は graphql、provider_github_personal は rest · 今の許可: GET / (ルートだけ), GET /** (すべて)');
   assert.deepEqual(conflictBox.children[2].children.map((b) => b.textContent), ['この宛先を規則から外して付ける', 'やめる']);
-  assert.match(conflictBox.children[1].children[0].textContent, /今の許可: 読み取りだけ$/);
   conflictBox.children[2].children[0].click(); await flush();
-  assert.deepEqual(posts.map((p) => p[0].split('/').pop() + (p[1].mode ? ':' + p[1].mode : '')), ['attach', 'fix:remove', 'attach']);
-  ok('an endpoint the provider would make ambiguous is named; it is switched to enforce or removed, then the provider attached');
+  assert.deepEqual(posts.map((p) => p[0].split('/').pop()), ['attach', 'fix', 'attach'], 'fix, then attach again');
+  assert.match(status.textContent, /github-personal を付けました/);
+  ok('an endpoint the provider would make ambiguous is named; it is removed, then the provider attached');
   }
 
   {
-  // A profile as YAML: Iwato's shipped file or a gateway profile rendered, read-only, with copy; the newest request wins.
+  // A profile as YAML: Iwato's shipped file, read-only, with copy; the newest request wins.
   const profiles = [{id: 'iwato-github', label: 'GitHub', note: '', credentials: [{name: 'token', label: 'トークン'}]}];
   const provs = [{name: 'github-personal', profile: 'iwato-github', keys: ['GH_TOKEN'], attached: []}, {name: 'openai', profile: 'openai', keys: ['OPENAI_API_KEY'], attached: []}];
   const shipped = '# comment <b>kept</b>\nid: iwato-github\n';
@@ -3021,8 +2890,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     if (path.startsWith('/api/provider-profiles/')) {
       gets.push(path);
       if (path.endsWith('/iwato-github')) return response({id: 'iwato-github', source: 'iwato', file: 'profiles/iwato-github.yaml', yaml: shipped});
-      if (path.endsWith('/openai')) { pending.openai = deferred(); return pending.openai.promise.then(() => response({id: 'openai', source: 'gateway', scope: 'platform', yaml: 'id: openai\n'})); }
-      return response({error: 'ゲートウェイにプロファイル nope がありません'}, 404);
+      if (path.endsWith('/openai')) { pending.openai = deferred(); return pending.openai.promise.then(() => response({id: 'openai', source: 'custom', yaml: 'id: openai\n'})); }
+      return response({error: 'プロファイル nope がありません'}, 404);
     }
     return response({profiles, providers: provs});
   });
@@ -3039,14 +2908,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
 
   head.children[1].children[0].click(); await flush();
   assert.equal(head.children[1].children[0].textContent, 'コピーしました'); assert.deepEqual(yv.copied.at(-1), shipped);
-  // A gateway profile, then the form's button while it loads: the later answer wins.
+  // A custom profile, then the form's button while it loads: the later answer wins.
   yamlButton(otherGroup.children[1]).click(); await flush();
   assert.equal(gets.at(-1), '/api/provider-profiles/openai'); assert.equal(box.children[1].textContent, '読み込み中…');
   yv.els['provider-profile-yaml'].listeners.click(); await flush();
   pending.openai.resolve(); await flush();
   assert.equal(box.children[1].children[0].value, shipped, 'a stale answer does not replace the newer one');
   yamlButton(otherGroup.children[1]).click(); await flush(); pending.openai.resolve(); await flush();
-  assert.equal(box.children[0].children[0].children[0].dataset.source, 'gateway'); assert.equal(box.children[0].children[0].children[0].textContent, 'ゲートウェイから');
+  assert.equal(box.children[0].children[0].children[0].dataset.source, 'custom'); assert.equal(box.children[0].children[0].children[0].textContent, 'カスタム');
   assert.equal(box.children[1].children[0].value, 'id: openai\n');
   // Errors are text; closing empties the box, as does closing the panel.
   provs.push({name: 'gone', profile: 'nope', keys: [], attached: []});
@@ -3054,9 +2923,9 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   yv.els['provider-button'].listeners.click(); await flush();
   const gone = yv.els['provider-list'].children[1].children.find((n) => n.children?.[0]?.children?.[0]?.textContent === 'gone');
   yamlButton(gone).click(); await flush();
-  assert.match(box.children[1].textContent, /YAML を取得できません: ゲートウェイにプロファイル nope がありません/);
+  assert.match(box.children[1].textContent, /YAML を取得できません: プロファイル nope がありません/);
   box.children[0].children[1].children[0].click(); assert.equal(box.hidden, true);
-  ok('a profile is shown as YAML: the shipped file or the gateway rendering, marked, with copy');
+  ok('a profile is shown as YAML: the shipped file or a custom one, marked, with copy');
   }
 
 
@@ -3137,7 +3006,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.deepEqual(crumbs(q), ['~', 'work']);
     assert.equal(q.rootNote.hidden, true);
     q.dispose();
-    // Without the daemon (OpenShell's SFTP): the server's note, no editor.
+    // Without the daemon: the server's note, no editor.
     rootAnswer = Object.assign(new Error('このサンドボックスでは「ファイル」を使えません。標準イメージで作り直すと使えます'), {code: 'editor_recreate', status: 409});
     const r = new Panel({name: 'other', status: 'running'});
     r.show(); await flush();
@@ -3940,24 +3809,22 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(titleOf('claude', 'Claude Code'), 'Claude Code');
   ok('agents.js: the agent by its program, its name out of its title');
 
-  // web/refusals.js: OpenShell's refusals worded from the server's codes and pairs, as the server words them in Japanese.
+  // web/refusals.js: the policy's refusals worded from the server's codes and pairs, as the server words them in Japanese.
   const load = (languages) => { const box = {window: {}, navigator: {languages}}; vm.runInNewContext(i18nSource, box); vm.runInNewContext(refusalsSource, box); return box.window.IwatoRefusals; };
   const J = load(['ja']), E = load(['en']);
-  const a = {rule: '_provider_github', provider: {name: 'github', label: 'GitHub', profile: 'iwato-github'}, with: 'allow_x', endpoint: 'api.github.com:443', diffs: [{field: 'enforcement', value: 'enforce', withValue: 'audit'}], details: ['サーバーの文'], fix: ''};
-  assert.equal(J.message('ambiguous_edit', null, {ambiguities: [a]}, 'x'), 'この変更は OpenShell に拒否されます: api.github.com:443 で プロバイダー github (GitHub) の規則 _provider_github と 規則 allow_x の設定が食い違います (検査のモード: _provider_github は 遮断 (enforce)、allow_x は 監査 (audit))。OpenShell は、同じ宛先 (ホスト・ポート・パス) に当たる規則どうしで、検査のしかたがそろっていることを求めます (network endpoint ambiguity)。プロバイダーの規則は変えられないので、検査のモードを 遮断 (enforce) にそろえてください。プロバイダーのプログラムには、プロバイダーの規則が既に許可しています。');
-  assert.equal(E.message('ambiguous_edit', null, {ambiguities: [a]}, 'x'), 'OpenShell would refuse this change: at api.github.com:443, rule _provider_github of provider github (GitHub) and rule allow_x disagree (Mode: enforce in _provider_github, audit in allow_x). OpenShell requires rules for the same destination (host, port, path) to inspect it the same way (network endpoint ambiguity). The provider\'s rule cannot change: set Mode to enforce. The provider\'s rule already allows the provider\'s programs.');
+  const a = {rule: 'provider_github', provider: {name: 'github', label: 'GitHub', profile: 'iwato-github'}, with: 'allow_x', endpoint: 'api.github.com:443', diffs: [{field: 'protocol', value: 'rest', withValue: 'graphql'}], details: ['サーバーの文'], fix: ''};
+  assert.equal(J.message('ambiguous_edit', null, {ambiguities: [a]}, 'x'), 'この変更はできません: api.github.com:443 で プロバイダー github (GitHub) の規則 provider_github と 規則 allow_x の設定が食い違います (検査の種類 (protocol): provider_github は rest、allow_x は graphql)。同じ宛先 (ホスト・ポート・パス) に当たる規則どうしは、検査のしかたをそろえる必要があります。プロバイダーの規則は変えられないので、検査の種類 (protocol)を rest にそろえてください。プロバイダーのプログラムには、プロバイダーの規則が既に許可しています。');
+  assert.equal(E.message('ambiguous_edit', null, {ambiguities: [a]}, 'x'), 'This change cannot be made: at api.github.com:443, rule provider_github of provider github (GitHub) and rule allow_x disagree (Inspection (protocol): rest in provider_github, graphql in allow_x). Rules for the same destination (host, port, path) have to inspect it the same way. The provider\'s rule cannot change: set Inspection (protocol) to rest. The provider\'s rule already allows the provider\'s programs.');
   assert.match(E.message('ambiguous_approve', null, {ambiguities: [a]}, 'x'), /change what it allows, or reject this proposal\.$/);
   assert.equal(J.message('ambiguous_edit', null, {ambiguities: []}, 'サーバーの文'), 'サーバーの文', 'without the pairs, the server\'s text');
-  assert.equal(J.message('provider_fix_remove_failed', {rule: 'r', host: 'h', detail: 'raw'}, {gateway: [a]}, 'x'), '規則 r の h を外せませんでした: OpenShell が拒否しました: api.github.com:443 で プロバイダー github (GitHub) の規則 _provider_github と 規則 allow_x の設定が食い違います (検査のモード: _provider_github は 遮断 (enforce)、allow_x は 監査 (audit))。同じ宛先 (ホスト・ポート・パス) に当たる規則どうしで、検査のしかたがそろっている必要があります。承認一覧で、プロバイダーではない方の規則の宛先をもう一方に合わせる (監査なら「遮断に切り替え」) か、外してください。', 'the gateway\'s refusal as the detail');
-  assert.match(E.message('gateway_ambiguous', null, {gateway: []}, 'x'), /^OpenShell refused it: rules for the same destination/);
   const c = {rule: 'allow_api', host: 'api.github.com', ports: [443], mode: 'L4-only', provider: 'gh', label: 'GitHub', profile: 'iwato-github'};
   assert.match(E.message('credential_uninspected', null, {conflicts: [c]}, 'x'), /^This would allow the destinations that get the value of gh \(GitHub\), attached to this sandbox, uninspected: rule allow_api: api\.github\.com:443 \(L4-only\)\./);
-  assert.match(E.message('provider_attach_refused', {provider: 'gh'}, {conflicts: [c], ambiguities: [a]}, 'x'), /^The policy allows .* OpenShell would refuse attaching gh: at api\.github\.com:443/);
+  assert.match(E.message('provider_attach_refused', {provider: 'gh'}, {conflicts: [c], ambiguities: [a]}, 'x'), /^The policy allows .* gh cannot be attached: at api\.github\.com:443/);
   assert.deepEqual([...J.details({...a, diffs: []})], ['サーバーの文'], 'no diffs: the server\'s details');
   assert.equal(J.unshown(['rules > 128', 'binaries > 8']), '提案どおりには承認できません。許可する条件 (メソッドとパス) が 128 個を超えています。プログラムが 8 個を超えています。却下すると、項目を減らして (パスを * や ** でまとめる、提案を分けるなど) 提案し直すようエージェントに伝えます。または「ポリシー」タブの「YAML」で規則を書いてください');
   assert.equal(E.message('proposal_unshown', {parts: ['rules > 128', 'graphql', 'protocol: websocket']}, {}, 'x'), 'This proposal cannot be approved. It has more than 128 allow rules (method and path). It has a setting Iwato cannot show (GraphQL). It has a setting Iwato cannot show (protocol: websocket). Proposing it again will not help: write the rule in YAML on the Policy tab.', 'a setting: YAML only; unknown parts raw');
   assert.match(J.unshown(['host length', 'odd > 3']), /^提案どおりには承認できません。宛先のホストかパスが長すぎて表示できません。oddが 3 個を超えています。提案し直してもらっても/);
-  ok('refusals.js: ambiguities, the gateway\'s refusal, credential conflicts and unshown proposals, in Japanese and English');
+  ok('refusals.js: ambiguities, credential conflicts and unshown proposals, in Japanese and English');
   }
   {
   // The example screens: login in the browser's language, the settings'
@@ -4011,7 +3878,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const re = await environment({fake: false, status: 'running'});
   const posts = [];
   const answer = deferred();
-  re.setResetHandler((path, opt) => { if (opt?.method === 'POST') { posts.push({body: JSON.parse(opt.body), csrf: opt.headers['X-CSRF-Token']}); return answer.promise; } return response({running: true, step: 'ゲートウェイを削除しています…', seconds: 3}); });
+  re.setResetHandler((path, opt) => { if (opt?.method === 'POST') { posts.push({body: JSON.parse(opt.body), csrf: opt.headers['X-CSRF-Token']}); return answer.promise; } return response({running: true, step: '実行環境を削除しています…', seconds: 3}); });
   re.els['settings-button'].click(); await flush();
   const body = re.els['settings-body'];
   const section = body.children.at(-1);
@@ -4020,7 +3887,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const dialog = walk(section, (n) => n.className.includes('reset-dialog'))[0];
   assert(dialog && !dialog.hidden, 'the dialog opens');
   const all = walk(dialog, () => true).map((n) => n.textContent || '').join('\n');
-  assert(/サンドボックス/.test(all) && /ゲートウェイ/.test(all) && /VHDX/.test(all) && /Iwato のプログラム/.test(all), 'what goes and what stays');
+  assert(/サンドボックス/.test(all) && /プロバイダーの認証情報/.test(all) && /VHDX/.test(all) && /Iwato のプログラム/.test(all), 'what goes and what stays');
   const kept = walk(dialog, (n) => n.className.includes('reset-kept'))[0];
   assert(/presets\//.test(kept.textContent), 'the owner\'s files stay by default');
   const owner = walk(dialog, (n) => n.type === 'checkbox')[0];
@@ -4649,10 +4516,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     return response({
       available: true, openNetwork: openNet, pending: [], rejected: [], unlinked: [], changes: [],
       policy: {
-        version: 2, active: 2, loaded: true,
+        version: 2,
         rules: openNet ? [{
-          name: 'iwato_open_network', source: 'open-network', binaries: ['/**'], presets: [], chunks: [],
-          endpoints: [{host: '', ports: [80, 443], inspect: '', enforcement: '', access: '', rules: [], deny: [], allowedIps: ['1.0.0.0/8', '2.0.0.0/7'], observed: [], denied: []}]
+          name: 'iwato_open_network', source: 'open-network', binaries: ['/**'], presets: [],
+          endpoints: [{host: '', ports: [80, 443], inspect: '', access: '', rules: [], deny: [], allowedIps: ['1.0.0.0/8', '2.0.0.0/7'], denied: []}]
         }] : []
       }
     });

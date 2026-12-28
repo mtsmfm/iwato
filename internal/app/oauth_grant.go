@@ -9,7 +9,7 @@ import (
 )
 
 // oauthGrant is what an OAuth flow (mcp_oauth_flow.go, device_flow.go,
-// code_flow.go) hands to the gateway once it has the tokens.
+// code_flow.go) hands to the runtime once it has the tokens.
 type oauthGrant struct {
 	// log prefixes the log lines ("atlassian oauth").
 	log string
@@ -18,7 +18,7 @@ type oauthGrant struct {
 	name      string
 	reconnect bool
 	// profile and key: the provider's profile and the credential the
-	// gateway refreshes; clientID the OAuth client the refresh uses, and
+	// runtime refreshes; clientID the OAuth client the refresh uses, and
 	// clientSecret its secret (empty for a public client).
 	profile, key, clientID, clientSecret string
 	// extra are the provider's other credentials (not refreshed), config
@@ -26,7 +26,7 @@ type oauthGrant struct {
 	// values.
 	extra, config, material map[string]string
 	// noRefresh is the failure without a refresh token; refreshCode and
-	// refreshHint the warning's code and what it adds when the gateway's
+	// refreshHint the warning's code and what it adds when the
 	// first refresh fails.
 	noRefresh                flowText
 	refreshCode, refreshHint string
@@ -40,8 +40,8 @@ type oauthGrant struct {
 }
 
 // handOverGrant creates the provider (or, to reconnect, replaces its
-// credential), hands the refresh token to the gateway (ConfigureRefresh)
-// and forgets it, then rotates once to see that the gateway can refresh.
+// credential), hands the refresh token to the runtime (ConfigureRefresh)
+// and forgets it, then rotates once to see that the refresh works.
 // It returns the flow's result: status (done or failed), message, warning
 // and the refresh state.
 func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTokens) (string, flowText, flowText, *RefreshView) {
@@ -70,7 +70,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 	}
 	creds := map[string]string{g.key: tokens.AccessToken}
 	maps.Copy(creds, g.extra)
-	// Iwato keeps neither: the gateway owns the grant (and rotates it).
+	// Iwato keeps neither: the runtime owns the grant (and rotates it).
 	tokens = oauthTokens{}
 	defer clear(material)
 	defer clear(creds)
@@ -78,7 +78,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 	ref := s.rt.(providerRefresher)
 	s.providerMu.Lock()
 	defer s.providerMu.Unlock()
-	// A reset ended the flow (cancelOAuthFlows): nothing goes to the fresh gateway.
+	// A reset ended the flow (cancelOAuthFlows): nothing is made afterwards.
 	if ctx.Err() != nil {
 		log.Printf("%s: %s: canceled", g.log, label)
 		return "canceled", coded("oauth_canceled", nil, "やめました。"), flowText{}, nil
@@ -105,7 +105,7 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 		}
 		if err != nil {
 			log.Printf("%s: %s: reconnect: %v", g.log, name, english(err))
-			return "failed", coded("oauth_handover_failed", map[string]any{"detail": safeCLIError(err)}, "ゲートウェイに渡せませんでした: "+safeCLIError(err)), flowText{}, nil
+			return "failed", coded("oauth_handover_failed", map[string]any{"detail": safeCLIError(err)}, "トークンを保存できませんでした: "+safeCLIError(err)), flowText{}, nil
 		}
 	} else {
 		var err error
@@ -125,13 +125,13 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 			} else {
 				undo()
 			}
-			return "failed", coded("oauth_refresh_setup_failed", map[string]any{"detail": safeCLIError(err)}, "ゲートウェイに更新を設定できませんでした: "+safeCLIError(err)), flowText{}, nil
+			return "failed", coded("oauth_refresh_setup_failed", map[string]any{"detail": safeCLIError(err)}, "トークンの更新を設定できませんでした: "+safeCLIError(err)), flowText{}, nil
 		}
 	}
 	clear(material)
 	clear(creds)
-	log.Printf("%s: %s: the gateway refreshes it now", g.log, name)
-	// One refresh right away: shows that the server takes the gateway's
+	log.Printf("%s: %s: Iwato refreshes it now", g.log, name)
+	// One refresh right away: shows that the server takes Iwato's
 	// refresh and what lifetime it grants.
 	var warning flowText
 	info, err := ref.RotateRefresh(ctx, name, g.key)
@@ -141,9 +141,9 @@ func (s *Server) handOverGrant(ctx context.Context, g oauthGrant, tokens oauthTo
 			info = st
 		}
 		state := strings.Trim(safeCode(info.Status)+" "+safeCode(info.FailureCode), " ")
-		warning = coded(g.refreshCode, map[string]any{"state": state}, "接続しましたが、ゲートウェイの最初の更新が失敗しました ("+state+")。今のアクセストークンは期限まで使えますが、その後は使えなくなります。"+g.refreshHint)
+		warning = coded(g.refreshCode, map[string]any{"state": state}, "接続しましたが、トークンの最初の更新が失敗しました ("+state+")。今のアクセストークンは期限まで使えますが、その後は使えなくなります。"+g.refreshHint)
 	} else if !info.ExpiresAt.IsZero() && !info.LastRefreshAt.IsZero() {
-		log.Printf("%s: %s: the gateway refreshed it; access token lifetime %s (the profile caps it at 8h), next refresh %s", g.log, name, info.ExpiresAt.Sub(info.LastRefreshAt).Round(time.Second), info.NextRefreshAt.Format(time.RFC3339))
+		log.Printf("%s: %s: refreshed; access token lifetime %s (the profile caps it at 8h), next refresh %s", g.log, name, info.ExpiresAt.Sub(info.LastRefreshAt).Round(time.Second), info.NextRefreshAt.Format(time.RFC3339))
 	}
 	message := coded("oauth_connected", map[string]any{"name": name}, name+" として接続しました。")
 	if g.reconnect {

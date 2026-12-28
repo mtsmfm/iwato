@@ -60,7 +60,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await open('allow_ci_tailnet_example_443');
     await open('allow_github_example_com_443');
     const shown = await current.innerText();
-    check(shown.includes('版 2') && shown.includes('GET /v1/**') && shown.includes('拒否: DELETE /v1/**') && shown.includes('api.example.com:443,8443 · 検査 (遮断)'), 'the current policy lists rules, endpoints, and methods and paths');
+    check(shown.includes('版 2') && shown.includes('GET /v1/**') && shown.includes('拒否: DELETE /v1/**') && shown.includes('api.example.com:443,8443 · 要求を検査'), 'the current policy lists rules, endpoints, and methods and paths');
     check(shown.includes('GET / (ルートだけ)') && shown.includes('拒否: DELETE /v1/**'), 'a rule on / alone says it is the root only');
     check(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the policy panel does not scroll sideways');
     const ci = rule('allow_ci_tailnet_example_443');
@@ -71,7 +71,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const pending = panel.locator('.policy-pending');
     const rejectedList = panel.locator('.policy-rejected');
     const pendingText = await pending.innerText();
-    const agentGroup = pending.locator('.review-layout[data-group=agent]');
+    const group = pending.locator('.review-layout');
     check(pendingText.startsWith('承認待ち (6)') && pendingText.includes('datadog を使う'), 'waiting: the proposals, the first opened with its intent');
     check((await panel.locator('.panel-status').innerText()).startsWith('ポリシーの提案が承認を待っています (6)') && (await card.locator('.card-tab', { hasText: 'ポリシー' }).locator('.tab-badge').innerText()) === '6', 'the status and the badge count them');
     // The GitHub provider's initial rule (ADR 0022): a rule of the policy,
@@ -79,11 +79,10 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const prov = rule('provider_github_personal');
     await open('provider_github_personal');
     const provText = await prov.innerText();
-    check((await prov.locator('.policy-src[data-source=provider-host]').innerText()) === 'トークン: github-personal' && provText.includes('api.github.com:443 /** · 検査 (遮断)'), 'the provider\'s initial rule is marked with its credential: ' + provText.slice(0, 200));
+    check((await prov.locator('.policy-src[data-source=provider-host]').innerText()) === 'トークン: github-personal' && provText.includes('api.github.com:443 /** · 要求を検査'), 'the provider\'s initial rule is marked with its credential: ' + provText.slice(0, 200));
     const ghRule = rule('allow_github_example_com_443');
-    check(await ghRule.locator('.policy-chunk').count() === 2 && await ghRule.getByRole('button', { name: '規則「allow_github_example_com_443」を外す' }).count() === 0, 'a rule from two proposals lists both, with 取り消す and no 外す');
+    check(await ghRule.locator('.policy-chunk').count() === 1 && await ghRule.getByRole('button', { name: '規則「allow_github_example_com_443」を外す' }).count() === 0, 'a rule from a proposal shows it, with 取り消す and no 外す');
     await open('allow_registry_npmjs_org_443');
-    check((await rule('allow_registry_npmjs_org_443').innerText()).includes('/sandbox/.local/share/mise/installs/node/*/bin/node'), 'a proposal approved with a glob shows it');
     const unlinked = current.locator('.policy-unlinked');
     check((await unlinked.innerText()).includes('allow_mise_versions_jdx_dev_443 — 規則がありません'), 'an approved proposal without its rule shows as a dashed row');
     const rejText = await rejectedList.innerText();
@@ -116,27 +115,29 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       await page.evaluate(() => window.scrollTo(0, 0));
     }
 
+    // A host (a regex, dots escaped) as a whole word, not a substring of
+    // another host.
+    const hostRE = (host) => new RegExp('^' + host.source + '(?![a-z0-9.-])');
+    const itemIn = (root, host) => root.locator('.review-item').filter({ has: page.locator('.review-item-host', { hasText: hostRE(host) }) });
+    const item = (host) => itemIn(pending, host);
     // Undo: the proposal goes back to waiting; the endpoint added after
     // goes with the rule.
     const dialog = page.locator('#confirm-panel');
     await rule('allow_registry_npmjs_org_443').locator('.policy-chunk').getByRole('button', { name: '取り消す' }).click();
     await dialog.waitFor();
     const undoText = await page.locator('#confirm-text').innerText();
-    check(undoText.includes('規則ごと消えます') && undoText.match(/\bnpm\.pkg\.github\.com:443\b/) !== null, 'undoing says what goes with the rule');
+    check(undoText.includes('規則は消え') && undoText.match(/\bnpm\.pkg\.github\.com:443\b/) !== null, 'undoing says what goes with the rule');
     await page.screenshot({ path: path.join(dir, 'undo-confirm.png') });
     await page.click('#confirm-ok');
-    await pending.locator('.review-item', { hasText: /^registry\.npmjs\.org/ }).waitFor();
+    await item(/registry\.npmjs\.org/).waitFor();
     check(await rule('allow_registry_npmjs_org_443').count() === 0 && (await current.locator('.panel-meta .apply-badge').first().innerText()) === '反映済み', 'the rule is gone, the proposal waits again, the policy shows 反映済み');
     // Put back and undone: approved without its rule.
     await unlinked.getByRole('button', { name: '規則を戻して取り消す' }).click();
     await dialog.waitFor();
     await page.click('#confirm-ok');
-    await pending.locator('.review-item', { hasText: /^mise-versions\.jdx\.dev/ }).waitFor();
+    await item(/mise-versions\.jdx\.dev/).waitFor();
     check(await unlinked.count() === 0 && await rule('allow_mise_versions_jdx_dev_443').count() === 0, 'the rule went back and out again: the proposal waits again');
     // A rejected proposal opens the same review; it goes as proposed.
-    // A host (a regex, dots escaped) as a whole word, not a substring of
-    // another host.
-    const hostRE = (host) => new RegExp('^' + host.source + '(?![a-z0-9.-])');
     const openRejected = async (host) => {
       const row = rejectedList.locator('.proposal-item').filter({ has: page.locator('.proposal-where', { hasText: hostRE(host) }) });
       await row.getByRole('button', { name: '承認する', exact: true }).click();
@@ -163,13 +164,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     // The opened proposal (ADR 0022): beside the list on a PC, under it on
     // a phone. What it allows, narrowed by unchecking; the host checks;
     // the rule it adds as YAML.
-    // The opened proposal of the list last used.
-    let reviewBox = agentGroup.locator('.review-detail');
-    const itemIn = (root, host) => root.locator('.review-item').filter({ hasText: hostRE(host) });
-    const item = (host) => itemIn(pending, host);
+    const reviewBox = group.locator('.review-detail');
     const openItem = async (host) => {
-      const group = await pending.locator('.review-layout').filter({ has: itemIn(page, host) }).getAttribute('data-group');
-      reviewBox = pending.locator('.review-layout[data-group=' + group + '] .review-detail');
       await item(host).click();
       await reviewBox.locator('.review-host').filter({ hasText: hostRE(host) }).waitFor();
     };
@@ -271,7 +267,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const addAnswer = page.waitForResponse((r) => r.url().endsWith('/policy/add'));
     await page.click('#confirm-ok');
     check((await addAnswer).status() === 409, 'a rule for any address where the policy limits them is refused');
-    const ambError = panel.locator('.panel-error', { hasText: 'この変更は OpenShell に拒否されます' });
+    const ambError = panel.locator('.panel-error', { hasText: 'この変更はできません' });
     await ambError.waitFor();
     const ambText = await ambError.innerText();
     check(ambText.includes('規則 allow_ci_tailnet_example_443') && ambText.includes('解決先 IP の限定'), 'the refusal names the rules and what differs: ' + ambText);
@@ -288,8 +284,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.screenshot({ path: path.join(dir, 'review-push.png') });
     check(await approve() === 200, 'approved');
     const github = rule('allow_github_com_443');
-    await github.locator('.apply-badge[data-state=applied]').waitFor();
-    check(await item(/git-remote-http/).count() === 0, 'its rule shows 反映済み; the proposal left the waiting list');
+    await github.locator('.apply-badge').waitFor();
+    check(await item(/github\.com/).count() === 0, 'its rule shows 反映済み; the proposal left the waiting list');
     await page.screenshot({ path: path.join(dir, 'applied-badge.png'), fullPage: true });
     await open('allow_github_com_443');
     check((await github.innerText()).includes('POST /mtsmfm/iwato.git/git-receive-pack'), 'the push was approved with the methods and paths seen');
@@ -341,11 +337,11 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     // まとめて承認: a checkbox per proposal, red ones off, and a confirmation
     // in the page that lists what goes.
     const pickOf = (host) => pending.locator('.review-row').filter({ has: page.locator('.review-item-host', { hasText: hostRE(host) }) }).locator('.review-pick input');
-    const many = agentGroup.locator('.review-approve-many');
-    const everything = agentGroup.locator('.review-select-all');
+    const many = group.locator('.review-approve-many');
+    const everything = group.locator('.review-select-all');
     const waitingAll = await pending.locator('.review-item').count();
-    const agentAll = await agentGroup.locator('.review-item').count();
-    const countOn = 'まとめて承認 (' + (agentAll - 2) + ')';
+    const allItems = await group.locator('.review-item').count();
+    const countOn = 'まとめて承認 (' + (allItems - 2) + ')';
     check(!(await pickOf(/cdn-x7k2q\.top/).isChecked()) && !(await pickOf(/webhook\.site/).isChecked()), 'a red proposal starts unchecked');
     check(await pickOf(/api\.github\.com/).isChecked() && (await many.innerText()) === countOn, 'the others start checked, and the button counts them: ' + await many.innerText());
     check(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the checkboxes fit');
@@ -356,7 +352,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await everything.uncheck();
     await pickOf(/api\.github\.com/).check();
     await pickOf(/webhook\.site/).check();
-    await agentGroup.locator('.review-side').screenshot({ path: path.join(dir, 'many-list.png') });
+    await group.locator('.review-side').screenshot({ path: path.join(dir, 'many-list.png') });
     await many.click();
     await dialog.waitFor();
     const manyRows = page.locator('#confirm-details .review-many-item');
@@ -390,7 +386,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const manyAnswer = page.waitForResponse((r) => /\/proposals\/approve-many$/.test(r.url()));
     await page.click('#confirm-ok');
     await page.waitForFunction((n) => document.querySelectorAll('.terminal-card.selected .review-item').length === n, waitingAll - 2);
-    check(await agentGroup.getByRole('button', { name: 'まとめて却下' }).isEnabled() && await pickOf(/webhook\.site/).isEnabled(), 'while a batch is sent, the panel stays in use');
+    check(await group.getByRole('button', { name: 'まとめて却下' }).isEnabled() && await pickOf(/webhook\.site/).isEnabled(), 'while a batch is sent, the panel stays in use');
     const manyBody = await (await manyAnswer).json();
     check(manyBody.approved.length === 1 && manyBody.approved[0].rule === 'allow_http_intake_logs_us5_datadoghq_com_443' && manyBody.skipped.length === 1 && manyBody.skipped[0].code === 'proposal_changed', 'one approved, one skipped with a code: ' + JSON.stringify(manyBody.skipped));
     await page.unroute(/\/proposals\/approve-many$/);
@@ -399,7 +395,6 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(/^registry\.npmjs\.org: 提案が表示したあとに変わりました/m.test(await skippedNote.innerText()), 'the skipped one is reported by its host, translated: ' + await skippedNote.innerText());
     await panel.locator('.proposal-done', { hasText: '1 件を承認しました' }).waitFor();
     await rule('allow_http_intake_logs_us5_datadoghq_com_443').waitFor();
-    reviewBox = agentGroup.locator('.review-detail');
     await item(/api\.github\.com/).click();
     await reviewBox.locator('.review-host').filter({ hasText: /^api\.github\.com/ }).waitFor();
     // While it is sent, the badge and the title leave it out (the card's
@@ -428,9 +423,9 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     check(JSON.parse((await rejectAnswer).postData()).reason === '使いません', 'the reason goes with the rejection');
     await item(/webhook\.site/).waitFor({ state: 'detached' });
     // The list is read again after a decision.
-    await agentGroup.locator('.review-item').first().waitFor();
-    const waitingNow = await agentGroup.locator('.review-item').count();
-    await agentGroup.getByRole('button', { name: 'まとめて却下' }).click();
+    await group.locator('.review-item').first().waitFor();
+    const waitingNow = await group.locator('.review-item').count();
+    await group.getByRole('button', { name: 'まとめて却下' }).click();
     await dialog.waitFor();
     check((await page.locator('#confirm-text').innerText()).includes('承認待ちの提案 ' + waitingNow + ' 件をすべて却下'), 'reject-all asks first, with the count of its list');
     await page.screenshot({ path: path.join(dir, 'reject-all.png') });
@@ -445,7 +440,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
       await box.waitFor({ state: 'detached' });
     }
 
-    // A rule by hand: two ports, methods and paths, audit.
+    // A rule by hand: two ports, methods and paths.
     await current.getByRole('button', { name: '規則を追加', exact: true }).click();
     await dialog.waitFor();
     check(await page.locator('#approve-scope-readwrite').isVisible(), 'the add dialog offers the access presets');
@@ -458,7 +453,6 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#approve-add-rule');
     await page.locator('#approve-rules .approve-rule select').nth(1).selectOption('POST');
     await page.locator('#approve-rules .approve-rule input').nth(1).fill('/upload');
-    await page.check('#policy-audit');
     check(await dialog.locator('.login-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the add dialog fits its width');
     await page.screenshot({ path: path.join(dir, 'add-dialog.png') });
     await page.click('#confirm-ok');
@@ -466,7 +460,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await added.waitFor();
     await open('allow_files_example_org_443');
     const addedText = await added.innerText();
-    check(addedText.includes('files.example.org:443,8443 · 検査 (監査 · すべて通す)') && addedText.includes('POST /upload') && addedText.includes('すべてのプログラム'), 'the added rule shows as entered, for every program');
+    check(addedText.includes('files.example.org:443,8443 · 要求を検査') && addedText.includes('POST /upload') && addedText.includes('すべてのプログラム'), 'the added rule shows as entered, for every program');
 
     // One method and path out, then an endpoint into an existing rule.
     await added.getByRole('button', { name: 'POST /upload を外す' }).click();
@@ -480,7 +474,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.fill('#policy-ports', '443');
     await page.check('#approve-scope-read');
     await page.click('#confirm-ok');
-    await current.getByText('mirror.example.org:443 · 検査 (遮断)').waitFor();
+    await current.getByText('mirror.example.org:443 · 要求を検査').waitFor();
     check(true, 'an endpoint joined the rule');
 
     // A bad entry is refused with the server's reason.
@@ -738,8 +732,8 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     if (await expStart.isVisible() && await expStart.isEnabled()) { await expStart.click(); await page.waitForTimeout(1500); }
     await exp.locator('.card-tab', { hasText: 'ポリシー' }).click();
     const expPending = exp.locator('.policy-pending');
-    const expItem = (host) => expPending.locator('.review-item').filter({ hasText: hostRE(host) });
-    const expReview = expPending.locator('.review-layout[data-group=agent] .review-detail');
+    const expItem = (host) => expPending.locator('.review-item').filter({ has: page.locator('.review-item-host', { hasText: hostRE(host) }) });
+    const expReview = expPending.locator('.review-layout .review-detail');
     // Over 128 rules: why it cannot be approved as proposed and what to do.
     await expItem(/api\.huge\.example/).click();
     await expReview.locator('.review-host', { hasText: /^api\.huge\.example/ }).waitFor();

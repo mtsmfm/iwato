@@ -23,8 +23,8 @@ func parsePreset(data []byte, params map[string]string) (string, map[string]Rule
 	var doc struct {
 		ID              string
 		NetworkPolicies map[string]struct {
-			Endpoints []yamlEndpointDoc
-			Binaries  []yamlBinaryDoc
+			Endpoints []EndpointDoc
+			Binaries  []BinaryDoc
 		} `yaml:"network_policies"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
@@ -37,7 +37,7 @@ func parsePreset(data []byte, params map[string]string) (string, map[string]Rule
 			r.Binaries = append(r.Binaries, Binary(b))
 		}
 		for _, ed := range d.Endpoints {
-			ep, err := ed.toEndpoint()
+			ep, err := ed.Endpoint()
 			if err != nil {
 				return "", nil, err
 			}

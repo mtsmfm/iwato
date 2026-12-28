@@ -8,34 +8,18 @@ import (
 	"iwato/internal/policy"
 )
 
-// OpenShell's audit mode lets every request through and only logs it: no
-// proposal comes of it (OpenShell's denial aggregator never sees L7
-// traffic). Iwato reads those logs back, so the owner can pick the
-// requests an audited endpoint really needs and switch it to enforce with
-// just those ("enforce" in PolicyEdit).
-//
-// An enforced endpoint that denies a request (its method or path is not
-// allowed) makes no proposal either: the L7 relay (l7/relay.rs) sends no
-// DenialEvent, and the program gets a policy_denied body that expects the
-// agent to propose. The same logs name those requests, so the owner sees
-// them under the endpoint and can allow them ("add-allow").
-
-// ObservedRequest is one method and path seen on an inspected endpoint:
-// let through by audit (Observed) or denied (Denied). A denied one has
-// OpenShell's reason; Kind "binary" is a program the rule does not name,
-// refused before any request (Method and Path empty).
-type ObservedRequest struct {
+// DeniedRequest is one method and path an inspected endpoint refused, which the
+// owner can allow ("add-allow" in PolicyEdit).
+type DeniedRequest struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
-	Binary string `json:"binary,omitempty"`
 	Count  int    `json:"count"`
 	Last   int64  `json:"last"` // Unix ms
 	Reason string `json:"reason,omitempty"`
-	Kind   string `json:"kind,omitempty"`
 }
 
-// maxObserved bounds the requests shown per endpoint.
-const maxObserved = 50
+// maxDenied bounds the requests shown per endpoint.
+const maxDenied = 50
 
 func hostMatches(pattern, host string) bool {
 	return strings.EqualFold(pattern, host) || policy.CompileHostGlob(pattern).Match(host)
@@ -63,15 +47,9 @@ func endpointFor(r PolicyRuleView, host string, port uint32, path string, matche
 	return fallback
 }
 
-// allowedNow says whether a rule lets the denied request through now: an
-// inspected endpoint for the host and port (of this rule or another one,
-// as OpenShell evaluates every rule that matches) for its program (when
-// the log named it).
-func allowedNow(p *CurrentPolicy, host string, port uint32, d ObservedRequest) bool {
+// allowedNow says whether a rule lets the denied request through now.
+func allowedNow(p *CurrentPolicy, host string, port uint32, d DeniedRequest) bool {
 	for _, r := range p.Rules {
-		if d.Binary != "" && len(r.Binaries) > 0 && !slices.ContainsFunc(r.Binaries, func(b string) bool { return binaryGlobMatch(b, d.Binary) }) {
-			continue
-		}
 		for _, e := range r.Endpoints {
 			if e.Inspect != "" && hostMatches(e.Host, host) && slices.Contains(e.Ports, port) && endpointAllows(e, d.Method, d.Path) {
 				return true
@@ -82,7 +60,7 @@ func allowedNow(p *CurrentPolicy, host string, port uint32, d ObservedRequest) b
 }
 
 // accessMethods are the methods an access preset allows on every path
-// (openshell-policy-schema AccessPreset::methods, rest).
+// (rest).
 var accessMethods = map[string][]string{"read-only": readMethods, "read-write": {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"}, "full": {"*"}}
 
 // endpointAllows says whether the endpoint lets method and path through
@@ -110,15 +88,6 @@ func pathGlobMatch(pattern, path string) bool {
 		return true
 	}
 	return globRegexp(pattern).MatchString(path)
-}
-
-// binaryGlobMatch is how OpenShell compares a rule's program with the
-// one connecting: as it is, or as a glob when it has "*".
-func binaryGlobMatch(pattern, binary string) bool {
-	if !strings.Contains(pattern, "*") {
-		return pattern == binary
-	}
-	return globRegexp(pattern).MatchString(binary)
 }
 
 func globRegexp(pattern string) *regexp.Regexp {

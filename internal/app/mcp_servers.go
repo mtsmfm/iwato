@@ -40,7 +40,7 @@ type MCPServer struct {
 	URL      string `json:"url"`
 	Resource string `json:"resource"`
 	TokenURL string `json:"tokenURL"`
-	// Confidential: the client has a secret (in the gateway's refresh
+	// Confidential: the client has a secret (in Iwato's refresh
 	// material; never here).
 	Confidential bool `json:"confidential,omitempty"`
 	// ReadTools are the tools the server marks read-only, allowed unless
@@ -53,7 +53,7 @@ type MCPServer struct {
 	DeniedTools  []string `json:"deniedTools,omitempty"`
 	ToolsError   string   `json:"toolsError,omitempty"`
 	// AllowedMethods are the methods beyond MCP's core the owner allows
-	// (events/list and the like): OpenShell allows such a method only by a
+	// (events/list and the like): the policy allows such a method only by a
 	// rule naming it, and a proposal cannot add one (ADR 0039).
 	AllowedMethods []string `json:"allowedMethods,omitempty"`
 	// Scope is what the token response granted.
@@ -85,7 +85,7 @@ func parseMCPURL(raw string) (resource, host string, port uint32, err error) {
 	return u.String(), u.Hostname(), port, nil
 }
 
-// mcpProfileID is the provider's profile: iwato-mcp-NAME (OpenShell's ids
+// mcpProfileID is the provider's profile: iwato-mcp-NAME (profile ids
 // have no empty parts, so a name with "--" or a trailing "-" gets a hash).
 func mcpProfileID(provider string) string {
 	var parts []string
@@ -153,13 +153,13 @@ func splitTools(tools []mcpTool) (read, other []string) {
 	return slices.Compact(read), slices.Compact(other)
 }
 
-// The MCP revisions the rule accepts: all OpenShell supports (a request
+// The MCP revisions the rule accepts: all netd knows (a request
 // without the header is read as 2025-03-26).
 var mcpRuleVersions = []string{"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
 
 // mcpBaseMethods are the core methods the rule allows when it names no
-// read tool: with allow_all_known_mcp_methods and no tool rule, OpenShell
-// would let every tools/call through.
+// read tool: with allow_all_known_mcp_methods and no tool rule, the
+// policy would let every tools/call through.
 var mcpBaseMethods = []string{
 	"initialize", "ping", "notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/roots/list_changed",
 	"tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete",
@@ -167,7 +167,7 @@ var mcpBaseMethods = []string{
 }
 
 // mcpMethodName is a method the owner may allow by name: no glob
-// characters, as OpenShell allows a method beyond the core only by an exact
+// characters, as the policy allows a method beyond the core only by an exact
 // name. tools/call is not one: without a tool's name it allows every tool.
 var mcpMethodName = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,128}$`)
 
@@ -195,7 +195,7 @@ func (m MCPServer) profile() (providerProfile, error) {
 	doc := profileDoc{
 		ID:          mcpProfileID(m.Provider),
 		DisplayName: "MCP " + host + " (Iwato)",
-		Description: "Remote MCP server " + truncate(m.URL, 300) + " with an OAuth grant the gateway refreshes",
+		Description: "Remote MCP server " + truncate(m.URL, 300) + " with an OAuth grant Iwato refreshes",
 		Category:    "agent",
 		Annotations: map[string]string{credentialHostsKey: fmt.Sprintf("%s:%d", host, port)},
 		Credentials: []credentialDoc{{
@@ -210,7 +210,7 @@ func (m MCPServer) profile() (providerProfile, error) {
 	if err != nil {
 		return providerProfile{}, err
 	}
-	pm, err := parseProfileYAML(b)
+	pm, err := policy.ParseProfileYAML(b)
 	if err == nil {
 		err = checkProfile(pm)
 	}
@@ -223,7 +223,7 @@ func (m MCPServer) profile() (providerProfile, error) {
 }
 
 // mcpRESTPath and the provider's name are the path of the blocked REST
-// endpoint beside the MCP one (ADR 0045). OpenShell refuses a REST proposal on the host of an MCP
+// endpoint beside the MCP one (ADR 0045). A REST proposal is refused on the host of an MCP
 // endpoint unless the policy has a REST endpoint there already. The name
 // keeps two providers on one host apart (their credentials differ).
 const mcpRESTPath = "/.iwato-blocked/"
@@ -252,16 +252,16 @@ func (m MCPServer) rule() (*networkPreset, error) {
 		rules = append(rules, ruleDoc{Allow: &matchDoc{Method: method}})
 	}
 	ep.Rules = &rules
-	// OpenShell takes no endpoint without an allow; the deny rule wins.
+	// An endpoint needs an allow; the deny rule wins.
 	blocked := endpointDoc{Host: host, Port: port, Path: mcpRESTPath + m.Provider, Protocol: "rest", Enforcement: "enforce", Access: "read-only",
 		DenyRules: &[]matchDoc{{Method: "*", Path: "**"}}}
 	doc := presetDoc{ID: "mcp-server", Label: "MCP server",
 		Params: []presetParamDoc{{Name: "provider", Label: "provider", Pattern: "[a-z][a-z0-9-]*"}},
 		NetworkPolicies: map[string]presetRuleDoc{
-			"provider_${provider}": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: ep}}},
+			"provider_${provider}": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{EndpointDoc: ep}}},
 			// A rule of its own: the policy tab removes endpoints by host
 			// and port, which would take the MCP one too.
-			"provider_${provider}_blocked": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{endpointDoc: blocked}}}}}
+			"provider_${provider}_blocked": {Binaries: []binaryDoc{{Path: "/**"}}, Endpoints: []boundEndpointDoc{{EndpointDoc: blocked}}}}}
 	b, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, err
@@ -298,7 +298,7 @@ func registerMCPServer(m MCPServer) (providerProfile, error) {
 	return p, nil
 }
 
-// connectMCPServer imports the server's profile into the gateway, keeps
+// connectMCPServer stores the server's profile, keeps
 // the server in iwato.json and registers it (with providerMu held).
 func (s *Server) connectMCPServer(ctx context.Context, m MCPServer) error {
 	store, ok := s.rt.(profileStore)
@@ -321,8 +321,8 @@ func (s *Server) connectMCPServer(ctx context.Context, m MCPServer) error {
 	return err
 }
 
-// disconnectMCPServer takes the server's profile out of the gateway (once
-// its provider is gone) and forgets the server (with providerMu held).
+// disconnectMCPServer deletes the server's profile (once its
+// provider is gone) and forgets the server (with providerMu held).
 func (s *Server) disconnectMCPServer(ctx context.Context, provider string) {
 	if store, ok := s.rt.(profileStore); ok {
 		if err := store.DeleteProviderProfile(ctx, mcpProfileID(provider)); err != nil {
@@ -424,15 +424,15 @@ func (m MCPServer) allowed() []string {
 var mcpType = providerProfile{ID: mcpTypeID, Label: "MCP サーバー (OAuth)", Group: groupAgent, OAuth: true, OAuthFlow: "mcp",
 	Note: "リモートの MCP サーバーに URL で OAuth 接続します (dynamic client registration に対応したもの)。MCP_名前_TOKEN。サーバーが読み取り専用 (readOnlyHint) と示すツールだけを最初に許可します。",
 	// tools=all: Atlassian lists every tool under its own name, not behind
-	// its execute tools, which name the tool in their arguments (OpenShell
+	// its execute tools, which name the tool in their arguments (the policy
 	// matches only the name of the tool called).
 	Hint:        "Atlassian (Jira、Confluence) は https://mcp.atlassian.com/v2/mcp?tools=all です (URL の欄の候補にあります)。tools=all がないと、ほとんどのツールが execute 系のツールの中から呼ばれ、読み取りとして許可できません。",
 	Credentials: []profileCredential{}}
 
 // setMCPTools sets the tools the owner allows, the read ones included, and
 // the methods beyond the core (POST /api/providers/NAME/tools {tools,
-// methods}), and gives the sandboxes OpenShell has the provider attached to
-// the new rule.
+// methods}), and gives the sandboxes the provider is attached to the new
+// rule.
 func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string) {
 	var body struct {
 		Tools   []string `json:"tools"`

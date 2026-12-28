@@ -10,20 +10,13 @@ import (
 
 // The policy repository's API (policy_store.go):
 //
-//	GET  /api/sandboxes/NAME/policy/store                  how it compares with OpenShell (PolicyStoreState)
-//	POST /api/sandboxes/NAME/policy/store/import           commit OpenShell's policy (a drift accepted)
-//	POST /api/sandboxes/NAME/policy/store/overwrite        apply the repository's policy over a drift
 //	GET  /api/sandboxes/NAME/policy/commits                the history, newest first
 //	GET  /api/sandboxes/NAME/policy/commits/SHA            one commit and its diff
 //	POST /api/sandboxes/NAME/policy/commits/SHA/revert     undo one commit as a new one
 //	POST /api/sandboxes/NAME/policy/binding                attach a provider's credential to an endpoint, or remove it (PolicyBinding)
 
-// policyStoreRuntime is the repository's side of the runtime. OpenShell
-// and Fake implement it.
+// policyStoreRuntime is the repository's side of the runtime.
 type policyStoreRuntime interface {
-	PolicyStore(context.Context, Sandbox) (PolicyStoreState, error)
-	ImportPolicy(context.Context, Sandbox) (PolicyStoreState, error)
-	OverwritePolicy(context.Context, Sandbox) (uint32, error)
 	PolicyCommits(context.Context, Sandbox, int) ([]PolicyCommit, error)
 	PolicyCommitDiff(context.Context, Sandbox, string) (PolicyCommit, string, error)
 	RevertPolicyCommit(context.Context, Sandbox, string) (uint32, error)
@@ -42,10 +35,6 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 	post := r.Method == http.MethodPost
 	var route string
 	switch {
-	case !post && len(parts) == 3 && parts[2] == "store":
-		route = "state"
-	case post && len(parts) == 4 && parts[2] == "store" && (parts[3] == "import" || parts[3] == "overwrite"):
-		route = parts[3]
 	case !post && len(parts) == 3 && parts[2] == "commits":
 		route = "commits"
 	case !post && len(parts) == 4 && parts[2] == "commits":
@@ -71,26 +60,7 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 	}
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = withGatewayReads(ctx)
-	if route == "revert" || route == "binding" {
-		ctx = refuseDrift(ctx)
-	}
 	switch route {
-	case "state":
-		st, err := rt.PolicyStore(ctx, sb)
-		if err != nil {
-			fail(w, 409, safeCLIError(err))
-			return
-		}
-		jsonResponse(w, 200, st)
-	case "import":
-		st, err := rt.ImportPolicy(ctx, sb)
-		if err != nil {
-			s.failGateway(ctx, w, sb, err)
-			return
-		}
-		s.syncSandboxOpenNetwork(ctx, sb)
-		jsonResponse(w, 200, st)
 	case "commits":
 		list, err := rt.PolicyCommits(ctx, sb, policyCommitsShown)
 		if err != nil {
@@ -107,16 +77,10 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 		jsonResponse(w, 200, map[string]any{"commit": c, "diff": diff})
 	case "binding":
 		s.setPolicyBinding(ctx, w, r, sb)
-	case "overwrite", "revert":
-		var version uint32
-		var err error
-		if route == "overwrite" {
-			version, err = rt.OverwritePolicy(ctx, sb)
-		} else {
-			version, err = rt.RevertPolicyCommit(ctx, sb, parts[3])
-		}
+	case "revert":
+		version, err := rt.RevertPolicyCommit(ctx, sb, parts[3])
 		if err != nil {
-			s.failGateway(ctx, w, sb, err)
+			failPolicy(w, err)
 			return
 		}
 		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", At: time.Now().Unix()})
@@ -127,7 +91,7 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 
 // setPolicyBinding attaches an attached provider's credential to an
 // endpoint (a provider of Iwato's profiles: the others' profiles have
-// endpoints, and OpenShell refuses binding them), or removes it.
+// endpoints of their own), or removes it.
 func (s *Server) setPolicyBinding(ctx context.Context, w http.ResponseWriter, r *http.Request, sb Sandbox) {
 	var b PolicyBinding
 	if decode(w, r, &b) != nil || !ruleNamePattern.MatchString(b.Rule) || !hostPattern.MatchString(b.Host) || len(b.Ports) == 0 || len(b.Path) > 512 ||
@@ -148,7 +112,7 @@ func (s *Server) setPolicyBinding(ctx context.Context, w http.ResponseWriter, r 
 	}
 	change, err := rt.SetBinding(ctx, sb, b)
 	if err != nil {
-		s.failGateway(ctx, w, sb, err)
+		failPolicy(w, err)
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)

@@ -5,19 +5,14 @@ import (
 	"strings"
 	"sync"
 
-	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
-	"google.golang.org/protobuf/proto"
-
+	"iwato/internal/policy"
 	"iwato/profiles"
 )
 
-// The provider profiles Iwato ships. OpenShell's gateway has no built-in
-// profiles (its providers/*.yaml are examples to adapt), so Prepare imports
-// these, and updates them when they change here (profileHashKey).
+// The provider profiles Iwato ships.
 //
 // Each profile is a YAML file in OpenShell's format, profiles/ID.yaml (the
-// source of truth: `openshell provider profile lint -f` checks it), lowered
-// to the proto as OpenShell's CLI does (providers_yaml.go). What only the
+// source of truth). What only the
 // page needs (the label, the note, the credentials' labels, ...) is here.
 //
 // A profile's binaries decide which processes may use the credential's
@@ -25,8 +20,7 @@ import (
 // (sandboximage/): the apt packages under /usr, the agent CLIs mise
 // installs under /home/dev/.local/share/mise/installs (claude also under
 // /home/dev/.local/share/claude/versions, grok under /home/dev/.grok).
-// OpenShell matches a connection's executable or one of its ancestors,
-// and `*` matches within one path component.
+// `*` matches within one path component.
 
 var profileFiles = profiles.Files
 
@@ -46,7 +40,7 @@ type providerProfile struct {
 	Note        string              `json:"note"`
 	Credentials []profileCredential `json:"credentials"`
 	// OAuth: Iwato gets the credential by an OAuth flow (mcp_oauth.go,
-	// device_flow.go, code_flow.go) and the gateway refreshes it; the owner enters no value.
+	// device_flow.go, code_flow.go) and Iwato refreshes it; the owner enters no value.
 	OAuth bool `json:"oauth,omitempty"`
 	// OAuthFlow names the flow of an OAuth profile: "mcp"
 	// (the authorization code with a loopback redirect), "xai" and "codex"
@@ -70,25 +64,22 @@ type providerProfile struct {
 	yaml []byte
 }
 
-// proto is the profile as Iwato imports it (without its hash). The
-// embedded files are checked when Iwato starts (init below).
-func (p providerProfile) proto() *pb.ProviderProfile {
+// profile is the YAML's. The embedded files are checked when Iwato starts (init
+// below).
+func (p providerProfile) profile() *policy.Profile {
 	parsedProfiles.Lock()
-	m, ok := parsedProfiles.m[string(p.yaml)]
-	parsedProfiles.Unlock()
-	if ok {
-		return proto.Clone(m).(*pb.ProviderProfile)
+	defer parsedProfiles.Unlock()
+	if m, ok := parsedProfiles.m[string(p.yaml)]; ok {
+		return m
 	}
-	m, err := parseProfileYAML(p.yaml)
+	m, err := policy.ParseProfileYAML(p.yaml)
 	if err != nil {
 		panic(fmt.Sprintf("profiles/%s.yaml: %v", p.ID, err))
 	}
-	parsedProfiles.Lock()
 	if parsedProfiles.m == nil || len(parsedProfiles.m) >= 64 {
-		parsedProfiles.m = map[string]*pb.ProviderProfile{}
+		parsedProfiles.m = map[string]*policy.Profile{}
 	}
-	parsedProfiles.m[string(p.yaml)] = proto.Clone(m).(*pb.ProviderProfile)
-	parsedProfiles.Unlock()
+	parsedProfiles.m[string(p.yaml)] = m
 	return m
 }
 
@@ -96,7 +87,7 @@ func (p providerProfile) proto() *pb.ProviderProfile {
 // one edit read every profile several times.
 var parsedProfiles struct {
 	sync.Mutex
-	m map[string]*pb.ProviderProfile
+	m map[string]*policy.Profile
 }
 
 // profileCredential is a value the owner enters, by the name of the
@@ -110,7 +101,7 @@ type profileCredential struct {
 
 // Grok Build with the owner's xAI account (SuperGrok, X Premium). Iwato
 // signs in at auth.x.ai with Grok Build's own public client (device code,
-// xai.go) and gives the gateway the refresh token; the sandbox gets a
+// xai.go) and gives the runtime the refresh token; the sandbox gets a
 // placeholder in XAI_OAUTH_TOKEN, and grok takes it from
 // GROK_AUTH_PROVIDER_COMMAND, which Iwato puts in the terminals'
 // environment (grokAuthCommand, term_env.go). The
@@ -128,14 +119,14 @@ const (
 	// grokAuthCommand is GROK_AUTH_PROVIDER_COMMAND: grok runs it with
 	// sh -c and takes the JSON as an xAI session (the issuer), rerunning it
 	// near the expiry and after a 401. The placeholder never expires (the
-	// gateway refreshes behind it); expires_in only bounds how long grok
+	// token is refreshed behind it); expires_in only bounds how long grok
 	// keeps an old one after a reconnect.
 	grokAuthCommand = `[ -n "$` + grokOAuthCredentialKey + `" ] || { echo "` + grokOAuthCredentialKey + ` is not set: attach the Grok Build provider in Iwato and restart the sandbox" >&2; exit 1; }; ` +
 		`printf "{\"access_token\":\"%s\",\"expires_in\":900,\"issuer\":\"` + xaiIssuer + `\"}\n" "$` + grokOAuthCredentialKey + `"`
 )
 
 // oauthCredentialKey is the variable of an OAuth profile's credential
-// (the one the gateway refreshes).
+// (the one Iwato refreshes).
 func oauthCredentialKey(profile string) string {
 	if m, ok := mcpServerOf(profile); ok {
 		return mcpVariable(m.Provider)
@@ -266,9 +257,9 @@ func init() {
 			panic(err)
 		}
 		p.yaml = b
-		m := p.proto()
-		if m.Id != p.ID {
-			panic(fmt.Sprintf("profiles/%s.yaml has id %s", p.ID, m.Id))
+		m := p.profile()
+		if m.ID != p.ID {
+			panic(fmt.Sprintf("profiles/%s.yaml has id %s", p.ID, m.ID))
 		}
 		if len(m.Credentials) != len(p.Credentials) {
 			panic(fmt.Sprintf("profiles/%s.yaml: %d credentials, %d labels", p.ID, len(m.Credentials), len(p.Credentials)))

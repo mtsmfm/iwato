@@ -258,14 +258,14 @@ func (e *Engine) CleanupImages(ctx context.Context, dir string) error {
 	return writeStaleImages(dir, keep)
 }
 
-// preparer reports the runtime's own preparation (OpenShell's gateway).
+// preparer reports the runtime's own preparation (netd).
 type preparer interface {
 	Preparation() ImageState
 	RetryPreparation(context.Context) bool
 }
 
 // imagesReady is checked before operations that need the image and the
-// gateway: the page shows the image's state, then the gateway's.
+// runtime: the page shows the image's state, then the runtime's.
 func (s *Server) imagesReady() (ImageState, bool) {
 	// Waiting for the engine (checks.go): the page shows the failed check.
 	if s.checks.engine() != nil {

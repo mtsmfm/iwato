@@ -184,17 +184,11 @@ func (e *Engine) checkOwner(d map[string]any, name string) error {
 const vhdVolumeBytes = 1 << 40
 
 // volume creates one of our volumes with the labels, or checks the one
-// that exists (WSLc cannot change the labels of an existing volume). On a
-// Docker engine it also carries the labels that let OpenShell's Docker
-// driver attach it to a sandbox (resource admission, attachLabels).
+// that exists (WSLc cannot change the labels of an existing volume).
 func (e *Engine) volume(ctx context.Context, name string, labels map[string]string) error {
 	d, err := e.inspect(ctx, "volume", name)
 	if err != nil {
 		return err
-	}
-	if e.docker {
-		labels = maps.Clone(labels)
-		maps.Copy(labels, attachLabels)
 	}
 	if d == nil {
 		a := []string{"volume", "create", "--label", ownerKey + "=" + e.config.Instance}
@@ -220,25 +214,7 @@ func (e *Engine) volume(ctx context.Context, name string, labels map[string]stri
 	if err := e.checkVolume(d); err != nil {
 		return fmt.Errorf("volume %s: %w", name, err)
 	}
-	if e.docker {
-		// One without them (made by hand, say) is refused by the driver.
-		l := obj(d["Labels"])
-		for k, v := range attachLabels {
-			if val(l[k]) != v {
-				return errCode("volume_unattachable", map[string]any{"volume": name, "label": k + "=" + v},
-					fmt.Sprintf("ボリューム %s に OpenShell が付けるためのラベル %s=%s がありません。「ボリューム」で削除する (データは消えます) か、データを新しいボリュームに移してください", name, k, v))
-			}
-		}
-	}
 	return nil
-}
-
-// attachLabels are the labels OpenShell's Docker driver requires on a
-// volume a sandbox mounts (its default resource admission: approval, and
-// the sandbox's OpenShell workspace).
-var attachLabels = map[string]string{
-	"openshell.ai/sandbox-attachable":           "true",
-	"openshell.ai/sandbox-attachable-workspace": openshellWorkspace,
 }
 
 // removeVolume removes one of our volumes; a missing one is fine.
@@ -348,8 +324,8 @@ func (e *Engine) forgetImage(tag string) {
 	e.imageMu.Unlock()
 }
 
-// gpuInfo is the part of `docker info` OpenShell's Docker driver reads for
-// GPUs: CDI enabled (CDISpecDirs) and the NVIDIA devices CDI found
+// gpuInfo is the part of `docker info` read for GPUs:
+// CDI enabled (CDISpecDirs) and the NVIDIA devices CDI found
 // (DiscoveredDevices, Docker 28.2 and later).
 type gpuInfo struct {
 	CDISpecDirs       []string
@@ -358,13 +334,12 @@ type gpuInfo struct {
 
 // gpuAvailable tells whether a sandbox can get a GPU. WSLc always passes
 // one through (or fails at creation on a machine without one). On a
-// Docker engine it follows OpenShell's Docker driver, which refuses a GPU
-// request without CDI or without an NVIDIA CDI device: no GPU on macOS,
+// Docker engine it needs CDI and an NVIDIA CDI device: no GPU on macOS,
 // and on Linux only with the NVIDIA Container Toolkit's CDI spec. The
 // answer is kept for a minute (the list asks on every refresh); one caller
 // at a time runs `docker info`, with its own short timeout, and the others
 // get the last answer. When it fails the last answer stays (unknown counts
-// as available: OpenShell then refuses at creation if there is none).
+// as available: creating the sandbox then fails if there is none).
 func (e *Engine) gpuAvailable(context.Context) bool {
 	if !e.docker {
 		return true

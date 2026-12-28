@@ -2375,7 +2375,7 @@
           this.renderList();
         } catch (error) {
           if (error.code === 'editor_recreate') {
-            // OpenShell's SFTP (no daemon): no editor until recreated.
+            // No daemon: no editor until recreated.
             this.rootNote.hidden = false;
             this.rootNote.textContent = error.message;
             return;

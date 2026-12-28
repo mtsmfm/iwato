@@ -9,26 +9,14 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
-// CurrentPolicy is a sandbox's network policy as the gateway keeps it: its
-// latest version, whether the sandbox has loaded it, and its rules. The
-// rules are the effective policy (GetSandboxConfig, as `openshell sandbox
-// get` shows it): the latest revision with the attached providers' rules
-// (_provider_*), which no revision holds.
+// CurrentPolicy is a sandbox's network policy: its version (its place in the
+// history) and rules.
 type CurrentPolicy struct {
-	Version uint32 `json:"version"`
-	// Active is the revision the sandbox has loaded (OpenShell's
-	// active_version); a change is applied once it reaches the change's.
-	Active    uint32           `json:"active"`
-	Loaded    bool             `json:"loaded"`
-	LoadError string           `json:"loadError,omitempty"`
-	Rules     []PolicyRuleView `json:"rules"`
-	// base and effective are the revision's rules and the effective
-	// ones (nil when the gateway could not compose them).
-	base, effective map[string]policy.Rule
+	Version uint32           `json:"version"`
+	Rules   []PolicyRuleView `json:"rules"`
+	stored  map[string]policy.Rule
 }
 
 // PolicyRuleView is one named network rule: which programs may reach which
@@ -40,10 +28,7 @@ type PolicyRuleView struct {
 	Binaries  []string       `json:"binaries"`
 	Endpoints []EndpointView `json:"endpoints"`
 	Source    string         `json:"source,omitempty"`
-	// Provider is the provider a _provider_* rule is of (the server
-	// names it from the attached providers).
-	Provider *RuleProvider `json:"provider,omitempty"`
-	Chunks   []ChunkLink   `json:"chunks,omitempty"`
+	Chunk     *ChunkLink     `json:"chunk,omitempty"`
 	// Presets are the sandbox's presets that have a rule of this name
 	// (namePresetRules).
 	Presets []RulePreset `json:"presets,omitempty"`
@@ -55,7 +40,7 @@ type RulePreset struct {
 	Label string `json:"label"`
 }
 
-// RuleProvider is the provider behind a _provider_* rule and its profile.
+// RuleProvider is the provider behind a rule and its profile.
 type RuleProvider struct {
 	Name    string `json:"name"`
 	Profile string `json:"profile"`
@@ -63,27 +48,21 @@ type RuleProvider struct {
 }
 
 // EndpointView is one endpoint of a rule. Inspect is "rest" when requests
-// are inspected; then Enforcement ("enforce" or "audit") and Access or
-// Rules say what passes, and Deny what never does. Path limits the
+// are inspected; then Access or Rules say what passes, and Deny what never does. Path limits the
 // endpoint to paths under it (a provider's, such as /v2/mcp/**).
 type EndpointView struct {
-	Host        string         `json:"host"`
-	Ports       []uint32       `json:"ports"`
-	Path        string         `json:"path,omitempty"`
-	Inspect     string         `json:"inspect,omitempty"`
-	Enforcement string         `json:"enforcement,omitempty"`
-	Access      string         `json:"access,omitempty"`
-	Rules       []ProposalRule `json:"rules,omitempty"`
-	Deny        []ProposalRule `json:"deny,omitempty"`
+	Host    string         `json:"host"`
+	Ports   []uint32       `json:"ports"`
+	Path    string         `json:"path,omitempty"`
+	Inspect string         `json:"inspect,omitempty"`
+	Access  string         `json:"access,omitempty"`
+	Rules   []ProposalRule `json:"rules,omitempty"`
+	Deny    []ProposalRule `json:"deny,omitempty"`
 	// AllowedIPs are the addresses the host may resolve to, internal ones
 	// included (allowedIPsLabel).
 	AllowedIPs []string `json:"allowedIps,omitempty"`
-	// Observed are the requests logged for an audited endpoint
-	// (openshell_audit.go).
-	Observed []ObservedRequest `json:"observed,omitempty"`
-	// Denied are the requests the endpoint denied (and still would), and
-	// the programs its rule refused, from the same log.
-	Denied []ObservedRequest `json:"denied,omitempty"`
+	// Denied are the requests the endpoint refused.
+	Denied []DeniedRequest `json:"denied,omitempty"`
 	// Credential is the provider whose credential the endpoint carries
 	// (credential_binding); Offer the attached provider whose credential
 	// is meant for its host and could (offerProvider).
@@ -93,19 +72,11 @@ type EndpointView struct {
 
 var accessNames = map[policy.AccessPreset]string{policy.AccessReadOnly: "read-only", policy.AccessReadWrite: "read-write", policy.AccessFull: "full"}
 
-// policyView is the revision's version and load state with rules.
-func policyView(st *policy.Status, rules map[string]policy.Rule) *CurrentPolicy {
-	p := &CurrentPolicy{Version: st.Revision.Version, Active: st.ActiveVersion, Loaded: st.ActiveVersion >= st.Revision.Version && st.Revision.Status != policy.LoadStatusFailed, LoadError: st.Revision.LoadError, Rules: []PolicyRuleView{}}
+func policyView(version uint32, rules map[string]policy.Rule) *CurrentPolicy {
+	p := &CurrentPolicy{Version: version, Rules: []PolicyRuleView{}, stored: rules}
 	for name, rule := range rules {
-		if isProviderRule(name) && len(rule.Endpoints) == 0 {
-			// An endpointless profile's (OpenShell composes its programs
-			// alone): it allows nothing.
-			continue
-		}
 		r := PolicyRuleView{Name: name, Binaries: []string{}, Endpoints: []EndpointView{}, Source: "hand"}
-		if isProviderRule(name) {
-			r.Source = "provider"
-		} else if isCanonicalOpenNetworkRule(name, rule) {
+		if isCanonicalOpenNetworkRule(name, rule) {
 			r.Source = "open-network"
 		}
 		for _, b := range rule.Binaries {
@@ -117,10 +88,6 @@ func policyView(st *policy.Status, rules map[string]policy.Rule) *CurrentPolicy 
 				ev.Credential = e.CredentialBinding.Provider
 			}
 			if e.Protocol != "" {
-				ev.Enforcement = map[policy.EnforcementMode]string{policy.EnforcementEnforce: "enforce", policy.EnforcementAudit: "audit"}[e.Enforcement]
-				if ev.Enforcement == "" {
-					ev.Enforcement = "audit" // OpenShell's default
-				}
 				ev.Access = accessNames[e.Access]
 				ev.Rules = proposalRules(policy.Chunk{ProposedRule: &policy.Rule{Endpoints: []policy.Endpoint{e}}})
 				for _, d := range e.DenyRules {
@@ -133,35 +100,18 @@ func policyView(st *policy.Status, rules map[string]policy.Rule) *CurrentPolicy 
 		}
 		p.Rules = append(p.Rules, r)
 	}
-	// Open-network first, then the sandbox's own rules, then the providers'.
-	order := func(src string) int {
-		switch src {
-		case "open-network":
-			return 0
-		case "provider":
-			return 2
-		default:
-			return 1
-		}
-	}
+	// Open-network first.
 	sort.Slice(p.Rules, func(i, j int) bool {
 		a, b := p.Rules[i], p.Rules[j]
-		if oa, ob := order(a.Source), order(b.Source); oa != ob {
-			return oa < ob
+		if open := a.Source == "open-network"; open != (b.Source == "open-network") {
+			return open
 		}
 		return a.Name < b.Name
 	})
 	return p
 }
 
-// providerRulePrefix marks the rules OpenShell composes from the attached
-// providers (openshell-policy compose.rs).
-const providerRulePrefix = "_provider_"
-
-func isProviderRule(name string) bool { return strings.HasPrefix(name, providerRulePrefix) }
-
-// providerRuleName is the rule OpenShell composes for a provider
-// (compose.rs provider_rule_name; a second one of the same name gets _2).
+// providerRuleName is the rule of a provider's preset.
 func providerRuleName(provider string) string {
 	s := strings.Trim(strings.Map(func(c rune) rune {
 		switch {
@@ -175,7 +125,7 @@ func providerRuleName(provider string) string {
 	if s == "" {
 		s = "unnamed"
 	}
-	return providerRulePrefix + s
+	return "provider_" + s
 }
 
 func orDefault(s, otherwise string) string {
@@ -185,7 +135,7 @@ func orDefault(s, otherwise string) string {
 	return s
 }
 
-// endpointPorts are an endpoint's ports, sorted (OpenShell keeps the first
+// endpointPorts are an endpoint's ports, sorted (OpenShell's format keeps the first
 // in Port and all of them in Ports).
 func endpointPorts(e policy.Endpoint) []uint32 {
 	ports := []uint32{}
@@ -198,21 +148,17 @@ func endpointPorts(e policy.Endpoint) []uint32 {
 	return ports
 }
 
-// PolicyEdit is one change to a sandbox's network policy, made as
-// `openshell policy update` makes it: merge operations, which Iwato
+// PolicyEdit is one change to a sandbox's network policy: merge operations, which Iwato
 // applies to the policy it keeps (applyOps). Op is
 //
 //   - "add": an endpoint for Binaries (or any binary) into rule Rule
-//     (allow_HOST_PORT when empty, as the CLI names it); an existing rule
-//     keeps its binaries. Access or Rules inspect the requests, Audit only
-//     logs what they would block.
+//     (allow_HOST_PORT when empty); an existing rule
+//     keeps its binaries. Access or Rules inspect the requests.
 //   - "any-program": a rule for every program instead of some.
 //   - "add-allow": methods and paths into an inspected endpoint.
 //   - "remove", "remove-binary", "remove-endpoint": a rule, one of its
 //     binaries, or one of its endpoints.
 //   - "remove-allow": one method and path from an endpoint.
-//   - "enforce": an audited endpoint to enforce, allowing only Rules (picked
-//     from the requests its audit logged).
 //
 // The endpoint is the rule's one with Host and exactly Ports.
 type PolicyEdit struct {
@@ -224,11 +170,7 @@ type PolicyEdit struct {
 	Host      string         `json:"host,omitempty"`
 	Ports     []uint32       `json:"ports,omitempty"`
 	Access    string         `json:"access,omitempty"`
-	Audit     bool           `json:"audit,omitempty"`
 	Rules     []ProposalRule `json:"rules,omitempty"`
-	// Keep (enforce) keeps the endpoint's access and rules: it only
-	// switches it from audit to enforce.
-	Keep bool `json:"keep,omitempty"`
 }
 
 var (
@@ -240,7 +182,7 @@ func printable(s string, max int) bool {
 	return s != "" && len(s) <= max && strings.IndexFunc(s, func(c rune) bool { return c < ' ' || c == 0x7f }) < 0
 }
 
-// Validate checks the edit's shape; the gateway checks it against the policy.
+// Validate checks the edit's shape.
 func (e PolicyEdit) Validate() error {
 	if !printable(e.Rule, 200) && (e.Op != "add" || e.Rule != "") {
 		return errCode("policy_rule_missing", nil, "規則名を指定してください")
@@ -273,17 +215,6 @@ func (e PolicyEdit) Validate() error {
 			return errCode("policy_allow_one", nil, "外すメソッドとパスを 1 つ指定してください")
 		}
 		return nil
-	case "enforce":
-		if e.Keep {
-			if len(e.Rules) > 0 {
-				return errCode("policy_keep_no_rules", nil, "今の許可のまま切り替えるときは、メソッドとパスを指定しません")
-			}
-			return nil
-		}
-		if len(e.Rules) == 0 {
-			return errCode("policy_rules_missing", nil, "メソッドとパスを指定してください")
-		}
-		return validateRules(e.Rules)
 	case "add-allow":
 		if len(e.Rules) == 0 {
 			return errCode("policy_rules_missing", nil, "メソッドとパスを指定してください")
@@ -293,7 +224,7 @@ func (e PolicyEdit) Validate() error {
 	default:
 		return errors.New("unsupported policy operation")
 	}
-	if e.Rule != "" && (!ruleNamePattern.MatchString(e.Rule) || strings.HasPrefix(e.Rule, "_provider_")) {
+	if e.Rule != "" && !ruleNamePattern.MatchString(e.Rule) {
 		return errCode("policy_rule_name_invalid", nil, "規則名は英数字と _ . - で 100 文字までにしてください")
 	}
 	if e.AnyBinary && len(e.Binaries) > 0 {
@@ -313,14 +244,11 @@ func (e PolicyEdit) Validate() error {
 	if e.Access != "" && len(e.Rules) > 0 {
 		return errCode("policy_access_or_rules", nil, "アクセスの種類か、メソッドとパスのどちらかを指定してください")
 	}
-	if e.Audit && e.Access == "" && len(e.Rules) == 0 {
-		return errCode("policy_audit_needs_inspect", nil, "監査は要求を検査するときだけ指定できます")
-	}
 	// The endpoint, as in the other operations.
 	return PolicyEdit{Op: "remove-endpoint", Rule: "x", Host: e.Host, Ports: e.Ports}.Validate()
 }
 
-// generatedRuleName names a rule as `openshell policy update
+// generatedRuleName names a rule as OpenShell's `policy update
 // --add-endpoint` does.
 func generatedRuleName(host string, port uint32) string {
 	host = strings.Map(func(c rune) rune {
@@ -337,10 +265,10 @@ func generatedRuleName(host string, port uint32) string {
 
 // operations turns the edit into merge operations on rules, the network
 // policy it was made against. An added endpoint inherits as an approval's
-// does (inheritShadowed against composed, rules with the providers'
+// does (inheritShadowed against rules, rules with the providers'
 // rules): an inspected one gets the path /** where an endpoint with /**
 // would shadow it, and the binding of an endpoint as specific.
-func (e PolicyEdit) operations(rules, composed map[string]policy.Rule) ([]policy.MergeOperation, error) {
+func (e PolicyEdit) operations(rules map[string]policy.Rule) ([]policy.MergeOperation, error) {
 	name := e.Rule
 	if e.Op == "add" && name == "" {
 		name = generatedRuleName(e.Host, e.Ports[0])
@@ -385,28 +313,14 @@ func (e PolicyEdit) operations(rules, composed map[string]policy.Rule) ([]policy
 			return nil, errCode("policy_endpoint_not_inspected", nil, "この宛先は要求を検査していません")
 		}
 		path := endpoint.Path
-		target := &v1.L7RuleTarget{RuleName: name, Host: endpoint.Host, Ports: endpointPorts(endpoint), Path: &path, Binaries: rule.Binaries, AnyBinary: len(rule.Binaries) == 0}
+		target := &policy.L7RuleTarget{RuleName: name, Host: endpoint.Host, Ports: endpointPorts(endpoint), Path: &path, Binaries: rule.Binaries, AnyBinary: len(rule.Binaries) == 0}
 		var allow []policy.L7Rule
 		for _, r := range e.Rules {
 			allow = append(allow, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 		}
 		return []policy.MergeOperation{{AddAllowRules: &policy.AddAllowRules{Target: target, Rules: allow}}}, nil
-	case "enforce":
-		// Taken out and put back enforcing, in one update (the rest of the
-		// endpoint, allowed_ips included, stays).
-		if endpoint.Protocol == "" || endpoint.Enforcement == policy.EnforcementEnforce {
-			return nil, errCode("policy_endpoint_not_audited", nil, "この宛先は監査モードではありません")
-		}
-		endpoint.Enforcement = policy.EnforcementEnforce
-		if !e.Keep {
-			endpoint.Access, endpoint.Rules = policy.AccessUnspecified, nil
-		}
-		for _, r := range e.Rules {
-			endpoint.Rules = append(endpoint.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
-		}
-		return append(removeEndpoint(), policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: policy.Rule{Name: name, Binaries: rule.Binaries, Endpoints: []policy.Endpoint{endpoint}}}}), nil
 	case "remove-allow":
-		// OpenShell has no operation for this: the endpoint is taken out and
+		// There is no operation for this: the endpoint is taken out and
 		// put back without the rule, in one update (the rest of the
 		// endpoint, allowed_ips included, stays).
 		want := e.Rules[0]
@@ -436,9 +350,6 @@ func (e PolicyEdit) operations(rules, composed map[string]policy.Rule) ([]policy
 	endpoint = policy.Endpoint{Host: e.Host, Port: e.Ports[0], Ports: slices.Clone(e.Ports)}
 	if e.Access != "" || len(e.Rules) > 0 {
 		endpoint.Protocol, endpoint.Enforcement = "rest", policy.EnforcementEnforce
-		if e.Audit {
-			endpoint.Enforcement = policy.EnforcementAudit
-		}
 		for preset, s := range accessNames {
 			if s == e.Access {
 				endpoint.Access = preset
@@ -448,13 +359,11 @@ func (e PolicyEdit) operations(rules, composed map[string]policy.Rule) ([]policy
 			endpoint.Rules = append(endpoint.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: r.Method, Path: r.Path}})
 		}
 	}
-	plan := inheritShadowed(policy.Rule{Endpoints: []policy.Endpoint{endpoint}}, composed, nil)
+	plan := inheritShadowed(policy.Rule{Endpoints: []policy.Endpoint{endpoint}}, rules, nil)
 	return []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: name, Rule: policy.Rule{Name: name, Binaries: binaries, Endpoints: plan.Endpoints}}}}, nil
 }
 
-// PolicyChange is a revision that an approval or an edit in Iwato made,
-// until the sandbox has loaded it (the supervisor picks a new revision up
-// at its settings poll, about every 10 seconds). Rule names the rule it
+// PolicyChange is what an approval or an edit changed. Rule names the rule it
 // touched; Summary is the approved proposal's.
 type PolicyChange struct {
 	Version uint32 `json:"version"`
@@ -463,8 +372,6 @@ type PolicyChange struct {
 	Host    string `json:"host,omitempty"`
 	Summary string `json:"summary,omitempty"`
 	At      int64  `json:"at"`
-	// AppliedAt is when Iwato first saw the sandbox load it.
-	AppliedAt int64 `json:"appliedAt,omitempty"`
 	// Request and chunk are the approved proposal's IDs.
 	Request string `json:"-"`
 	chunk   string
@@ -488,18 +395,3 @@ func opsRule(ops []policy.MergeOperation) string {
 	}
 	return ""
 }
-
-// PolicyRevision is one stored version of a sandbox's policy. Status is
-// OpenShell's: pending, loaded, failed or superseded.
-type PolicyRevision struct {
-	Version   uint32 `json:"version"`
-	Status    string `json:"status"`
-	Active    bool   `json:"active"`
-	CreatedAt int64  `json:"createdAt"`
-	LoadedAt  int64  `json:"loadedAt,omitempty"`
-	LoadError string `json:"loadError,omitempty"`
-}
-
-// policyHistorySize is how many revisions the history shows (the first page
-// of `openshell policy list`).
-const policyHistorySize = 20

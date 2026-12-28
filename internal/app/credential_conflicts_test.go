@@ -62,7 +62,6 @@ func TestCredentialConflicts(t *testing.T) {
 		// host-wide endpoint is not covered (OpenShell's path_pattern_covers).
 		{"Atlassian, host-wide", rule(ep("mcp.atlassian.com", []uint32{443}, "")), atl, ""},
 		{"Atlassian, the MCP path", rule(mcpPath), atl, "L4-only"},
-		{"a provider's own rule", map[string]policy.Rule{"_provider_claude": {Endpoints: []policy.Endpoint{ep("api.anthropic.com", []uint32{443}, "")}}}, claude, ""},
 	} {
 		got := credentialConflicts(c.rules, c.scopes)
 		if c.mode == "" && len(got) != 0 || c.mode != "" && (len(got) != 1 || got[0].Mode != c.mode || got[0].Rule == "") {

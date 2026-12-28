@@ -64,7 +64,7 @@ func TestProfileMetadata(t *testing.T) {
 		if p.Label == "" || p.Note == "" || p.DefaultName == "" || len(p.CredentialHosts) == 0 {
 			t.Errorf("%s: %+v", p.ID, p)
 		}
-		m := p.proto()
+		m := p.profile()
 		for i, c := range m.Credentials {
 			if !slices.Equal(p.Credentials[i].Env, c.EnvVars) || p.Credentials[i].Label == "" {
 				t.Errorf("%s: credential %s: %+v", p.ID, c.Name, p.Credentials[i])
@@ -124,11 +124,11 @@ func TestServiceProfiles(t *testing.T) {
 		{"iwato-fal", "header", "authorization", []string{"FAL_KEY"}, []string{"fal.run/**", "queue.fal.run/**", "falrun.com/**", "queue.falrun.com/**", "rest.fal.ai/storage/**", "api.fal.ai/v1/**"}, append(slices.Clone(python), node)},
 	} {
 		p := mustProfile(t, c.id)
-		m := p.proto()
+		m := p.profile()
 		if len(m.Credentials) != 1 || m.Credentials[0].AuthStyle != c.auth || m.Credentials[0].HeaderName != c.header || !slices.Equal(m.Credentials[0].EnvVars, c.env) || !m.Credentials[0].Required {
 			t.Errorf("%s: %v", c.id, m.Credentials)
 		}
-		if m.Discovery == nil || !slices.Equal(m.Discovery.Credentials, []string{m.Credentials[0].Name}) {
+		if !slices.Equal(m.Discovery, []string{m.Credentials[0].Name}) {
 			t.Errorf("%s: discovery %v", c.id, m.Discovery)
 		}
 		var hosts, bins []string
@@ -225,7 +225,7 @@ func TestServiceProfiles(t *testing.T) {
 	}
 	// Modal: two headers; every endpoint inspected REST without SigV4 or
 	// body rewriting, which the patched supervisor needs to offer h2.
-	m := mustProfile(t, "iwato-modal").proto()
+	m := mustProfile(t, "iwato-modal").profile()
 	if len(m.Credentials) != 2 || m.Credentials[0].HeaderName != "x-modal-token-id" || !slices.Equal(m.Credentials[0].EnvVars, []string{"MODAL_TOKEN_ID"}) ||
 		m.Credentials[1].HeaderName != "x-modal-token-secret" || !slices.Equal(m.Credentials[1].EnvVars, []string{"MODAL_TOKEN_SECRET"}) {
 		t.Error("modal credentials", m.Credentials)
@@ -242,10 +242,10 @@ func TestServiceProfiles(t *testing.T) {
 	}
 	// Backblaze B2: the key ID and the key in Basic (b2_authorize_account),
 	// for the b2 CLI and rclone; reads and downloads only.
-	b := mustProfile(t, "iwato-backblaze").proto()
+	b := mustProfile(t, "iwato-backblaze").profile()
 	if len(b.Credentials) != 2 || b.Credentials[0].AuthStyle != "basic" || !slices.Equal(b.Credentials[0].EnvVars, []string{"B2_APPLICATION_KEY_ID", "RCLONE_B2_ACCOUNT"}) ||
 		b.Credentials[1].AuthStyle != "basic" || !slices.Equal(b.Credentials[1].EnvVars, []string{"B2_APPLICATION_KEY", "RCLONE_B2_KEY"}) ||
-		!b.Credentials[0].Required || !b.Credentials[1].Required || b.Discovery == nil || len(b.Discovery.Credentials) != 2 {
+		!b.Credentials[0].Required || !b.Credentials[1].Required || len(b.Discovery) != 2 {
 		t.Error("backblaze credentials", b.Credentials, b.Discovery)
 	}
 	reads := []string{"GET /b2api/*/b2_authorize_account", "POST /b2api/*/b2_authorize_account", "POST /b2api/*/b2_list_buckets", "POST /b2api/*/b2_list_file_names",
@@ -266,7 +266,7 @@ func TestServiceProfiles(t *testing.T) {
 		t.Error("backblaze", b2Hosts, b2Allowed)
 	}
 	// OpenRouter: inference is POST.
-	if e := initialEndpoints(t, "iwato-openrouter"); e[0].Access != policy.AccessReadWrite || !mustProfile(t, "iwato-openrouter").proto().InferenceCapable {
+	if e := initialEndpoints(t, "iwato-openrouter"); e[0].Access != policy.AccessReadWrite || !mustProfile(t, "iwato-openrouter").profile().InferenceCapable {
 		t.Error("openrouter", e[0].Access)
 	}
 }

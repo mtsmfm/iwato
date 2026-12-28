@@ -23,7 +23,7 @@ func TestProviderAttachRefusesUninspectedRule(t *testing.T) {
 		Error     string
 		Conflicts []CredentialConflict
 	}
-	if code != 409 || json.Unmarshal([]byte(body), &resp) != nil || len(resp.Conflicts) != 1 || resp.Conflicts[0].Rule != "allow_api_anthropic_com_443" || !strings.Contains(resp.Error, "サンドボックスを起動できなくなります") {
+	if code != 409 || json.Unmarshal([]byte(body), &resp) != nil || len(resp.Conflicts) != 1 || resp.Conflicts[0].Rule != "allow_api_anthropic_com_443" || !strings.Contains(resp.Error, "検査する通信にしか付けられません") {
 		t.Fatal(code, body)
 	}
 	if _, attached, _ := d.ListProviders(context.Background()); slices.Contains(attached["dev"], "claude") {

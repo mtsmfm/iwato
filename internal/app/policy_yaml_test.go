@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // The editor's YAML holds every field a rule can have: a policy read,
@@ -24,14 +22,14 @@ func TestPolicyYAMLRoundTrip(t *testing.T) {
 		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "POST", Path: "/v1/mcp", Params: map[string]policy.QueryMatcher{"name": {Any: []string{"read_*", "list_*"}}}}},
 			{Allow: &policy.L7Allow{Method: "GET", Path: "/q", Query: map[string]policy.QueryMatcher{"a": {Glob: "x*"}}}}},
 		DenyRules: []policy.L7DenyRule{{Method: "POST", Path: "/v1/admin", Command: "drop"}},
-		Mcp:       &types.McpOptions{Versions: []string{"2025-06-18"}, StrictToolNames: &strict}}
+		Mcp:       &policy.MCPOptions{Versions: []string{"2025-06-18"}, StrictToolNames: &strict}}
 	gql := policy.Endpoint{Host: "api.example.org", Port: 443, Protocol: "graphql", Enforcement: policy.EnforcementEnforce,
 		Rules:                   []policy.L7Rule{{Allow: &policy.L7Allow{OperationType: "query", Fields: []string{"viewer"}}}},
 		GraphqlPersistedQueries: map[string]policy.GraphQLOperation{"abc": {OperationType: "query", OperationName: "Q", Fields: []string{"viewer"}}}}
 	rules := presetRules(allBuiltinPresets())
 	rules["rich"] = policy.Rule{Name: "rich", Binaries: []policy.Binary{{Path: "/usr/bin/node"}}, Endpoints: []policy.Endpoint{rich, gql, {Host: "pypi.org", Port: 443, TLS: policy.TLSModeSkip}}}
 	bound := rich
-	bound.Host, bound.CredentialBinding = "bound.example.com", &types.NetworkCredentialBinding{Provider: "p"}
+	bound.Host, bound.CredentialBinding = "bound.example.com", &policy.CredentialBinding{Provider: "p"}
 	rules["bound"] = policy.Rule{Name: "bound", Binaries: []policy.Binary{{Path: "/usr/bin/node"}}, Endpoints: []policy.Endpoint{bound}}
 	doc, err := policyRulesYAML(rules)
 	if err != nil {
@@ -82,7 +80,7 @@ func TestPolicyYAMLPlan(t *testing.T) {
 	}
 	// MCP's strict_tool_names: false is not the same as unset (true).
 	strict, loose := ep("m.example.com"), ep("m.example.com")
-	loose.Mcp = &types.McpOptions{StrictToolNames: new(bool)}
+	loose.Mcp = &policy.MCPOptions{StrictToolNames: new(bool)}
 	if _, d := policyYAMLPlan(map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{strict}}}, map[string]policy.Rule{"m": {Binaries: bin, Endpoints: []policy.Endpoint{loose}}}); len(d.Changed) != 1 {
 		t.Fatalf("turning strict tool names off is no change: %+v", d)
 	}
@@ -95,7 +93,7 @@ func TestPolicyYAMLPlan(t *testing.T) {
 	boundEp := func(host, path string) policy.Endpoint {
 		e := ep(host)
 		e.Path = path
-		e.CredentialBinding = &types.NetworkCredentialBinding{Provider: "work"}
+		e.CredentialBinding = &policy.CredentialBinding{Provider: "work"}
 		return e
 	}
 	plain := func(host, path string) policy.Endpoint {
@@ -105,9 +103,9 @@ func TestPolicyYAMLPlan(t *testing.T) {
 	}
 	old = map[string]policy.Rule{"b": {Binaries: bin, Endpoints: []policy.Endpoint{boundEp("api.example.com", "/v1/**"), boundEp("up.example.com", "/**")}}}
 	kept := plain("API.example.com", "/v1/**")
-	kept.CredentialBinding = &types.NetworkCredentialBinding{Provider: "work"}
+	kept.CredentialBinding = &policy.CredentialBinding{Provider: "work"}
 	added := plain("new.example.com", "/v1/**")
-	added.CredentialBinding = &types.NetworkCredentialBinding{Provider: "other"}
+	added.CredentialBinding = &policy.CredentialBinding{Provider: "other"}
 	edited = map[string]policy.Rule{"b": {Binaries: bin, Endpoints: []policy.Endpoint{kept, plain("up.example.com", "/**"), added}}}
 	rules, diff = policyYAMLPlan(old, edited)
 	got := rules["b"].Endpoints
@@ -199,15 +197,15 @@ func TestSameYAMLRuleShortcut(t *testing.T) {
 				b.Binaries = append(b.Binaries, a.Binaries...)
 				slices.Reverse(b.Binaries)
 			case 2:
-				e.AdvisorProposed, e.ProviderCredentialed = true, true
+				e.AdvisorProposed = true
 			case 3:
-				e.CredentialBinding = &types.NetworkCredentialBinding{Provider: "github"}
+				e.CredentialBinding = &policy.CredentialBinding{Provider: "github"}
 			case 4:
 				slices.Reverse(e.Rules)
 			case 5:
 				e.Rules = append(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: "DELETE", Path: "/x"}})
 			case 6:
-				e.Mcp = &types.McpOptions{}
+				e.Mcp = &policy.MCPOptions{}
 			case 7:
 				e.Rules = append(e.Rules[:0:0], e.Rules...)
 				e.AllowedIPs = []string{}

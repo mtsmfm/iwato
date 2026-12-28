@@ -6,33 +6,6 @@ import (
 	"testing"
 )
 
-func TestEnforceAnAuditedEndpoint(t *testing.T) {
-	audited := policy.Endpoint{Host: "api.github.com", Port: 443, Protocol: "rest", Enforcement: policy.EnforcementAudit,
-		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}}
-	rules := map[string]policy.Rule{"gh": {Name: "gh", Binaries: []policy.Binary{{Path: "/usr/bin/gh"}}, Endpoints: []policy.Endpoint{audited}}}
-	edit := PolicyEdit{Op: "enforce", Rule: "gh", Host: "api.github.com", Ports: []uint32{443}, Rules: []ProposalRule{{Method: "GET", Path: "/repos/o/r/**"}}}
-	if err := edit.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	ops, err := edit.operations(rules, nil)
-	if err != nil || len(ops) != 2 || ops[0].RemoveEndpoint == nil || ops[1].AddRule == nil {
-		t.Fatal(ops, err)
-	}
-	e := ops[1].AddRule.Rule.Endpoints[0]
-	if e.Enforcement != policy.EnforcementEnforce || len(e.Rules) != 1 || e.Rules[0].Allow.Path != "/repos/o/r/**" || ops[1].AddRule.Rule.Binaries[0].Path != "/usr/bin/gh" {
-		t.Fatalf("%+v", ops[1].AddRule.Rule)
-	}
-	// Only an audited endpoint.
-	audited.Enforcement = policy.EnforcementEnforce
-	rules["gh"] = policy.Rule{Name: "gh", Endpoints: []policy.Endpoint{audited}}
-	if _, err := edit.operations(rules, nil); err == nil {
-		t.Fatal("enforced an enforced endpoint")
-	}
-	if err := (PolicyEdit{Op: "enforce", Rule: "gh", Host: "api.github.com", Ports: []uint32{443}}).Validate(); err == nil {
-		t.Fatal("no rules accepted")
-	}
-}
-
 func TestEndpointAllows(t *testing.T) {
 	e := EndpointView{Access: "read-only", Rules: []ProposalRule{{Method: "POST", Path: "/repos/*/*/issues"}, {Method: "*", Path: "/v1/**"}}, Deny: []ProposalRule{{Method: "*", Path: "/v1/admin/**"}}}
 	for _, c := range []struct {
@@ -51,9 +24,6 @@ func TestEndpointAllows(t *testing.T) {
 			t.Errorf("%s %s: %v", c.method, c.path, got)
 		}
 	}
-	if !binaryGlobMatch("/sandbox/.local/share/claude/versions/*", "/sandbox/.local/share/claude/versions/2.1.3") || binaryGlobMatch("/usr/bin/*", "/usr/bin/x/y") {
-		t.Fatal("binary glob")
-	}
 }
 
 // Adding methods and paths to an endpoint with an access preset: OpenShell
@@ -66,7 +36,7 @@ func TestAddAllowToAPresetEndpoint(t *testing.T) {
 	if err := edit.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	ops, err := edit.operations(rules, nil)
+	ops, err := edit.operations(rules)
 	if err != nil || len(ops) != 1 || ops[0].AddAllowRules == nil {
 		t.Fatal(ops, err)
 	}

@@ -20,14 +20,13 @@ import (
 
 // Pasting an image into the terminal (POST /api/sandboxes/NAME/paste-image,
 // the image's bytes as the body): Iwato writes it into the sandbox through
-// SFTP (the same pool as the files' WebDAV), into pasteDir (the home's, or
-// the workspace's with OpenShell's SFTP), and answers its absolute path,
+// SFTP (the same pool as the files' WebDAV), into pasteDir (the home's), and answers its absolute path,
 // which the page pastes into the terminal as text. Claude Code takes an image file's path in its prompt as
 // that image (as when a file is dropped on a local terminal).
 
 const (
 	// pasteDir is under the home, or the SFTP root when that does not
-	// hold the home (OpenShell's, the workspace).
+	// hold the home.
 	pasteDir      = ".cache/iwato/paste"
 	maxPasteBytes = 20 << 20
 	// The pasted images kept: the newest pasteKeep, none older than

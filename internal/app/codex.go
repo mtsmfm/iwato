@@ -24,8 +24,8 @@ import (
 // device_code_auth.rs), not RFC 8628: the owner enters the code at
 // auth.openai.com/codex/device, the poll answers an authorization code and
 // its PKCE verifier, and Iwato exchanges them at the token endpoint. The
-// gateway refreshes the access token there (Codex's own refresh sends the
-// same fields as JSON; the gateway sends a form, which the endpoint takes
+// Iwato refreshes the access token there (Codex's own refresh sends the
+// same fields as JSON; Iwato sends a form, which the endpoint takes
 // for the code exchange).
 //
 // In the sandbox Codex reads ~/.codex/auth.json. Iwato's terminal
@@ -183,7 +183,7 @@ var codexService = deviceService{
 	},
 	startFailed: "oauth_codex_start_failed", startText: "OpenAI にログインを始められません: ",
 	expired:     "oauth_codex_expired",
-	noRefresh:   coded("oauth_no_refresh", nil, "refresh token がありません (offline_access が許可されませんでした)。ゲートウェイが更新できないので、プロバイダーは作りませんでした。"),
+	noRefresh:   coded("oauth_no_refresh", nil, "refresh token がありません (offline_access が許可されませんでした)。トークンを更新できないので、プロバイダーは作りませんでした。"),
 	refreshCode: "oauth_first_refresh_codex",
 	refreshHint: "OpenAI が更新をフォームの形で受け付けていないかもしれません。",
 	failed:      func(error) (flowText, bool) { return flowText{}, false },
@@ -207,11 +207,11 @@ var codexIDToken = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","t
 // that has the Codex sign-in provider: absent, or Iwato's (the marker), it
 // gets the access token's placeholder of this shell and account (a
 // codexAccountPattern id; "" writes nothing). The placeholder carries a
-// revision that OpenShell keeps resolving to the current credential; an
+// revision that netd keeps resolving to the current credential; an
 // attach or a reconnect gives a new one, so a new shell writes the file
 // again. Codex's
 // own refresh goes to a closed local port (CODEX_REFRESH_TOKEN_URL_OVERRIDE)
-// instead of auth.openai.com: the gateway refreshes. A last_refresh in the
+// instead of auth.openai.com: Iwato refreshes. A last_refresh in the
 // future keeps Codex from refreshing on its 8-day schedule.
 func codexAuthLines(account string) string {
 	format := `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"` + codexIDToken +
@@ -233,7 +233,7 @@ func codexAuthLines(account string) string {
 // in its config: a reconnect stores it).
 func codexAccountOf(list []ProviderInfo, attached []string) string {
 	for _, p := range list {
-		if a := p.Config[codexAccountConfigKey]; slices.Contains(attached, p.Name) && providerBase(p) == codexSubscriptionProfileID && codexAccountPattern.MatchString(a) {
+		if a := p.Config[codexAccountConfigKey]; slices.Contains(attached, p.Name) && p.Profile == codexSubscriptionProfileID && codexAccountPattern.MatchString(a) {
 			return a
 		}
 	}

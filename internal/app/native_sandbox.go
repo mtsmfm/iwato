@@ -354,7 +354,7 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 }
 
 // adopt gives the sandbox's user what is in its volumes, which can be of
-// OpenShell's user.
+// another user (OpenShell's).
 func (n *Native) adopt(ctx context.Context, w Sandbox) error {
 	id, err := n.rec.of(w.Name)
 	if err != nil {

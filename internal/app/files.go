@@ -27,8 +27,7 @@ import (
 )
 
 // Files (ファイル): a sandbox's files from / as a network drive, through the
-// daemon's SFTP server (docs/adr/0032; the home with an older daemon);
-// without it, the workspace through OpenShell's SFTP.
+// daemon's SFTP server (docs/adr/0032; the home with an older daemon).
 // Iwato serves WebDAV at /dav/ and turns it into SFTP on the sandbox
 // (internal/dav).
 //
@@ -42,15 +41,14 @@ import (
 // where Windows does not send Basic authentication. Each has a scope (one
 // sandbox or all) and may be read-only. Iwato keeps only their SHA-256.
 
-// filesRuntime opens a sandbox's files (OpenShell and Fake).
+// filesRuntime opens a sandbox's files.
 type filesRuntime interface {
 	DialFiles(context.Context, Sandbox) (dav.Transport, error)
 }
 
 // FilesRoot is where a sandbox's files (the SFTP root) are in the sandbox:
 // Path, absolute: / with the daemon's SFTP server, the home with an older
-// daemon's, else the workspace (OpenShell's SFTP); recreating the sandbox
-// gives /.
+// daemon's; recreating the sandbox gives /.
 type FilesRoot struct {
 	Path string `json:"path"`
 }
@@ -101,7 +99,7 @@ func (s *Server) filesRoot(ctx context.Context, sb Sandbox) (FilesRoot, error) {
 	if err != nil {
 		return FilesRoot{}, err
 	}
-	if p == "" { // OpenShell's SFTP tells no root: no absolute paths
+	if p == "" { // no root told: no absolute paths
 		return FilesRoot{}, errFilesRecreate
 	}
 	return FilesRoot{Path: p}, nil

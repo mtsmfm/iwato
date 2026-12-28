@@ -18,13 +18,12 @@ import (
 // and .../presets/remove (a PresetRef) put one into its policy or take it
 // out. Both go through the merge operations a hand edit uses, checked as
 // an edit is, and change Sandbox.Presets, so a recreate keeps them. A
-// sandbox OpenShell does not have yet only changes Sandbox.Presets: the
+// sandbox not made yet only changes Sandbox.Presets: the
 // rules go into its first policy.
 
-// presetRuntime is what applying presets needs from the runtime. OpenShell
-// and Fake implement it.
+// presetRuntime is what applying presets needs from the runtime.
 type presetRuntime interface {
-	policyLayersRuntime
+	policyRulesRuntime
 	Exists(context.Context, Sandbox) (bool, error)
 	// ApplyPolicyChange makes one policy update and says its version.
 	ApplyPolicyChange(context.Context, Sandbox, []policy.MergeOperation) (uint32, error)
@@ -82,7 +81,6 @@ func (s *Server) handleSandboxPresets(w http.ResponseWriter, r *http.Request, pa
 	}
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = refuseDrift(withGatewayReads(ctx))
 	defer s.lockPolicy(sb.Name)()
 	if parts[2] == "apply" {
 		s.applyPreset(ctx, w, rt, sb, ref)
@@ -127,7 +125,7 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 	}
 	add := func(list []PresetRef) []PresetRef { return append(list, refs...) }
 	if !exists {
-		// Created with it (sandboxPolicy), checked then by the gateway.
+		// Created with it (sandboxPolicy).
 		if err := s.setSandboxPresets(sb.Name, add); err != nil {
 			failErr(w, 409, err)
 			return
@@ -148,15 +146,15 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: rules[name]}})
 	}
-	if err := s.checkOps(ctx, sb, ops, "ambiguous_preset", map[string]any{"preset": ref.label()}, ref.label()+" は OpenShell に拒否されます"); err != nil {
+	if err := s.checkOps(ctx, sb, ops, "ambiguous_preset", map[string]any{"preset": ref.label()}, ref.label()+" は使えません"); err != nil {
 		failCheck(w, err)
 		return
 	}
-	// OpenShell folds an added rule whose name is new into an existing rule
-	// with the same endpoint (merge.rs add_rule): the preset's access would
+	// A merge folds an added rule whose name is new into an existing rule
+	// with the same endpoint (simulateMerge): the preset's access would
 	// then live under another name, out of reach of a removal. Predicted
 	// first, verified after.
-	before, _, err := rt.PolicyLayers(ctx, sb)
+	before, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 		return
@@ -169,11 +167,11 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 	}
 	version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "preset", "Apply preset "+ref.label()), sb, ops)
 	if err != nil {
-		s.failGateway(ctx, w, sb, err)
+		failPolicy(w, err)
 		return
 	}
 	s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: opsRule(ops), At: time.Now().Unix()})
-	after, _, err := rt.PolicyLayers(ctx, sb)
+	after, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		fail(w, 409, "入れた後のポリシーを確かめられません ("+ref.label()+" はプリセットの一覧に入れていません。「ポリシー」タブで確かめてください): "+safeCLIError(err))
 		return
@@ -185,7 +183,7 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 				msg = ref.label() + " の規則が既存の規則にまとまり、元に戻せませんでした: " + strings.Join(folded, "、") + "。「ポリシー」タブで、まとめられた規則から許可を外してください: " + safeCLIError(err)
 			} else {
 				s.recordPolicyChange(sb.Name, PolicyChange{Version: v, Kind: "edit", Rule: opsRule(undo), At: time.Now().Unix()})
-				if again, _, err := rt.PolicyLayers(ctx, sb); err != nil || len(rollbackOps(before, again)) > 0 {
+				if again, err := rt.PolicyRules(ctx, sb); err != nil || len(rollbackOps(before, again)) > 0 {
 					msg = ref.label() + " の規則が既存の規則にまとまり、元に戻しきれませんでした: " + strings.Join(folded, "、") + "。「ポリシー」タブで確かめてください。"
 				}
 			}
@@ -203,7 +201,7 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 // removePreset takes the preset's rules out where the policy still has
 // them as the sandbox's presets made them (a rule two presets share is put
 // back as the others make it); a rule changed since (approved into,
-// edited, folded by OpenShell into another rule) is left alone and named.
+// edited, folded into another rule) is left alone and named.
 func (s *Server) removePreset(ctx context.Context, w http.ResponseWriter, rt presetRuntime, sb Sandbox, ref PresetRef) {
 	i := slices.IndexFunc(sb.Presets, ref.same)
 	if i < 0 {
@@ -235,7 +233,7 @@ func (s *Server) removePreset(ctx context.Context, w http.ResponseWriter, rt pre
 		jsonResponse(w, 200, map[string]any{"ok": true, "kept": []string{}})
 		return
 	}
-	base, _, err := rt.PolicyLayers(ctx, sb)
+	base, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 		return
@@ -244,19 +242,19 @@ func (s *Server) removePreset(ctx context.Context, w http.ResponseWriter, rt pre
 	var version uint32
 	if len(ops) > 0 {
 		if version, err = rt.ApplyPolicyChange(withPolicyNote(ctx, "preset", "Remove preset "+ref.label()), sb, ops); err != nil {
-			s.failGateway(ctx, w, sb, err)
+			failPolicy(w, err)
 			return
 		}
 		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: opsRule(ops), At: time.Now().Unix()})
 		// A shared rule put back as the other presets make it can be folded
 		// too: said, not hidden.
-		if after, _, err := rt.PolicyLayers(ctx, sb); err != nil {
+		if after, err := rt.PolicyRules(ctx, sb); err != nil {
 			kept = append(kept, "(外した後のポリシーを確かめられません: "+safeCLIError(err)+")")
 		} else {
 			for _, op := range ops {
 				if a := op.AddRule; a != nil {
 					if _, ok := after[a.RuleName]; !ok {
-						kept = append(kept, a.RuleName+" (ほかのプリセットの分を戻したところ、OpenShell が "+strings.Join(rulesWithEndpoints(after, a.Rule), "・")+" にまとめました)")
+						kept = append(kept, a.RuleName+" (ほかのプリセットの分を戻したところ、"+strings.Join(rulesWithEndpoints(after, a.Rule), "・")+" にまとめました)")
 					}
 				}
 			}
@@ -317,11 +315,11 @@ func foldedPresetRules(rules, mine map[string]policy.Rule) []string {
 }
 
 // rulesWithEndpoints names the rules (not the providers') with an endpoint
-// of rule (the same host, path and a shared port: where OpenShell folds).
+// of rule (the same host, path and a shared port: where a merge folds).
 func rulesWithEndpoints(rules map[string]policy.Rule, rule policy.Rule) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
-		if !isProviderRule(name) && rulesShareEndpoint(rules[name], rule) {
+		if rulesShareEndpoint(rules[name], rule) {
 			out = append(out, name)
 		}
 	}
@@ -333,9 +331,6 @@ func rulesWithEndpoints(rules map[string]policy.Rule, rule policy.Rule) []string
 func rollbackOps(before, after map[string]policy.Rule) []policy.MergeOperation {
 	var ops []policy.MergeOperation
 	for _, name := range slices.Sorted(maps.Keys(after)) {
-		if isProviderRule(name) {
-			continue
-		}
 		old, existed := before[name]
 		if existed && sameRule(old, after[name]) {
 			continue
@@ -351,8 +346,8 @@ func rollbackOps(before, after map[string]policy.Rule) []policy.MergeOperation {
 }
 
 // samePresetRule compares a rule of the policy with a preset's, as sets:
-// the order of programs, endpoints and requests, the port fields and the
-// gateway's provenance do not matter.
+// the order of programs, endpoints and requests, the port fields and
+// where they came from do not matter.
 func samePresetRule(a, b policy.Rule) bool {
 	canon := func(r policy.Rule) any {
 		r = cloneRule(r)
@@ -363,7 +358,7 @@ func samePresetRule(a, b policy.Rule) bool {
 			e := &r.Endpoints[i]
 			e.Ports = effectivePorts(*e)
 			e.Port = 0
-			e.ProviderCredentialed, e.AdvisorProposed = false, false
+			e.AdvisorProposed = false
 			sortJSON(e.Rules)
 			sortJSON(e.DenyRules)
 		}
@@ -391,7 +386,7 @@ func sortJSON[T any](list []T) {
 }
 
 // presetsAmbiguities are what a new sandbox's presets, open network mode
-// and providers would make OpenShell refuse: endpoints that disagree, and
+// and providers would bring that is refused: endpoints that disagree, and
 // endpoints of the presets that would carry a provider's credential
 // without inspection.
 func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openNetwork bool, providers []ProviderInfo) error {
@@ -414,11 +409,6 @@ func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openN
 	}
 	byRule := map[string]RuleProvider{}
 	for _, p := range providers {
-		if m := s.providerProfile(ctx, p); m != nil {
-			if key := composeProviderRule(rules, p.Name, m); key != "" {
-				byRule[key] = providerLabel(p)
-			}
-		}
 		initial, _ := providerInitialRules(p.Profile, p.Name)
 		for k, r := range initial {
 			if _, taken := rules[k]; !taken {
@@ -428,7 +418,7 @@ func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openN
 	}
 	if list := findEndpointAmbiguities(rules); len(list) > 0 {
 		views := ambiguityViews(list, nil, rules, byRule)
-		return errRefused("ambiguous_presets", nil, ambiguityMessage("この組み合わせの通信のプリセットとプロバイダーは OpenShell に拒否されます", views, "どれかを外してください。"), views, nil)
+		return errRefused("ambiguous_presets", nil, ambiguityMessage("この組み合わせの通信のプリセットとプロバイダーは使えません", views, "どれかを外してください。"), views, nil)
 	}
 	return nil
 }

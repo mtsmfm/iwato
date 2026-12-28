@@ -6,17 +6,17 @@ import (
 )
 
 // The terminals' environment beyond what the sandbox was created with.
-// OpenShell fixes a sandbox's environment when it creates it (no update,
+// A sandbox's environment is fixed when it is created (no update,
 // and a provider's values are placeholders), so Iwato keeps a file in the
 // sandbox user's home, ~/.config/iwato/env, which the standard image's
 // shell init reads (sandboximage/etc/env.sh, from /etc/profile.d and
 // /etc/bash.bashrc, before the owner's ~/.profile and ~/.bashrc).
 //
-// Each line is conditional on a provider's variable, which OpenShell's
-// supervisor puts in the environment of the main process and of every exec
+// Each line is conditional on a provider's variable, which
+// Iwato puts in the environment of the main process and of every exec
 // once the provider is attached (and takes away once it is detached): the
 // main terminal sees the providers of each start, the extra terminals
-// those of the supervisor's last sync. A line that depends on the kind of
+// those of the moment. A line that depends on the kind of
 // provider, not only on its variable, is in the file only while such a
 // provider is attached: Iwato writes the file on every start and after
 // every attach or detach on a running sandbox (when it differs). A value
@@ -60,7 +60,7 @@ var claudeCodeScopes = strings.Join(slices.DeleteFunc(strings.Fields(claudeScope
 // is among the attached ones.
 func hasClaudeSignIn(list []ProviderInfo, attached []string) bool {
 	for _, p := range list {
-		if slices.Contains(attached, p.Name) && providerBase(p) == claudeSubscriptionProfileID {
+		if slices.Contains(attached, p.Name) && p.Profile == claudeSubscriptionProfileID {
 			return true
 		}
 	}

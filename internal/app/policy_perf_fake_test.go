@@ -27,7 +27,6 @@ func policyEditCycle() []policyEditStep {
 		{"remove-endpoint", "POST", p + "remove-endpoint", `{"rule":"bench_a","host":"a2.example.test","ports":[443]}`},
 		{"remove-binary", "POST", p + "remove-binary", `{"rule":"bench_a","binary":"/usr/bin/wget"}`},
 		{"add (audit)", "POST", p + "add", `{"rule":"bench_b","host":"b.example.test","ports":[443],"binaries":["/usr/bin/curl"],"access":"read-only","audit":true}`},
-		{"enforce", "POST", p + "enforce", `{"rule":"bench_b","host":"b.example.test","ports":[443],"keep":true}`},
 		{"add (uninspected)", "POST", p + "add", `{"host":"c.example.test","ports":[443],"binaries":["/usr/bin/curl"]}`},
 		{"remove", "POST", p + "remove", `{"rule":"allow_c_example_test_443"}`},
 		{"remove", "POST", p + "remove", `{"rule":"bench_b"}`},

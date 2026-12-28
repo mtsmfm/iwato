@@ -3,64 +3,168 @@
 // and slot-based AttachmentID credential substitutor (ADR 0052).
 package policy
 
-import (
-	"time"
+import "time"
 
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
-)
+// Rule is a network rule: which programs may reach which endpoints. The format and
+// its meaning are OpenShell's.
+type Rule struct {
+	Name      string
+	Endpoints []Endpoint
+	Binaries  []Binary
+}
 
-// Policy rule value types. While OpenShell remains in internal/app until the
-// one-shot cutover PR, these alias sdk-go's dependency-free value structs
-// (which carry zero gRPC or protobuf dependencies); at cutover they become
-// standalone struct declarations with identical fields.
+type Binary struct{ Path string }
+
+// Endpoint is one destination of a rule. Port is the first of Ports.
+type Endpoint struct {
+	Host                         string
+	Port                         uint32
+	Ports                        []uint32
+	Path                         string
+	Protocol                     string
+	TLS                          TLSMode
+	Enforcement                  EnforcementMode
+	Access                       AccessPreset
+	Rules                        []L7Rule
+	DenyRules                    []L7DenyRule
+	AllowedIPs                   []string
+	AllowEncodedSlash            bool
+	WebsocketCredentialRewrite   bool
+	RequestBodyCredentialRewrite bool
+	AllowUninspectedCredentials  bool
+	PersistedQueries             string
+	GraphqlPersistedQueries      map[string]GraphQLOperation
+	GraphqlMaxBodyBytes          uint32
+	JSONRPCMaxBodyBytes          uint32
+	Mcp                          *MCPOptions
+	CredentialSigning            string
+	SigningService               string
+	SigningRegion                string
+	CredentialBinding            *CredentialBinding
+	// AdvisorProposed: from a proposal, so its host alone does not open internal
+	// addresses.
+	AdvisorProposed bool
+}
+
+type CredentialBinding struct{ Provider string }
+
+type L7Rule struct{ Allow *L7Allow }
+
+type L7Allow struct {
+	Method        string
+	Path          string
+	Command       string
+	Query         map[string]QueryMatcher
+	OperationType string
+	OperationName string
+	Fields        []string
+	Params        map[string]QueryMatcher
+}
+
+type L7DenyRule L7Allow
+
+type QueryMatcher struct {
+	Glob string
+	Any  []string
+}
+
+type MCPOptions struct {
+	StrictToolNames         *bool
+	AllowAllKnownMcpMethods *bool
+	Versions                []string
+}
+
+type GraphQLOperation struct {
+	OperationType string
+	OperationName string
+	Fields        []string
+}
+
 type (
-	SandboxPolicy     = types.SandboxPolicy
-	Rule              = types.NetworkPolicyRule
-	Endpoint          = types.PolicyNetworkEndpoint
-	Binary            = types.PolicyNetworkBinary
-	L7Rule            = types.L7Rule
-	L7Allow           = types.L7Allow
-	L7DenyRule        = types.L7DenyRule
-	QueryMatcher      = types.L7QueryMatcher
-	GraphQLOperation  = types.GraphqlOperation
-	MCPOptions        = types.McpOptions
-	CredentialBinding = types.NetworkCredentialBinding
-
-	Chunk          = types.PolicyChunk // a proposal
-	MergeOperation = types.PolicyMergeOperation
-	AddRule        = types.AddNetworkRule
-	RemoveRule     = types.RemoveNetworkRule
-	RemoveEndpoint = types.RemoveNetworkEndpoint
-	RemoveBinary   = types.RemoveNetworkBinary
-	AddAllowRules  = types.AddAllowRules
-	AddDenyRules   = types.AddDenyRules
-	Status         = types.PolicyStatusResult
-	Revision       = types.SandboxPolicyRevision
-
-	TLSMode         = types.NetworkTLSMode
-	EnforcementMode = types.NetworkEnforcementMode
-	AccessPreset    = types.NetworkAccessPreset
+	TLSMode         int
+	EnforcementMode int
+	AccessPreset    int
 )
 
 const (
-	TLSModeUnspecified = types.NetworkTLSModeUnspecified
-	TLSModeSkip        = types.NetworkTLSModeSkip
-	TLSModeTerminate   = types.NetworkTLSModeTerminate
-	TLSModePassthrough = types.NetworkTLSModePassthrough
-
-	EnforcementUnspecified = types.NetworkEnforcementModeUnspecified
-	EnforcementEnforce     = types.NetworkEnforcementModeEnforce
-	EnforcementAudit       = types.NetworkEnforcementModeAudit
-
-	LoadStatusPending = types.PolicyLoadStatusPending
-	LoadStatusLoaded  = types.PolicyLoadStatusLoaded
-	LoadStatusFailed  = types.PolicyLoadStatusFailed
-
-	AccessUnspecified = types.NetworkAccessPresetUnspecified
-	AccessReadOnly    = types.NetworkAccessPresetReadOnly
-	AccessReadWrite   = types.NetworkAccessPresetReadWrite
-	AccessFull        = types.NetworkAccessPresetFull
+	TLSModeUnspecified TLSMode = iota
+	TLSModeSkip
+	TLSModeTerminate
+	TLSModePassthrough
 )
+
+const (
+	EnforcementUnspecified EnforcementMode = iota
+	EnforcementEnforce
+	EnforcementAudit
+)
+
+const (
+	AccessUnspecified AccessPreset = iota
+	AccessReadOnly
+	AccessReadWrite
+	AccessFull
+)
+
+// Chunk is a proposal.
+type Chunk struct {
+	ID              string
+	Status          string
+	RuleName        string
+	ProposedRule    *Rule
+	Rationale       string
+	CreatedAt       time.Time
+	DecidedAt       time.Time
+	RejectionReason string
+}
+
+// MergeOperation is one change of a policy: one of its fields is set.
+type MergeOperation struct {
+	AddRule        *AddRule
+	RemoveEndpoint *RemoveEndpoint
+	RemoveRule     *RemoveRule
+	AddDenyRules   *AddDenyRules
+	AddAllowRules  *AddAllowRules
+	RemoveBinary   *RemoveBinary
+}
+
+type AddRule struct {
+	RuleName string
+	Rule     Rule
+}
+
+type RemoveEndpoint struct {
+	RuleName string
+	Host     string
+	Port     uint32
+}
+
+type RemoveRule struct{ RuleName string }
+
+type RemoveBinary struct {
+	RuleName   string
+	BinaryPath string
+}
+
+// L7RuleTarget is the endpoint an operation is on.
+type L7RuleTarget struct {
+	RuleName  string
+	Host      string
+	Ports     []uint32
+	Path      *string
+	Binaries  []Binary
+	AnyBinary bool
+}
+
+type AddDenyRules struct {
+	Target    *L7RuleTarget
+	DenyRules []L7DenyRule
+}
+
+type AddAllowRules struct {
+	Target *L7RuleTarget
+	Rules  []L7Rule
+}
 
 // CredentialMode governs whether an admitted request may carry provider
 // credential handles in declared authentication slots (ADR 0052).
@@ -115,8 +219,7 @@ func (p InspectProtocol) String() string {
 	}
 }
 
-// Profile is a pure-Go provider profile parsed from profiles/*.yaml without
-// OpenShell protobuf dependencies.
+// Profile is a provider profile parsed from profiles/*.yaml.
 type Profile struct {
 	ID               string
 	DisplayName      string
@@ -141,6 +244,7 @@ type ProfileCredential struct {
 	HeaderName  string
 	QueryParam  string
 	Refresh     *RefreshSpec
+	TokenGrant  bool // it asks for a token exchange, which is not supported
 }
 
 // RefreshSpec describes OAuth or token refresh parameters on a ProfileCredential.

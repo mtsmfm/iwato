@@ -76,7 +76,7 @@ func (n *notifier) run(ctx context.Context) {
 }
 
 // poll pushes what is new: the terminals at every call, the proposals too
-// when asked (they are read from the gateway, less often).
+// when asked (less often).
 func (n *notifier) poll(ctx context.Context, proposals bool) {
 	start := time.Now()
 	defer func() {
@@ -239,9 +239,7 @@ func (n *notifier) readPending(ctx context.Context, w Sandbox) (pending []Pendin
 }
 
 // collect returns messages not yet delivered for one sandbox: each
-// pending approval an agent proposed is delivered once. Those OpenShell
-// drafted from blocked connections are not pushed (the policy tab lists
-// them).
+// pending approval an agent proposed is delivered once.
 func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 	current := map[string]bool{}
 	var out []PushMessage
@@ -262,12 +260,9 @@ func (n *notifier) collect(ctx context.Context, w Sandbox) []PushMessage {
 		if e != nil {
 			keep(current, seen, "proposal:")
 		} else {
-			// The badge counts what is pushed: the agent's proposals, not
-			// the ones OpenShell drafts from blocked connections (as the
-			// page's badges do, web/app.js agentPending).
 			agent := 0
 			for _, p := range pending {
-				if p.State == "pending-approval" && p.Source == "agent" {
+				if p.State == "pending-approval" {
 					agent++
 					add("proposal:"+p.ID, PushMessage{Title: w.Name + ": 承認待ち", Body: fmt.Sprintf("ポリシーの提案が承認を待っています: %s", p.Summary), Tag: "approval-" + p.ID, Path: openPath(w.Name, "tab", "policy"), summary: p.Summary})
 				}

@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// minDockerMajor is the Docker Engine OpenShell supports (its
-// docs/about/support-matrix.mdx: 28.0 or later).
+// minDockerMajor is the oldest Docker Engine Iwato is meant for.
 const minDockerMajor = 28
 
 // dockerVersion is the part of `docker version` read here.
@@ -79,10 +78,7 @@ func diagnoseDocker(ctx context.Context, e *Engine) []check {
 			add("ok", "engine", "engine_vm", "", params)
 		}
 		if strings.Contains(strings.ToLower(info.DefaultRuntime), "sysbox") {
-			add("fail", "engine_config", "eci", "eci", map[string]any{"runtime": info.DefaultRuntime})
-		}
-		if strings.Contains(info.OperatingSystem, "Docker Desktop") {
-			add("warn", "engine_config", "docker_desktop", "host_networking", nil)
+			add("warn", "engine_config", "eci", "eci", map[string]any{"runtime": info.DefaultRuntime})
 		}
 	}
 	return out

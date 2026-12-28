@@ -3,6 +3,8 @@ package app
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -292,7 +294,7 @@ func (n *Native) takePolicy(name string, rev gatewayPolicy) error {
 			return err
 		}
 	}
-	content, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: rules})
+	content, err := encodeStorePolicy(rules)
 	if err != nil {
 		return err
 	}
@@ -420,4 +422,37 @@ func (s *Server) ownAddresses() []netip.AddrPort {
 		}
 	}
 	return out
+}
+
+// legacyBase is the built-in profile a provider's own profile (BASE-for-NAME) was
+// made from ("" for none).
+func legacyBase(p ProviderInfo) string {
+	bases := []string{"iwato-claude"}
+	for _, x := range providerProfiles {
+		bases = append(bases, x.ID)
+	}
+	for _, b := range bases {
+		if p.Profile == legacyProfileID(b, p.Name) {
+			return b
+		}
+	}
+	return ""
+}
+
+// legacyProfileID is base-for-NAME (OpenShell's ids are lowercase kebab-case without
+// empty parts, so a name with "--" or a trailing "-" got a hash of itself).
+func legacyProfileID(base, name string) string {
+	var parts []string
+	for _, p := range strings.Split(name, "-") {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	slug := strings.Join(parts, "-")
+	id := base + "-for-" + slug
+	if slug != name {
+		h := sha256.Sum256([]byte(name))
+		id += "-" + hex.EncodeToString(h[:4])
+	}
+	return id
 }

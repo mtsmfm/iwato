@@ -93,7 +93,7 @@ func (n *Native) changeNoted(ctx context.Context, w Sandbox, note *PolicyNote, c
 	if err != nil {
 		return 0, err
 	}
-	content, err := encodeStorePolicy(&policy.SandboxPolicy{NetworkPolicies: rules})
+	content, err := encodeStorePolicy(rules)
 	if err != nil {
 		return 0, err
 	}
@@ -122,7 +122,7 @@ func (n *Native) edit(ctx context.Context, w Sandbox, kind, message string, chan
 		if err != nil {
 			return nil, err
 		}
-		return rules, ambiguityError(newAmbiguities(cur.rules, rules))
+		return rules, ambiguityError(newAmbiguities(cur.rules, rules), rules)
 	})
 	return PolicyChange{Kind: cmp.Or(kind, "edit"), Version: v, At: time.Now().Unix()}, err
 }
@@ -168,7 +168,7 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 			out[edit.Rule] = r
 			return out, nil
 		}
-		ops, err := edit.operations(cur.rules, cur.rules)
+		ops, err := edit.operations(cur.rules)
 		if err != nil {
 			return nil, err
 		}
@@ -249,46 +249,12 @@ func (n *Native) ForgetPolicyStore(name string) error {
 	return errors.Join(n.store.remove(name), n.rec.forget(name), n.send(ctx, nil, nil))
 }
 
-func (n *Native) PolicyStore(_ context.Context, w Sandbox) (PolicyStoreState, error) {
-	p, err := n.stored(w.Name)
-	if err != nil || p.version == 0 {
-		return PolicyStoreState{State: "none"}, err
-	}
-	head, err := n.store.log(p.repo, 1)
-	if err != nil {
-		return PolicyStoreState{}, err
-	}
-	return PolicyStoreState{State: "synced", Head: &head[0], Version: p.version, Commit: p.head.String()}, nil
-}
-
-// ImportPolicy and OverwritePolicy settle a policy that differs elsewhere, which
-// it cannot here: netd gets the stored one again.
-func (n *Native) ImportPolicy(ctx context.Context, w Sandbox) (PolicyStoreState, error) {
-	return n.PolicyStore(ctx, w)
-}
-
-func (n *Native) OverwritePolicy(ctx context.Context, w Sandbox) (uint32, error) {
-	if err := n.Sync(ctx, true); err != nil {
-		return 0, err
-	}
+func (n *Native) LatestPolicy(_ context.Context, w Sandbox) (uint32, map[string]policy.Rule, error) {
 	p, err := n.stored(w.Name)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return p.version, nil
-}
-
-func (p *storedPolicy) status() *policy.Status {
-	return &policy.Status{ActiveVersion: p.version, Revision: policy.Revision{Version: p.version, Status: policy.LoadStatusLoaded, CreatedAt: p.at, LoadedAt: p.at,
-		Policy: &policy.SandboxPolicy{NetworkPolicies: p.rules}}}
-}
-
-func (n *Native) LatestPolicy(_ context.Context, w Sandbox) (*policy.Status, error) {
-	p, err := n.stored(w.Name)
-	if err != nil {
-		return nil, err
-	}
-	return p.status(), nil
+	return p.version, p.rules, nil
 }
 
 func (n *Native) PolicyRules(_ context.Context, w Sandbox) (map[string]policy.Rule, error) {
@@ -297,54 +263,6 @@ func (n *Native) PolicyRules(_ context.Context, w Sandbox) (map[string]policy.Ru
 		return nil, err
 	}
 	return p.rules, nil
-}
-
-func (n *Native) PolicyLayers(ctx context.Context, w Sandbox) (base, effective map[string]policy.Rule, err error) {
-	rules, err := n.PolicyRules(ctx, w)
-	return rules, rules, err
-}
-
-func (n *Native) PolicyHistory(_ context.Context, w Sandbox) ([]PolicyRevision, error) {
-	p, err := n.stored(w.Name)
-	if err != nil || p.version == 0 {
-		return []PolicyRevision{}, err
-	}
-	commits, err := n.store.log(p.repo, policyHistorySize)
-	list := []PolicyRevision{}
-	for i, c := range commits {
-		r := PolicyRevision{Version: p.version - uint32(i), Status: "superseded", CreatedAt: c.Time, LoadedAt: c.Time}
-		if i == 0 {
-			r.Status, r.Active = "loaded", true
-		}
-		list = append(list, r)
-	}
-	return list, err
-}
-
-func (n *Native) PolicyAt(_ context.Context, w Sandbox, version uint32) (*CurrentPolicy, error) {
-	p, err := n.stored(w.Name)
-	if err != nil {
-		return nil, err
-	}
-	if version == 0 || version > p.version {
-		return nil, errCode("policy_commit_not_found", nil, "この変更は見つかりません")
-	}
-	commits, err := n.store.log(p.repo, int(p.version-version)+1)
-	if err != nil {
-		return nil, err
-	}
-	c := commits[len(commits)-1]
-	b, _, err := n.store.content(p.repo, plumbing.NewHash(c.SHA))
-	if err != nil {
-		return nil, err
-	}
-	at := &storedPolicy{version: version, at: time.Unix(c.Time, 0)}
-	if at.rules, err = decodeStoreRules(b); err != nil {
-		return nil, err
-	}
-	st := at.status()
-	st.ActiveVersion = p.version
-	return policyView(st, at.rules), nil
 }
 
 // DroppedPart is a part of the policy that allows nothing, or, when Blocked,

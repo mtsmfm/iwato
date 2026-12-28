@@ -111,7 +111,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await checks.locator('.check-row').first().waitFor();
     check(await checks.locator('h4').innerText() === '起動時の確認' && await checks.locator('.check-row').count() === 4, 'the startup checks are listed');
     const warn = await checks.locator('.check-row[data-level=warn]').innerText();
-    check(warn.includes('ホストネットワークが有効か確かめてください') && warn.includes('Enable host networking'), 'a warning shows its detail and its fix');
+    check(warn.includes('Enhanced Container Isolation が有効です') && warn.includes('無効にするか'), 'a warning shows its detail and its fix');
     await checks.getByRole('button', { name: '再確認' }).click();
     await checks.locator('button:enabled', { hasText: '再確認' }).waitFor({ timeout: 10000 });
     check(await checks.locator('.check-row').count() === 4, 'the checks can run again');
@@ -205,11 +205,11 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await panel.getByText('サンドボックスを起動すると tailnet に参加します').count() > 0, 'the node is closed while stopped');
     await shot('ports-stopped.png');
 
-    // The fake's dev runs an older supervisor: its badge opens the recreate panel.
+    // The fake's dev runs an older image: its badge opens the recreate panel.
     const recreateBadge = card.locator('.badge-recreate');
-    check(await recreateBadge.isVisible() && (await recreateBadge.innerText()) === '作り直しで更新', 'a sandbox with an older supervisor shows 作り直しで更新');
+    check(await recreateBadge.isVisible() && (await recreateBadge.innerText()) === '作り直しで更新', 'a sandbox with an older image shows 作り直しで更新');
     check(await page.locator('#sandbox-nav .recreate-mark:not([hidden])').count() === 1, 'the sidebar marks it too');
-    check((await recreateBadge.getAttribute('title')).startsWith('Iwato のサンドボックスイメージと OpenShell'), 'its title names the sandbox image and the supervisor');
+    check((await recreateBadge.getAttribute('title')).includes('イメージ'), 'its title names the sandbox image');
     await shot('recreate-to-update.png');
     // Recreate, pulling the latest image first.
     await recreateBadge.click();
@@ -259,7 +259,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await settings.getByLabel('Display language').inputValue() === 'en', 'the choice shows');
     check(await noSideScroll(settings.locator('.login-body')), 'the settings do not scroll sideways (English)');
     check(await settings.locator('.timezone-settings h4').innerText() === 'Time zone' && (await settings.locator('.timezone-settings option[value=""]').textContent()).startsWith('Match this PC (') && await settings.getByLabel('Time zone').inputValue() === 'Asia/Tokyo', 'the time zone section is English and keeps the choice');
-    check(await settings.locator('.check-settings h4').innerText() === 'Startup checks' && (await settings.locator('.check-settings').innerText()).includes('check that host networking is on'), 'the startup checks are English');
+    check(await settings.locator('.check-settings h4').innerText() === 'Startup checks' && (await settings.locator('.check-settings').innerText()).includes('Enhanced Container Isolation is on'), 'the startup checks are English');
     await language.scrollIntoViewIfNeeded();
     await shot('settings-language-en.png');
     const again = await context.newPage();

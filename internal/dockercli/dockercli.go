@@ -28,7 +28,7 @@ func Args(args []string) []string {
 }
 
 // Runner runs the docker executable Exe; it is a wslc.Runner (and
-// wslc.Streamer) for the gateway's commands.
+// wslc.Streamer).
 type Runner struct{ Exe string }
 
 // slowCall is how long a call may take before it is logged.
@@ -96,7 +96,7 @@ func Redact(args []string) []string {
 const DefaultSocket = "/var/run/docker.sock"
 
 // Socket returns the path of the engine's API socket as the engine sees it
-// (the source of a bind mount into the gateway's container). That is
+// (the source of a bind mount into the runtime's container). That is
 // DefaultSocket but for rootless Docker on Linux, whose daemon runs here as
 // the user and serves the CLI's unix:// endpoint (DOCKER_HOST or the
 // context's). Engines in a VM (Docker Desktop and Colima on Linux too)

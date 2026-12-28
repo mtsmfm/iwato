@@ -12,18 +12,14 @@ import (
 	"unicode/utf8"
 )
 
-// OpenShell (v0.1.13) refuses a policy in which two endpoints can match the
-// same connection or request but disagree on how to handle it
-// (crates/openshell-policy/src/ambiguity.rs, find_endpoint_ambiguities;
-// the gateway runs it on every candidate effective policy, the providers'
-// rules included: crates/openshell-server/src/grpc/policy.rs
-// validate_endpoint_ambiguities and validate_candidate_effective_policy,
-// on approvals, merges, provider attachments and profile updates):
+// A policy in which two endpoints can match the same connection or request
+// but disagree on how to handle it is refused, as OpenShell does
+// (crates/openshell-policy/src/ambiguity.rs, find_endpoint_ambiguities):
 //
 //	network endpoint ambiguity validation failed:
-//	network policies '_provider_github' endpoint[0] (api.github.com:443) and
+//	network policies 'provider_github' endpoint[0] (api.github.com:443) and
 //	'allow_api_github_com_443' endpoint[0] (api.github.com:443) overlap on
-//	port(s) 443 with conflicting metadata: enforcement=1 vs 2
+//	port(s) 443 with conflicting metadata: tls=1 vs 0
 //
 // Two endpoints of any rules (the programs do not matter) overlap when
 // their ports intersect and their host globs can match the same host. Then
@@ -35,13 +31,11 @@ import (
 // (requestConflicts). The more selective endpoint (one naming a host over a
 // hostless one, else the more specific path) handles the requests both
 // match, so it need not agree, but must not be looser (looserConflicts).
-// Access presets and rules may differ. Iwato runs the same check before it
-// asks the gateway, to name the rules and offer a way out.
+// Access presets and rules may differ.
 
-// EndpointAmbiguity is a pair of endpoints OpenShell would refuse, as its
-// EndpointAmbiguity: the rules (as named in the policy), the endpoints'
+// EndpointAmbiguity is a pair of endpoints that disagree: the rules (as named in the policy), the endpoints'
 // indexes and selectors (host:ports[path]), the ports they share and the
-// conflicts ("enforcement=1 vs 2").
+// conflicts ("tls=1 vs 0").
 type EndpointAmbiguity struct {
 	LeftRule      string   `json:"leftRule"`
 	LeftIndex     int      `json:"leftIndex"`
@@ -55,7 +49,7 @@ type EndpointAmbiguity struct {
 	left, right policy.Endpoint
 }
 
-// String is OpenShell's message for it.
+// String names the pair in English.
 func (a EndpointAmbiguity) String() string {
 	return fmt.Sprintf("network policies '%s' endpoint[%d] (%s) and '%s' endpoint[%d] (%s) overlap on port(s) %s with conflicting metadata: %s",
 		a.LeftRule, a.LeftIndex, a.LeftSelector, a.RightRule, a.RightIndex, a.RightSelector, joinPorts(a.Ports), strings.Join(a.Conflicts, "; "))
@@ -361,9 +355,6 @@ func looserConflicts(narrower, broader policy.Endpoint) []string {
 	if !preservesL7Protocol(narrower, broader) {
 		return append(out, looser("protocol", narrower.Protocol, broader.Protocol))
 	}
-	if normalizedEnforcement(broader.Enforcement) == int32(policy.EnforcementEnforce) && normalizedEnforcement(narrower.Enforcement) != int32(policy.EnforcementEnforce) {
-		out = append(out, looser("enforcement", "audit", "enforce"))
-	}
 	if narrower.AllowEncodedSlash && !broader.AllowEncodedSlash {
 		out = append(out, looser("allow_encoded_slash", true, false))
 	}
@@ -467,10 +458,7 @@ func requestConflicts(l, r policy.Endpoint) []string {
 		}
 	}
 	push("protocol", normalizedRequestProtocol(l.Protocol), normalizedRequestProtocol(r.Protocol))
-	push("enforcement", normalizedEnforcement(l.Enforcement), normalizedEnforcement(r.Enforcement))
 	push("allow_encoded_slash", l.AllowEncodedSlash, r.AllowEncodedSlash)
-	push("forward_request_id", l.ForwardRequestID, r.ForwardRequestID)
-	push("forward_trace_context", l.ForwardTraceContext, r.ForwardTraceContext)
 	out = append(out, credentialTransformConflicts(l, r)...)
 	out = append(out, parserOptionConflicts(l, r)...)
 	if isL7(l.Protocol) && isL7(r.Protocol) {
@@ -506,17 +494,6 @@ func normalizedTLS(v policy.TLSMode) int32 {
 		return int32(policy.TLSModeSkip)
 	case v >= policy.TLSModeUnspecified && v <= policy.TLSModePassthrough:
 		return int32(policy.TLSModeUnspecified)
-	}
-	return int32(v)
-}
-
-// normalizedEnforcement: enforce, or else audit (OpenShell's default).
-func normalizedEnforcement(v policy.EnforcementMode) int32 {
-	switch {
-	case v == policy.EnforcementEnforce:
-		return int32(policy.EnforcementEnforce)
-	case v >= policy.EnforcementUnspecified && v <= policy.EnforcementAudit:
-		return int32(policy.EnforcementAudit)
 	}
 	return int32(v)
 }

@@ -43,14 +43,13 @@ const (
 )
 
 // proposalDigest is what the page sends back with a decision: a hash of the
-// proposal as it was listed (program, rule name and rule). The server
+// proposal as it was listed (rule name and rule). The server
 // refuses the decision when the proposal is no longer that one.
 func proposalDigest(c policy.Chunk) string {
 	b, _ := json.Marshal(struct {
-		Binary   string
 		Rule     string
 		Proposed *policy.Rule
-	}{c.Binary, c.RuleName, c.ProposedRule})
+	}{c.RuleName, c.ProposedRule})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }

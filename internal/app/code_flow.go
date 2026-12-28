@@ -16,7 +16,7 @@ import (
 // Signing in with an agent's own public client by the authorization code
 // with PKCE S256 and state, the code coming back as the agent's own login
 // does: Claude Code (claude_oauth.go). A client with a secret (an
-// installed app's, ADR 0030) hands it to the gateway too.
+// installed app's, ADR 0030) hands it to the runtime too.
 //
 //  1. POST /api/oauth/ID/start {name, reconnect}: returns the
 //     authorization URL that comes back to the service's own page, which
@@ -30,7 +30,7 @@ import (
 //     GET /api/oauth/ID/flows/FLOW (and may cancel with .../cancel).
 //  3. Iwato exchanges the code with the redirect it came back by, creates
 //     the provider or, to reconnect, replaces its credential, hands the
-//     refresh token to the gateway and forgets it (oauth_grant.go), then
+//     refresh token to the runtime and forgets it (oauth_grant.go), then
 //     rotates once.
 //
 // No token, code, state or verifier is logged or returned to the page
@@ -66,7 +66,7 @@ type codeService struct {
 	expired                  string
 	noRefresh                flowText
 	refreshCode, refreshHint string
-	// clientSecret is the client's secret for the gateway's refresh (an
+	// clientSecret is the client's secret for Iwato's refresh (an
 	// installed app's, public), or empty.
 	clientSecret string
 }
@@ -318,7 +318,7 @@ func (s *Server) codeStart(w http.ResponseWriter, r *http.Request, svc *codeServ
 	case body.Reconnect && i < 0:
 		failCode(w, 404, "provider_missing", map[string]any{"name": body.Name}, "プロバイダー "+body.Name+" がありません")
 		return
-	case body.Reconnect && providerBase(list[i]) != svc.profile:
+	case body.Reconnect && list[i].Profile != svc.profile:
 		code, text := svc.notMine(body.Name)
 		failCode(w, 409, code, map[string]any{"name": body.Name}, text)
 		return
@@ -372,7 +372,7 @@ func (s *Server) codeStart(w http.ResponseWriter, r *http.Request, svc *codeServ
 	jsonResponse(w, 200, v)
 }
 
-// finishCode exchanges the code and gives the grant to the gateway.
+// finishCode exchanges the code and gives the grant to the runtime.
 func (s *Server) finishCode(svc *codeService, f *codeFlow, code, redirectURI string) {
 	fl := s.codeFlowsOf(svc)
 	result := func(status string, message, warning flowText, refresh *RefreshView) {

@@ -5,9 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 func storeRule(host string) policy.Rule {
@@ -75,7 +72,7 @@ func TestApprovedRuleSplitsPaths(t *testing.T) {
 	bound := func(path, provider string) policy.Endpoint {
 		x := policy.Endpoint{Host: "api.example.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Path: path}
 		if provider != "" {
-			x.CredentialBinding = &types.NetworkCredentialBinding{Provider: provider}
+			x.CredentialBinding = &policy.CredentialBinding{Provider: provider}
 		}
 		return x
 	}
@@ -90,23 +87,22 @@ func TestApprovedRuleSplitsPaths(t *testing.T) {
 	}
 }
 
-// policy.yaml keeps what OpenShell's YAML has and the two markers it does
-// not author.
+// policy.yaml keeps the credential binding and that a rule was proposed.
 func TestStorePolicyRoundTrip(t *testing.T) {
 	e := policy.Endpoint{Host: "api.example.com", Port: 443, Ports: []uint32{443, 8443}, Path: "/v1/**", Protocol: "rest", Enforcement: policy.EnforcementEnforce,
 		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/v1/**"}}}, DenyRules: []policy.L7DenyRule{{Method: "DELETE", Path: "/v1/**"}},
-		AllowedIPs: []string{"10.0.0.0/8"}, AdvisorProposed: true, CredentialBinding: &types.NetworkCredentialBinding{Provider: "work"}}
+		AllowedIPs: []string{"10.0.0.0/8"}, AdvisorProposed: true, CredentialBinding: &policy.CredentialBinding{Provider: "work"}}
 	rules := map[string]policy.Rule{"api": {Name: "api", Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{e}}}
-	p := &policy.SandboxPolicy{Version: 1, Landlock: &v1.LandlockPolicy{Compatibility: "best_effort"}, NetworkPolicies: rules}
-	b, err := encodeStorePolicy(p)
+	b, err := encodeStorePolicy(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-	back, err := decodeStoreRules(b)
+	// One written with OpenShell has more.
+	back, err := decodeStoreRules(append([]byte("landlock:\n  compatibility: best_effort\nfilesystem_policy: {read_only: [/usr]}\n"), b...))
 	if err != nil {
 		t.Fatal(err, string(b))
 	}
-	if rulesKey(back) != rulesKey(rules) || !back["api"].Endpoints[0].AdvisorProposed || back["api"].Endpoints[0].CredentialBinding.Provider != "work" || !strings.Contains(string(b), "landlock:") {
+	if rulesKey(back) != rulesKey(rules) || !back["api"].Endpoints[0].AdvisorProposed || back["api"].Endpoints[0].CredentialBinding.Provider != "work" {
 		t.Fatal(string(b))
 	}
 }
@@ -120,10 +116,10 @@ func TestApprovalInheritsTheShadowedEndpoint(t *testing.T) {
 		return policy.Endpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Path: path, Rules: rules}
 	}
 	broad := ep("", allow("GET", "/**"), allow("POST", "/gists"))
-	broad.CredentialBinding = &types.NetworkCredentialBinding{Provider: "github"}
+	broad.CredentialBinding = &policy.CredentialBinding{Provider: "github"}
 	repos := ep("/repos/**", allow("GET", "/repos/**"), allow("DELETE", "/repos/**"))
 	repos.DenyRules = []policy.L7DenyRule{{Method: "DELETE", Path: "/repos/**"}}
-	repos.CredentialBinding = &types.NetworkCredentialBinding{Provider: "github"}
+	repos.CredentialBinding = &policy.CredentialBinding{Provider: "github"}
 	other := ep("/other/x/y/z/long", allow("GET", "/other/**"))
 	rules := map[string]policy.Rule{"broad": {Endpoints: []policy.Endpoint{broad}}, "repos": {Endpoints: []policy.Endpoint{repos}}, "other": {Endpoints: []policy.Endpoint{other}}}
 	proposed := policy.Rule{Endpoints: []policy.Endpoint{ep("", allow("POST", "/repos/o/r/pulls"))}}
