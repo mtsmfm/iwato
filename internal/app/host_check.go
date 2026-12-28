@@ -2,18 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
-	"golang.org/x/net/publicsuffix"
+	"iwato/internal/hostcheck"
 )
 
 // The approval's host checks (ADR 0022): warnings, never blocks. They run
@@ -64,26 +59,11 @@ func exfilService(host string) string {
 	return ""
 }
 
-// registeredDomain is the domain a registry has on record for name: the
-// label before its ICANN suffix ("" when there is none). Private suffixes
-// (ngrok.io, github.io) do not count: their subdomains are not registered.
-func registeredDomain(name string) string {
-	suffix, icann := publicsuffix.PublicSuffix(name)
-	for !icann && strings.Contains(suffix, ".") {
-		suffix, icann = publicsuffix.PublicSuffix(suffix[strings.Index(suffix, ".")+1:])
-	}
-	if suffix == name || !strings.HasSuffix(name, "."+suffix) {
-		return ""
-	}
-	rest := strings.TrimSuffix(name, "."+suffix)
-	return rest[strings.LastIndex(rest, ".")+1:] + "." + suffix
-}
-
 // hostLookups are the network lookups: the filtering resolver's verdict
-// and the registration time (zero: unknown).
+// and the registration time.
 type hostLookups interface {
-	filter(ctx context.Context, domain string) string
-	registered(ctx context.Context, domain string) (time.Time, bool)
+	Filter(ctx context.Context, domain string) string
+	Registered(ctx context.Context, domain string) (time.Time, error)
 }
 
 // hostChecker checks hosts and caches the results.
@@ -121,13 +101,13 @@ func (c *hostChecker) Check(ctx context.Context, host string) HostCheck {
 	if net.ParseIP(host) == nil {
 		name := host[strings.LastIndex(host, "*")+1:]
 		name = strings.TrimPrefix(name, ".")
-		out.Domain = registeredDomain(name)
+		out.Domain, _ = hostcheck.RegisteredDomain(name)
 		var wg sync.WaitGroup
 		if out.Domain != "" {
-			wg.Go(func() { out.Filter = c.look.filter(ctx, out.Domain) })
+			wg.Go(func() { out.Filter = c.look.Filter(ctx, out.Domain) })
 			wg.Go(func() {
 				out.RDAP = "unknown"
-				if t, ok := c.look.registered(ctx, out.Domain); ok {
+				if t, err := c.look.Registered(ctx, out.Domain); err == nil {
 					out.RDAP, out.Registered = "found", t.Unix()
 				}
 			})
@@ -145,162 +125,6 @@ func (c *hostChecker) Check(ctx context.Context, host string) HostCheck {
 	c.cache[host] = hostCheckEntry{check: out, until: time.Now().Add(ttl)}
 	c.mu.Unlock()
 	return out
-}
-
-// netLookups asks Cloudflare's malware-filtering resolver (1.1.1.2, over
-// DNS over HTTPS) and the registries' RDAP servers (found through IANA's
-// bootstrap file).
-type netLookups struct {
-	client    *http.Client
-	dohURL    string
-	bootstrap string
-	mu        sync.Mutex
-	rdap      map[string]string // TLD → RDAP base URL
-	rdapUntil time.Time
-}
-
-func newNetLookups() *netLookups {
-	return &netLookups{
-		client:    &http.Client{Timeout: 4 * time.Second},
-		dohURL:    "https://security.cloudflare-dns.com/dns-query",
-		bootstrap: "https://data.iana.org/rdap/dns.json",
-	}
-}
-
-func (n *netLookups) get(ctx context.Context, u, accept string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", accept)
-	res, err := n.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", u, res.Status)
-	}
-	return io.ReadAll(io.LimitReader(res.Body, 1<<20))
-}
-
-func (n *netLookups) filter(ctx context.Context, domain string) string {
-	b, err := n.get(ctx, n.dohURL+"?type=A&name="+url.QueryEscape(domain), "application/dns-json")
-	if err != nil {
-		return "unknown"
-	}
-	return dohVerdict(b)
-}
-
-// dohVerdict reads a DNS JSON answer: the filtering resolver answers a
-// blocked domain with 0.0.0.0. A name that does not exist is not blocked.
-func dohVerdict(b []byte) string {
-	var a struct {
-		Status *int
-		Answer []struct {
-			Type int    `json:"type"`
-			Data string `json:"data"`
-		}
-	}
-	if json.Unmarshal(b, &a) != nil || a.Status == nil {
-		return "unknown"
-	}
-	if *a.Status != 0 && *a.Status != 3 {
-		return "unknown"
-	}
-	for _, x := range a.Answer {
-		if x.Type == 1 && x.Data == "0.0.0.0" {
-			return "blocked"
-		}
-	}
-	return "clean"
-}
-
-func (n *netLookups) registered(ctx context.Context, domain string) (time.Time, bool) {
-	base, err := n.rdapBase(ctx, domain[strings.LastIndex(domain, ".")+1:])
-	if err != nil || base == "" {
-		return time.Time{}, false
-	}
-	b, err := n.get(ctx, strings.TrimSuffix(base, "/")+"/domain/"+url.PathEscape(domain), "application/rdap+json")
-	if err != nil {
-		return time.Time{}, false
-	}
-	return rdapRegistration(b)
-}
-
-// rdapBase is the RDAP server for a TLD from IANA's bootstrap file, read
-// once a day (after a failure, again after hostCheckRetry).
-func (n *netLookups) rdapBase(ctx context.Context, tld string) (string, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if time.Now().After(n.rdapUntil) {
-		b, err := n.get(ctx, n.bootstrap, "application/json")
-		var m map[string]string
-		if err == nil {
-			m, err = rdapBootstrap(b)
-		}
-		if err != nil {
-			n.rdapUntil = time.Now().Add(hostCheckRetry)
-			return "", err
-		}
-		n.rdap, n.rdapUntil = m, time.Now().Add(24*time.Hour)
-	}
-	return n.rdap[tld], nil
-}
-
-// rdapBootstrap maps each TLD of IANA's DNS bootstrap file to its first
-// HTTPS server.
-func rdapBootstrap(b []byte) (map[string]string, error) {
-	var f struct {
-		Services [][][]string `json:"services"`
-	}
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for _, s := range f.Services {
-		if len(s) != 2 {
-			continue
-		}
-		for _, u := range s[1] {
-			if strings.HasPrefix(u, "https://") {
-				for _, tld := range s[0] {
-					out[strings.ToLower(tld)] = u
-				}
-				break
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("empty RDAP bootstrap")
-	}
-	return out, nil
-}
-
-// rdapRegistration is a domain object's registration event.
-func rdapRegistration(b []byte) (time.Time, bool) {
-	var d struct {
-		Events []struct {
-			Action string `json:"eventAction"`
-			Date   string `json:"eventDate"`
-		} `json:"events"`
-	}
-	if json.Unmarshal(b, &d) != nil {
-		return time.Time{}, false
-	}
-	for _, e := range d.Events {
-		if e.Action != "registration" {
-			continue
-		}
-		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
-			if t, err := time.Parse(layout, e.Date); err == nil {
-				return t, true
-			}
-		}
-	}
-	return time.Time{}, false
 }
 
 // handleHostCheck is GET /api/hostcheck?host=HOST.
@@ -321,7 +145,7 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	s.hostChecksOnce.Do(func() {
 		if s.hostChecks == nil {
-			s.hostChecks = newHostChecker(newNetLookups())
+			s.hostChecks = newHostChecker(hostcheck.NewLookups())
 		}
 	})
 	jsonResponse(w, 200, s.hostChecks.Check(ctx, host))
