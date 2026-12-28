@@ -116,9 +116,6 @@ func newGrants(dir string) *grants {
 
 func (g *grants) path(id string) string { return filepath.Join(g.dir, id+".json") }
 
-// grantFile is what a grant's file is sealed as.
-func grantFile(id string) string { return "grant " + id }
-
 func (g *grants) held(id string) *heldGrant {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -151,7 +148,7 @@ func (g *grants) current(id string) (*keptGrant, error) {
 	}
 	b, err := os.ReadFile(g.path(id))
 	if err == nil {
-		b, err = g.vault.open(grantFile(id), b)
+		b, err = g.vault.open("grant "+id, b)
 	}
 	if err != nil {
 		return h.k, fmt.Errorf("the file of grant %s: %w", id, err)
@@ -170,7 +167,7 @@ func (g *grants) isOwner() bool {
 	return g.owner
 }
 
-// change keeps what f makes of a grant; nil deletes it, and the same leaves it.
+// change keeps what f makes of a grant; the same leaves it.
 func (g *grants) change(id string, f func(*keptGrant) *keptGrant) error {
 	h := g.held(id)
 	h.changing.Lock()
@@ -209,7 +206,7 @@ func (g *grants) store(id string, h *heldGrant, k *keptGrant) error {
 	if err != nil {
 		return err
 	}
-	if err := save(g.path(id), g.vault.seal(grantFile(id), b)); err != nil {
+	if err := save(g.path(id), g.vault.seal("grant "+id, b)); err != nil {
 		return err
 	}
 	h.read, h.unsaved = nil, false // read again when needed
@@ -244,7 +241,14 @@ func (g *grants) forget(id string) error {
 	if !isGrantID(id) {
 		return errors.New("no such grant")
 	}
-	return g.change(id, func(*keptGrant) *keptGrant { return nil })
+	// One that cannot be read goes too.
+	h := g.held(id)
+	h.changing.Lock()
+	defer h.changing.Unlock()
+	if !g.isOwner() {
+		return errNotOwner
+	}
+	return g.store(id, h, nil)
 }
 
 // refresh gets a grant new tokens when it is due, or in any case.

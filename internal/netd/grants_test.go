@@ -329,4 +329,11 @@ func TestGrantsSealed(t *testing.T) {
 	if k, err := other.current("g"); k != nil || err == nil {
 		t.Error(k, err)
 	}
+	other.setOwner(true)
+	if err := other.forget("g"); err != nil {
+		t.Error("what cannot be read cannot be deleted:", err)
+	}
+	if k, err := other.current("g"); k != nil || err != nil {
+		t.Error(k, err)
+	}
 }
