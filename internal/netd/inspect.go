@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
@@ -36,16 +37,31 @@ type inspection struct {
 	https bool
 
 	mu sync.Mutex
-	// upstreams are the server's connections by the addresses the policy
+	// upstreams are the server's connections by the policy and the addresses it
 	// granted the request: one for a request with a grant must not serve
-	// another without.
-	upstreams map[string]*http.Transport
+	// another without, nor one of an earlier policy.
+	upstreams map[upstreamKey]*http.Transport
+}
+
+type upstreamKey struct {
+	policy  *policy.Snapshot
+	granted string
 }
 
 // inflight is a request being carried, which a change of the policy may end.
 type inflight struct {
 	in     policy.RequestInput
+	ip     netip.Addr // once connected
 	cancel context.CancelCauseFunc
+}
+
+func (f *inflight) allowed(p *policy.Snapshot) bool {
+	d := decideRequest(p, f.in)
+	if !d.Allowed || !f.ip.IsValid() {
+		return d.Allowed
+	}
+	_, err := p.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, []netip.Addr{f.ip})
+	return err == nil
 }
 
 // inspect serves the program's side of the connection itself, with a
@@ -57,7 +73,7 @@ func (s *Server) inspect(c *netproto.Stream, box string, st *stream, ca *authori
 	if err != nil {
 		return
 	}
-	i := &inspection{s: s, box: box, st: st, https: first[0] == 0x16, upstreams: map[string]*http.Transport{}}
+	i := &inspection{s: s, box: box, st: st, https: first[0] == 0x16, upstreams: map[upstreamKey]*http.Transport{}}
 	defer i.close()
 	srv := &http.Server{Handler: i, ReadHeaderTimeout: time.Minute, ErrorLog: log.New(io.Discard, "", 0)}
 	ln := &oneConn{c: conn}
@@ -92,6 +108,22 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(w, r, http.StatusMisdirectedRequest, "host_mismatch")
 		return
 	}
+	leave, ok := i.s.enter(i.box)
+	if !ok {
+		refuseRequest(w, r, http.StatusServiceUnavailable, "too_many_requests")
+		return
+	}
+	defer leave()
+	// Those that Connection names do not reach the server: they must not decide.
+	for _, l := range r.Header["Connection"] {
+		for name := range strings.SplitSeq(l, ",") {
+			switch name = strings.TrimSpace(name); strings.ToLower(name) {
+			case "upgrade", "te":
+			default:
+				r.Header.Del(name)
+			}
+		}
+	}
 	ws := httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") && httpguts.HeaderValuesContainsToken(r.Header["Upgrade"], "websocket")
 	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws}
 	p := i.s.policy(i.box)
@@ -99,14 +131,18 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(w, r, http.StatusForbidden, "method_not_allowed")
 		return
 	}
-	if limit := p.BodyLimit(in); limit > 0 {
-		b, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1)) // more than limit is refused below
+	if limit := p.BodyLimit(in); limit > 0 { // the server gets nothing before it
+		b, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		if err != nil {
 			refuseRequest(w, r, http.StatusBadRequest, "incomplete_body")
 			return
 		}
 		in.Body = b
-		r.Body = io.NopCloser(bytes.NewReader(b))
+		// An endpoint that does not read the body may take a longer one.
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(b), r.Body), r.Body}
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
@@ -128,6 +164,12 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Not the ones net/http adds when the server sent none.
 	w.Header()["Content-Type"], w.Header()["Date"] = nil, nil
+	_ = http.NewResponseController(w).EnableFullDuplex() // servers may answer amid an upload
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) {
+		if a, ok := c.Conn.RemoteAddr().(*net.TCPAddr); ok {
+			i.s.connected(i.box, f, a.AddrPort().Addr().Unmap())
+		}
+	}})
 	proxy := httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
@@ -141,7 +183,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.Out.URL, pr.Out.Host = to, r.Host
 		},
-		Transport:     i.upstream(d),
+		Transport:     i.upstream(p, d),
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -167,30 +209,45 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
-func (i *inspection) upstream(d policy.RequestDecision) http.RoundTripper {
+func (i *inspection) upstream(p *policy.Snapshot, d policy.RequestDecision) http.RoundTripper {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	key := fmt.Sprint(d.ExplicitAllowedIPs)
+	for k, t := range i.upstreams {
+		if k.policy != p {
+			t.CloseIdleConnections()
+			delete(i.upstreams, k)
+		}
+	}
+	key := upstreamKey{p, fmt.Sprint(d.ExplicitAllowedIPs)}
 	t := i.upstreams[key]
 	if t == nil {
 		t = &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: i.s.roots}, ForceAttemptHTTP2: true, DisableCompression: true, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: dialWait,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				p := i.s.policy(i.box)
-				if p == nil {
-					return nil, denied(errRevoked.Error())
-				}
-				c, _, err := i.s.reach(ctx, p, d.Host, d.Port, d.ExplicitAllowedIPs, func(netip.Addr) bool { return true })
+				var to reached
+				var err error
+				to.TCPConn, _, err = i.s.reach(ctx, p, d.Host, d.Port, d.ExplicitAllowedIPs, func(ip netip.Addr) bool {
+					to.ip = ip
+					return true // see connected
+				})
 				if err != nil {
 					return nil, err
 				}
-				return c, nil
+				return to, nil
 			},
 		}
 		i.upstreams[key] = t
 	}
 	return t
 }
+
+// reached is a connection to an address the policy permitted.
+type reached struct {
+	*net.TCPConn
+	ip netip.Addr
+}
+
+func (c reached) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(netip.AddrPortFrom(c.ip, 0)) }
 
 // refuseRequest answers in place of the server. Agents know "policy_denied".
 func refuseRequest(w http.ResponseWriter, r *http.Request, status int, reason string) {
@@ -265,10 +322,11 @@ func (f *frames) Write(p []byte) (int, error) {
 // break. HTTP itself tells an answer that is not whole.
 type served struct {
 	*netproto.Stream
-	r    *bufio.Reader
-	mu   sync.Mutex
-	once sync.Once
-	done chan struct{}
+	r     *bufio.Reader
+	mu    sync.Mutex // held while writing
+	ended bool
+	once  sync.Once
+	done  chan struct{}
 }
 
 func (c *served) Read(p []byte) (int, error) { return c.r.Read(p) }
@@ -276,14 +334,35 @@ func (c *served) Read(p []byte) (int, error) { return c.r.Read(p) }
 func (c *served) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.ended {
+		return 0, net.ErrClosed
+	}
 	return c.Stream.Write(p)
 }
 
+func (c *served) CloseWrite() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.end()
+}
+
+func (c *served) end() error {
+	if c.ended {
+		return nil
+	}
+	c.ended = true
+	return c.Stream.CloseWrite()
+}
+
+// Close waits, like the kernel, for a program that is slow to read the rest.
 func (c *served) Close() error {
 	c.once.Do(func() {
-		_ = c.SetWriteDeadline(time.Now().Add(time.Second)) // for a Write that is stuck
-		c.mu.Lock()
-		_ = c.Stream.CloseWrite()
+		if !c.mu.TryLock() { // a Write is stuck: this gives up on it
+			_ = c.Stream.SetWriteDeadline(time.Now())
+			c.mu.Lock()
+		}
+		_ = c.Stream.SetWriteDeadline(time.Now().Add(stallWait))
+		_ = c.end()
 		c.mu.Unlock()
 		_ = c.Stream.Close()
 		close(c.done)
@@ -291,8 +370,11 @@ func (c *served) Close() error {
 	return nil
 }
 
-// CloseWrite is left to Close, which net/http calls after it.
-func (c *served) CloseWrite() error { return nil }
+// SetWriteDeadline is nothing: crypto/tls gives its last message five seconds,
+// which a slow program may exceed.
+func (c *served) SetWriteDeadline(time.Time) error { return nil }
+
+func (c *served) SetDeadline(t time.Time) error { return c.SetReadDeadline(t) }
 
 // oneConn is a listener with one connection.
 type oneConn struct{ c *served }

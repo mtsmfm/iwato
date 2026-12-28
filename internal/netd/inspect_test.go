@@ -259,12 +259,103 @@ func TestInspectWebSocket(t *testing.T) {
 	}
 }
 
+// TestInspectBody: an endpoint that does not read bodies takes a long one where
+// another that does covers the path, and an answer may come amid the upload.
+func TestInspectBody(t *testing.T) {
+	_, c, set := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		w.(http.Flusher).Flush()
+		n, err := io.Copy(io.Discard, r.Body)
+		fmt.Fprint(w, n, err)
+	}, policy.Endpoint{Path: "/**", Protocol: "graphql", Access: policy.AccessFull}, rest("/upload/**", policy.AccessFull))
+	const size = 3 << 20
+	if status, answer, _, _ := do(t, c, "POST", "https://a.example/upload/x", strings.Repeat("x", size)); status != 200 || answer != fmt.Sprint(size, nil) {
+		t.Errorf("%d %s", status, answer)
+	}
+	// The next part is sent once the answer has begun; not possible where the
+	// policy reads the body first.
+	set(rest("/upload/**", policy.AccessFull))
+	r, w := io.Pipe()
+	q, _ := http.NewRequest("POST", "https://a.example/upload/x", r)
+	go func() { _, _ = w.Write([]byte("begin")) }()
+	res, err := c.Do(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	go func() {
+		_, _ = w.Write([]byte("and more"))
+		w.Close()
+	}()
+	if b, err := io.ReadAll(res.Body); err != nil || string(b) != fmt.Sprint(13, nil) {
+		t.Errorf("%q %v", b, err)
+	}
+}
+
+// TestInspectConnectionHeader: a header that is not passed on does not decide.
+func TestInspectConnectionHeader(t *testing.T) {
+	_, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {}, policy.Endpoint{Path: "/graphql", Protocol: "graphql", Access: policy.AccessFull})
+	for connection, want := range map[string]int{"keep-alive": 200, "content-type": 403} {
+		r, _ := http.NewRequest("POST", "https://a.example/graphql", strings.NewReader(`{"query":"{a}"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Connection", connection)
+		res, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("Connection: %s: %d", connection, res.StatusCode)
+		}
+	}
+}
+
+// TestInspectClose: the end of a plain connection waits for a program that is
+// slow to read, and a WebSocket's server that leaves is noticed.
+func TestInspectClose(t *testing.T) {
+	const size = 2 << 20
+	s, ask, servers := start(t, stallWait)
+	ca, key := testCA(t)
+	box, _ := newAuthority(ca, key)
+	p, _ := policy.CompileSnapshot(map[string]policy.Rule{"r": {Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{
+		{Host: "db.example", Port: 5432, Path: "/a", Protocol: "rest", Access: policy.AccessFull}, {Host: "db.example", Port: 5432, Path: "/ws", Protocol: "websocket", Access: policy.AccessFull}}}}, policy.SnapshotOptions{})
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: p, ca: box})
+	open := func(head, answer string) *netproto.Stream {
+		c, err := ask(request("db.example"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write([]byte(head + "Host: db.example:5432\r\n\r\n"))
+		server := <-servers
+		if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = server.Write([]byte(answer))
+		server.Close()
+		return c
+	}
+	c := open("GET /a HTTP/1.1\r\nConnection: close\r\n", fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", size)+strings.Repeat("x", size))
+	time.Sleep(1500 * time.Millisecond)
+	if b, err := io.ReadAll(c); err != nil || len(b) < size {
+		t.Errorf("%d bytes, %v", len(b), err)
+	}
+	c = open("GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n", "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	if b, err := io.ReadAll(c); err != nil || !strings.HasPrefix(string(b), "HTTP/1.1 101 ") {
+		t.Errorf("%q %v", b, err)
+	}
+}
+
 // TestInspectGrant: a private address granted to one path does not serve
 // another over the same connection.
 func TestInspectGrant(t *testing.T) {
 	granted := rest("/lan/**", policy.AccessReadOnly)
 	granted.AllowedIPs = []string{"10.0.0.0/8"}
-	s, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {}, granted, rest("/web/**", policy.AccessReadOnly))
+	s, c, set := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lan/wait" {
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}
+	}, granted, rest("/web/**", policy.AccessReadOnly))
 	s.resolve = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
 	}
@@ -272,6 +363,16 @@ func TestInspectGrant(t *testing.T) {
 		if status, answer, _, _ := do(t, c, "GET", "https://a.example"+path, ""); status != want {
 			t.Errorf("%s: %d %s", path, status, answer)
 		}
+	}
+	// The path stays allowed, the address does not.
+	res, err := c.Get("https://a.example/lan/wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	set(rest("/lan/**", policy.AccessReadOnly))
+	if _, err := res.Body.Read(make([]byte, 1)); err == nil || err == io.EOF {
+		t.Error("a request to an address that is not granted any more:", err)
 	}
 }
 

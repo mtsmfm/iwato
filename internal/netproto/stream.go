@@ -20,6 +20,7 @@ type Stream struct {
 	left uint32 // of the current chunk
 	done bool   // the other side has ended
 	cut  bool
+	werr error // of a Write, which may have left a chunk unfinished
 }
 
 // NewStream carries a connection over c after its Reply.
@@ -74,6 +75,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 		n, err := (&net.Buffers{binary.BigEndian.AppendUint32(nil, uint32(len(chunk))), chunk}).WriteTo(s.Conn)
 		written += max(0, int(n)-4)
 		if err != nil {
+			s.werr = err
 			return written, err
 		}
 		p = p[len(chunk):]
@@ -81,8 +83,11 @@ func (s *Stream) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// CloseWrite ends this side.
+// CloseWrite ends this side, unless a Write failed.
 func (s *Stream) CloseWrite() error {
+	if s.werr != nil {
+		return s.werr
+	}
 	_, err := s.Conn.Write(make([]byte, 4))
 	return err
 }

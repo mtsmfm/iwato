@@ -61,6 +61,8 @@ type Server struct {
 type box struct {
 	Sandbox
 	streams map[*stream]bool
+	// requests is how many are being served: HTTP/2 has many on a connection.
+	requests int
 }
 
 // stream is a connection of a sandbox. cancel ends it at any stage.
@@ -98,7 +100,7 @@ func (s *Server) Set(sb Sandbox) {
 			continue
 		}
 		for f := range st.requests {
-			if !decideRequest(sb.Policy, f.in).Allowed {
+			if !f.allowed(sb.Policy) {
 				f.cancel(errRevoked)
 			}
 		}
@@ -245,6 +247,33 @@ func (s *Server) policy(id string) *policy.Snapshot {
 		return b.Policy
 	}
 	return nil
+}
+
+// enter counts a request against its sandbox's limit until leave.
+func (s *Server) enter(id string) (leave func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[id]
+	if b == nil || b.requests >= maxConns {
+		return nil, false
+	}
+	b.requests++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		b.requests--
+	}, true
+}
+
+// connected notes the address a request goes to, and ends it when the policy
+// does not permit that (any more).
+func (s *Server) connected(id string, f *inflight, ip netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.ip = ip
+	if b := s.boxes[id]; b == nil || !f.allowed(b.Policy) {
+		f.cancel(errRevoked)
+	}
 }
 
 // begin decides a request and, when allowed, registers it for Set until done.
