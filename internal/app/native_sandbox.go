@@ -309,10 +309,11 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 	}
 	if box.ID == "" {
 		// Changing a large home's owner takes long: the rest has its own time.
-		untimed, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		asked := ctx
+		untimed, cancel := context.WithCancel(context.WithoutCancel(asked))
 		defer cancel()
-		defer context.AfterFunc(ctx, func() {
-			if errors.Is(ctx.Err(), context.Canceled) {
+		defer context.AfterFunc(asked, func() {
+			if errors.Is(asked.Err(), context.Canceled) {
 				cancel()
 			}
 		})()
@@ -394,8 +395,32 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}
 		b.Volumes = append(b.Volumes, native.Volume{Name: v, Path: p})
 	}
-	first := id.Attached == nil
-	if first {
+	list, _, err := n.ListProviders(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := n.changePolicy(ctx, w, PolicyNote{Kind: "create", Message: "The sandbox's first policy"}, func(cur *storedPolicy) (map[string]policy.Rule, error) {
+		if cur.version == 0 {
+			return withProviderInitialRules(initialNetworkPolicies(w), list, w.Providers)
+		}
+		if id.Attached != nil {
+			return nil, errNoChange
+		}
+		// OpenShell added the destinations of the owner's profiles itself.
+		own := slices.DeleteFunc(slices.Clone(w.Providers), func(name string) bool {
+			i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == name })
+			if i < 0 {
+				return true
+			}
+			prof, _ := profileByID(list[i].Profile)
+			_, bound := withoutProvider(cur.rules, name)
+			return !prof.Custom || bound
+		})
+		return withProviderInitialRules(cur.rules, list, own)
+	}); err != nil {
+		return err
+	}
+	if id.Attached == nil {
 		if err := n.changeKept(ctx, func(k *kept) error {
 			id := k.Sandboxes[w.Name]
 			id.Attached = map[string]string{}
@@ -409,23 +434,6 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}); err != nil {
 			return err
 		}
-	}
-	list, attached, err := n.ListProviders(ctx)
-	if err != nil {
-		return err
-	}
-	if _, err := n.changePolicy(ctx, w, PolicyNote{Kind: "create", Message: "The sandbox's first policy"}, func(cur *storedPolicy) (map[string]policy.Rule, error) {
-		if cur.version == 0 {
-			return withProviderInitialRules(initialNetworkPolicies(w), list, attached[w.Name])
-		}
-		if !first {
-			return nil, errNoChange
-		}
-		// OpenShell added the destinations of the owner's profiles itself.
-		own := slices.DeleteFunc(list, func(p ProviderInfo) bool { prof, _ := profileByID(p.Profile); return !prof.Custom })
-		return withProviderInitialRules(cur.rules, own, attached[w.Name])
-	}); err != nil {
-		return err
 	}
 	if err := n.Sync(ctx, true); err != nil {
 		return err

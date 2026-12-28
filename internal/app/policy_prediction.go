@@ -86,6 +86,9 @@ func queryMatchers(in map[string]*sbv1.L7QueryMatcher) map[string]v1.L7QueryMatc
 // A profile without endpoints (Iwato's: ADR 0022) gets a rule without
 // endpoints too, its programs only.
 func composeProviderRule(rules map[string]v1.NetworkPolicyRule, provider string, m *pb.ProviderProfile) string {
+	if p, _ := profileByID(m.GetId()); p.Custom {
+		return "" // its rule is in the policy (providerInitialRules)
+	}
 	key := providerRuleName(provider)
 	for n := 2; ; n++ {
 		if _, taken := rules[key]; !taken {

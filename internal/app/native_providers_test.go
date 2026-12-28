@@ -224,4 +224,8 @@ binaries:
 	if err != nil || len(r.Endpoints) != 1 || !forEveryProgram(r) || r.Endpoints[0].Host != "api.acme.example" || r.Endpoints[0].CredentialBinding.Provider != "My acme" {
 		t.Errorf("%+v %v", rules, err)
 	}
+	n, _ := newNative(t)
+	if a, err := (&Server{rt: n}).attachAmbiguities(t.Context(), newSandbox("dev"), ProviderInfo{Name: "My acme", Profile: p.ID}); len(a) != 0 || err != nil {
+		t.Error("it conflicts with itself:", a, err)
+	}
 }
