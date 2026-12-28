@@ -194,7 +194,7 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 
 	fetch := []string{"/usr/bin/curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "https://example.com/"}
 	run(real, "ready", "/bin/sh", "-c", `test -r /etc/iwato/agents/network.md && touch ~/x /tmp/x && ! touch /etc/x 2>/dev/null && echo ready`)
-	run(real, "handle", "/bin/bash", "-ic", `[ -n "$GH_TOKEN" ] && [ "$GH_TOKEN" != e2e-SECRET ] && echo handle`)
+	run(real, "handle", "/bin/sh", "-c", `exec /bin/bash -ic "$0" 2>/dev/null`, `[ -n "$GH_TOKEN" ] && [ "$GH_TOKEN" != e2e-SECRET ] && echo handle`)
 	run(real, "blocked", "/bin/sh", "-c", `test "$(`+strings.Join(fetch, " ")+` 2>/dev/null)" = 200 || echo blocked`)
 	run(real, "told", "/bin/sh", "-c", `curl -sS http://policy.local/v1/denials | grep -q example.com && echo told`)
 	if v, err := n.Proposals(ctx, real); err != nil || !slices.ContainsFunc(v.Blocked, func(b BlockedRequest) bool { return b.Host == "example.com" }) {
