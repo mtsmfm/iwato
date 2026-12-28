@@ -97,9 +97,9 @@ func TestDocker(t *testing.T) {
 			}
 			for script, want := range map[string]string{
 				`id -un; id -u; id -G; echo $HOME $USER; stat -c %u:%a /home/dev`:                                                           "dev\n" + uid + "\n" + uid + "\n/home/dev dev\n" + uid + ":700\n",
-				`grep -E '^(CapEff|CapPrm|NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\t\n'`:                                           "CapEff:0000000000000000CapPrm:0000000000000000NoNewPrivs:1Seccomp:2",
+				`grep -E '^(CapEff|CapPrm|NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\t\n'`:                                           "CapPrm:0000000000000000CapEff:0000000000000000NoNewPrivs:1Seccomp:2",
 				`cat /proc/self/coredump_filter; ls /proc/self/fd | tr '\n' ' '`:                                                            "00000000\n0 1 2 3 ",
-				`echo a >~/a && mv ~/a /tmp/a && cat /tmp/a; ls -d /home/dev`:                                                               "a\n/home/dev\n",
+				`echo a >~/a && mv ~/a /tmp/a && cat /tmp/a; ls -d /home/dev | cat`:                                                         "a\n/home/dev\n",
 				`for p in /etc/x /run/iwato/x /.iwato/x /proc/self/coredump_filter; do (echo 1 >$p) 2>/dev/null && echo $p; done; echo end`: "end\n",
 				`unshare -U true 2>/dev/null || echo refused`:                                                                               "refused\n",
 				`grep -E '^(Uid|CapEff):' /proc/1/status | tr -s '\t\n' ' '`:                                                                "Uid: 64641 64641 64641 64641 CapEff: 0000000000000000 ",
