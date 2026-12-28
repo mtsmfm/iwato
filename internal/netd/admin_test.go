@@ -33,7 +33,7 @@ func TestApplyCredentials(t *testing.T) {
 		}
 		return s
 	}
-	a := admin{server: NewServer(), grants: newGrants(t.TempDir())}
+	a := admin{server: NewServer(), vault: testVault(), grants: testGrants(t.TempDir())}
 	if err := a.apply(state(key, at)); err != nil {
 		t.Fatal(err)
 	}
@@ -69,13 +69,7 @@ func TestRun(t *testing.T) {
 		before, _ := os.Readlink(netproto.SocketPathIn(dir))
 		done = make(chan error, 1)
 		go func() { done <- run(ctx, dir, state, sock) }()
-		for range 200 {
-			if now, _ := os.Readlink(netproto.SocketPathIn(dir)); now != before {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		return cancel, done, func(q string) Answer {
+		ask = func(q string) Answer {
 			t.Helper()
 			var out strings.Builder
 			if err := pipe(sock, strings.NewReader(q), &out); err != nil {
@@ -87,6 +81,36 @@ func TestRun(t *testing.T) {
 			}
 			return a
 		}
+		for range 200 {
+			if c, err := net.Dial("unix", sock); err == nil {
+				c.Close()
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if a := ask(`{"set":{"sandboxes":[]}}`); a.Error == "" || !a.Locked {
+			t.Errorf("before it is unlocked: %+v", a)
+		}
+		if _, err := os.Stat(state); err == nil {
+			wrong, _ := json.Marshal(Request{Unlock: []byte(strings.Repeat("w", 32))})
+			if a := ask(string(wrong)); a.Error == "" || !a.Locked {
+				t.Errorf("unlocked with another key: %+v", a)
+			}
+		}
+		if now, _ := os.Readlink(netproto.SocketPathIn(dir)); now != before {
+			t.Error("a locked one takes the connections")
+		}
+		unlock, _ := json.Marshal(Request{Unlock: testKey})
+		if a := ask(string(unlock)); a.Error != "" || a.Locked {
+			t.Fatalf("%+v", a)
+		}
+		for range 200 {
+			if now, _ := os.Readlink(netproto.SocketPathIn(dir)); now != before {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return cancel, done, ask
 	}
 	request := func() string { // the reply's message
 		t.Helper()
@@ -146,8 +170,10 @@ func TestRun(t *testing.T) {
 	if a := ask1(`{"set":{"sandboxes":[]}}`); a.Error != "" {
 		t.Error(a.Error)
 	}
-	if b, _ := os.ReadFile(state); strings.Contains(string(b), `"box"`) {
-		t.Errorf("kept %s", b)
+	if b, _ := os.ReadFile(state); len(b) == 0 || strings.Contains(string(b), "sandboxes") {
+		t.Errorf("kept %q", b)
+	} else if b, err := testVault().open("state", b); err != nil || strings.Contains(string(b), `"box"`) {
+		t.Errorf("kept %s, %v", b, err)
 	}
 	open.Close()
 	select {

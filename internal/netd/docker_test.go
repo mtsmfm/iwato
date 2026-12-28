@@ -75,10 +75,15 @@ func TestDocker(t *testing.T) {
 	must("start", server)
 	address := must("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", server)
 
+	admin := func(netd string, q Request) (string, error) {
+		b, _ := json.Marshal(q)
+		return docker(b, "exec", "-i", "--user", fmt.Sprintf("%d:%d", sandboxinit.NetdID, sandboxinit.NetdID), netd, "/iwato-netd", "admin")
+	}
 	startNetd := func(name string) string {
 		must("start", container(name, "--network", prefix, "--user", "0:0", "-v", prefix+"-channel:"+netproto.Dir, "-v", prefix+"-state:"+stateDir,
 			"-v", filepath.Join(bin, "iwato-netd")+":/iwato-netd:ro", "--entrypoint", "/iwato-netd", image))
 		for range 50 {
+			_, _ = admin(name, Request{Unlock: testKey})
 			if out, _ := docker(nil, "logs", name); strings.Contains(out, "serving") {
 				return name
 			}
@@ -90,14 +95,12 @@ func TestDocker(t *testing.T) {
 	ca, caKey := testCA(t)
 	set := func(netd string, host string, allowed ...string) {
 		t.Helper()
-		b, _ := json.Marshal(Request{Set: &State{
+		out, err := admin(netd, Request{Set: &State{
 			Sandboxes: []SandboxState{{ID: "box", Secret: "sesame", CA: ca, CAKey: caKey, Rules: map[string]policy.Rule{"r": {
 				Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{{Host: host, Port: 5432, AllowedIPs: allowed},
 					{Host: "api.example", Port: 443, Protocol: "rest", Access: policy.AccessReadOnly, Path: "/v1/**", Enforcement: policy.EnforcementEnforce}}}}}},
 			Forbidden: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:1")},
 		}})
-		user := fmt.Sprintf("%d:%d", sandboxinit.NetdID, sandboxinit.NetdID)
-		out, err := docker(b, "exec", "-i", "--user", user, netd, "/iwato-netd", "admin")
 		if err != nil || strings.Contains(out, `"error"`) || strings.Contains(out, `"dropped"`) {
 			t.Fatalf("%v %s", err, out)
 		}

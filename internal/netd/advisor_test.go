@@ -280,7 +280,7 @@ func TestAdvisorStream(t *testing.T) {
 // socket.
 func TestAdminDecides(t *testing.T) {
 	dir := t.TempDir()
-	a := &admin{server: NewServer(), file: dir + "/state.json", grants: newGrants(dir)}
+	a := &admin{server: NewServer(), file: dir + "/state.json", vault: testVault(), grants: testGrants(dir)}
 	a.server.advisor = newAdvisor(dir)
 	a.server.advisor.setOwner(true)
 	ln, err := net.Listen("unix", dir+"/admin")

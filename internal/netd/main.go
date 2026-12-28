@@ -37,7 +37,8 @@ const (
 //	serve   as NetdID
 //	admin   an exec of Iwato's: its standard streams are the admin socket
 //
-// An update starts the new container next to the old one and then stops that:
+// It serves once Iwato has unlocked it. An update starts the new container next
+// to the old one, unlocks it and then stops the old one:
 // new connections go to the last one started, and a stopped one carries those
 // it has until they end or the engine's stop timeout does. Meanwhile Iwato sends
 // it every new state too, and removes it when it refuses one.
@@ -91,7 +92,7 @@ func boot() error {
 // run serves until stop, and then the connections it has until they end.
 func run(stop context.Context, dir, state, adminPath string) error {
 	s := NewServer()
-	a := &admin{server: s, file: state, grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
+	a := &admin{server: s, file: state, opened: make(chan struct{}), grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
 	look := hostcheck.NewLookups()
 	go look.Keep(stop)
 	s.guard = newGuard(look)
@@ -99,10 +100,6 @@ func run(stop context.Context, dir, state, adminPath string) error {
 	a.grants.owned = s.advisor.setOwner
 	if err := errors.Join(os.MkdirAll(a.grants.dir, 0o700), os.MkdirAll(s.advisor.dir, 0o700)); err != nil {
 		return err
-	}
-	if err := a.load(); err != nil {
-		// Iwato sends it again; until then no sandbox has a network.
-		log.Printf("the kept state: %v", err)
 	}
 	_ = os.Remove(adminPath) // an earlier start's
 	al, err := net.Listen("unix", adminPath)
@@ -114,6 +111,11 @@ func run(stop context.Context, dir, state, adminPath string) error {
 		return err
 	}
 	go a.serve(al)
+	select {
+	case <-a.opened:
+	case <-stop.Done():
+		return nil
+	}
 
 	ln, err := listenRelays(dir)
 	if err != nil {
