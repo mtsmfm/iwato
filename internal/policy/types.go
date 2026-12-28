@@ -26,6 +26,11 @@ type (
 	MCPOptions        = types.McpOptions
 	CredentialBinding = types.NetworkCredentialBinding
 
+	Chunk          = types.PolicyChunk // a proposal
+	MergeOperation = types.PolicyMergeOperation
+	Status         = types.PolicyStatusResult
+	Revision       = types.SandboxPolicyRevision
+
 	TLSMode         = types.NetworkTLSMode
 	EnforcementMode = types.NetworkEnforcementMode
 	AccessPreset    = types.NetworkAccessPreset
@@ -40,6 +45,8 @@ const (
 	EnforcementUnspecified = types.NetworkEnforcementModeUnspecified
 	EnforcementEnforce     = types.NetworkEnforcementModeEnforce
 	EnforcementAudit       = types.NetworkEnforcementModeAudit
+
+	LoadStatusLoaded = types.PolicyLoadStatusLoaded
 
 	AccessUnspecified = types.NetworkAccessPresetUnspecified
 	AccessReadOnly    = types.NetworkAccessPresetReadOnly

@@ -832,7 +832,10 @@ func (o *OpenShell) PolicyStore(ctx context.Context, w Sandbox) (PolicyStoreStat
 
 // PolicyCommits lists the repository's history, newest first.
 func (o *OpenShell) PolicyCommits(_ context.Context, w Sandbox, limit int) ([]PolicyCommit, error) {
-	store := o.policyStoreOf()
+	return policyCommits(o.policyStoreOf(), w, limit)
+}
+
+func policyCommits(store *policyStore, w Sandbox, limit int) ([]PolicyCommit, error) {
 	repo, err := store.open(w.Name, false)
 	if err != nil || repo == nil {
 		return []PolicyCommit{}, err
@@ -843,13 +846,17 @@ func (o *OpenShell) PolicyCommits(_ context.Context, w Sandbox, limit int) ([]Po
 // PolicyCommitDiff is one commit: its message and what it changed in
 // policy.yaml (a unified diff).
 func (o *OpenShell) PolicyCommitDiff(_ context.Context, w Sandbox, sha string) (PolicyCommit, string, error) {
-	repo, c, err := o.storeCommit(w, sha)
+	return policyCommitDiff(o.policyStoreOf(), w, sha)
+}
+
+func policyCommitDiff(store *policyStore, w Sandbox, sha string) (PolicyCommit, string, error) {
+	repo, c, err := storeCommit(store, w, sha)
 	if err != nil {
 		return PolicyCommit{}, "", err
 	}
 	view := policyCommitView(c)
 	if len(c.ParentHashes) == 0 {
-		b, _, err := o.policyStoreOf().content(repo, c.Hash)
+		b, _, err := store.content(repo, c.Hash)
 		if err != nil {
 			return view, "", err
 		}
@@ -868,11 +875,11 @@ func (o *OpenShell) PolicyCommitDiff(_ context.Context, w Sandbox, sha string) (
 }
 
 // storeCommit finds a commit of the sandbox's repository by its hash.
-func (o *OpenShell) storeCommit(w Sandbox, sha string) (*git.Repository, *object.Commit, error) {
+func storeCommit(store *policyStore, w Sandbox, sha string) (*git.Repository, *object.Commit, error) {
 	if !commitPattern.MatchString(sha) {
 		return nil, nil, errCode("policy_commit_not_found", nil, "この変更は見つかりません")
 	}
-	repo, err := o.policyStoreOf().open(w.Name, false)
+	repo, err := store.open(w.Name, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -890,37 +897,39 @@ func (o *OpenShell) storeCommit(w Sandbox, sha string) (*git.Repository, *object
 // changed go back to how they were before it, unless a later change
 // changed them again. The first commit cannot be undone.
 func (o *OpenShell) RevertPolicyCommit(ctx context.Context, w Sandbox, sha string) (uint32, error) {
-	repo, c, err := o.storeCommit(w, sha)
+	before, after, note, err := revertOf(o.policyStoreOf(), w, sha)
 	if err != nil {
 		return 0, err
+	}
+	return o.changePolicy(ctx, w, note, func(rules map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
+		return revertRules(rules, before, after)
+	})
+}
+
+// revertOf is a commit's rules before and after it, and the note of its undoing.
+func revertOf(store *policyStore, w Sandbox, sha string) (before, after map[string]v1.NetworkPolicyRule, note PolicyNote, err error) {
+	repo, c, err := storeCommit(store, w, sha)
+	if err != nil {
+		return nil, nil, note, err
 	}
 	if len(c.ParentHashes) == 0 {
-		return 0, errCode("policy_revert_root", nil, "最初の版は取り消せません")
+		return nil, nil, note, errCode("policy_revert_root", nil, "最初の版は取り消せません")
 	}
-	store := o.policyStoreOf()
-	after, _, err := store.content(repo, c.Hash)
-	if err != nil {
-		return 0, err
-	}
-	afterRules, err := decodeStoreRules(after)
-	if err != nil {
-		return 0, err
-	}
-	beforeRules := map[string]v1.NetworkPolicyRule{}
-	if len(c.ParentHashes) > 0 {
-		b, _, err := store.content(repo, c.ParentHashes[0])
+	read := func(h plumbing.Hash) (map[string]v1.NetworkPolicyRule, error) {
+		b, _, err := store.content(repo, h)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		if beforeRules, err = decodeStoreRules(b); err != nil {
-			return 0, err
-		}
+		return decodeStoreRules(b)
+	}
+	if after, err = read(c.Hash); err != nil {
+		return nil, nil, note, err
+	}
+	if before, err = read(c.ParentHashes[0]); err != nil {
+		return nil, nil, note, err
 	}
 	view := policyCommitView(c)
-	note := PolicyNote{Kind: "revert", Message: fmt.Sprintf("Revert %q\n\nThis reverts commit %s.", view.Subject, c.Hash)}
-	return o.changePolicy(ctx, w, note, func(rules map[string]v1.NetworkPolicyRule) (map[string]v1.NetworkPolicyRule, error) {
-		return revertRules(rules, beforeRules, afterRules)
-	})
+	return before, after, PolicyNote{Kind: "revert", Message: fmt.Sprintf("Revert %q\n\nThis reverts commit %s.", view.Subject, c.Hash)}, nil
 }
 
 // revertRules puts the rules a commit changed (before → after) back in

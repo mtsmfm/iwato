@@ -217,10 +217,15 @@ func (a *advisor) decide(d Decision) error {
 		}
 		p := &ps[i]
 		switch {
+		case d.Undo && p.Status != approved:
+			return nil, false, errors.New("the proposal is not approved")
+		case d.Undo:
+			p.Status, p.Reason, p.DecidedAt = pending, "", time.Time{}
+			return ps, true, nil
 		case p.Status == approved && !d.Approve:
 			return nil, false, errors.New("the proposal is approved already")
 		case d.Approve:
-			p.Status, p.Reason = approved, ""
+			p.Status, p.Reason, p.Name = approved, "", cmp.Or(d.Name, p.Name)
 		default:
 			p.Status, p.Reason = rejected, plain(d.Reason, maxIntent)
 		}

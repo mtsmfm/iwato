@@ -89,7 +89,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 - Not supported, as no provider of Iwato's uses them: credentials in the URL path (`auth_style: path`), inside WebSocket messages, and `credential_signing` (SigV4)
 - Limit: a program that speaks plain HTTP to an endpoint bound to a provider has its credential sent unencrypted, except to port 443
-- [ ] Show the parts of a sandbox's policy the native runtime drops (`policy.Dropped`), so that the owner can allow them again; with the cutover
+- [ ] Show the parts of a sandbox's policy the native runtime drops (`ProposalView.Dropped`) and what it blocked (`ProposalView.Blocked`), so that the owner can allow them again; with the cutover
 - [ ] Rules for some programs only allow nothing: `iwato-netd` does not know a connection's program. Show them with the dropped parts
 - [ ] Firefox and Chromium keep CAs of their own (NSS): add the sandbox's; with the cutover
 

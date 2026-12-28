@@ -134,7 +134,11 @@ type Decision struct {
 	Sandbox string `json:"sandbox"`
 	ID      string `json:"id"`
 	Approve bool   `json:"approve,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	Name    string `json:"name,omitempty"` // of the approved rule in the policy, when it is another
+	// Undo puts an approved proposal back to waiting. Its rule has to be gone from
+	// the state sent before.
+	Undo   bool   `json:"undo,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Blocked is what the policy refused, counted until netd ends.
