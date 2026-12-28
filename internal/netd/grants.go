@@ -116,6 +116,9 @@ func newGrants(dir string) *grants {
 
 func (g *grants) path(id string) string { return filepath.Join(g.dir, id+".json") }
 
+// grantFile is what a grant's file is sealed as.
+func grantFile(id string) string { return "grant " + id }
+
 func (g *grants) held(id string) *heldGrant {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -148,7 +151,7 @@ func (g *grants) current(id string) (*keptGrant, error) {
 	}
 	b, err := os.ReadFile(g.path(id))
 	if err == nil {
-		b, err = g.vault.open("grant "+id, b)
+		b, err = g.vault.open(grantFile(id), b)
 	}
 	if err != nil {
 		return h.k, fmt.Errorf("the file of grant %s: %w", id, err)
@@ -206,7 +209,7 @@ func (g *grants) store(id string, h *heldGrant, k *keptGrant) error {
 	if err != nil {
 		return err
 	}
-	if err := save(g.path(id), g.vault.seal("grant "+id, b)); err != nil {
+	if err := save(g.path(id), g.vault.seal(grantFile(id), b)); err != nil {
 		return err
 	}
 	h.read, h.unsaved = nil, false // read again when needed

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,7 +60,10 @@ type SandboxState struct {
 type Request struct {
 	// Unlock is the 32-byte key of netd's files, always the same one. netd does
 	// nothing before it has it, and keeps it in memory only.
-	Unlock  []byte    `json:"unlock,omitempty"`
+	Unlock []byte `json:"unlock,omitempty"`
+	// Fresh, with Unlock, deletes what the key does not open instead of refusing
+	// it: Iwato sends the state again, and the owner authorizes again.
+	Fresh   bool      `json:"fresh,omitempty"`
 	Set     *State    `json:"set,omitempty"`
 	Grant   *Grant    `json:"grant,omitempty"`   // to keep refreshed from now on
 	Refresh string    `json:"refresh,omitempty"` // the ID of one to refresh at once
@@ -100,7 +104,7 @@ type admin struct {
 	dropped map[string][]policy.Dropped
 }
 
-func (a *admin) unlock(key []byte) error {
+func (a *admin) unlock(key []byte, fresh bool) error {
 	v, err := newVault(key)
 	if err != nil {
 		return err
@@ -110,11 +114,37 @@ func (a *admin) unlock(key []byte) error {
 	if a.vault != nil {
 		return nil
 	}
+	if fresh {
+		if err := a.clean(v); err != nil {
+			return err
+		}
+	}
 	if err := a.load(v); err != nil {
 		return err
 	}
 	a.vault, a.grants.vault = v, v
 	close(a.opened)
+	return nil
+}
+
+// clean deletes the files that v does not open.
+func (a *admin) clean(v *vault) error {
+	files := map[string]string{a.file: "state"}
+	grants, _ := filepath.Glob(a.grants.path("*"))
+	for _, f := range grants {
+		files[f] = grantFile(strings.TrimSuffix(filepath.Base(f), ".json"))
+	}
+	for f, name := range files {
+		b, err := os.ReadFile(f)
+		if err == nil {
+			if _, bad := v.open(name, b); bad != nil {
+				err = os.Remove(f)
+			}
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -214,7 +244,7 @@ func (a *admin) do(q Request) error {
 	case n > 1:
 		return errors.New("more than one thing in a request")
 	case q.Unlock != nil:
-		return a.unlock(q.Unlock)
+		return a.unlock(q.Unlock, q.Fresh)
 	case n > 0 && a.locked():
 		return errors.New("netd is locked")
 	case q.Set != nil:
