@@ -376,7 +376,7 @@ func TestNativeSandbox(t *testing.T) {
 	}
 	n = open()
 	n.Prepare(ctx)
-	n.wake(ctx)
+	n.wake(ctx, "again")
 	state(n, "stopped")
 
 	// Made again, it is the same sandbox.

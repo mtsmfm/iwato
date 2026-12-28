@@ -56,9 +56,8 @@ type Native struct {
 	busy    map[string]string // the state of the sandboxes being started or stopped
 
 	told   string // the netd that has everything; under bring
-	waking sync.Mutex
 	wakeMu sync.Mutex
-	asleep map[string]int // the tries left of the sandboxes to wake
+	woken  map[string]*woken
 
 	operating nameLocks
 	attaching nameLocks

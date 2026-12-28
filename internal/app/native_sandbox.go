@@ -95,14 +95,16 @@ func (n *Native) Prepare(ctx context.Context) {
 		return
 	}
 	n.told = n.rt.NetdID()
-	n.toWake()
+	told := n.told
 	go func() {
-		n.wake(ctx)
+		n.wake(ctx, told)
 		n.bring.Lock()
 		defer n.bring.Unlock()
 		if n.Preparation().Phase != "ready" { // a reset
 			return
 		}
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
 		if err := n.rt.Collect(ctx); err != nil {
 			log.Printf("old versions of iwato-init are kept: %v", english(err))
 		}
@@ -196,41 +198,46 @@ func (n *Native) keep(ctx context.Context) error {
 	if err := n.Sync(ctx, id != n.told); err != nil {
 		return err
 	}
-	if id != n.told {
-		n.told = id
-		n.toWake()
-	}
-	go n.wake(context.WithoutCancel(ctx))
+	n.told = id
+	go n.wake(context.WithoutCancel(ctx), id)
 	return nil
 }
 
-// wakeTries is how often wake tries a sandbox, once per look of Watch.
+// wakeTries is how often a sandbox is tried after netd or the engine started
+// again, once per look of Watch.
 const wakeTries = 3
 
-func (n *Native) toWake() {
-	n.wakeMu.Lock()
-	defer n.wakeMu.Unlock()
-	n.asleep = map[string]int{}
-	for _, w := range n.sandboxes() {
-		n.asleep[w.Name] = wakeTries
-	}
+// woken is what wake did for a sandbox since the netd that runs now.
+type woken struct {
+	netd string
+	left int // tries
+	busy bool
 }
 
 // wake starts the sandboxes that are to run and do not, and attaches the
-// terminals of the others, whose screens Iwato watches (notifier.go): those of
-// toWake that it did not get done yet.
-func (n *Native) wake(ctx context.Context) {
-	if !n.waking.TryLock() {
-		return
-	}
-	defer n.waking.Unlock()
+// terminals of the others, whose screens Iwato watches (notifier.go), once for
+// each netd.
+func (n *Native) wake(ctx context.Context, netd string) {
 	var all sync.WaitGroup
 	for _, w := range n.sandboxes() {
 		n.wakeMu.Lock()
-		tries := n.asleep[w.Name]
-		n.asleep[w.Name] = max(0, tries-1)
+		if n.woken == nil {
+			n.woken = map[string]*woken{}
+		}
+		s := n.woken[w.Name]
+		if s == nil {
+			s = &woken{}
+			n.woken[w.Name] = s
+		}
+		if !s.busy && s.netd != netd {
+			s.netd, s.left = netd, wakeTries
+		}
+		skip := s.busy || s.left == 0
+		if !skip {
+			s.busy, s.left = true, s.left-1
+		}
 		n.wakeMu.Unlock()
-		if tries == 0 {
+		if skip {
 			continue
 		}
 		all.Go(func() {
@@ -247,11 +254,12 @@ func (n *Native) wake(ctx context.Context) {
 			}
 			if err != nil {
 				log.Printf("sandbox %s: not brought back: %v", w.Name, english(err))
-				return
 			}
 			n.wakeMu.Lock()
-			n.asleep[w.Name] = 0
-			n.wakeMu.Unlock()
+			defer n.wakeMu.Unlock()
+			if s.busy = false; err == nil {
+				s.left = 0
+			}
 		})
 	}
 	all.Wait()
