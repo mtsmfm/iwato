@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/crypto/x509roots/fallback/bundle"
 	"golang.org/x/sys/unix"
 )
 
@@ -86,6 +87,13 @@ func installCA(ca string, bundles []string, caFile, bundleFile string) error {
 		}
 		if err := replaceFile(real, []byte(string(b)+caBegin+ca+caEnd)); err != nil {
 			return err
+		}
+	}
+	if image == nil {
+		// Tools replace their own CAs by bundleFile's: connections netd does
+		// not inspect need the public ones.
+		for r := range bundle.Roots() {
+			image = append(image, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate})...)
 		}
 	}
 	return errors.Join(replaceFile(caFile, []byte(ca)), replaceFile(bundleFile, append(image, ca...)))

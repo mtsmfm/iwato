@@ -151,6 +151,9 @@ func TestNames(t *testing.T) {
 	if h, _ := n.host(a); h != "a.example" {
 		t.Error("a used name was dropped")
 	}
+	if home, _ := ask("nas.home.arpa.", dnsmessage.TypeA); !pool.Contains(home) {
+		t.Error("home.arpa does not resolve")
+	}
 	if n.answer([]byte("junk")) != nil {
 		t.Error("answered junk")
 	}
@@ -288,6 +291,12 @@ func TestInstallCA(t *testing.T) {
 				t.Errorf("%s: %q", path, b)
 			}
 		}
+	}
+	if err := installCA("one", []string{absent}, dir+"/ca", dir+"/bundle"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dir + "/bundle"); strings.Count(string(b), "BEGIN CERTIFICATE") < 50 || !strings.HasSuffix(string(b), "one\n") {
+		t.Errorf("without a bundle in the image: %d bytes", len(b))
 	}
 	if _, err := os.Stat(absent); err == nil {
 		t.Error("made a bundle the image does not have")

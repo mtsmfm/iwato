@@ -29,6 +29,8 @@ const (
 	maxConns = 2048
 	// netdWait is how long a new connection waits for netd (an update).
 	netdWait = 5 * time.Second
+	// answerWait is how long netd has to decide and to reach the destination.
+	answerWait = time.Minute
 	// proxyWait is how long a client has to say where to.
 	proxyWait = 30 * time.Second
 )
@@ -55,8 +57,9 @@ func openNetd(socket string, owner int, cfg relayConfig) func(context.Context, n
 		for {
 			c, err := termd.DialSocket(socket, owner)
 			if err == nil {
+				_ = c.SetDeadline(time.Now().Add(answerWait))
 				if err = netproto.Start(c, q); err == nil {
-					return c, nil
+					return c, c.SetDeadline(time.Time{})
 				}
 				c.Close()
 				return nil, err // maybe sent: not tried again
@@ -302,6 +305,5 @@ func join(c *net.TCPConn, from io.Reader, up net.Conn) {
 		return
 	}
 	_ = c.CloseWrite()
-	_ = c.SetReadDeadline(time.Now().Add(proxyWait)) // up has closed
 	<-sent
 }

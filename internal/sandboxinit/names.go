@@ -122,7 +122,7 @@ func (n *names) answer(query []byte) []byte {
 			a = loopback
 		case host == policyHost:
 			a = policyLocal
-		case !strings.Contains(host, ".") || strings.HasSuffix(host, ".arpa"):
+		case !strings.Contains(host, ".") || strings.HasSuffix(host, ".in-addr.arpa") || strings.HasSuffix(host, ".ip6.arpa"):
 			r.RCode = dnsmessage.RCodeNameError
 		case q.Type == dnsmessage.TypeA:
 			a = n.addr(host)
