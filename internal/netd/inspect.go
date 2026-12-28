@@ -187,15 +187,17 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.Conn.Close()
 		}
 	}})
+	send := func() {}
 	if r.ContentLength != 0 {
 		// Closing an HTTP/1 body waits for the program to send the rest, which
 		// would hold back the answer. Closing a pipe does not.
 		out, in := io.Pipe()
 		defer out.Close()
-		go func(body io.Reader) {
-			_, err := io.Copy(in, body)
+		whole := r.Body
+		send = func() {
+			_, err := io.Copy(in, whole)
 			in.CloseWithError(err)
-		}(r.Body)
+		}
 		r.Body = out
 	}
 	proxy := httputil.ReverseProxy{
@@ -210,6 +212,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				pr.Out.Header.Del("Upgrade")
 			}
 			pr.Out.URL, pr.Out.Host = to, r.Host
+			go send() // not before: the body's end writes the trailers that ReverseProxy copies
 		},
 		Transport:     i.upstream(p, d),
 		FlushInterval: -1,

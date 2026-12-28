@@ -470,6 +470,39 @@ func TestInspectAnswerAmidUpload(t *testing.T) {
 	}
 }
 
+// TestInspectTrailers: net/http writes the trailers of a body into the request
+// when it has read it, which must not meet ReverseProxy's copy of them. Sent in
+// one piece, the body is there at once.
+func TestInspectTrailers(t *testing.T) {
+	_, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }, rest("/**", policy.AccessFull))
+	tr := c.Transport.(*http.Transport)
+	raw, err := tr.DialContext(t.Context(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := tr.TLSClientConfig.Clone()
+	conf.ServerName = "a.example"
+	conn := tls.Client(raw, conf)
+	var names []string
+	values := ""
+	for i := range 50 {
+		names = append(names, fmt.Sprintf("X-%d", i))
+		values += fmt.Sprintf("X-%d: 1\r\n", i)
+	}
+	r := bufio.NewReader(conn)
+	for range 300 {
+		fmt.Fprintf(conn, "POST /x HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\nTrailer: %s\r\n\r\n1\r\nx\r\n0\r\n%s\r\n", strings.Join(names, ", "), values)
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		if res.StatusCode != http.StatusOK {
+			t.Fatal(res.Status)
+		}
+	}
+}
+
 // TestInspectNeedsCA: without a CA nothing passes uninspected.
 func TestInspectNeedsCA(t *testing.T) {
 	s, ask, _ := start(t, stallWait)
