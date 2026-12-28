@@ -1,0 +1,286 @@
+//go:build linux
+
+package netd
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"iwato/internal/netproto"
+	"iwato/internal/policy"
+)
+
+func testCA(t *testing.T) (cert, key string) {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := x509.MarshalPKCS8PrivateKey(k)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: b}))
+}
+
+// inspected serves handler as every host over TLS, to a sandbox with the
+// endpoints, and returns the program's HTTP client.
+func inspected(t *testing.T, h2 bool, handler http.HandlerFunc, eps ...policy.Endpoint) (s *Server, client *http.Client, set func(...policy.Endpoint)) {
+	t.Helper()
+	s, ask, _ := start(t, stallWait)
+	serverCA, serverKey := testCA(t)
+	server, err := newAuthority(serverCA, serverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := httptest.NewUnstartedServer(handler)
+	up.EnableHTTP2 = true
+	up.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return server.certificate(h.ServerName) }}
+	up.StartTLS()
+	t.Cleanup(up.Close)
+	s.roots = x509.NewCertPool()
+	s.roots.AppendCertsFromPEM([]byte(serverCA))
+	dial := dialer(stallWait)
+	s.dial = func(ctx context.Context, _ netip.AddrPort) (*net.TCPConn, error) {
+		return dial(ctx, netip.MustParseAddrPort(up.Listener.Addr().String()))
+	}
+	ca, key := testCA(t)
+	box, err := newAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set = func(eps ...policy.Endpoint) {
+		for i := range eps {
+			eps[i].Port, eps[i].Enforcement = 443, policy.EnforcementEnforce
+			if eps[i].Host == "" {
+				eps[i].Host = "a.example"
+			}
+		}
+		p, dropped := policy.CompileSnapshot(map[string]policy.Rule{"r": {Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: eps}}, policy.SnapshotOptions{})
+		if len(dropped) > 0 {
+			t.Fatal(dropped)
+		}
+		s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: p, ca: box})
+	}
+	set(eps...)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(ca))
+	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: h2, DialContext: func(context.Context, string, string) (net.Conn, error) {
+		q := request("a.example")
+		q.Port = 443
+		c, err := ask(q)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}}
+	t.Cleanup(tr.CloseIdleConnections)
+	return s, &http.Client{Transport: tr, Timeout: 20 * time.Second}, set
+}
+
+func rest(path string, access policy.AccessPreset) policy.Endpoint {
+	return policy.Endpoint{Path: path, Protocol: "rest", Access: access}
+}
+
+func do(t *testing.T, c *http.Client, method, url, body string) (status int, answer string, h http.Header, proto int) {
+	t.Helper()
+	r, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Forwarded-For", "mine")
+	res, err := c.Do(r)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Errorf("%s %s: %v", method, url, err)
+	}
+	return res.StatusCode, string(b), res.Header, res.ProtoMajor
+}
+
+func TestInspect(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
+			_, c, _ := inspected(t, h2, func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["Date"], w.Header()["Content-Type"] = nil, nil
+				b, _ := io.ReadAll(r.Body)
+				fmt.Fprintf(w, "%s %s %s %s%s", r.Method, r.Host, r.RequestURI, r.Header.Get("X-Forwarded-For"), b)
+			}, rest("/v1/**", policy.AccessReadOnly), policy.Endpoint{Path: "/graphql", Protocol: "graphql", Access: policy.AccessReadOnly})
+			for _, q := range []struct {
+				method, url, body string
+				status            int
+				answer            string
+			}{
+				{"GET", "https://a.example/v1/x%20y?a=1;b", "", 200, "GET a.example /v1/x%20y?a=1;b mine"},
+				{"GET", "https://a.example/v1/a/../b", "", 200, "GET a.example /v1/b mine"},
+				{"GET", "https://a.example/v1/../admin", "", 403, "policy_denied"},
+				{"POST", "https://a.example/v1/x", "{}", 403, "method_not_allowed"},
+				{"POST", "https://a.example/graphql", `{"query":"{a}"}`, 200, `POST a.example /graphql mine{"query":"{a}"}`},
+				{"POST", "https://a.example/graphql", `{"query":"mutation{a}"}`, 403, "graphql_mutation_denied"},
+				{"POST", "https://a.example/graphql", `{"query":"{a}"` + strings.Repeat(" ", policy.DefaultMaxBodyBytes) + "}", 403, "policy_denied"},
+			} {
+				status, answer, h, proto := do(t, c, q.method, q.url, q.body)
+				if status != q.status || status == 200 && answer != q.answer || !strings.Contains(answer, q.answer) {
+					t.Errorf("%s %s: %d %s", q.method, q.url, status, answer)
+				}
+				if status == 200 && (h["Date"] != nil || h["Content-Type"] != nil) {
+					t.Errorf("added headers: %v", h)
+				}
+				if (proto == 2) != h2 {
+					t.Errorf("HTTP/%d", proto)
+				}
+			}
+			r, _ := http.NewRequest("GET", "https://a.example/v1/x", nil)
+			r.Host = "b.example"
+			res, err := c.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusMisdirectedRequest {
+				t.Errorf("another host: %d", res.StatusCode)
+			}
+		})
+	}
+}
+
+// TestInspectRevoke: a changed policy ends the requests it no longer allows,
+// and only those, and holds for the next on the same connection.
+func TestInspectRevoke(t *testing.T) {
+	more := make(chan bool)
+	_, c, set := inspected(t, true, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "first")
+		w.(http.Flusher).Flush() // arrives while the answer goes on
+		if r.URL.Path == "/b" {
+			<-more
+			fmt.Fprintln(w, "second")
+			return
+		}
+		<-r.Context().Done()
+	}, rest("/a", policy.AccessReadOnly), rest("/b", policy.AccessReadOnly))
+	open := func(path string) *bufio.Reader {
+		res, err := c.Get("https://a.example" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		r := bufio.NewReader(res.Body)
+		if l, err := r.ReadString('\n'); l != "first\n" {
+			t.Fatalf("%q %v", l, err)
+		}
+		return r
+	}
+	a, b := open("/a"), open("/b")
+	set(rest("/b", policy.AccessReadOnly))
+	if _, err := a.ReadByte(); err == nil || err == io.EOF {
+		t.Error("the revoked request ended as", err)
+	}
+	more <- true
+	if l, err := b.ReadString('\n'); l != "second\n" {
+		t.Errorf("the other one: %q %v", l, err)
+	}
+	if status, _, _, _ := do(t, c, "GET", "https://a.example/a", ""); status != 403 {
+		t.Errorf("the next one: %d", status)
+	}
+}
+
+func TestInspectWebSocket(t *testing.T) {
+	echo := func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		c.SetReadLimit(-1)
+		for {
+			kind, b, err := c.Read(r.Context())
+			if err != nil || c.Write(r.Context(), kind, b) != nil {
+				return
+			}
+		}
+	}
+	for access, want := range map[policy.AccessPreset]bool{policy.AccessReadWrite: true, policy.AccessReadOnly: false} {
+		_, c, _ := inspected(t, false, echo, policy.Endpoint{Path: "/ws", Protocol: "websocket", Access: access})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, "wss://a.example/ws", &websocket.DialOptions{HTTPClient: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadLimit(-1)
+		if err := conn.Ping(conn.CloseRead(ctx)); err != nil && want {
+			t.Error("ping:", err)
+		}
+		conn.CloseNow()
+		if conn, _, err = websocket.Dial(ctx, "wss://a.example/ws", &websocket.DialOptions{HTTPClient: c}); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadLimit(-1)
+		ok := true
+		for _, size := range []int{1, 200, 70000} { // each length's form
+			sent := strings.Repeat("x", size)
+			_ = conn.Write(ctx, websocket.MessageText, []byte(sent))
+			_, b, err := conn.Read(ctx)
+			ok = ok && err == nil && string(b) == sent
+		}
+		if ok != want {
+			t.Errorf("access %v: echoed %v", access, ok)
+		}
+		conn.CloseNow()
+		if status, _, _, _ := do(t, c, "GET", "https://a.example/ws", ""); status != 403 {
+			t.Errorf("a plain request to a WebSocket: %d", status)
+		}
+	}
+}
+
+// TestInspectGrant: a private address granted to one path does not serve
+// another over the same connection.
+func TestInspectGrant(t *testing.T) {
+	granted := rest("/lan/**", policy.AccessReadOnly)
+	granted.AllowedIPs = []string{"10.0.0.0/8"}
+	s, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {}, granted, rest("/web/**", policy.AccessReadOnly))
+	s.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+	}
+	for path, want := range map[string]int{"/lan/x": 200, "/web/x": 403} {
+		if status, answer, _, _ := do(t, c, "GET", "https://a.example"+path, ""); status != want {
+			t.Errorf("%s: %d %s", path, status, answer)
+		}
+	}
+}
+
+// TestInspectNeedsCA: without a CA nothing passes uninspected.
+func TestInspectNeedsCA(t *testing.T) {
+	s, ask, _ := start(t, stallWait)
+	p, _ := policy.CompileSnapshot(map[string]policy.Rule{"r": {Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{{Host: "db.example", Port: 5432, Protocol: "rest", Access: policy.AccessFull}}}}, policy.SnapshotOptions{})
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: p})
+	var r *netproto.Reply
+	if _, err := ask(request("db.example")); !errors.As(err, &r) || r.Code != netproto.CodeDenied {
+		t.Error(err)
+	}
+}
