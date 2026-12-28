@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -80,8 +81,12 @@ func checkSelf(uid, gid int, filtered bool) error {
 // minLandlock is the ABI that controls truncation (Linux 6.2).
 const minLandlock = 3
 
-// devices are what programs may open for writing besides their folders.
-var devices = []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/dxg"}
+// devices are what programs may open for writing besides their folders: the
+// usual ones and the GPU's (WSL's, NVIDIA's on Linux).
+func devices() []string {
+	nvidia, _ := filepath.Glob("/dev/nvidia*")
+	return append([]string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/dxg"}, nvidia...)
+}
 
 // restrictWrites lets this thread, and what it execs, change files only under
 // the given paths (those that exist). Reading, running and ioctls stay as

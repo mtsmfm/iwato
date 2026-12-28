@@ -71,11 +71,12 @@ func serveBridge(rw io.ReadWriteCloser, socket string, owner int) error {
 		sent := make(chan struct{})
 		go func() {
 			defer close(sent)
-			if _, err := io.Copy(c, st); err != nil {
+			_, err := io.Copy(c, st)
+			if errors.Is(err, mux.ErrClosed) {
 				c.Close()
-				return
-			}
-			_ = c.CloseWrite()
+			} else if err == nil {
+				_ = c.CloseWrite()
+			} // else termd closed: its last bytes are still to be read
 		}()
 		_, _ = io.Copy(st, c)
 		_ = st.CloseWrite()

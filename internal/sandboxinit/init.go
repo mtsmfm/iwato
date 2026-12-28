@@ -159,6 +159,11 @@ func boot(args []string) error {
 	if err := o.id.ensureHome(); err != nil {
 		return err
 	}
+	for _, p := range o.writable {
+		if err := o.id.own(p); err != nil {
+			return err
+		}
+	}
 	if err := makeRunDir(o.id, self); err != nil {
 		return err
 	}
@@ -264,7 +269,7 @@ func workload(args []string) error {
 	if err := dropTo(o.id.UID, o.id.GID); err != nil {
 		return err
 	}
-	paths := slices.Concat([]string{o.id.Home, "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", userDir}, devices, o.writable)
+	paths := slices.Concat([]string{o.id.Home, "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", userDir}, devices(), o.writable)
 	if err := restrictWrites(paths); err != nil {
 		return err
 	}
@@ -338,8 +343,9 @@ const stopWait = 9 * time.Second
 // relay is PID 1 from then on: it takes over the processes whose parents
 // ended. The container ends with termd, whose terminals would be lost anyway.
 func relay(args []string) error {
-	signals := make(chan os.Signal, 16)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGCHLD)
+	stopped, ended := make(chan os.Signal, 1), make(chan os.Signal, 1)
+	signal.Notify(stopped, syscall.SIGTERM, syscall.SIGINT)
+	signal.Notify(ended, syscall.SIGCHLD)
 	o, err := parse("relay", args)
 	if err != nil {
 		return err
@@ -351,10 +357,10 @@ func relay(args []string) error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
-	return supervise(o.child, os.NewFile(3, "stop"), signals)
+	return supervise(o.child, os.NewFile(3, "stop"), stopped, ended)
 }
 
-func supervise(child int, stop io.Closer, signals <-chan os.Signal) error {
+func supervise(child int, stop io.Closer, stopped, ended <-chan os.Signal) error {
 	stopping := false
 	var late <-chan time.Time
 	for {
@@ -376,8 +382,9 @@ func supervise(child int, stop io.Closer, signals <-chan os.Signal) error {
 			return fmt.Errorf("the terminal daemon ended (status %#x)", uint32(ws))
 		}
 		select {
-		case s := <-signals:
-			if s != syscall.SIGCHLD && !stopping {
+		case <-ended:
+		case <-stopped:
+			if !stopping {
 				stopping, late = true, time.After(stopWait)
 				stop.Close()
 			}

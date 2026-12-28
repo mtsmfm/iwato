@@ -39,14 +39,15 @@ var (
 
 // Session is one side of a pipe.
 type Session struct {
-	rw     io.ReadWriteCloser
-	handle func(*Stream) // the server's
-	wmu    sync.Mutex    // one frame at a time
-	mu     sync.Mutex
-	next   uint32
-	peers  map[uint32]*Stream
-	err    error
-	done   chan struct{}
+	rw       io.ReadWriteCloser
+	handle   func(*Stream) // the server's
+	handlers sync.WaitGroup
+	wmu      sync.Mutex // one frame at a time
+	mu       sync.Mutex
+	next     uint32
+	peers    map[uint32]*Stream
+	err      error
+	done     chan struct{}
 }
 
 // Client returns the side that opens streams.
@@ -57,11 +58,13 @@ func Client(rw io.ReadWriteCloser) *Session {
 }
 
 // Serve calls handle, in a goroutine of its own, for each stream the client
-// opens, until the pipe ends. The stream is closed when handle returns.
+// opens, until the pipe ends and every handle has returned. The stream is
+// closed when handle returns.
 func Serve(rw io.ReadWriteCloser, handle func(*Stream)) error {
 	s := newSession(rw)
 	s.handle = handle
 	s.read()
+	s.handlers.Wait()
 	if errors.Is(s.err, io.EOF) {
 		return nil
 	}
@@ -178,10 +181,10 @@ func (s *Session) take(kind byte, id uint32, p []byte) bool {
 			return true
 		}
 		st = s.add(id)
-		go func() {
+		s.handlers.Go(func() {
 			defer st.Close()
 			s.handle(st)
-		}()
+		})
 		return true
 	}
 	s.mu.Unlock()
@@ -224,6 +227,7 @@ func (s *Session) forget(id uint32) {
 type Stream struct {
 	s    *Session
 	id   uint32
+	send sync.Mutex // data and the EOF after it; taken before mu
 	mu   sync.Mutex
 	cond sync.Cond // on mu: any change below
 
@@ -305,19 +309,29 @@ func (st *Stream) Write(p []byte) (int, error) {
 		for st.credit == 0 && !st.gone && !st.closed && !st.finished {
 			st.cond.Wait()
 		}
-		if st.gone || st.closed || st.finished {
-			st.mu.Unlock()
-			return sent, ErrClosed
-		}
-		n := min(len(p)-sent, st.credit, maxData)
-		st.credit -= n
 		st.mu.Unlock()
-		if err := st.s.write(frameData, st.id, p[sent:sent+n]); err != nil {
+		n, err := st.sendData(p[sent:])
+		sent += n
+		if err != nil {
 			return sent, err
 		}
-		sent += n
 	}
 	return sent, nil
+}
+
+// sendData sends what there is credit for.
+func (st *Stream) sendData(p []byte) (int, error) {
+	st.send.Lock()
+	defer st.send.Unlock()
+	st.mu.Lock()
+	if st.gone || st.closed || st.finished {
+		st.mu.Unlock()
+		return 0, ErrClosed
+	}
+	n := min(len(p), st.credit, maxData)
+	st.credit -= n
+	st.mu.Unlock()
+	return n, st.s.write(frameData, st.id, p[:n])
 }
 
 // CloseWrite tells the peer that no more is written; reading goes on.
@@ -330,6 +344,8 @@ func (st *Stream) CloseWrite() error {
 	if skip {
 		return nil
 	}
+	st.send.Lock()
+	defer st.send.Unlock()
 	return st.s.write(frameEOF, st.id, nil)
 }
 

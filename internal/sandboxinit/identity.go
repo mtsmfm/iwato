@@ -56,7 +56,8 @@ func (id Identity) register(etc string, exists func(string) bool) (shell string,
 		return "", err
 	}
 	for _, l := range lines {
-		if f := strings.Split(l, ":"); len(f) == 7 && f[0] == id.User && filepath.IsAbs(f[6]) && exists(f[6]) {
+		if f := strings.Split(l, ":"); len(f) == 7 && f[0] == id.User && filepath.IsAbs(f[6]) && exists(f[6]) &&
+			!slices.Contains([]string{"nologin", "false"}, filepath.Base(f[6])) {
 			shell = f[6]
 		}
 	}
@@ -133,20 +134,40 @@ func (id Identity) ensureHome() error {
 	if err := os.MkdirAll(id.Home, 0o755); err != nil {
 		return err
 	}
-	fd, err := unix.Open(id.Home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return withFolder(id.Home, func(fd int, st *unix.Stat_t) error {
+		if int(st.Uid) == id.UID && int(st.Gid) == id.GID {
+			return nil
+		}
+		return errors.Join(unix.Fchown(fd, id.UID, id.GID), unix.Fchmod(fd, 0o700))
+	})
+}
+
+// own gives the user a folder that is root's, as a new volume is.
+func (id Identity) own(path string) error {
+	err := withFolder(path, func(fd int, st *unix.Stat_t) error {
+		if st.Uid != 0 {
+			return nil
+		}
+		return unix.Fchown(fd, id.UID, id.GID)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func withFolder(path string, f func(int, *unix.Stat_t) error) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("%s: %w", id.Home, err)
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	defer unix.Close(fd)
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return err
+	if err = unix.Fstat(fd, &st); err == nil {
+		err = f(fd, &st)
 	}
-	if int(st.Uid) == id.UID && int(st.Gid) == id.GID {
-		return nil
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	if err := unix.Fchown(fd, id.UID, id.GID); err != nil {
-		return err
-	}
-	return unix.Fchmod(fd, 0o700)
+	return nil
 }

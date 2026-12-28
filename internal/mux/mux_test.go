@@ -100,26 +100,56 @@ func TestStreams(t *testing.T) {
 	}
 }
 
-// What came before a close is still read.
+// Finishing during a write ends that stream only.
+func TestCloseWriteDuringWrite(t *testing.T) {
+	a, b := net.Pipe()
+	go Serve(b, func(st *Stream) { _, _ = io.Copy(io.Discard, st) })
+	c := Client(a)
+	defer c.Close()
+	within(t, "the streams", func() {
+		for range 300 {
+			st, err := c.Open()
+			if err != nil {
+				t.Error("the session ended")
+				return
+			}
+			var wg sync.WaitGroup
+			wg.Go(func() { _, _ = st.Write(make([]byte, 100)) })
+			_ = st.CloseWrite()
+			wg.Wait()
+			st.Close()
+		}
+	})
+}
+
+// What came before a close is still read, and Serve waits for it.
 func TestDataBeforeClose(t *testing.T) {
 	a, b := net.Pipe()
 	got := make(chan string, 1)
-	go Serve(b, func(st *Stream) {
-		<-st.Done()
-		p := make([]byte, 10)
-		n, _ := st.Read(p)
-		_, err := st.Read(p)
-		got <- string(p[:n]) + " " + err.Error()
-	})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = Serve(b, func(st *Stream) {
+			<-st.Done()
+			time.Sleep(50 * time.Millisecond)
+			p := make([]byte, 10)
+			n, _ := st.Read(p)
+			_, err := st.Read(p)
+			got <- string(p[:n]) + " " + err.Error()
+		})
+	}()
 	c := Client(a)
-	defer c.Close()
 	st, err := c.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = st.Write([]byte("last"))
-	st.Close()
+	c.Close()
 	within(t, "the data", func() {
+		<-served
+		if len(got) == 0 {
+			t.Error("Serve did not wait")
+		}
 		if s := <-got; s != "last "+ErrClosed.Error() {
 			t.Error(s)
 		}

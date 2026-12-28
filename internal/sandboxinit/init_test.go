@@ -24,7 +24,7 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "limited" {
 		runtime.LockOSThread()
-		if err := errors.Join(noNewPrivs(), restrictWrites(append([]string{os.Args[2]}, devices...))); err != nil {
+		if err := errors.Join(noNewPrivs(), restrictWrites(append([]string{os.Args[2]}, devices()...))); err != nil {
 			println(err.Error())
 			os.Exit(1)
 		}
@@ -166,6 +166,7 @@ func TestRegister(t *testing.T) {
 			"root:x:0:0:root:/root:/bin/sh\ndev:x:10001:10002::/home/dev:/bin/zsh\nz:x:9:9::/:\n", "root:x:0:\ndev:x:10002:\n", "/bin/zsh"},
 		{"another of the id", "a:x:10001:5::/a:/bin/sh\ndev:x:1::/x\n", "g:x:10002:\n",
 			"dev:x:10001:10002::/home/dev:/bin/bash\na:x:10001:5::/a:/bin/sh\n", "dev:x:10002:\ng:x:10002:\n", "/bin/bash"},
+		{"no login", "dev:x:1::::/sbin/nologin\n", "", "dev:x:10001:10002::/home/dev:/bin/bash\n", "dev:x:10002:\n", "/bin/bash"},
 		{"no files", "", "", "dev:x:10001:10002::/home/dev:/bin/bash\n", "dev:x:10002:\n", "/bin/bash"},
 	} {
 		etc := t.TempDir()
@@ -174,7 +175,7 @@ func TestRegister(t *testing.T) {
 			_ = os.WriteFile(etc+"/group", []byte(c.group), 0o644)
 		}
 		for range 2 { // every start does it again
-			shell, err := id.register(etc, has("/bin/zsh", "/bin/bash", "/bin/sh"))
+			shell, err := id.register(etc, has("/sbin/nologin", "/bin/zsh", "/bin/bash", "/bin/sh"))
 			p, _ := os.ReadFile(etc + "/passwd")
 			g, _ := os.ReadFile(etc + "/group")
 			if err != nil || shell != c.shell || string(p) != c.wantPasswd || string(g) != c.wantGroup {
@@ -234,7 +235,7 @@ func TestBridge(t *testing.T) {
 }
 
 func TestSupervise(t *testing.T) {
-	run := func(script string, signals ...os.Signal) error {
+	run := func(script string, stops int) error {
 		r, w, _ := os.Pipe()
 		cmd := exec.Command("/bin/sh", "-c", script)
 		cmd.Stdin = r
@@ -242,9 +243,9 @@ func TestSupervise(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Close()
-		ch := make(chan os.Signal, 8)
-		for _, s := range signals {
-			ch <- s
+		stopped, ch := make(chan os.Signal, stops), make(chan os.Signal, 1)
+		for range stops {
+			stopped <- unix.SIGTERM
 		}
 		go func() { // the kernel's SIGCHLD, for a process that is not PID 1
 			for range 50 {
@@ -255,13 +256,13 @@ func TestSupervise(t *testing.T) {
 				}
 			}
 		}()
-		return supervise(cmd.Process.Pid, w, ch)
+		return supervise(cmd.Process.Pid, w, stopped, ch)
 	}
-	if err := run("cat; exit 0", unix.SIGTERM, unix.SIGTERM); err != nil {
+	if err := run("cat; exit 0", 2); err != nil {
 		t.Errorf("a stop: %v", err)
 	}
-	for script, sig := range map[string]os.Signal{"exit 0": unix.SIGCHLD, "cat; exit 3": unix.SIGTERM} {
-		if err := run(script, sig); err == nil || !strings.Contains(err.Error(), "ended") {
+	for script, stops := range map[string]int{"exit 0": 0, "cat; exit 3": 1} {
+		if err := run(script, stops); err == nil || !strings.Contains(err.Error(), "ended") {
 			t.Errorf("%q: %v", script, err)
 		}
 	}

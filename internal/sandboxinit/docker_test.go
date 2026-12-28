@@ -82,13 +82,13 @@ func TestDocker(t *testing.T) {
 					out, _ := docker("logs", name)
 					t.Log("container:", out)
 				}
-				_, _ = docker("rm", "-f", name)
+				_, _ = docker("rm", "-f", "-v", name)
 			})
 			// No engine filter: the limits must be Iwato's own.
 			must("create", "--name", name, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
 				"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
-				"-v", volume+":/.iwato:ro", "-v", name+"-home:/home/dev",
-				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid)
+				"-v", volume+":/.iwato:ro", "-v", name+"-home:/home/dev", "-v", "/data",
+				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data")
 
 			must("start", name)
 			b := openBridge(t, name)
@@ -101,9 +101,10 @@ func TestDocker(t *testing.T) {
 				`cat /proc/self/coredump_filter; ls /proc/self/fd | tr '\n' ' '`:                                                            "00000000\n0 1 2 3 ",
 				`echo a >~/a && mv ~/a /tmp/a && cat /tmp/a; ls -d /home/dev | cat`:                                                         "a\n/home/dev\n",
 				`for p in /etc/x /run/iwato/x /.iwato/x /proc/self/coredump_filter; do (echo 1 >$p) 2>/dev/null && echo $p; done; echo end`: "end\n",
-				`unshare -U true 2>/dev/null || echo refused`:                                                                               "refused\n",
-				`grep -E '^(Uid|CapEff):' /proc/1/status | tr -s '\t\n' ' '`:                                                                "Uid: 64641 64641 64641 64641 CapEff: 0000000000000000 ",
-				`kill 1 2>/dev/null || echo refused; tr '\0' ' ' </proc/1/cmdline | cut -d' ' -f2`:                                          "refused\nrelay\n",
+				`echo a >/data/a && cat /data/a`:                                                   "a\n",
+				`unshare -U true 2>/dev/null || echo refused`:                                      "refused\n",
+				`grep -E '^(Uid|CapEff):' /proc/1/status | tr -s '\t\n' ' '`:                       "Uid: 64641 64641 64641 64641 CapEff: 0000000000000000 ",
+				`kill 1 2>/dev/null || echo refused; tr '\0' ' ' </proc/1/cmdline | cut -d' ' -f2`: "refused\nrelay\n",
 			} {
 				if got := b.run(t, script); got != want {
 					t.Errorf("%s\n got %q\nwant %q", script, got, want)
