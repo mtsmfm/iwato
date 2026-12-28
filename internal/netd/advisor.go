@@ -516,7 +516,7 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		r.Binaries = append(r.Binaries, policy.Binary{Path: plain(b.Path, maxShown)})
 	}
 	for _, e := range sent.Endpoints {
-		if len(e.Ports) > 16 || len(e.Rules) > 128 || len(e.DenyRules) > 16 || len(e.AllowedIPs) > 32 || len(e.Path) > maxShown || len(e.Host) > 253 {
+		if len(e.Ports) > 16 || len(e.Rules) > 128 || len(e.AllowedIPs) > 32 || len(e.Path) > maxShown || len(e.Host) > 253 {
 			return "", r, errors.New("too many items for the owner to be shown; combine paths with * or **, or split the rule")
 		}
 		out := policy.Endpoint{Host: e.Host, Port: e.Port, Ports: e.Ports, Path: e.Path, Protocol: strings.ToLower(e.Protocol), AllowedIPs: e.AllowedIPs, AllowEncodedSlash: e.AllowEncodedSlash, AdvisorProposed: true}
@@ -526,9 +526,6 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		shown := append([]string{e.Host, e.Path}, e.AllowedIPs...)
 		for _, a := range e.Rules {
 			shown = append(shown, a.Allow.Method, a.Allow.Path)
-		}
-		for _, d := range e.DenyRules {
-			shown = append(shown, d.Method, d.Path)
 		}
 		// Requests have no others, and the owner could not tell some from those.
 		if slices.ContainsFunc(shown, func(s string) bool {
@@ -547,28 +544,16 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 		default:
 			return "", r, errors.New("access is read-only, read-write or full")
 		}
-		match := func(m sentMatch) (sentMatch, error) {
-			if m.Method == "" || m.Path == "" || len(m.Method) > 10 || len(m.Path) > maxShown {
-				return m, errors.New("a rule needs a method and a path, which the owner can be shown")
-			}
-			if m.Path[0] != '/' && m.Path[0] != '*' {
-				return m, errors.New("a path starts with / or *")
-			}
-			return m, nil
+		// One that never applies looks to the owner like one that does.
+		if len(e.DenyRules) > 0 {
+			return "", r, errors.New("a proposal has no deny_rules; list only what the task needs in rules")
 		}
 		for _, a := range e.Rules {
-			m, err := match(a.Allow)
-			if err != nil {
-				return "", r, err
+			m := a.Allow
+			if m.Method == "" || m.Path == "" || len(m.Method) > 10 || len(m.Path) > maxShown {
+				return "", r, errors.New("a rule needs a method and a path, which the owner can be shown")
 			}
 			out.Rules = append(out.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: m.Method, Path: m.Path}})
-		}
-		for _, d := range e.DenyRules {
-			m, err := match(d)
-			if err != nil {
-				return "", r, err
-			}
-			out.DenyRules = append(out.DenyRules, policy.L7DenyRule{Method: m.Method, Path: m.Path})
 		}
 		narrows := out.Access != policy.AccessUnspecified || len(out.Rules) > 0
 		switch out.Protocol {
@@ -576,11 +561,11 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 			if !narrows {
 				return "", r, errors.New("an inspected endpoint needs rules or access")
 			}
-			if out.Protocol == "websocket" && len(out.Rules)+len(out.DenyRules) > 0 {
+			if out.Protocol == "websocket" && len(out.Rules) > 0 {
 				return "", r, errors.New("a websocket endpoint has access, not rules")
 			}
 		case "":
-			if narrows || len(out.DenyRules) > 0 || out.Path != "" {
+			if narrows || out.Path != "" {
 				return "", r, errors.New("rules, access and path need protocol: rest")
 			}
 		default:

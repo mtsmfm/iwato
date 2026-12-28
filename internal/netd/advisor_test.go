@@ -170,8 +170,8 @@ func TestAdvisorRefuses(t *testing.T) {
 		`{"host":"a.example","port":443,"protocol":"rest","rules":[{"allow":{"method":"GET","path":"/a\u202eb"}}]}`,
 		`{"host":"a.example","port":443,"protocol":"rest","rules":[{"allow":{"method":"GET","path":"/` + strings.Repeat("a", 600) + `"}}]}`,
 		`{"host":"a.example","port":443,"allowed_ips":["nonsense"]}`,
-		`{"host":"a.example","port":443,"protocol":"rest","access":"full","deny_rules":[{"method":"DELETE","path":"/admin\u3164/**"}]}`,
-		`{"host":"a.example","port":443,"protocol":"rest","access":"full","deny_rules":[{"method":"DELETE","path":"admin/**"}]}`,
+		`{"host":"a.example","port":443,"protocol":"rest","access":"full","deny_rules":[{"method":"DELETE","path":"/admin/**"}]}`,
+		`{"host":"a.example","port":443,"protocol":"rest","rules":[{"allow":{"method":"GET","path":"/a\u3164b"}}]}`,
 		`{"host":"a.example","ports":[` + strings.Repeat("1,", 40000) + `1]}`,
 	} {
 		if status, v := call("POST", "/v1/proposals", proposal(e)); status != 202 || len(v["accepted_chunk_ids"].([]any)) != 0 || len(v["rejection_reasons"].([]any)) != 1 {
