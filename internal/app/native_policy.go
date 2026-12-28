@@ -153,6 +153,9 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 	change := PolicyChange{Kind: "edit", Host: edit.Host, At: time.Now().Unix()}
 	var err error
 	change.Version, err = n.changePolicy(ctx, w, noteOf(ctx, "Edit the policy"), func(cur *storedPolicy) (map[string]policy.Rule, error) {
+		if edit.Op == "add" && edit.Rule == "" && len(edit.Ports) > 0 {
+			edit.Rule = generatedRuleName(edit.Host, edit.Ports[0])
+		}
 		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "add" && !forEveryProgram(r) {
 			edit.Rule = freeRuleName(cur.rules, edit.Rule) // its other endpoints stay closed
 		}

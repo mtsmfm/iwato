@@ -125,6 +125,12 @@ func TestNativePolicy(t *testing.T) {
 	if c, err := n.EditPolicy(ctx, newSandbox("other"), PolicyEdit{Op: "add", Rule: "x", Host: "x.example", Ports: []uint32{443}}); err != nil || c.Rule != "x_2" || forEveryProgram(f.rules(t, n, "other")["x"]) {
 		t.Error(c, err)
 	}
+	if _, err := n.ReplacePolicyRules(ctx, newSandbox("other"), 3, map[string]policy.Rule{"allow_y_example_443": storeRule("closed.example")}); err != nil {
+		t.Error(err)
+	}
+	if c, err := n.EditPolicy(ctx, newSandbox("other"), PolicyEdit{Op: "add", Host: "y.example", Ports: []uint32{443}}); err != nil || c.Rule != "allow_y_example_443_2" {
+		t.Error(c, err)
+	}
 
 	// What netd does not take is no version.
 	f.fail = errors.New("no netd")
@@ -291,6 +297,20 @@ func TestNativeProposals(t *testing.T) {
 		if _, err := n.UndoProposal(ctx, w, p[i].Chunks[0].ID, false); err != nil || len(f.rules(t, n, "dev")) != left {
 			t.Error(left, err, f.rules(t, n, "dev"))
 		}
+	}
+
+	// One whose rule was removed does not keep another's of the same name.
+	f.propose("p6", "bad", "other.example", "/**")
+	f.proposals[2].Status, f.proposals[2].Name = "approved", "bad"
+	p := view().Pending
+	if c, err := n.DecideProposal(ctx, w, "approve", p[len(p)-1].ID, p[len(p)-1].Digest, nil); err != nil || c.Rule != "bad" {
+		t.Error(c, err)
+	}
+	if _, err := n.UndoProposal(ctx, w, requestID("p6"), false); err != nil {
+		t.Error(err)
+	}
+	if _, ok := f.rules(t, n, "dev")["bad"]; ok {
+		t.Error("the undone rule is in force")
 	}
 
 	old := time.Now().Add(-time.Hour)

@@ -349,8 +349,10 @@ func (n *Native) UndoProposal(ctx context.Context, w Sandbox, request string, re
 			return nil, errCode("proposal_rule_exists", nil, "この提案の規則はあります。「取り消す」を使ってください")
 		case !restore && !there:
 			return nil, errCode("proposal_rule_missing", nil, "この提案の規則がありません。「規則を戻して取り消す」を使ってください")
-		case restore || slices.ContainsFunc(chunks, func(o policy.Chunk) bool { return o.ID != c.ID && o.Status == "approved" && o.RuleName == c.RuleName }):
-			return nil, errNoChange // another one's too
+		case restore || slices.ContainsFunc(chunks, func(o policy.Chunk) bool {
+			return o.ID != c.ID && o.Status == "approved" && rulesKey(map[string]policy.Rule{o.RuleName: *o.ProposedRule}) == rulesKey(map[string]policy.Rule{c.RuleName: *c.ProposedRule})
+		}):
+			return nil, errNoChange // the same one's too
 		}
 		rules := cloneRules(cur.rules)
 		delete(rules, c.RuleName)
