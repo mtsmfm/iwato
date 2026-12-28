@@ -278,39 +278,27 @@ func TestNativeProposals(t *testing.T) {
 		t.Error(c, err)
 	}
 
-	// The rule of two proposals goes with the last of them.
+	// Each has a rule of its own, also when another is the same or was removed.
 	f.propose("p4", "bad", "bad.example", "/**")
 	f.propose("p5", "_provider_x", "odd.example", "/**")
-	for range 2 {
+	f.propose("p6", "gone", "other.example", "/**")
+	f.proposals = append(f.proposals, netd.Proposal{ID: "p7", Name: "gone", Status: "approved", Rule: f.proposals[0].Rule})
+	for id, want := range map[string]string{"p4": "bad_2", "p5": "proposed_provider_x", "p6": "gone_2"} {
 		p := view().Pending
-		if _, err := n.DecideProposal(ctx, w, "approve", p[len(p)-1].ID, p[len(p)-1].Digest, nil); err != nil {
-			t.Fatal(err)
+		x := p[slices.IndexFunc(p, func(p PendingProposal) bool { return p.ID == requestID(id) })]
+		if c, err := n.DecideProposal(ctx, w, "approve", x.ID, x.Digest, nil); err != nil || c.Rule != want {
+			t.Error(id, c, err)
 		}
 	}
-	rules = f.rules(t, n, "dev")
-	if _, ok := rules["proposed_provider_x"]; !ok || len(rules) != 3 {
-		t.Errorf("%+v", rules)
+	if _, err := n.UndoProposal(ctx, w, requestID("p7"), false); err == nil {
+		t.Error("undid one whose rule is gone")
 	}
-	for _, left := range []int{3, 2} {
-		p := view().Policy.Rules
-		i := slices.IndexFunc(p, func(r PolicyRuleView) bool { return r.Name == "bad" })
-		if _, err := n.UndoProposal(ctx, w, p[i].Chunks[0].ID, false); err != nil || len(f.rules(t, n, "dev")) != left {
-			t.Error(left, err, f.rules(t, n, "dev"))
+	for id, gone := range map[string]string{"p4": "bad_2", "p6": "gone_2"} {
+		before := len(f.rules(t, n, "dev"))
+		_, err := n.UndoProposal(ctx, w, requestID(id), false)
+		if _, there := f.rules(t, n, "dev")[gone]; err != nil || there || len(f.rules(t, n, "dev")) != before-1 {
+			t.Error(id, err, f.rules(t, n, "dev"))
 		}
-	}
-
-	// One whose rule was removed does not keep another's of the same name.
-	f.propose("p6", "bad", "other.example", "/**")
-	f.proposals[2].Status, f.proposals[2].Name = "approved", "bad"
-	p := view().Pending
-	if c, err := n.DecideProposal(ctx, w, "approve", p[len(p)-1].ID, p[len(p)-1].Digest, nil); err != nil || c.Rule != "bad" {
-		t.Error(c, err)
-	}
-	if _, err := n.UndoProposal(ctx, w, requestID("p6"), false); err != nil {
-		t.Error(err)
-	}
-	if _, ok := f.rules(t, n, "dev")["bad"]; ok {
-		t.Error("the undone rule is in force")
 	}
 
 	old := time.Now().Add(-time.Hour)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -217,6 +218,10 @@ func (n *Native) approve(ctx context.Context, w Sandbox, items []ProposalApprova
 		return out, err
 	}
 	var decisions []netd.Decision
+	owned := map[string]bool{} // the names of approved proposals' rules, there or not
+	for _, c := range chunks {
+		owned[c.RuleName] = owned[c.RuleName] || c.Status == "approved"
+	}
 	approve := func(rules map[string]policy.Rule, it ProposalApproval) error {
 		c, err := waiting(chunks, it.ID, it.Digest)
 		if err != nil {
@@ -238,13 +243,8 @@ func (n *Native) approve(ctx context.Context, w Sandbox, items []ProposalApprova
 		if err != nil {
 			return err
 		}
-		for name, r := range rules { // it is there, but the sandbox was not told
-			same := plan
-			if same.Name = name; rulesKey(map[string]policy.Rule{name: r}) == rulesKey(map[string]policy.Rule{name: same}) {
-				plan = same
-			}
-		}
-		rules[plan.Name] = plan
+		plan.Name = ownRuleName(rules, plan, owned)
+		rules[plan.Name], owned[plan.Name] = plan, true
 		change := PolicyChange{Kind: "approve", Rule: plan.Name, Summary: chunkSummary(*c), At: time.Now().Unix(), Request: it.ID, chunk: c.ID}
 		if len(plan.Endpoints) > 0 {
 			change.Host = plan.Endpoints[0].Host
@@ -280,6 +280,25 @@ func (n *Native) approve(ctx context.Context, w Sandbox, items []ProposalApprova
 		return out, errCode("approval_untold", map[string]any{"detail": safeCLIError(err)}, "規則は追加しましたが、承認をサンドボックスに伝えられませんでした: "+safeCLIError(err))
 	}
 	return out, nil
+}
+
+// ownRuleName is a name for plan that no other approved proposal's rule has or
+// had: undoing one takes its rule only. The same rule there without a proposal is
+// one whose approval the sandbox was not told of.
+func ownRuleName(rules map[string]policy.Rule, plan policy.Rule, owned map[string]bool) string {
+	taken := maps.Clone(rules)
+	for name := range owned {
+		if owned[name] {
+			taken[name] = policy.Rule{}
+		}
+	}
+	key := func(r policy.Rule) string { return rulesKey(map[string]policy.Rule{"": r}) }
+	for _, name := range slices.Sorted(maps.Keys(rules)) {
+		if !owned[name] && key(rules[name]) == key(plan) {
+			return name
+		}
+	}
+	return freeRuleName(taken, plan.Name)
 }
 
 func (n *Native) PreviewApproval(ctx context.Context, w Sandbox, request, digest string, scope *ProposalScope) (ApprovalPreview, error) {
@@ -349,10 +368,8 @@ func (n *Native) UndoProposal(ctx context.Context, w Sandbox, request string, re
 			return nil, errCode("proposal_rule_exists", nil, "この提案の規則はあります。「取り消す」を使ってください")
 		case !restore && !there:
 			return nil, errCode("proposal_rule_missing", nil, "この提案の規則がありません。「規則を戻して取り消す」を使ってください")
-		case restore || slices.ContainsFunc(chunks, func(o policy.Chunk) bool {
-			return o.ID != c.ID && o.Status == "approved" && rulesKey(map[string]policy.Rule{o.RuleName: *o.ProposedRule}) == rulesKey(map[string]policy.Rule{c.RuleName: *c.ProposedRule})
-		}):
-			return nil, errNoChange // the same one's too
+		case restore:
+			return nil, errNoChange
 		}
 		rules := cloneRules(cur.rules)
 		delete(rules, c.RuleName)
