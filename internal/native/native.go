@@ -28,10 +28,12 @@ const (
 )
 
 type Options struct {
-	Run    runtimeinstall.Runner
-	Docker bool // not WSLc
-	Prefix string
-	Owner  string
+	Run runtimeinstall.Runner
+	// Command is a command of the engine's CLI, to be started: what stays open.
+	Command func(args ...string) *exec.Cmd
+	Docker  bool // not WSLc
+	Prefix  string
+	Owner   string
 	// Image is one Iwato publishes, present in the engine: netd's container and
 	// the installer's are of it, and run nothing it has.
 	Image string
@@ -46,12 +48,13 @@ type Runtime struct {
 	changing sync.Mutex // one change of netd's containers or state at a time
 	retired  bool       // the other netds were told to stop; under changing
 
-	mu   sync.Mutex
-	netd string   // the container new connections go to
-	old  []string // those that finish theirs
+	mu      sync.Mutex
+	netd    string   // the container new connections go to
+	old     []string // those that finish theirs
+	bridges map[bridgeKey]*bridge
 }
 
-func New(o Options) *Runtime { return &Runtime{Options: o} }
+func New(o Options) *Runtime { return &Runtime{Options: o, bridges: map[bridgeKey]*bridge{}} }
 
 func (r *Runtime) runtimeVolume() string { return r.Prefix + "-runtime" }
 func (r *Runtime) channelVolume() string { return r.Prefix + "-channel" }

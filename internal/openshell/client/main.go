@@ -13,6 +13,8 @@ import (
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"golang.org/x/crypto/ssh"
+
+	"iwato/internal/hostterm"
 )
 
 // MainProcess is a connection to a sandbox's canonical main process (its
@@ -38,7 +40,7 @@ type MainProcess struct {
 // ErrRelayLost is Read's error when the output ended because the connection
 // to the sandbox did (the gateway's relay, a restarting sandbox), not because
 // OpenShell ended the main process's channel: attaching again may work.
-var ErrRelayLost = errors.New("the connection to the sandbox was lost")
+var ErrRelayLost = hostterm.ErrLost
 
 // AttachMain connects to the main process with a terminal of cols×rows and
 // has it draw its screen again (repaint).

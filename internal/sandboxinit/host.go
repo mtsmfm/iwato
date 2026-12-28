@@ -10,6 +10,9 @@ const (
 // RuntimeDir is where a sandbox has the runtime volume, read-only.
 const RuntimeDir = "/.iwato"
 
+// InitPath is iwato-init as the running sandbox started it.
+const InitPath = "/run/iwato/init"
+
 // ConfigPath is what Iwato puts in the container before each start, for root
 // alone (0400). Without it the sandbox has no network.
 const ConfigPath = "/etc/iwato-init.json"

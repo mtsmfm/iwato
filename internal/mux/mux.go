@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"time"
 )
@@ -248,6 +249,8 @@ type Stream struct {
 	finished bool   // CloseWrite
 	closed   bool   // Close
 	done     chan struct{}
+	until    time.Time // reads end then, unless zero
+	timer    *time.Timer
 }
 
 // Done is closed when the peer has closed the stream (not only finished
@@ -285,8 +288,12 @@ func (st *Stream) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	st.mu.Lock()
-	for len(st.buf) == 0 && !st.eof && !st.gone && !st.closed {
+	for len(st.buf) == 0 && !st.eof && !st.gone && !st.closed && !st.late() {
 		st.cond.Wait()
+	}
+	if st.late() && !st.closed {
+		defer st.mu.Unlock()
+		return 0, os.ErrDeadlineExceeded
 	}
 	if st.closed || len(st.buf) == 0 {
 		defer st.mu.Unlock()
@@ -309,6 +316,27 @@ func (st *Stream) Read(p []byte) (int, error) {
 		_ = st.s.write(frameWindow, st.id, binary.BigEndian.AppendUint32(nil, uint32(give)))
 	}
 	return n, nil
+}
+
+func (st *Stream) late() bool { return !st.until.IsZero() && !time.Now().Before(st.until) }
+
+// SetReadDeadline is net.Conn's.
+func (st *Stream) SetReadDeadline(t time.Time) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.timer != nil {
+		st.timer.Stop()
+		st.timer = nil
+	}
+	if st.until = t; !t.IsZero() && !st.closed {
+		st.timer = time.AfterFunc(time.Until(t), func() {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.cond.Broadcast()
+		})
+	}
+	st.cond.Broadcast()
+	return nil
 }
 
 func (st *Stream) Write(p []byte) (int, error) {

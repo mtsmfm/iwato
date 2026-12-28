@@ -48,7 +48,7 @@ func TestDocker(t *testing.T) {
 		return b
 	}
 	must("image", "pull", "--quiet", image)
-	o := Options{Run: docker, Docker: true, Prefix: fmt.Sprintf("iwato-native-test-%d", os.Getpid()), Owner: fmt.Sprintf("test-%d", os.Getpid()), Image: image, Dir: t.TempDir(),
+	o := Options{Run: docker, Command: func(args ...string) *exec.Cmd { return exec.Command("docker", args...) }, Docker: true, Prefix: fmt.Sprintf("iwato-native-test-%d", os.Getpid()), Owner: fmt.Sprintf("test-%d", os.Getpid()), Image: image, Dir: t.TempDir(),
 		InitBinary: read("iwato-init"), NetdBinary: read("iwato-netd")}
 	r := New(o)
 	home, server := o.Prefix+"-home", o.Prefix+"-server"
@@ -117,6 +117,7 @@ func TestDocker(t *testing.T) {
 			t.Fatal(err)
 		}
 		get(when)
+		streams(t, r, "a")
 		if s, err := r.Box(t.Context(), "a"); err != nil || !s.Running || s.ImageID == "" {
 			t.Error(s, err)
 		}
