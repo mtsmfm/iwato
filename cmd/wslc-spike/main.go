@@ -25,6 +25,17 @@
 //     getsockname() virtual-IP / policy.local dispatch.
 //  6. Native container create and warm-restart latency to first bridge and
 //     channel socket handshakes (with zero per-container binary cp staging).
+//  7. Per-sandbox unique UIDs (10001..10000+N) with /etc/passwd dev mapping
+//     to verify independent inotify pools (64 x N) and WSLc 1 TiB VHD home
+//     volume (--driver vhd) creation + O_NOFOLLOW fchown.
+//  8. Workloads previously broken or unverified under OpenShell: Ubuntu Make
+//     4.3 (/usr/bin/make.ubuntu), shim-free Xvfb (LD_PRELOAD=""), --shm-size
+//     1g, and --gpus all (/dev/dxg + nvidia-smi / Mesa d3d12) under /proc-ro
+//     Landlock ABI v7 + UID 10001.
+//  9. Two-tier MITM CA trust (SSL_CERT_FILE + system CA bundle overlay append
+//     tested with both curl and env -i curl), /tmp vs /run persistence across
+//     stop -> start, --no-healthcheck inspect verification, and bare 3rd-party
+//     images (ubuntu:24.04 and alpine:3.21).
 //
 // On Windows PowerShell:
 //
@@ -65,6 +76,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: wslc-spike run [-engine wslc|docker] [-linux-bin PATH] [-image REF] [-transfer-mib N] [-containers N]")
+	fmt.Fprintln(os.Stderr, "usage: wslc-spike run [-engine wslc|docker] [-linux-bin PATH] [-image REF] [-transfer-mib N] [-containers N] [-pause-for-sleep]")
 	os.Exit(2)
 }

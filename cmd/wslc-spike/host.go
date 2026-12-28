@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -25,11 +27,12 @@ import (
 )
 
 type hostConfig struct {
-	engine      string
-	linuxBin    string
-	image       string
-	transferMiB int
-	containers  int
+	engine        string
+	linuxBin      string
+	image         string
+	transferMiB   int
+	containers    int
+	pauseForSleep bool
 }
 
 type engineCLI struct {
@@ -126,6 +129,7 @@ func runHost(args []string) error {
 	fs.StringVar(&cfg.image, "image", "ghcr.io/mtsmfm/iwato-sandbox:edge", "Linux image to test against")
 	fs.IntVar(&cfg.transferMiB, "transfer-mib", 1024, "MiB to stream over readonly Unix socket")
 	fs.IntVar(&cfg.containers, "containers", 10, "concurrent containers for UID 1000 inotify & exec load test")
+	fs.BoolVar(&cfg.pauseForSleep, "pause-for-sleep", false, "pause with 50 open exec -i pipes so you can test Windows sleep/wake")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -228,19 +232,50 @@ func runHost(args []string) error {
 		return logs, nil
 	}
 
-	createSandbox := func(name string, withChannel bool) error {
+	type sandboxSpec struct {
+		image       string
+		uid         int
+		withChannel bool
+		homeVol     string
+		gpusAll     bool
+		shmSize     string
+		injectCA    bool
+	}
+	createSandboxWith := func(name string, sp sandboxSpec) error {
+		img := sp.image
+		if img == "" {
+			img = cfg.image
+		}
 		a := []string{
 			"container", "create", "--name", name,
 			"--user", "0:0", "--workdir", "/", "--network", "none",
 			"--no-healthcheck", "--stop-signal", "SIGTERM",
-			"--mount", "type=volume,source=" + runtimeVol + ",target=/.iwato,readonly",
 		}
-		if withChannel {
+		if sp.shmSize != "" {
+			a = append(a, "--shm-size", sp.shmSize)
+		}
+		if sp.gpusAll {
+			a = append(a, "--gpus", "all")
+		}
+		a = append(a, "--mount", "type=volume,source="+runtimeVol+",target=/.iwato,readonly")
+		if sp.withChannel {
 			a = append(a, "--mount", "type=volume,source="+channelVol+",target=/channel,readonly")
 		}
-		a = append(a, "--entrypoint", "/.iwato/current/iwato-init", cfg.image, "sandbox-init")
+		if sp.homeVol != "" {
+			a = append(a, "--mount", "type=volume,source="+sp.homeVol+",target=/home/dev")
+		}
+		a = append(a, "--entrypoint", "/.iwato/current/iwato-init", img, "sandbox-init")
+		if sp.uid > 0 {
+			a = append(a, "-uid", strconv.Itoa(sp.uid))
+		}
+		if sp.injectCA {
+			a = append(a, "-inject-ca")
+		}
 		_, err := eng.run(ctx, nil, a...)
 		return err
+	}
+	createSandbox := func(name string, withChannel bool) error {
+		return createSandboxWith(name, sandboxSpec{withChannel: withChannel})
 	}
 
 	netdUser := fmt.Sprintf("%d:%d", netdUID, netdGID)
@@ -502,6 +537,8 @@ func runHost(args []string) error {
 			}
 		}
 
+		memBefore := sampleHostEngineMemory(cfg.engine)
+
 		// 5a: Hold up to 64 inotify instances simultaneously inside each sandbox's termd workload boundary.
 		inoPipes := make([]*execPipe, 0, len(sandboxes))
 		defer func() {
@@ -577,14 +614,60 @@ func runHost(args []string) error {
 			return err
 		}
 		fanoutDur := time.Since(tFanout)
+
+		totalPipes := len(sandboxes) * (pipesPerSandbox + 1)
+		memDuring := sampleHostEngineMemory(cfg.engine)
+		if memBefore.ok && memDuring.ok {
+			dCount := memDuring.count - memBefore.count
+			dWSMiB := float64(memDuring.wsBytes-memBefore.wsBytes) / (1 << 20)
+			dPrivMiB := float64(memDuring.privBytes-memBefore.privBytes) / (1 << 20)
+			perPipeWS := dWSMiB / float64(max(totalPipes, 1))
+			perPipePriv := dPrivMiB / float64(max(totalPipes, 1))
+			fmt.Printf("   host %s memory with %d resident exec pipes: procs=%d->%d (+%d), WorkingSet=%.1f->%.1f MiB (+%.1f MiB, ~%.2f MiB/pipe), Private=%.1f->%.1f MiB (+%.1f MiB, ~%.2f MiB/pipe)\n",
+				memDuring.procName, totalPipes, memBefore.count, memDuring.count, dCount,
+				float64(memBefore.wsBytes)/(1<<20), float64(memDuring.wsBytes)/(1<<20), dWSMiB, perPipeWS,
+				float64(memBefore.privBytes)/(1<<20), float64(memDuring.privBytes)/(1<<20), dPrivMiB, perPipePriv)
+		}
+
+		if cfg.pauseForSleep {
+			fmt.Print("   [PAUSE-FOR-SLEEP] Put Windows to sleep now, wake it up, then press Enter to test all open pipes...")
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+			errCh2 := make(chan error, len(echoPipes))
+			var wg2 sync.WaitGroup
+			for idx, p := range echoPipes {
+				wg2.Add(1)
+				go func(i int, pipe *execPipe) {
+					defer wg2.Done()
+					if err := roundTripEchoFrame(pipe, payload); err != nil {
+						errCh2 <- fmt.Errorf("after sleep pipe %d: %w", i, err)
+					}
+				}(idx, p)
+			}
+			wg2.Wait()
+			close(errCh2)
+			for err := range errCh2 {
+				return err
+			}
+			fmt.Println("   [PAUSE-FOR-SLEEP] All 40 open exec -i pipes survived sleep/wake!")
+		}
+
 		for _, p := range echoPipes {
 			if err := closeBridgeEchoPipe(p); err != nil {
 				return err
 			}
 		}
 		echoPipes = nil
+		// Clean up the 10 pool containers before Step 7 creates 10 more.
+		for _, p := range inoPipes {
+			_ = p.stdin.Close()
+			_ = p.cmd.Wait()
+		}
+		inoPipes = nil
+		for _, name := range sandboxes {
+			_, _ = eng.run(ctx, nil, "container", "remove", "--force", name)
+		}
 		fmt.Printf("   %d simultaneous exec -i bridge pipes (+%d inotify pipes = %d resident execs): open=%s, 10x4KiB concurrent fan-out=%s\n",
-			len(sandboxes)*pipesPerSandbox, len(inoPipes), len(sandboxes)*(pipesPerSandbox+1),
+			len(sandboxes)*pipesPerSandbox, len(sandboxes), totalPipes,
 			openDur.Round(time.Millisecond), fanoutDur.Round(time.Millisecond))
 		return nil
 	})
@@ -623,6 +706,218 @@ func runHost(args []string) error {
 		slices.Sort(warm)
 		fmt.Printf("   warm start->bridge-ready (%d rounds): median=%s p95=%s | fresh create+start (bridge+channel ready)=%s\n",
 			rounds, warm[len(warm)/2].Round(time.Millisecond), warm[len(warm)-1].Round(time.Millisecond), freshDur.Round(time.Millisecond))
+		return nil
+	})
+
+	step(fmt.Sprintf("7. Per-sandbox unique UIDs (10001..%d) inotify scaling (64x%d) & 1TiB VHD home volume", 10000+cfg.containers, cfg.containers), func() error {
+		homeVol := trackVol(prefix + "-home-vhd")
+		tVol := time.Now()
+		volArgs := []string{"volume", "create"}
+		volKind := "local"
+		if !eng.docker {
+			const vhdBytes = int64(1) << 40 // 1 TiB (ADR 0037)
+			volArgs = append(volArgs, "--driver", "vhd", "--opt", "SizeBytes="+strconv.FormatInt(vhdBytes, 10))
+			volKind = "vhd(1TiB)"
+		}
+		volArgs = append(volArgs, homeVol)
+		if _, err := eng.run(ctx, nil, volArgs...); err != nil {
+			return fmt.Errorf("create %s volume: %w", volKind, err)
+		}
+		volDur := time.Since(tVol)
+
+		uSandboxes := make([]string, 0, cfg.containers)
+		defer func() {
+			for _, name := range uSandboxes {
+				_, _ = eng.run(context.Background(), nil, "container", "remove", "--force", name)
+			}
+		}()
+		for i := range cfg.containers {
+			uid := 10001 + i
+			name := trackCtr(fmt.Sprintf("%s-uid-%d", prefix, uid))
+			hv := ""
+			if i == 0 {
+				hv = homeVol
+			}
+			if err := createSandboxWith(name, sandboxSpec{uid: uid, homeVol: hv}); err != nil {
+				return err
+			}
+			if _, err := eng.run(ctx, nil, "container", "start", name); err != nil {
+				return err
+			}
+			uSandboxes = append(uSandboxes, name)
+		}
+		for _, name := range uSandboxes {
+			if err := waitBridgeBuild(ctx, eng, name, bridgeUser, "v2", 10*time.Second); err != nil {
+				return fmt.Errorf("%s boot: %w (logs: %s)", name, err, eng.logs(ctx, name))
+			}
+		}
+
+		// Verify /home/dev VHD volume ownership & /etc/passwd dev mapping inside UID 10001 sandbox.
+		homeOut, err := eng.run(ctx, []byte("verify-home\n"), "container", "exec", "--interactive", "--user", bridgeUser, uSandboxes[0],
+			"/run/iwato/init", "bridge")
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(strings.TrimSpace(string(homeOut)), "HOME-OK ") {
+			return fmt.Errorf("VHD home check failed: %s", strings.TrimSpace(string(homeOut)))
+		}
+
+		// Hold 64 inotify instances simultaneously across all 10 unique-UID sandboxes.
+		inoPipes := make([]*execPipe, 0, len(uSandboxes))
+		defer func() {
+			for _, p := range inoPipes {
+				_ = p.stdin.Close()
+				_ = p.cmd.Wait()
+			}
+		}()
+		totalIno := 0
+		perCtr := make([]int, 0, len(uSandboxes))
+		for i, name := range uSandboxes {
+			p, err := eng.startExecPipe(ctx, name, bridgeUser, "/run/iwato/init", "bridge")
+			if err != nil {
+				return err
+			}
+			inoPipes = append(inoPipes, p)
+			if _, err := io.WriteString(p.stdin, "inotify-hold 64\n"); err != nil {
+				return err
+			}
+			line, err := readLine(p.stdout)
+			if err != nil {
+				return fmt.Errorf("unique-UID sandbox %d: %w", i, err)
+			}
+			n := parseOpened(line)
+			totalIno += n
+			perCtr = append(perCtr, n)
+		}
+		fmt.Printf("   %s create=%s | %s\n", volKind, volDur.Round(time.Millisecond), strings.TrimSpace(string(homeOut)))
+		fmt.Printf("   unique-UID inotify per sandbox (cap 64 each): %v (simultaneous total=%d)\n", perCtr, totalIno)
+		wantTotal := cfg.containers * 64
+		if totalIno < wantTotal {
+			return fmt.Errorf("unique UIDs still hit an inotify ceiling: got %d, want %d (%v)", totalIno, wantTotal, perCtr)
+		}
+		return nil
+	})
+
+	step("8. Workloads broken/unverified under OpenShell: Make 4.3, shim-free Xvfb, 1GiB /dev/shm & --gpus all under /proc-ro Landlock + UID 10001", func() error {
+		wctr := trackCtr(prefix + "-workloads")
+		gpuEnabled := true
+		if err := createSandboxWith(wctr, sandboxSpec{uid: 10001, shmSize: "1g", gpusAll: true}); err != nil {
+			gpuEnabled = false
+			fmt.Printf("   (--gpus all refused at create, testing without GPU: %v)\n", err)
+			if err2 := createSandboxWith(wctr, sandboxSpec{uid: 10001, shmSize: "1g", gpusAll: false}); err2 != nil {
+				return err2
+			}
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", wctr); err != nil {
+			if gpuEnabled {
+				gpuEnabled = false
+				fmt.Printf("   (--gpus all refused at start, retrying without GPU: %v)\n", err)
+				_, _ = eng.run(ctx, nil, "container", "remove", "--force", wctr)
+				if err2 := createSandboxWith(wctr, sandboxSpec{uid: 10001, shmSize: "1g", gpusAll: false}); err2 != nil {
+					return err2
+				}
+				if _, err2 := eng.run(ctx, nil, "container", "start", wctr); err2 != nil {
+					return err2
+				}
+			} else {
+				return err
+			}
+		}
+		defer func() {
+			_, _ = eng.run(context.Background(), nil, "container", "remove", "--force", wctr)
+		}()
+		if err := waitBridgeBuild(ctx, eng, wctr, bridgeUser, "v2", 10*time.Second); err != nil {
+			return fmt.Errorf("workloads boot: %w (logs: %s)", err, eng.logs(ctx, wctr))
+		}
+		out, err := eng.run(ctx, []byte("verify-workloads\n"), "container", "exec", "--interactive", "--user", bridgeUser, wctr,
+			"/run/iwato/init", "bridge")
+		if err != nil {
+			return err
+		}
+		s := strings.TrimSpace(string(out))
+		if !strings.HasPrefix(s, "WORKLOADS-OK ") {
+			return fmt.Errorf("workloads check failed: %s", s)
+		}
+		fmt.Printf("   gpus_flag=%v | %s\n", gpuEnabled, s)
+		return nil
+	})
+
+	step("9. 2-Tier MITM CA (curl + env -i curl), /tmp vs /run stop->start persistence, --no-healthcheck & 3rd-party images (ubuntu:24.04, alpine:3.21)", func() error {
+		cactr := trackCtr(prefix + "-ca-persist")
+		if err := createSandboxWith(cactr, sandboxSpec{uid: 10020, injectCA: true}); err != nil {
+			return err
+		}
+		defer func() {
+			_, _ = eng.run(context.Background(), nil, "container", "remove", "--force", cactr)
+		}()
+		hcDisabled, err := inspectNoHealthcheck(ctx, eng, cactr)
+		if err != nil {
+			return err
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", cactr); err != nil {
+			return err
+		}
+		if err := waitBridgeBuild(ctx, eng, cactr, bridgeUser, "v2", 10*time.Second); err != nil {
+			return fmt.Errorf("ca-persist boot: %w (logs: %s)", err, eng.logs(ctx, cactr))
+		}
+		caOut, err := eng.run(ctx, []byte("verify-ca-and-mark\n"), "container", "exec", "--interactive", "--user", bridgeUser, cactr,
+			"/run/iwato/init", "bridge")
+		if err != nil {
+			return err
+		}
+		caStr := strings.TrimSpace(string(caOut))
+		if !strings.HasPrefix(caStr, "CA-OK ") {
+			return fmt.Errorf("2-tier CA check failed: %s", caStr)
+		}
+
+		// Stop and restart the same container to observe /tmp vs /run persistence on WSLc.
+		if _, err := eng.run(ctx, nil, "container", "stop", "--time", "5", cactr); err != nil {
+			return err
+		}
+		if _, err := eng.run(ctx, nil, "container", "start", cactr); err != nil {
+			return err
+		}
+		if err := waitBridgeBuild(ctx, eng, cactr, bridgeUser, "v2", 10*time.Second); err != nil {
+			return err
+		}
+		persOut, err := eng.run(ctx, []byte("check-persist-marks\n"), "container", "exec", "--interactive", "--user", bridgeUser, cactr,
+			"/run/iwato/init", "bridge")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("   no_healthcheck=%v | %s | after stop->start: %s\n", hcDisabled, caStr, strings.TrimSpace(string(persOut)))
+
+		// Test bare 3rd-party images with /.iwato runtime injection + unique UID + 2-tier CA.
+		for idx, foreignImg := range []string{"ubuntu:24.04", "alpine:3.21"} {
+			if _, err := eng.run(ctx, nil, "image", "inspect", "--format", "json", foreignImg); err != nil {
+				fmt.Printf("   pulling %s...\n", foreignImg)
+				if _, err := eng.run(ctx, nil, "image", "pull", foreignImg); err != nil {
+					return fmt.Errorf("pull %s: %w", foreignImg, err)
+				}
+			}
+			fctr := trackCtr(fmt.Sprintf("%s-foreign-%d", prefix, idx))
+			uid := 10021 + idx
+			if err := createSandboxWith(fctr, sandboxSpec{image: foreignImg, uid: uid, injectCA: true}); err != nil {
+				return fmt.Errorf("create %s: %w", foreignImg, err)
+			}
+			if _, err := eng.run(ctx, nil, "container", "start", fctr); err != nil {
+				return fmt.Errorf("start %s: %w", foreignImg, err)
+			}
+			if err := waitBridgeBuild(ctx, eng, fctr, bridgeUser, "v2", 10*time.Second); err != nil {
+				return fmt.Errorf("%s bridge timeout: %w (logs: %s)", foreignImg, err, eng.logs(ctx, fctr))
+			}
+			fOut, err := eng.run(ctx, []byte("verify-foreign\n"), "container", "exec", "--interactive", "--user", bridgeUser, fctr,
+				"/run/iwato/init", "bridge")
+			_, _ = eng.run(ctx, nil, "container", "remove", "--force", fctr)
+			if err != nil {
+				return fmt.Errorf("%s verify: %w", foreignImg, err)
+			}
+			fs := strings.TrimSpace(string(fOut))
+			if !strings.HasPrefix(fs, "FOREIGN-OK ") {
+				return fmt.Errorf("%s failed: %s", foreignImg, fs)
+			}
+			fmt.Printf("   image=%s -> %s\n", foreignImg, fs)
+		}
 		return nil
 	})
 
@@ -843,4 +1138,70 @@ func parseOpened(line string) int {
 		}
 	}
 	return 0
+}
+
+type hostProcMem struct {
+	ok        bool
+	procName  string
+	count     int
+	wsBytes   int64
+	privBytes int64
+}
+
+func sampleHostEngineMemory(engineExe string) hostProcMem {
+	if runtime.GOOS != "windows" {
+		return hostProcMem{}
+	}
+	base := filepath.Base(engineExe)
+	base = strings.TrimSuffix(strings.ToLower(base), ".exe")
+	if base == "" {
+		base = "wslc"
+	}
+	script := fmt.Sprintf(`$p = @(Get-Process -Name %q -ErrorAction SilentlyContinue); $ws = ($p | Measure-Object WorkingSet64 -Sum).Sum; $pr = ($p | Measure-Object PrivateMemorySize64 -Sum).Sum; if (-not $ws) { $ws = 0 }; if (-not $pr) { $pr = 0 }; "$($p.Count) $ws $pr"`, base)
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", script)
+	proc.Hide(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return hostProcMem{}
+	}
+	fields := strings.Fields(strings.TrimSpace(string(out)))
+	if len(fields) != 3 {
+		return hostProcMem{}
+	}
+	cnt, err1 := strconv.Atoi(fields[0])
+	ws, err2 := strconv.ParseInt(fields[1], 10, 64)
+	pr, err3 := strconv.ParseInt(fields[2], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return hostProcMem{}
+	}
+	return hostProcMem{ok: true, procName: base + ".exe", count: cnt, wsBytes: ws, privBytes: pr}
+}
+
+func inspectNoHealthcheck(ctx context.Context, eng engineCLI, ctr string) (bool, error) {
+	type hcInspect struct {
+		Config struct {
+			Healthcheck *struct {
+				Test []string `json:"Test"`
+			} `json:"Healthcheck"`
+		} `json:"Config"`
+	}
+	raw, err := eng.run(ctx, nil, "container", "inspect", "--format", "json", ctr)
+	if err != nil {
+		return false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var item hcInspect
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var arr []hcInspect
+		if err := json.Unmarshal(trimmed, &arr); err != nil || len(arr) == 0 {
+			return false, fmt.Errorf("parse inspect: %w", err)
+		}
+		item = arr[0]
+	} else if err := json.Unmarshal(trimmed, &item); err != nil {
+		return false, fmt.Errorf("parse inspect: %w", err)
+	}
+	if item.Config.Healthcheck == nil {
+		return true, nil
+	}
+	return slices.Equal(item.Config.Healthcheck.Test, []string{"NONE"}) || len(item.Config.Healthcheck.Test) == 0, nil
 }

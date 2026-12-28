@@ -72,6 +72,64 @@ func TestRuntimeInstallAndActiveRefGC(t *testing.T) {
 	}
 }
 
+func TestEnsurePasswdDevUserAndIdempotentCABundle(t *testing.T) {
+	dir, err := os.MkdirTemp("", "iwato-passwd-ca-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	pw := filepath.Join(dir, "passwd")
+	gr := filepath.Join(dir, "group")
+	// Simulate ubuntu:24.04 where ubuntu already owns UID 1000 while sandbox uses 10001.
+	if err := os.WriteFile(pw, []byte("root:x:0:0:root:/root:/bin/sh\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gr, []byte("root:x:0:\nubuntu:x:1000:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePasswdDevUser(pw, gr, 10001, 10001, "/home/dev"); err != nil {
+		t.Fatal(err)
+	}
+	gotPW, err := os.ReadFile(pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotPW), "\ndev:x:10001:10001:Iwato Sandbox:/home/dev:") || !strings.Contains(string(gotPW), "ubuntu:x:1000:1000:") {
+		t.Fatalf("unexpected passwd after 10001 add:\n%s", string(gotPW))
+	}
+
+	// Re-running with UID 10002 must replace dev cleanly without duplicating dev lines.
+	if err := ensurePasswdDevUser(pw, gr, 10002, 10002, "/home/dev"); err != nil {
+		t.Fatal(err)
+	}
+	gotPW2, _ := os.ReadFile(pw)
+	if strings.Count(string(gotPW2), "\ndev:x:") != 1 || !strings.Contains(string(gotPW2), "dev:x:10002:10002:") {
+		t.Fatalf("expected single updated dev entry:\n%s", string(gotPW2))
+	}
+
+	// Idempotent marker-delimited CA bundle append.
+	bundle := filepath.Join(dir, "ca-certificates.crt")
+	if err := os.WriteFile(bundle, []byte("SYSTEM-ROOT-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMarkedCABundle(bundle, []byte("FAKE-CA-V1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMarkedCABundle(bundle, []byte("FAKE-CA-V2")); err != nil {
+		t.Fatal(err)
+	}
+	gotBundle, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(gotBundle)
+	if !strings.Contains(s, "SYSTEM-ROOT-1") || strings.Contains(s, "FAKE-CA-V1") ||
+		strings.Count(s, caMarkerBegin) != 1 || !strings.Contains(s, "FAKE-CA-V2") {
+		t.Fatalf("unexpected bundle after idempotent replace:\n%s", s)
+	}
+}
+
 func TestPeerCredVerification(t *testing.T) {
 	dir, err := os.MkdirTemp("", "iwato-peercred-*")
 	if err != nil {

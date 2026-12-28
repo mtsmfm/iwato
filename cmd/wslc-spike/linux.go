@@ -4,14 +4,24 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -36,7 +46,7 @@ func runLinux(cmd string, args []string) error {
 	case "runtime-gc":
 		return cmdRuntimeGC(args)
 	case "sandbox-init":
-		return cmdSandboxInit()
+		return cmdSandboxInit(args)
 	case "sandbox-relay":
 		return cmdSandboxRelay(args)
 	case "sandbox-termd":
@@ -47,6 +57,8 @@ func runLinux(cmd string, args []string) error {
 		return cmdBridge(args)
 	case "probe-exec-env":
 		return cmdProbeExecEnv()
+	case "tls-get":
+		return cmdTLSGet(args)
 	case "netd":
 		return cmdNetd(args)
 	case "sock-client":
@@ -269,7 +281,17 @@ func verifyPeerUID(uc *net.UnixConn, wantUID uint32) error {
 	return nil
 }
 
-func cmdSandboxInit() error {
+func cmdSandboxInit(args []string) error {
+	fs := flag.NewFlagSet("sandbox-init", flag.ContinueOnError)
+	workUID := fs.Int("uid", devUID, "workload UID/GID for SandboxIdentity")
+	injectCA := fs.Bool("inject-ca", false, "generate ephemeral MITM CA and inject 2-tier trust")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *workUID <= 0 || *workUID == netdUID || *workUID == relayUID || *workUID == bridgeUID {
+		return fmt.Errorf("refusing invalid or reserved workload uid %d", *workUID)
+	}
+
 	_ = os.WriteFile("/proc/self/coredump_filter", []byte("0"), 0)
 	sysctlInfo := probeInotifySysctl()
 
@@ -288,6 +310,13 @@ func cmdSandboxInit() error {
 		buildID = filepath.Base(verDir)
 	}
 
+	if err := ensurePasswdDevUser("/etc/passwd", "/etc/group", *workUID, *workUID, "/home/dev"); err != nil {
+		return fmt.Errorf("ensure passwd dev user: %w", err)
+	}
+	if err := ensureHomeMountpoint("/home/dev", *workUID, *workUID); err != nil {
+		return fmt.Errorf("ensure /home/dev: %w", err)
+	}
+
 	if err := os.MkdirAll("/run/iwato/user", 0o700); err != nil {
 		return err
 	}
@@ -297,11 +326,17 @@ func cmdSandboxInit() error {
 	if err := os.Chown("/run/iwato", 0, 0); err != nil {
 		return err
 	}
-	if err := os.Chown("/run/iwato/user", devUID, devGID); err != nil {
+	if err := os.Chown("/run/iwato/user", *workUID, *workUID); err != nil {
 		return err
 	}
 	if err := unix.Chmod("/run/iwato/user", 0o700); err != nil {
 		return err
+	}
+
+	if *injectCA {
+		if err := setupEphemeralTwoTierCA(*workUID, *workUID); err != nil {
+			return fmt.Errorf("inject 2-tier CA: %w", err)
+		}
 	}
 
 	// Pin this RunGeneration's binary and helper bin directory under /run/iwato.
@@ -362,7 +397,7 @@ func cmdSandboxInit() error {
 		return err
 	}
 
-	child := exec.Command(realExe, "sandbox-termd", "-build", buildID)
+	child := exec.Command(realExe, "sandbox-termd", "-build", buildID, "-uid", strconv.Itoa(*workUID))
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	child.ExtraFiles = []*os.File{termdFile, ctrlR} // FD 3 = termd.sock, FD 4 = ctrlR
 	if err := child.Start(); err != nil {
@@ -553,11 +588,12 @@ func verifyAllThreadsIdentity(wantUID, wantGID int) (int, error) {
 func cmdSandboxTermdDrop(args []string) error {
 	fs := flag.NewFlagSet("sandbox-termd", flag.ContinueOnError)
 	build := fs.String("build", "", "runtime build ID")
+	workUID := fs.Int("uid", devUID, "workload UID/GID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	runtime.LockOSThread()
-	if err := dropIdentityAndCaps(devUID, devGID); err != nil {
+	if err := dropIdentityAndCaps(*workUID, *workUID); err != nil {
 		return fmt.Errorf("drop dev identity: %w", err)
 	}
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
@@ -574,12 +610,13 @@ func cmdSandboxTermdDrop(args []string) error {
 	if err != nil {
 		return err
 	}
-	return unix.Exec(exe, []string{exe, "sandbox-termd-serve", "-build", *build, "-landlock", llState}, os.Environ())
+	return unix.Exec(exe, []string{exe, "sandbox-termd-serve", "-build", *build, "-uid", strconv.Itoa(*workUID), "-landlock", llState}, os.Environ())
 }
 
 func cmdSandboxTermdServe(args []string) error {
 	fs := flag.NewFlagSet("sandbox-termd-serve", flag.ContinueOnError)
 	build := fs.String("build", "", "runtime build ID")
+	workUID := fs.Int("uid", devUID, "workload UID/GID")
 	llState := fs.String("landlock", "", "Landlock state")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -590,7 +627,7 @@ func cmdSandboxTermdServe(args []string) error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("termd PR_SET_DUMPABLE=0: %w", err)
 	}
-	if _, err := verifyAllThreadsIdentity(devUID, devGID); err != nil {
+	if _, err := verifyAllThreadsIdentity(*workUID, *workUID); err != nil {
 		return err
 	}
 
@@ -657,6 +694,41 @@ func handleTermdConn(c net.Conn, buildID, llState string) {
 		}
 		fmt.Fprintf(uc, "BOUNDARY-OK build=%s uid=%d landlock=%s seccomp=vsock+packet+iouring-blocked refer=ok proc-ro=ok fd-cloexec=ok dispatch=ok\n",
 			buildID, os.Getuid(), llState)
+	case line == "verify-home":
+		s, err := verifyHomeAndIdentity()
+		if err != nil {
+			fmt.Fprintf(uc, "HOME-FAIL: %v\n", err)
+			return
+		}
+		fmt.Fprintf(uc, "HOME-OK %s\n", s)
+	case line == "verify-workloads":
+		s, err := verifyRealWorkloads()
+		if err != nil {
+			fmt.Fprintf(uc, "WORKLOADS-FAIL: %v\n", err)
+			return
+		}
+		fmt.Fprintf(uc, "WORKLOADS-OK %s\n", s)
+	case line == "verify-ca-and-mark":
+		s, err := verifyTwoTierCA(true)
+		if err != nil {
+			fmt.Fprintf(uc, "CA-FAIL: %v\n", err)
+			return
+		}
+		_ = os.WriteFile("/tmp/iwato-persist-probe", []byte("alive\n"), 0o600)
+		_ = os.WriteFile("/run/iwato/user/persist-probe", []byte("alive\n"), 0o600)
+		// Also test /run/iwato/persist-probe via marker check recorded at next boot.
+		fmt.Fprintf(uc, "CA-OK %s\n", s)
+	case line == "check-persist-marks":
+		_, tmpErr := os.Stat("/tmp/iwato-persist-probe")
+		_, runUserErr := os.Stat("/run/iwato/user/persist-probe")
+		fmt.Fprintf(uc, "tmp_survived=%v run_survived=%v\n", tmpErr == nil, runUserErr == nil)
+	case line == "verify-foreign":
+		s, err := verifyForeignImage(llState)
+		if err != nil {
+			fmt.Fprintf(uc, "FOREIGN-FAIL: %v\n", err)
+			return
+		}
+		fmt.Fprintf(uc, "FOREIGN-OK %s\n", s)
 	case strings.HasPrefix(line, "inotify-hold "):
 		maxN, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "inotify-hold ")))
 		if maxN <= 0 {
@@ -773,8 +845,9 @@ func cmdProbeExecEnv() error {
 }
 
 func verifyInsideTermd(llState string) error {
-	if os.Getuid() != devUID || os.Geteuid() != devUID {
-		return fmt.Errorf("unexpected uid=%d euid=%d", os.Getuid(), os.Geteuid())
+	myUID := os.Getuid()
+	if myUID <= 0 || os.Geteuid() != myUID {
+		return fmt.Errorf("unexpected uid=%d euid=%d", myUID, os.Geteuid())
 	}
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
@@ -784,8 +857,8 @@ func verifyInsideTermd(llState string) error {
 		return errors.New("/proc/self/status shows non-zero CapEff or missing NoNewPrivs")
 	}
 	// GNU Make 4.3 posix_spawn pattern: unchanged setuid/setgid must succeed.
-	if err := unix.Setuid(devUID); err != nil {
-		return fmt.Errorf("unchanged setuid(%d) refused: %w", devUID, err)
+	if err := unix.Setuid(myUID); err != nil {
+		return fmt.Errorf("unchanged setuid(%d) refused: %w", myUID, err)
 	}
 	// Non-raising capset(0) must succeed (Chromium 160 pattern).
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
@@ -1435,4 +1508,508 @@ func installStaticSeccomp() error {
 		return e
 	}
 	return nil
+}
+
+func ensurePasswdDevUser(passwdPath, groupPath string, uid, gid int, home string) error {
+	shell := "/bin/bash"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/bin/sh"
+	}
+	if err := rewriteColonTable(passwdPath, "dev", strconv.Itoa(uid), 2,
+		fmt.Sprintf("dev:x:%d:%d:Iwato Sandbox:%s:%s", uid, gid, home, shell),
+		func(cols []string) string {
+			if len(cols) >= 7 {
+				cols[5] = home
+				return strings.Join(cols, ":")
+			}
+			return strings.Join(cols, ":")
+		}); err != nil {
+		return err
+	}
+	return rewriteColonTable(groupPath, "dev", strconv.Itoa(gid), 2,
+		fmt.Sprintf("dev:x:%d:", gid), nil)
+}
+
+func rewriteColonTable(path, wantName, wantID string, idCol int, fullLine string, adjustIDMatch func([]string) string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return writeAtomicRegular(path, []byte(fullLine+"\n"), 0o644)
+		}
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var out []string
+	matched := false
+	for line := range strings.SplitSeq(strings.TrimRight(string(raw), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		cols := strings.Split(line, ":")
+		if len(cols) > idCol {
+			if cols[0] == wantName {
+				if !matched {
+					out = append(out, fullLine)
+					matched = true
+				}
+				continue
+			}
+			if cols[idCol] == wantID {
+				if adjustIDMatch != nil {
+					line = adjustIDMatch(cols)
+				}
+				matched = true
+			}
+		}
+		out = append(out, line)
+	}
+	if !matched {
+		out = append(out, fullLine)
+	}
+	return writeAtomicRegular(path, []byte(strings.Join(out, "\n")+"\n"), 0o644)
+}
+
+func writeAtomicRegular(path string, data []byte, mode os.FileMode) error {
+	tmp := fmt.Sprintf("%s.iwato.%d.tmp", path, os.Getpid())
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func ensureHomeMountpoint(home string, uid, gid int) error {
+	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(home); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(home, 0o700); err != nil {
+			return err
+		}
+	}
+	fd, err := unix.Open(home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid == 0 {
+		if err := unix.Fchown(fd, uid, gid); err != nil {
+			return err
+		}
+		if err := unix.Fchmod(fd, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const (
+	caMarkerBegin = "# --- BEGIN IWATO MITM CA ---"
+	caMarkerEnd   = "# --- END IWATO MITM CA ---"
+)
+
+func appendMarkedCABundle(bundlePath string, caPEM []byte) error {
+	var existing []byte
+	if fi, err := os.Lstat(bundlePath); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", bundlePath)
+		}
+		if fi.Size() > 16<<20 {
+			return fmt.Errorf("%s exceeds 16 MiB", bundlePath)
+		}
+		existing, err = os.ReadFile(bundlePath)
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	base := string(existing)
+	if i := strings.Index(base, caMarkerBegin); i >= 0 {
+		if j := strings.Index(base[i:], caMarkerEnd); j >= 0 {
+			end := i + j + len(caMarkerEnd)
+			if end < len(base) && base[end] == '\n' {
+				end++
+			}
+			base = base[:i] + base[end:]
+		}
+	}
+	base = strings.TrimRight(base, "\n")
+	var buf bytes.Buffer
+	if base != "" {
+		buf.WriteString(base)
+		buf.WriteByte('\n')
+	}
+	buf.WriteString(caMarkerBegin)
+	buf.WriteByte('\n')
+	buf.Write(bytes.TrimSpace(caPEM))
+	buf.WriteByte('\n')
+	buf.WriteString(caMarkerEnd)
+	buf.WriteByte('\n')
+	if err := os.MkdirAll(filepath.Dir(bundlePath), 0o755); err != nil {
+		return err
+	}
+	return writeAtomicRegular(bundlePath, buf.Bytes(), 0o644)
+}
+
+func setupEphemeralTwoTierCA(workUID, workGID int) error {
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Iwato Spike MITM CA"},
+		NotBefore:             now.Add(-24 * time.Hour),
+		NotAfter:              now.Add(7 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return err
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return err
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    now.Add(-24 * time.Hour),
+		NotAfter:     now.Add(7 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		DNSNames:     []string{"localhost"},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		return err
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		return err
+	}
+	leafKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER})
+
+	if err := writeAtomicRegular("/run/iwato/mitm-ca.pem", caPEM, 0o444); err != nil {
+		return err
+	}
+	leafCertPath := "/run/iwato/user/test-leaf.pem"
+	leafKeyPath := "/run/iwato/user/test-leaf.key"
+	if err := os.WriteFile(leafCertPath, leafPEM, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(leafKeyPath, leafKeyPEM, 0o600); err != nil {
+		return err
+	}
+	_ = os.Chown(leafCertPath, workUID, workGID)
+	_ = os.Chown(leafKeyPath, workUID, workGID)
+
+	candidates := []string{
+		"/etc/ssl/certs/ca-certificates.crt",
+		"/etc/pki/tls/certs/ca-bundle.crt",
+		"/etc/ssl/cert.pem",
+	}
+	seen := map[string]bool{}
+	var baseBundle []byte
+	updated := 0
+	for _, c := range candidates {
+		realPath, err := filepath.EvalSymlinks(c)
+		if err != nil || seen[realPath] {
+			continue
+		}
+		if !strings.HasPrefix(realPath, "/etc/") && !strings.HasPrefix(realPath, "/usr/") {
+			continue
+		}
+		fi, err := os.Lstat(realPath)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() > 16<<20 {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+			continue
+		}
+		seen[realPath] = true
+		if baseBundle == nil {
+			baseBundle, _ = os.ReadFile(realPath)
+		}
+		if err := appendMarkedCABundle(realPath, caPEM); err != nil {
+			return err
+		}
+		updated++
+	}
+	if updated == 0 {
+		if err := appendMarkedCABundle("/etc/ssl/certs/ca-certificates.crt", caPEM); err != nil {
+			return err
+		}
+	}
+	combined := append(bytes.Clone(baseBundle), '\n')
+	combined = append(combined, caPEM...)
+	return writeAtomicRegular("/run/iwato/ca.pem", combined, 0o444)
+}
+
+func verifyHomeAndIdentity() (string, error) {
+	uid := os.Getuid()
+	var st unix.Stat_t
+	if err := unix.Stat("/home/dev", &st); err != nil {
+		return "", fmt.Errorf("stat /home/dev: %w", err)
+	}
+	if int(st.Uid) != uid {
+		return "", fmt.Errorf("/home/dev uid=%d, want %d", st.Uid, uid)
+	}
+	probe := "/home/dev/.iwato-vhd-probe"
+	if err := os.WriteFile(probe, []byte("vhd-ok\n"), 0o600); err != nil {
+		return "", fmt.Errorf("write /home/dev: %w", err)
+	}
+	_ = os.Remove(probe)
+	var sfs unix.Statfs_t
+	if err := unix.Statfs("/home/dev", &sfs); err != nil {
+		return "", err
+	}
+	totalGiB := float64(uint64(sfs.Blocks)*uint64(sfs.Bsize)) / (1 << 30)
+	out, err := exec.Command("/bin/sh", "-c", "id -un").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("id -un: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	uname := strings.TrimSpace(string(out))
+	return fmt.Sprintf("uid=%d user=%s home_cap=%.1fGiB", uid, uname, totalGiB), nil
+}
+
+func verifyRealWorkloads() (string, error) {
+	var sfs unix.Statfs_t
+	if err := unix.Statfs("/dev/shm", &sfs); err != nil {
+		return "", fmt.Errorf("statfs /dev/shm: %w", err)
+	}
+	shmMiB := (uint64(sfs.Blocks) * uint64(sfs.Bsize)) >> 20
+	if shmMiB < 950 {
+		return "", fmt.Errorf("/dev/shm is %d MiB, expected ~1024 MiB (--shm-size 1g)", shmMiB)
+	}
+	if err := os.WriteFile("/dev/shm/iwato-shm-probe", []byte("ok"), 0o600); err != nil {
+		return "", fmt.Errorf("write /dev/shm: %w", err)
+	}
+	_ = os.Remove("/dev/shm/iwato-shm-probe")
+
+	// 1. Ubuntu GNU Make 4.3 (/usr/bin/make.ubuntu) posix_spawn(POSIX_SPAWN_RESETIDS) test.
+	makeBin := "/usr/bin/make.ubuntu"
+	if _, err := os.Stat(makeBin); err != nil {
+		makeBin = "/usr/bin/make"
+	}
+	verOut, err := exec.Command(makeBin, "--version").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s --version: %w", makeBin, err)
+	}
+	makeVer := strings.TrimSpace(strings.Split(string(verOut), "\n")[0])
+	mdir, err := os.MkdirTemp("/tmp", "iwato-make43-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(mdir)
+	if err := os.WriteFile(filepath.Join(mdir, "Makefile"), []byte("all:\n\t@echo make-ok-$$(id -u)-$$(id -un)\n"), 0o600); err != nil {
+		return "", err
+	}
+	mOut, err := exec.Command(makeBin, "-C", mdir).CombinedOutput()
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(mOut)), "make-ok-") {
+		return "", fmt.Errorf("%s failed: err=%v out=%s", makeBin, err, strings.TrimSpace(string(mOut)))
+	}
+
+	// 2. Shim-free Xvfb (explicitly clearing LD_PRELOAD so libiwato-noid.so is NOT used).
+	xvfbStatus := "skipped"
+	if xvfbBin, err := exec.LookPath("Xvfb"); err == nil {
+		dispR, dispW, err := os.Pipe()
+		if err != nil {
+			return "", err
+		}
+		var xErr bytes.Buffer
+		xcmd := exec.Command(xvfbBin, "-displayfd", "3", "-nolisten", "tcp")
+		xcmd.ExtraFiles = []*os.File{dispW}
+		xcmd.Stderr = &xErr
+		var cleanEnv []string
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "LD_PRELOAD=") {
+				cleanEnv = append(cleanEnv, kv)
+			}
+		}
+		xcmd.Env = cleanEnv
+		if err := xcmd.Start(); err != nil {
+			dispR.Close()
+			dispW.Close()
+			return "", fmt.Errorf("start Xvfb: %w", err)
+		}
+		dispW.Close()
+		dispCh := make(chan string, 1)
+		go func() {
+			line, _ := readSingleLine(dispR)
+			dispR.Close()
+			dispCh <- line
+		}()
+		var disp string
+		select {
+		case disp = <-dispCh:
+		case <-time.After(5 * time.Second):
+			_ = xcmd.Process.Kill()
+			_ = xcmd.Wait()
+			return "", fmt.Errorf("shim-free Xvfb timed out: %s", strings.TrimSpace(xErr.String()))
+		}
+		_ = xcmd.Process.Signal(syscall.SIGTERM)
+		_ = xcmd.Wait()
+		if disp == "" {
+			return "", fmt.Errorf("shim-free Xvfb exited before keymap ready: %s", strings.TrimSpace(xErr.String()))
+		}
+		_ = os.Remove("/tmp/.X" + disp + "-lock")
+		_ = os.Remove("/tmp/.X11-unix/X" + disp)
+		xvfbStatus = "ok(no-shim,:" + disp + ")"
+	}
+
+	// 3. WSL GPU (/dev/dxg + /usr/lib/wsl + nvidia-smi) under /proc-ro Landlock ABI v7 + UID 10001.
+	gpuStatus := "no-dxg"
+	if _, err := os.Stat("/dev/dxg"); err == nil {
+		fd, err := unix.Open("/dev/dxg", unix.O_RDWR|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return "", fmt.Errorf("open /dev/dxg O_RDWR under Landlock failed: %w", err)
+		}
+		_ = unix.Close(fd)
+		wslEntries, _ := os.ReadDir("/usr/lib/wsl/lib")
+		gpuStatus = fmt.Sprintf("dxg=rw(wsl_libs=%d)", len(wslEntries))
+		if smi, err := exec.LookPath("nvidia-smi"); err == nil {
+			smiOut, err := exec.Command(smi, "-L").CombinedOutput()
+			line := strings.TrimSpace(strings.Split(string(smiOut), "\n")[0])
+			if err == nil && line != "" {
+				gpuStatus += " nvidia-smi=" + strconv.Quote(line)
+			} else {
+				gpuStatus += fmt.Sprintf(" nvidia-smi-err=%v(%s)", err, line)
+			}
+		}
+	}
+
+	return fmt.Sprintf("shm=%dMiB make=%q(%s) xvfb=%s gpu=%s",
+		shmMiB, makeVer, strings.TrimSpace(string(mOut)), xvfbStatus, gpuStatus), nil
+}
+
+func verifyTwoTierCA(requireCurl bool) (string, error) {
+	cert, err := tls.LoadX509KeyPair("/run/iwato/user/test-leaf.pem", "/run/iwato/user/test-leaf.key")
+	if err != nil {
+		return "", err
+	}
+	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	tlsLn := tls.NewListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "mitm-tls-ok\n")
+		}),
+	}
+	go func() { _ = srv.Serve(tlsLn) }()
+	defer srv.Close()
+
+	url := fmt.Sprintf("https://127.0.0.1:%d/", rawLn.Addr().(*net.TCPAddr).Port)
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+
+	// Tier 1: SSL_CERT_FILE=/run/iwato/ca.pem
+	c1 := exec.Command(exe, "tls-get", "-url", url)
+	c1.Env = []string{"SSL_CERT_FILE=/run/iwato/ca.pem", "PATH=/usr/bin:/bin"}
+	if out, err := c1.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "mitm-tls-ok" {
+		return "", fmt.Errorf("tier-1 SSL_CERT_FILE tls-get: err=%v out=%s", err, strings.TrimSpace(string(out)))
+	}
+
+	// Tier 2: completely empty environment (env -i equivalent) relying solely on container overlay's system CA bundle.
+	c2 := exec.Command(exe, "tls-get", "-url", url)
+	c2.Env = []string{"PATH=/usr/bin:/bin"}
+	if out, err := c2.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "mitm-tls-ok" {
+		return "", fmt.Errorf("tier-2 env-empty system-bundle tls-get: err=%v out=%s", err, strings.TrimSpace(string(out)))
+	}
+
+	curlState := "no-curl"
+	if curlBin, err := exec.LookPath("curl"); err == nil {
+		cc1 := exec.Command(curlBin, "-fsS", "--noproxy", "*", url)
+		cc1.Env = []string{"SSL_CERT_FILE=/run/iwato/ca.pem", "CURL_CA_BUNDLE=/run/iwato/ca.pem", "PATH=/usr/bin:/bin"}
+		if out, err := cc1.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "mitm-tls-ok" {
+			return "", fmt.Errorf("curl with SSL_CERT_FILE: err=%v out=%s", err, strings.TrimSpace(string(out)))
+		}
+		cc2 := exec.Command(curlBin, "-fsS", "--noproxy", "*", url)
+		cc2.Env = []string{"PATH=/usr/bin:/bin"} // zero CA env vars!
+		if out, err := cc2.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "mitm-tls-ok" {
+			return "", fmt.Errorf("env -i curl (system bundle): err=%v out=%s", err, strings.TrimSpace(string(out)))
+		}
+		curlState = "curl(env+env-i)=ok"
+	} else if requireCurl {
+		return "", errors.New("curl not found in standard image")
+	}
+	return fmt.Sprintf("go-x509(env+env-i)=ok %s", curlState), nil
+}
+
+func cmdTLSGet(args []string) error {
+	fs := flag.NewFlagSet("tls-get", flag.ContinueOnError)
+	url := fs.String("url", "", "HTTPS URL to fetch")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(*url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	fmt.Print(string(body))
+	return nil
+}
+
+func verifyForeignImage(llState string) (string, error) {
+	if err := verifyInsideTermd(llState); err != nil {
+		return "", err
+	}
+	out, err := exec.Command("/bin/sh", "-c", "echo uid=$(id -u) user=$(id -un)").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("/bin/sh id: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	caRes, err := verifyTwoTierCA(false)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s landlock=%s %s", strings.TrimSpace(string(out)), llState, caRes), nil
 }
