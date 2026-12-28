@@ -11,6 +11,8 @@ import (
 	"time"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
+
+	"iwato/internal/policy"
 )
 
 // OpenShell's audit mode lets every request through and only logs it: no
@@ -279,13 +281,17 @@ func fillObserved(p *CurrentPolicy, lines []v1.LogLine) {
 	}
 }
 
+func hostMatches(pattern, host string) bool {
+	return strings.EqualFold(pattern, host) || policy.CompileHostGlob(pattern).Match(host)
+}
+
 // endpointFor is the index of the rule's endpoint for host and port that a
 // request on path goes to: one whose path matches, else one without a
 // path (the first; -1 when none). An empty path: the first for the host and port.
 func endpointFor(r PolicyRuleView, host string, port uint32, path string) int {
 	fallback := -1
 	for i, e := range r.Endpoints {
-		if !strings.EqualFold(e.Host, host) || !slices.Contains(e.Ports, port) {
+		if !hostMatches(e.Host, host) || !slices.Contains(e.Ports, port) {
 			continue
 		}
 		if path == "" {
@@ -311,7 +317,7 @@ func allowedNow(p *CurrentPolicy, host string, port uint32, d ObservedRequest) b
 			continue
 		}
 		for _, e := range r.Endpoints {
-			if e.Inspect != "" && strings.EqualFold(e.Host, host) && slices.Contains(e.Ports, port) && endpointAllows(e, d.Method, d.Path) {
+			if e.Inspect != "" && hostMatches(e.Host, host) && slices.Contains(e.Ports, port) && endpointAllows(e, d.Method, d.Path) {
 				return true
 			}
 		}
