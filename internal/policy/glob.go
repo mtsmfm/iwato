@@ -259,6 +259,9 @@ type HostMatcher struct {
 }
 
 func CompileHostGlob(pattern string) HostMatcher {
+	if ip, isIP, _, _ := NormalizeHost(pattern); isIP {
+		return HostMatcher{raw: ip, exact: ip}
+	}
 	p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pattern)), ".")
 	if p == "" || !strings.Contains(p, "*") {
 		return HostMatcher{raw: p, exact: p}

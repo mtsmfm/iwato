@@ -90,8 +90,8 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 			drop := func(blocked bool, err error) {
 				dropped = append(dropped, Dropped{Rule: name, Endpoint: i, Reason: err.Error(), Blocked: blocked})
 			}
-			if e.Host == "" && len(e.DenyRules) == 0 {
-				drop(false, errors.New("a rule without a host is not supported"))
+			if err := checkHost(e.Host); err != nil && len(e.DenyRules) == 0 {
+				drop(false, err)
 				continue
 			}
 			ce, err := compileEndpoint(e, func(err error) { drop(false, err) })
@@ -101,7 +101,7 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 			if err != nil {
 				drop(true, err)
 				host := e.Host
-				if host == "" || oddHost(host) {
+				if checkHost(host) != nil {
 					host = "**" // which hosts it meant is not known
 				}
 				ce = compiledEndpoint{blocked: true, anyBinary: true, host: CompileHostGlob(host), ports: EffectivePorts(e), path: PathMatcher{matchAll: true}}
@@ -146,11 +146,8 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 		mcpStrictToolNames:           true,
 		mcpVersions:                  []string{"2025-11-25"}, // OpenShell's default
 	}
-	if e.Host == "" {
-		return ce, errors.New("a rule without a host is not supported")
-	}
-	if oddHost(e.Host) {
-		return ce, fmt.Errorf("host %q: only * and ** are supported", e.Host)
+	if err := checkHost(e.Host); err != nil {
+		return ce, err
 	}
 	if len(e.Rules) > 0 {
 		ce.access = AccessUnspecified // the rules narrow it, also those left out below
@@ -215,11 +212,16 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 	return ce, nil
 }
 
-// oddHost: glob characters a host pattern would take literally, so that a deny
-// would miss. An IPv6 address may have its brackets.
-func oddHost(h string) bool {
-	_, isIP, _, _ := NormalizeHost(h)
-	return !isIP && strings.ContainsAny(h, `{}[]?\`)
+// checkHost refuses the glob characters a host pattern would take literally: a
+// deny would miss. An IPv6 address may have its brackets.
+func checkHost(h string) error {
+	if h == "" {
+		return errors.New("a rule without a host is not supported")
+	}
+	if _, isIP, _, _ := NormalizeHost(h); !isIP && strings.ContainsAny(h, `{}[]?\`) {
+		return fmt.Errorf("host %q: only * and ** are supported", h)
+	}
+	return nil
 }
 
 func parseInspectProtocol(raw string) (InspectProtocol, error) {

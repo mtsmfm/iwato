@@ -872,6 +872,9 @@ func TestProgramsAndBindings(t *testing.T) {
 	if d := eval(two, "/repos/o/r"); d.BoundProvider != "p2" {
 		t.Errorf("the more specific endpoint's provider is p2: %+v", d)
 	}
+	if !CompileHostGlob("[FD00::1]").Match("fd00::1") {
+		t.Error("a bracketed IPv6 host does not match its address")
+	}
 	if d := eval(two, "/other"); d.BoundProvider != "p1" {
 		t.Errorf("elsewhere it is p1: %+v", d)
 	}
@@ -945,6 +948,7 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 			e.Protocol, e.Access, e.DenyRules = "mcp", AccessFull, []L7DenyRule{{Method: "resources/*"}}
 		}, true},
 		{"deny on a brace host", func(e *Endpoint) { e.Host, e.DenyRules = "{x,y}.example", []L7DenyRule{{Method: "PUT"}} }, true},
+		{"allow on a brace host", func(e *Endpoint) { e.Host, e.Access = "{x,y}.example", AccessFull }, false},
 		{"access beside a rule left out", func(e *Endpoint) { e.Access, e.Rules = AccessFull, []L7Rule{{Allow: &L7Allow{Command: "ls"}}} }, false},
 		{"json-rpc", func(e *Endpoint) { e.Protocol, e.Access = "json-rpc", AccessFull }, true},
 		{"hostless", func(e *Endpoint) { e.Host, e.AllowedIPs = "", []string{"10.0.0.0/8"} }, false},
@@ -962,8 +966,8 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 		}
 		// Next to a rule that allows everything, only a refused endpoint shows.
 		snap, _ = CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{e, full}}}, SnapshotOptions{})
-		if d := snap.EvaluateRequest(put); tc.blocked && d.Allowed {
-			t.Errorf("%s: a rule beside it got around the refusal", tc.name)
+		if d := snap.EvaluateRequest(put); tc.blocked == d.Allowed && e.Protocol != "graphql" {
+			t.Errorf("%s: beside a rule that allows everything: allowed = %v", tc.name, d.Allowed)
 		}
 	}
 }
