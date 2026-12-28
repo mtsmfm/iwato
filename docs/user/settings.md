@@ -30,6 +30,7 @@ Iwato keeps everything of its own in the folder of `iwato.json`: `%LOCALAPPDATA%
 | `presets/*.yaml` | your presets ([network policy](network-policy.md#your-own-presets)) |
 | `profiles/*.yaml` | your provider profiles ([providers](providers.md#custom-providers)) |
 | `ingress-secret.bin`, `ingress/` | the Tailscale secret (encrypted with DPAPI on Windows or a Keychain key on macOS; a 0600 file on Linux) and node states |
+| `native/` | the providers' values and the key of `iwato-netd`'s volume (kept like the Tailscale secret) |
 | certificates, sessions, Web Push keys, app passwords | secrets Iwato made |
 
 Iwato writes `iwato.json` itself; most of it is set from the page. Settings that have no screen yet:

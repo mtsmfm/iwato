@@ -96,7 +96,7 @@ This path has not yet been tried on a real Mac: the Linux CI runs it on Docker (
 
 - macOS: an Apple Silicon Mac (the build is `darwin-arm64`)
 - Linux: an x64 or Arm64 machine (`linux-amd64`, `linux-arm64`)
-- A Docker-compatible engine with Docker Engine 28.0 or later. On macOS Colima (free, MIT) is recommended; Docker Desktop and OrbStack work too, but may be paid for commercial use. On Linux, [Docker Engine](https://docs.docker.com/engine/install/), rootful or rootless
+- A Docker-compatible engine with Docker Engine 28.0 or later. On macOS Colima (free, MIT) is recommended; Docker Desktop and OrbStack work too, but may be paid for commercial use. The kernel it runs on needs Landlock and Linux 6.2 or later (Debian 12's 6.1 and Ubuntu 22.04's 5.15 are too old). On Linux, [Docker Engine](https://docs.docker.com/engine/install/), rootful or rootless
 
 Iwato runs the `docker` CLI, so `DOCKER_HOST`, `DOCKER_CONTEXT` and `docker context use` choose the engine.
 
@@ -134,7 +134,7 @@ xattr -d com.apple.quarantine iwato   # macOS only
 ### Differences from Windows
 
 - No GPU on macOS: there is no way to pass the Mac's GPU to a container
-- Secrets (the ingress secret) are encrypted on macOS with a key that the login Keychain keeps (item `iwato` / `secret-file-key`). On Linux they are plain files (mode 0600) in the config folder
+- Secrets (the providers' tokens and API keys, the key of `iwato-netd`'s encrypted volume, the ingress secret) are encrypted on macOS with a key that the login Keychain keeps (item `iwato` / `secret-file-key`). On Linux they are plain files (mode 0600) in the config folder: keep it out of backups and syncs that others can read
 - `iwato.json` has no `wslc`. `docker` sets the CLI's path (default `docker` on `PATH`)
 
 ## Next

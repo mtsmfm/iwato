@@ -14,7 +14,7 @@ The switch at the top of the tab, which stays in place while you scroll, chooses
 
 - **Waiting for approval**: the agent's proposals, with one opened beside them (below them on a phone; see [Approving](#approving)). **Reject all** rejects every one after a question.
 - **Blocked traffic**: connections and requests to hosts no rule names, each with a button to allow it. Blocking makes no proposal by itself
-- **Unused rules and settings**: what the policy says but Iwato does not support, such as a rule for some programs only. It allows nothing
+- **Unused rules and settings**: what the policy says but Iwato does not support, and what comes of it: a rule for some programs only allows nothing, some settings are ignored while the rest of their rule works, and some (a deny rule Iwato cannot read) block all traffic to their host
 - **Approved list**: the sandbox's policy. Rules from approved proposals can be undone (**Undo**). A rule whose destinations carry a provider's credential is marked **Credential: NAME**, and a rule a preset put in **Preset: NAME**. The box at the top of the tab narrows them to those that contain every word typed (in their name, hosts, paths, preset and the like). Under an inspected endpoint are the requests it blocked, to pick from and allow
 - **Rejected proposals**
 

@@ -96,7 +96,7 @@ macOS と Linux では、WSLc の代わりに Docker 互換のエンジンでサ
 
 - macOS: Apple Silicon の Mac (ビルドは `darwin-arm64`)
 - Linux: x64 か Arm64 のマシン (`linux-amd64`、`linux-arm64`)
-- Docker Engine 28.0 以上の Docker 互換のエンジン。macOS のおすすめは Colima (無料、MIT)。Docker Desktop・OrbStack でも動きますが、商用では有料のことがあります。Linux は [Docker Engine](https://docs.docker.com/engine/install/) (rootful でも rootless でも)
+- Docker Engine 28.0 以上の Docker 互換のエンジン。macOS のおすすめは Colima (無料、MIT)。Docker Desktop・OrbStack でも動きますが、商用では有料のことがあります。エンジンが動くカーネルには Landlock と Linux 6.2 以上が必要です (Debian 12 の 6.1 や Ubuntu 22.04 の 5.15 では動きません)。Linux は [Docker Engine](https://docs.docker.com/engine/install/) (rootful でも rootless でも)
 
 Iwato は `docker` コマンドを実行するので、`DOCKER_HOST`・`DOCKER_CONTEXT`・`docker context use` でエンジンを選べます。
 
@@ -134,7 +134,7 @@ xattr -d com.apple.quarantine iwato   # macOS のみ
 ### Windows との違い
 
 - macOS では GPU は使えません (Mac の GPU をコンテナに渡す方法がありません)
-- 秘密 (公開のシークレット) は、macOS ではログインキーチェーンが持つ鍵 (項目 `iwato` / `secret-file-key`) で暗号化して保存します。Linux では設定フォルダーの暗号化しないファイル (権限 0600) です
+- 秘密 (プロバイダーのトークンと API キー、`iwato-netd` の暗号化したボリュームの鍵、公開のシークレット) は、macOS ではログインキーチェーンが持つ鍵 (項目 `iwato` / `secret-file-key`) で暗号化して保存します。Linux では設定フォルダーの暗号化しないファイル (権限 0600) です。ほかの人が読めるバックアップや同期に含めないでください
 - `iwato.json` に `wslc` はありません。`docker` で CLI のパス (既定は `PATH` の `docker`) を指定できます
 
 ## 次に

@@ -30,6 +30,7 @@ Iwato は自分のものをすべて `iwato.json` のフォルダーに置きま
 | `presets/*.yaml` | 自分のプリセット ([通信のポリシーと承認](network-policy.md)) |
 | `profiles/*.yaml` | 自分のプロバイダーのプロファイル ([プロバイダー](providers.md)) |
 | `ingress-secret.bin`、`ingress/` | Tailscale のシークレット (Windows は DPAPI、macOS はキーチェーンの鍵で暗号化。Linux は権限 0600 のファイル) とノードの状態 |
+| `native/` | プロバイダーの値と、`iwato-netd` のボリュームの鍵 (保存のしかたは Tailscale のシークレットと同じ) |
 | 証明書、セッション、Web Push の鍵、アプリパスワード | Iwato が作った秘密 |
 
 `iwato.json` は Iwato 自身が書き、ほとんどは画面から設定します。まだ画面のない設定:
