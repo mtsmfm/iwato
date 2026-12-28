@@ -6,6 +6,7 @@ Go modules (sources and checksums: `go.mod`, `go.sum`):
 - github.com/NVIDIA/OpenShell/sdk/go, Apache-2.0
 - github.com/coder/websocket, ISC
 - github.com/gorilla/websocket, BSD-2-Clause
+- github.com/google/nftables, Apache-2.0
 - github.com/pkg/sftp, BSD-2-Clause; github.com/kr/fs, BSD-3-Clause
 - go.yaml.in/yaml/v3, MIT and Apache-2.0
 - golang.org/x/crypto, golang.org/x/sys, golang.org/x/net, golang.org/x/text, golang.org/x/sync, golang.org/x/oauth2, BSD-3-Clause

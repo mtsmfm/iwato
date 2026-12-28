@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,8 +52,7 @@ const (
 	envFile    = userDir + "/env.sh"
 )
 
-// reservedPorts are the relay's: 80 and 443 on every address.
-var reservedPorts = []uint16{53, 80, 443}
+var reservedPorts = []uint16{53, relayPort}
 
 // relayFiles is the number of the first file the relay inherits, far from
 // those the Go runtime has open when boot execs it.
@@ -187,8 +187,8 @@ func boot(args []string) error {
 	var files []*os.File // the relay's, after stopW
 	if config != nil {
 		o.network = true
-		if err := addAddress(); err != nil {
-			fmt.Fprintln(os.Stderr, "iwato-init: names asked for by IPv4 alone will not resolve in glibc's programs:", err)
+		if err := errors.Join(addAddress(), redirect()); err != nil {
+			return fmt.Errorf("the network needs CAP_NET_ADMIN and nftables: %w", err)
 		}
 		if err := installCA(config.CA, systemBundles, caFile, bundleFile); err != nil {
 			return err
@@ -238,27 +238,6 @@ func boot(args []string) error {
 	return unix.Exec(self, args, []string{})
 }
 
-// addAddress gives the loopback interface a second address: glibc takes a
-// machine with 127.0.0.1 alone for one without IPv4, and then answers no
-// IPv4-only lookup (curl -4). It needs CAP_NET_ADMIN, which the sandbox's
-// programs do not get.
-func addAddress() error {
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	r, err := unix.NewIfreq("lo:iwato")
-	if err != nil {
-		return err
-	}
-	a := policyLocal.As4()
-	if err := r.SetInet4Addr(a[:]); err != nil {
-		return err
-	}
-	return unix.IoctlIfreq(fd, unix.SIOCSIFADDR, r)
-}
-
 // listenNetwork opens the relay's files: its config, then its sockets.
 func listenNetwork(c Config) ([]*os.File, error) {
 	configR, configW, err := os.Pipe()
@@ -287,7 +266,7 @@ func listenNetwork(c Config) ([]*os.File, error) {
 	}
 	udp.Close()
 	files = append(files, f)
-	for _, addr := range []string{dnsAddr, "0.0.0.0:80", "0.0.0.0:443", proxyAddr} {
+	for _, addr := range []string{dnsAddr, netip.AddrPortFrom(relayAddr, relayPort).String()} {
 		ln, err := net.Listen("tcp4", addr)
 		if err != nil {
 			return nil, err
@@ -320,7 +299,7 @@ func serveNetwork() error {
 	}
 	go n.names.serveUDP(udp)
 	resolve := func(c *net.TCPConn) { n.names.serveTCP(c) }
-	for i, serve := range []func(*net.TCPConn){resolve, n.transparent, n.transparent, n.proxy} {
+	for i, serve := range []func(*net.TCPConn){resolve, n.outbound} {
 		f := file(2 + i)
 		ln, err := net.FileListener(f)
 		f.Close()

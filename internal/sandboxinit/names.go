@@ -21,6 +21,7 @@ import (
 var (
 	pool        = netip.MustParsePrefix("127.128.0.0/9")
 	policyLocal = netip.MustParseAddr("127.0.0.55")
+	relayAddr   = netip.MustParseAddr("127.0.0.54")
 	loopback    = netip.MustParseAddr("127.0.0.1")
 )
 

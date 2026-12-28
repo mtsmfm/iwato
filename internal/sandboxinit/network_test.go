@@ -19,7 +19,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
-	"golang.org/x/net/proxy"
 
 	"iwato/internal/netproto"
 )
@@ -159,7 +157,7 @@ func TestNames(t *testing.T) {
 	}
 }
 
-func TestProxies(t *testing.T) {
+func TestOutbound(t *testing.T) {
 	n := newNetwork(func(_ context.Context, q netproto.Request) (net.Conn, error) {
 		a, b := net.Pipe()
 		q.Sandbox, q.Secret, q.Run = "box", "sesame", "r"
@@ -169,79 +167,37 @@ func TestProxies(t *testing.T) {
 		}
 		return a, nil
 	})
-	listen := func(serve func(*net.TCPConn)) (string, int) {
-		ln, err := net.Listen("tcp4", "0.0.0.0:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { ln.Close() })
-		go n.accept(ln, serve)
-		port := ln.Addr().(*net.TCPAddr).Port
-		return fmt.Sprintf("127.0.0.1:%d", port), port
-	}
-	get := func(rt http.RoundTripper, u string) string {
-		res, err := (&http.Client{Transport: rt, Timeout: 10 * time.Second}).Get(u)
-		if err != nil {
-			return "error"
-		}
-		defer res.Body.Close()
-		b, _ := io.ReadAll(res.Body)
-		return fmt.Sprintf("%d %s", res.StatusCode, b)
-	}
-
-	// To a name's address: the port is the listener's.
-	_, port := listen(n.transparent)
-	direct := &http.Transport{DisableKeepAlives: true}
-	if got := get(direct, fmt.Sprintf("http://%s:%d/x", n.names.addr("a.example"), port)); got != fmt.Sprintf("200 connect %d a.example /x\n", port) {
-		t.Errorf("transparent: %q", got)
-	}
-	for _, a := range []string{"127.0.0.1", "127.200.0.1", n.names.addr("denied.example").String()} {
-		if got := get(direct, fmt.Sprintf("http://%s:%d/x", a, port)); got != "error" {
-			t.Errorf("transparent to %s: %q", a, got)
-		}
-	}
-
-	addr, _ := listen(n.proxy)
-	viaHTTP := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: addr})}
-	socks, err := proxy.SOCKS5("tcp", addr, nil, nil)
+	dest := make(chan netip.AddrPort, 1)
+	n.dest = func(*net.TCPConn) (netip.AddrPort, error) { return <-dest, nil }
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	viaSOCKS := &http.Transport{DialContext: socks.(proxy.ContextDialer).DialContext}
-	tunnel := &http.Transport{DialContext: func(ctx context.Context, _, to string) (net.Conn, error) {
-		c, err := net.Dial("tcp", addr)
-		if err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", to, to)
-		if line, err := bufio.NewReaderSize(io.LimitReader(c, 39), 39).ReadString('\n'); err != nil || !strings.Contains(line, " 200 ") {
-			c.Close()
-			return nil, errors.New(line)
-		}
-		return c, nil
-	}}
-	mapped := n.names.addr("mapped.example").String()
+	defer ln.Close()
+	go n.accept(ln, n.outbound)
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
 	for _, c := range []struct {
-		name string
-		rt   http.RoundTripper
-		to   string
+		addr netip.Addr
+		port uint16
 		want string
 	}{
-		{"http", viaHTTP, "http://a.example/x", "200 connect 80 a.example /x\n"},
-		{"http, a port", viaHTTP, "http://a.example:8080/x", "200 connect 8080 a.example /x\n"},
-		{"http, denied", viaHTTP, "http://denied.example/x", "403 not allowed\n"},
-		{"http, policy.local", viaHTTP, "http://policy.local/x", "200 policy 0  /x\n"},
-		{"http, the sandbox", viaHTTP, "http://127.0.0.1:1/x", "400 this proxy takes CONNECT and http:// URLs of other hosts\n"},
-		{"tunnel", tunnel, "http://a.example:22/x", "200 connect 22 a.example /x\n"},
-		{"tunnel, denied", tunnel, "http://denied.example:22/x", "error"},
-		{"socks", viaSOCKS, "http://a.example:22/x", "200 connect 22 a.example /x\n"},
-		{"socks, a name's address", viaSOCKS, "http://" + mapped + ":22/x", "200 connect 22 mapped.example /x\n"},
-		{"socks, an address", viaSOCKS, "http://192.0.2.1:22/x", "200 connect 22 192.0.2.1 /x\n"},
-		{"socks, the sandbox", viaSOCKS, "http://127.0.0.1:22/x", "error"},
-		{"socks, denied", viaSOCKS, "http://denied.example:22/x", "error"},
+		{n.names.addr("a.example"), 80, "connect 80 a.example /x\n"},
+		{n.names.addr("a.example"), 5432, "connect 5432 a.example /x\n"},
+		{policyLocal, 80, "policy 0  /x\n"},
+		{policyLocal, 81, ""},
+		{n.names.addr("denied.example"), 80, ""},
+		{netip.MustParseAddr("127.200.0.1"), 80, ""}, // no name's
 	} {
-		if got := get(c.rt, c.to); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		to := netip.AddrPortFrom(c.addr, c.port)
+		dest <- to
+		got := ""
+		if res, err := client.Get("http://" + ln.Addr().String() + "/x"); err == nil {
+			b, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			got = string(b)
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", to, got, c.want)
 		}
 	}
 }

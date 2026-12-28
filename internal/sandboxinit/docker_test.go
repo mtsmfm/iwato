@@ -116,11 +116,7 @@ func TestDocker(t *testing.T) {
 				_, _ = docker("rm", "-f", "-v", name)
 			})
 			// No engine filter: the limits must be Iwato's own.
-			capability := "NET_ADMIN"
-			if image == "alpine:3.21" { // not needed there: starts without
-				capability = "CHOWN"
-			}
-			must("create", "--name", name, "--cap-add", capability, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
+			must("create", "--name", name, "--cap-add", "NET_ADMIN", "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
 				"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
 				"-v", volume+":/.iwato:ro", "-v", channel+":"+netproto.Dir+":ro", "-v", name+"-home:/home/dev", "-v", "/data",
 				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data", "-writable", "/etc/hostname", "-writable", "/absent")
@@ -138,10 +134,13 @@ func TestDocker(t *testing.T) {
 			}
 			for script, want := range map[string]string{
 				`getent ahostsv4 api.example.test | grep -c STREAM`: "1\n",
-				https:                   "connect 443 api.example.test /x\n",
-				get("api.example.test"): "connect 80 api.example.test /x\n",
-				get(policyHost):         "policy 0  /x\n",
-				get("denied.example.test") + ` || echo cut`:                                                       "cut\n",
+				https: "connect 443 api.example.test /x\n",
+				// Not the sandbox's own server on that port, nor the relay's.
+				`(nc -l -p 5432 </dev/null >/dev/null 2>&1 &); sleep 0.2; ` + get("api.example.test:5432"): "connect 5432 api.example.test /x\n",
+				get("127.0.0.54:"+strconv.Itoa(relayPort)) + ` || echo cut`:                                "cut\n",
+				get("api.example.test"):                     "connect 80 api.example.test /x\n",
+				get(policyHost):                             "policy 0  /x\n",
+				get("denied.example.test") + ` || echo cut`: "cut\n",
 				`cat ` + ConfigPath + ` ` + netproto.SocketPath + ` 2>/dev/null || echo refused`:                  "refused\n",
 				`grep -c "BEGIN Iwato" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; echo $NODE_EXTRA_CA_CERTS`: map[bool]string{true: "1\n", false: ""}[image == "alpine:3.21"] + caFile + "\n",
 			} {
@@ -205,7 +204,11 @@ func TestDocker(t *testing.T) {
 
 // get is a GET of /x without a client: bash has /dev/tcp, busybox wget.
 func get(host string) string {
-	return `if [ -e /bin/bash ]; then bash -c 'exec 3<>/dev/tcp/` + host + `/80 && printf "GET /x HTTP/1.0\r\nHost: x\r\n\r\n" >&3 && sed "1,/^.$/d" <&3 | grep .' 2>/dev/null; else wget -qO- http://` + host + `/x 2>/dev/null; fi`
+	name, port, ok := strings.Cut(host, ":")
+	if !ok {
+		port = "80"
+	}
+	return `if [ -e /bin/bash ]; then bash -c 'exec 3<>/dev/tcp/` + name + `/` + port + ` && printf "GET /x HTTP/1.0\r\nHost: x\r\n\r\n" >&3 && sed "1,/^.$/d" <&3 | grep .' 2>/dev/null; else wget -qO- http://` + host + `/x 2>/dev/null; fi`
 }
 
 type testBridge struct{ *mux.Session }
