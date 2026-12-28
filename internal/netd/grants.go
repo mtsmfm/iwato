@@ -85,6 +85,7 @@ type grants struct {
 	dir    string
 	client *http.Client
 	now    func() time.Time
+	owned  func(bool) // told while it has the lock, when not nil
 
 	mu    sync.Mutex
 	owner bool // has the lock, and is not stopping
@@ -393,6 +394,10 @@ func (g *grants) keep(ctx context.Context) {
 		}
 	}
 	defer lock.Close()
+	if g.owned != nil {
+		g.owned(true)
+		defer g.owned(false)
+	}
 	g.setOwner(true)
 	for ctx.Err() == nil {
 		for id, k := range g.list() {

@@ -177,6 +177,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d, done := i.s.begin(i.box, i.st, f)
 	defer done()
 	if !d.Allowed {
+		i.block(r, d.Reason)
 		refuseRequest(w, r, http.StatusForbidden, d.Reason)
 		return
 	}
@@ -241,6 +242,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			last(w.Header())
 			var refused *netproto.Reply
 			if errors.As(unlessRevoked(ctx, err), &refused) && refused.Code == netproto.CodeDenied {
+				i.block(r, refused.Message)
 				refuseRequest(w, r, http.StatusForbidden, refused.Message)
 				return
 			}
@@ -348,6 +350,10 @@ type reached struct {
 }
 
 func (c reached) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(netip.AddrPortFrom(c.ip, 0)) }
+
+func (i *inspection) block(r *http.Request, reason string) {
+	i.s.advisor.block(i.box, i.st.host, i.st.port, r.Method, r.URL.EscapedPath(), reason)
+}
 
 // refuseRequest answers in place of the server. Agents know "policy_denied".
 func refuseRequest(w http.ResponseWriter, r *http.Request, status int, reason string) {

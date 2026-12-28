@@ -91,7 +91,9 @@ func boot() error {
 func run(stop context.Context, dir, state, adminPath string) error {
 	s := NewServer()
 	a := &admin{server: s, file: state, grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
-	if err := os.MkdirAll(a.grants.dir, 0o700); err != nil {
+	s.advisor = newAdvisor(filepath.Join(filepath.Dir(state), "proposals"))
+	a.grants.owned = s.advisor.setOwner
+	if err := errors.Join(os.MkdirAll(a.grants.dir, 0o700), os.MkdirAll(s.advisor.dir, 0o700)); err != nil {
 		return err
 	}
 	if err := a.load(); err != nil {

@@ -46,6 +46,7 @@ type Sandbox struct {
 	Policy     *policy.Snapshot
 	ca         *authority // nil: nothing is inspected
 	creds      *policy.CredentialTable
+	PolicyYAML string // the policy, for http://policy.local
 }
 
 // Server serves the relays of the sandboxes it was given.
@@ -57,6 +58,7 @@ type Server struct {
 	dial    func(context.Context, netip.AddrPort) (*net.TCPConn, error)
 	roots   *x509.CertPool // nil: the system's, or else Mozilla's
 	serving sync.WaitGroup
+	advisor *advisor
 }
 
 type box struct {
@@ -73,6 +75,7 @@ type stream struct {
 	ip     netip.Addr // once connected; not when inspected
 	cancel context.CancelCauseFunc
 
+	local     bool // to http://policy.local
 	inspected bool
 	requests  map[*inflight]bool
 }
@@ -80,7 +83,7 @@ type stream struct {
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait)}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), advisor: newAdvisor("")}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections
@@ -95,6 +98,9 @@ func (s *Server) Set(sb Sandbox) {
 	}
 	b.Sandbox = sb
 	for st := range b.streams {
+		if st.local {
+			continue
+		}
 		d, err := decide(b.Sandbox, st.host, st.port)
 		if err != nil || !st.inspected && (d.TerminateTLS || st.ip.IsValid() && !permits(sb.Policy, d, st.ip)) {
 			st.cancel(errRevoked)
@@ -163,7 +169,7 @@ func (s *Server) serve(c *net.UnixConn) {
 	sb, d, err := s.admit(q, st)
 	defer s.forget(q.Sandbox, st)
 	var server *net.TCPConn
-	if err == nil && !d.TerminateTLS {
+	if err == nil && !d.TerminateTLS && !st.local {
 		server, err = s.connect(ctx, q, st, sb.Policy, d)
 	}
 	var r *netproto.Reply
@@ -171,13 +177,21 @@ func (s *Server) serve(c *net.UnixConn) {
 		r = &netproto.Reply{Code: netproto.CodeUnreachable, Message: err.Error()}
 	}
 	if r != nil {
+		if r.Code == netproto.CodeDenied {
+			s.advisor.block(q.Sandbox, st.host, st.port, "", "", r.Message)
+		}
 		_ = netproto.Write(c, r)
 		return
 	}
 	if server == nil {
 		stop := context.AfterFunc(ctx, func() { c.Close() })
 		defer stop()
-		if netproto.Write(c, netproto.Reply{}) == nil {
+		if netproto.Write(c, netproto.Reply{}) != nil {
+			return
+		}
+		if st.local {
+			s.advise(netproto.NewStream(c), q.Sandbox)
+		} else {
 			s.inspect(netproto.NewStream(c), q.Sandbox, st, sb.ca)
 		}
 		return
@@ -316,12 +330,16 @@ func (s *Server) admit(q netproto.Request, st *stream) (Sandbox, policy.ConnectD
 	if b == nil || b.Secret == "" || subtle.ConstantTimeCompare([]byte(b.Secret), []byte(q.Secret)) != 1 {
 		return Sandbox{}, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown sandbox"}
 	}
-	if q.Kind != netproto.KindConnect {
+	st.local = q.Kind == netproto.KindPolicy
+	if q.Kind != netproto.KindConnect && !st.local {
 		return Sandbox{}, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown kind of request"}
 	}
-	d, err := decide(b.Sandbox, q.Host, q.Port)
-	if err != nil {
-		return Sandbox{}, d, err
+	var d policy.ConnectDecision
+	if !st.local {
+		var err error
+		if d, err = decide(b.Sandbox, q.Host, q.Port); err != nil {
+			return Sandbox{}, d, err
+		}
 	}
 	if len(b.streams) >= maxConns {
 		return Sandbox{}, d, &netproto.Reply{Code: netproto.CodeUnreachable, Message: "the sandbox has too many connections"}
