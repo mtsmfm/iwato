@@ -132,7 +132,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(w, r, http.StatusForbidden, "method_not_allowed")
 		return
 	}
-	body := &upload{Reader: r.Body}
+	body := &upload{ReadCloser: r.Body}
 	body.ended.Store(r.ContentLength == 0)
 	r.Body = body
 	// With full duplex net/http closes the connection after an answer amid an
@@ -187,6 +187,17 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.Conn.Close()
 		}
 	}})
+	if r.ContentLength != 0 {
+		// Closing an HTTP/1 body waits for the program to send the rest, which
+		// would hold back the answer. Closing a pipe does not.
+		out, in := io.Pipe()
+		defer out.Close()
+		go func(body io.Reader) {
+			_, err := io.Copy(in, body)
+			in.CloseWithError(err)
+		}(r.Body)
+		r.Body = out
+	}
 	proxy := httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
@@ -263,21 +274,17 @@ func (i *inspection) upstream(p *policy.Snapshot, d policy.RequestDecision) http
 
 // upload is a request's body that knows whether it was read to its end.
 type upload struct {
-	io.Reader
+	io.ReadCloser
 	ended atomic.Bool
 }
 
 func (u *upload) Read(p []byte) (int, error) {
-	n, err := u.Reader.Read(p)
+	n, err := u.ReadCloser.Read(p)
 	if err == io.EOF {
 		u.ended.Store(true)
 	}
 	return n, err
 }
-
-// Close leaves it to net/http, which sends the answer first: closing waits for
-// the rest of the body.
-func (u *upload) Close() error { return nil }
 
 // reached is a connection to an address the policy permitted.
 type reached struct {

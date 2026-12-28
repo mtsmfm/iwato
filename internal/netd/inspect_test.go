@@ -48,7 +48,12 @@ func testCA(t *testing.T) (cert, key string) {
 
 // inspected serves handler as every host over TLS, to a sandbox with the
 // endpoints, and returns the program's HTTP client.
-func inspected(t *testing.T, h2 bool, handler http.HandlerFunc, eps ...policy.Endpoint) (s *Server, client *http.Client, set func(...policy.Endpoint)) {
+func inspected(t *testing.T, h2 bool, handler http.HandlerFunc, eps ...policy.Endpoint) (*Server, *http.Client, func(...policy.Endpoint)) {
+	t.Helper()
+	return inspectedBy(t, h2, true, handler, eps...)
+}
+
+func inspectedBy(t *testing.T, h2, serverH2 bool, handler http.HandlerFunc, eps ...policy.Endpoint) (s *Server, client *http.Client, set func(...policy.Endpoint)) {
 	t.Helper()
 	s, ask, _ := start(t, stallWait)
 	serverCA, serverKey := testCA(t)
@@ -57,7 +62,7 @@ func inspected(t *testing.T, h2 bool, handler http.HandlerFunc, eps ...policy.En
 		t.Fatal(err)
 	}
 	up := httptest.NewUnstartedServer(handler)
-	up.EnableHTTP2 = true
+	up.EnableHTTP2 = serverH2
 	up.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return server.certificate(h.ServerName) }}
 	up.StartTLS()
 	t.Cleanup(up.Close)
@@ -431,6 +436,36 @@ func TestInspectEarlyAnswer(t *testing.T) {
 		w.Close()
 		if res.Close != want {
 			t.Errorf("%s: %d, close %v", path, res.StatusCode, res.Close)
+		}
+	}
+}
+
+// TestInspectAnswerAmidUpload: an answer arrives whole while the program still
+// uploads, for each version of HTTP on either side.
+func TestInspectAnswerAmidUpload(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+			t.Run(fmt.Sprintf("h2=%v,server=%s", h2, proto), func(t *testing.T) {
+				_, c, _ := inspectedBy(t, h2, proto == "HTTP/2.0", func(w http.ResponseWriter, r *http.Request) {
+					_ = http.NewResponseController(w).EnableFullDuplex()
+					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, r.Proto)
+				}, rest("/**", policy.AccessFull))
+				r, w := io.Pipe()
+				late := time.AfterFunc(5*time.Second, func() { w.CloseWithError(errors.New("the answer did not end")) })
+				defer late.Stop()
+				q, _ := http.NewRequest("POST", "https://a.example/x", r)
+				go func() { _, _ = w.Write([]byte("begin")) }()
+				res, err := c.Do(q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				if b, err := io.ReadAll(res.Body); err != nil || string(b) != proto || !late.Stop() {
+					t.Errorf("%q %v", b, err)
+				}
+				w.Close()
+			})
 		}
 	}
 }
