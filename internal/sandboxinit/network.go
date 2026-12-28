@@ -5,10 +5,11 @@ package sandboxinit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
-	"sync/atomic"
+	"os"
 	"syscall"
 	"time"
 
@@ -21,15 +22,13 @@ const (
 	// relayPort, at relayAddr, takes every outbound connection (redirect). It
 	// is outside the range Linux gives outgoing connections.
 	relayPort = 64641
-	// maxConns bounds a sandbox's outbound connections.
+	// maxConns bounds a sandbox's outbound connections, those a program has
+	// not closed after the server did included.
 	maxConns = 2048
 	// netdWait is how long a new connection waits for netd (an update).
 	netdWait = 5 * time.Second
 	// answerWait is how long netd has to decide and to reach the destination.
 	answerWait = time.Minute
-	// idleWait is how long a connection the server has finished with stays
-	// without the program sending anything.
-	idleWait = time.Minute
 )
 
 // network carries the sandbox's outbound connections to netd. It decides
@@ -74,17 +73,27 @@ func openNetd(socket string, owner int, cfg relayConfig) func(context.Context, n
 	}
 }
 
-// accept serves ln's connections, those over the limit once others end.
+// accept serves ln's connections and refuses those over the limit: a program
+// that leaks them gets an error, not a wait without end.
 func (n *network) accept(ln net.Listener, serve func(*net.TCPConn)) {
+	var logged time.Time
 	for {
-		n.conns <- struct{}{}
 		c, err := ln.Accept()
 		if err != nil {
-			<-n.conns
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
 			time.Sleep(50 * time.Millisecond) // out of descriptors
+			continue
+		}
+		select {
+		case n.conns <- struct{}{}:
+		default:
+			refuse(c.(*net.TCPConn))
+			if time.Since(logged) > time.Minute {
+				logged = time.Now()
+				fmt.Fprintf(os.Stderr, "iwato-init: refusing new outbound connections: %d are open\n", cap(n.conns))
+			}
 			continue
 		}
 		go func() {
@@ -123,42 +132,21 @@ func (n *network) outbound(c *net.TCPConn) {
 		refuse(c)
 		return
 	}
-	join(c, up, idleWait)
+	join(c, up)
 }
 
 type halfCloser interface{ CloseWrite() error }
 
-// upload is what the program sends. Once the server has finished, each read
-// and the write before it have idle to go on.
-type upload struct {
-	c        *net.TCPConn
-	up       net.Conn
-	idle     time.Duration
-	finished atomic.Bool
-}
-
-func (u *upload) Read(p []byte) (int, error) {
-	if u.finished.Load() {
-		u.extend()
-	}
-	return u.c.Read(p)
-}
-
-func (u *upload) extend() {
-	t := time.Now().Add(u.idle)
-	_ = u.c.SetReadDeadline(t)
-	_ = u.up.SetWriteDeadline(t)
-}
-
-// join copies both ways until both have ended, and closes both.
-func join(c *net.TCPConn, up net.Conn, idle time.Duration) {
-	from := &upload{c: c, up: up, idle: idle}
+// join copies both ways until both have ended, and closes both. It has no
+// timeout: the kernel tells when a program or netd is gone, and netd is the one
+// to find lost servers.
+func join(c *net.TCPConn, up net.Conn) {
 	defer c.Close()
 	defer up.Close()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		if _, err := io.Copy(up, from); err != nil {
+		if _, err := io.Copy(up, c); err != nil {
 			// Either side: up may still have an answer to an upload it cut.
 			_ = up.SetReadDeadline(time.Now().Add(goneGrace))
 			return
@@ -172,7 +160,5 @@ func join(c *net.TCPConn, up net.Conn, idle time.Duration) {
 		return
 	}
 	_ = c.CloseWrite()
-	from.finished.Store(true)
-	from.extend()
 	<-sent
 }

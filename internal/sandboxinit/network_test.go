@@ -204,49 +204,41 @@ func TestOutbound(t *testing.T) {
 	}
 }
 
-// TestJoinAfterServer: an upload goes on after the server finished sending,
-// and a program that leaves the connection open does not keep it.
-func TestJoinAfterServer(t *testing.T) {
-	pair := func() (a, b *net.TCPConn) {
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
+func TestConnectionLimit(t *testing.T) {
+	n := newNetwork(nil)
+	n.conns = make(chan struct{}, 1)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go n.accept(ln, func(c *net.TCPConn) { _, _ = io.Copy(c, c); c.Close() }) // an echo
+	echo := func() (net.Conn, error) {
 		c, err := net.Dial("tcp4", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := ln.Accept()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close(); s.Close() })
-		return c.(*net.TCPConn), s.(*net.TCPConn)
+		t.Cleanup(func() { c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = c.Write([]byte("x"))
+		_, err = io.ReadFull(c, make([]byte, 1))
+		return c, err
 	}
-	program, c := pair()
-	up, server := pair()
-	const idle = 500 * time.Millisecond
-	done := make(chan struct{})
-	go func() { defer close(done); join(c, up, idle) }()
-	_ = server.CloseWrite()
-	if _, err := io.ReadAll(program); err != nil {
+	first, err := echo()
+	if err != nil {
 		t.Fatal(err)
 	}
-	for range 8 { // longer than idle in all
-		time.Sleep(idle / 5)
-		if _, err := program.Write([]byte("x")); err != nil {
-			t.Fatal(err)
+	if _, err := echo(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("over the limit: %v", err)
+	}
+	first.Close()
+	for range 50 {
+		if _, err = echo(); err == nil {
+			return
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("still open")
-	}
-	if b, _ := io.ReadAll(server); string(b) != "xxxxxxxx" {
-		t.Errorf("the server got %q", b)
-	}
+	t.Error("still refused after the first closed:", err)
 }
 
 func TestOpenNetd(t *testing.T) {
