@@ -74,6 +74,19 @@ func TestDocker(t *testing.T) {
 		t.Errorf("containers left: %s", left)
 	}
 
+	home := volume + "-home"
+	t.Cleanup(func() { _ = exec.Command("docker", "volume", "rm", "-f", home).Run() })
+	inHome := func(script string) string {
+		return must("container", "run", "--rm", "--mount", "type=volume,source="+home+",target=/h", image, "sh", "-c", "cd /h; "+script)
+	}
+	inHome("mkdir -p a/b; echo x > a/b/f; ln -s /etc/passwd a/link; echo r > root; chown -R 1000:1000 .; chown 0:0 root; chown 1000:7 a/b/f")
+	if err := v2.Adopt(t.Context(), engine, home, 10001); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := inHome("stat -c '%n %u:%g' . a a/b a/b/f a/link root /etc/passwd"), ". 10001:10001\na 10001:10001\na/b 10001:10001\na/b/f 10001:7\na/link 10001:10001\nroot 0:0\n/etc/passwd 0:0"; got != want {
+		t.Errorf("adopted: %q, want %q", got, want)
+	}
+
 	sandbox := volume + "-sandbox"
 	must("container", "create", "--name", sandbox, image, "sh", "-c", "stat -c '%a %u:%g' "+sandboxinit.ConfigPath+"; cat "+sandboxinit.ConfigPath)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", sandbox).Run() })

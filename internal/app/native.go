@@ -87,6 +87,7 @@ type nativeRuntime interface {
 	Collect(context.Context) error
 	RemoveAll(context.Context) error
 
+	Adopt(ctx context.Context, volume string, uid int) error
 	CreateBox(context.Context, native.Box) error
 	StartBox(ctx context.Context, name string, c sandboxinit.Config) error
 	StopBox(ctx context.Context, name string) error

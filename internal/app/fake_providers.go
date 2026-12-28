@@ -321,8 +321,8 @@ func (d *Fake) ProviderProfile(_ context.Context, id string) (*pb.ProviderProfil
 // registry holds what ProviderProfile returns); a profile with the
 // description "fake: reject" is refused, as the gateway refuses one that
 // does not fit an attached sandbox.
-func (d *Fake) PutProviderProfile(_ context.Context, m *pb.ProviderProfile) error {
-	if m.Description == "fake: reject" {
+func (d *Fake) PutProviderProfile(_ context.Context, p providerProfile) error {
+	if p.proto().Description == "fake: reject" {
 		return fmt.Errorf("endpoints: update would leave static provider credentials without an authorized endpoint on sandbox 'dev'")
 	}
 	return nil

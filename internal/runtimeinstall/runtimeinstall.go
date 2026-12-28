@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,18 +46,28 @@ func (r Runtime) ID() string {
 // Install makes this version the one sandboxes start with. Running ones keep
 // theirs.
 func (r Runtime) Install(ctx context.Context, run Runner) error {
-	return r.runOnce(ctx, run, "install", sandboxinit.RuntimeDir, r.ID())
+	return r.runOnce(ctx, run, r.Volume+"-installer", nil, installWait, "install", sandboxinit.RuntimeDir, r.ID())
 }
 
 // Collect removes the versions that are neither the current one nor in used,
 // the IDs running sandboxes started from.
 func (r Runtime) Collect(ctx context.Context, run Runner, used []string) error {
-	return r.runOnce(ctx, run, append([]string{"collect", sandboxinit.RuntimeDir}, used...)...)
+	return r.runOnce(ctx, run, r.Volume+"-installer", nil, installWait, append([]string{"collect", sandboxinit.RuntimeDir}, used...)...)
+}
+
+// adoptWait is enough for a home of millions of files.
+const adoptWait = time.Hour
+
+// Adopt gives the user uid what the owner of the volume's folder has in it. No
+// container may be using it.
+func (r Runtime) Adopt(ctx context.Context, run Runner, volume string, uid int) error {
+	const dir = "/adopt"
+	return r.runOnce(ctx, run, volume+"-adopt", []string{"--mount", "type=volume,source=" + volume + ",target=" + dir}, adoptWait, "adopt", dir, strconv.Itoa(uid))
 }
 
 // runOnce runs the binary as root in a container of its own, without a
 // network.
-func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) error {
+func (r Runtime) runOnce(ctx context.Context, run Runner, name string, options []string, atMost time.Duration, args ...string) error {
 	const path = "iwato-installer"
 	archive, err := oneFile(path, 0o755, r.Binary)
 	if err != nil {
@@ -66,10 +78,9 @@ func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) error 
 		defer cancel()
 		_, _ = run.Run(ctx, nil, "container", "remove", "--force", container)
 	}
-	name := r.Volume + "-installer"
 	remove(name) // one an earlier Iwato left when it ended here
-	out, err := run.Run(ctx, nil, append([]string{"container", "create", "--name", name, "--user", "0:0", "--workdir", "/", "--network", "none", "--no-healthcheck",
-		"--mount", "type=volume,source=" + r.Volume + ",target=" + sandboxinit.RuntimeDir, "--entrypoint", "/" + path, r.Image}, args...)...)
+	out, err := run.Run(ctx, nil, slices.Concat([]string{"container", "create", "--name", name, "--user", "0:0", "--workdir", "/", "--network", "none", "--no-healthcheck",
+		"--mount", "type=volume,source=" + r.Volume + ",target=" + sandboxinit.RuntimeDir}, options, []string{"--entrypoint", "/" + path, r.Image}, args)...)
 	if err != nil {
 		return err
 	}
@@ -86,7 +97,7 @@ func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) error 
 	if _, err := run.Run(ctx, nil, "container", "start", id); err != nil {
 		return err
 	}
-	code, err := wait(ctx, run, id)
+	code, err := wait(ctx, run, id, atMost)
 	if err != nil || code == 0 {
 		return err
 	}
@@ -95,8 +106,8 @@ func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) error 
 }
 
 // wait polls until a started container ends.
-func wait(ctx context.Context, run Runner, name string) (code int, err error) {
-	ctx, cancel := context.WithTimeout(ctx, installWait)
+func wait(ctx context.Context, run Runner, name string, atMost time.Duration) (code int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, atMost)
 	defer cancel()
 	for {
 		out, err := run.Run(ctx, nil, "container", "inspect", "--format", "json", name)

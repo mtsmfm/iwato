@@ -79,6 +79,12 @@ func (r *Runtime) runtime() runtimeinstall.Runtime {
 	return runtimeinstall.Runtime{Volume: r.runtimeVolume(), Image: r.Image, Binary: r.InitBinary}
 }
 
+// Adopt gives the user uid what the owner of a volume has in it, before a sandbox
+// of that user starts with it.
+func (r *Runtime) Adopt(ctx context.Context, volume string, uid int) error {
+	return r.runtime().Adopt(ctx, r.Run, volume, uid)
+}
+
 // ensureVolume makes a volume of ours, or checks that it is.
 func (r *Runtime) ensureVolume(ctx context.Context, name string) error {
 	var found struct{ Labels map[string]string }

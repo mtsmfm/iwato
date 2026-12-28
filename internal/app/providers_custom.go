@@ -231,12 +231,10 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 	// imported with OpenShell's CLI, which providers may use) is not
 	// overwritten.
 	if p, ok := profileByID(m.Id); !ok || !p.Custom {
-		reader, ok := s.rt.(providerProfileReader)
-		if !ok {
-			fail(w, 501, "providers unavailable")
-			return
+		var existing *pb.ProviderProfile
+		if reader, ok := s.rt.(providerProfileReader); ok {
+			existing, err = reader.ProviderProfile(ctx, m.Id)
 		}
-		existing, err := reader.ProviderProfile(ctx, m.Id)
 		if err != nil {
 			failCode(w, 409, "profile_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ゲートウェイのプロファイルを確かめられません: "+safeCLIError(err))
 			return
@@ -267,7 +265,7 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 		failCode(w, 409, "profile_custom_too_many", map[string]any{"max": maxCustomProfiles}, fmt.Sprintf("カスタムのプロファイルは %d 個までです", maxCustomProfiles))
 		return
 	}
-	if err := store.PutProviderProfile(ctx, m); err != nil {
+	if err := store.PutProviderProfile(ctx, p); err != nil {
 		failCode(w, 409, "openshell_refused", map[string]any{"detail": safeCLIError(err)}, "OpenShell が受け付けませんでした: "+safeCLIError(err))
 		return
 	}
@@ -279,5 +277,10 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 		}
 	}
 	registerProfile(p)
+	if n, ok := s.rt.(*Native); ok {
+		if err := n.Sync(ctx, true); err != nil {
+			log.Printf("the provider profile %s is applied later: %v", m.Id, english(err))
+		}
+	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "id": m.Id, "file": file})
 }

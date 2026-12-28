@@ -310,7 +310,7 @@ func (s *Server) connectMCPServer(ctx context.Context, m MCPServer) error {
 		_, err = m.rule()
 	}
 	if err == nil {
-		err = store.PutProviderProfile(ctx, p.proto())
+		err = store.PutProviderProfile(ctx, p)
 	}
 	if err == nil {
 		err = s.saveMCPServer(m)

@@ -1,4 +1,4 @@
-# The image of Iwato's OpenShell sandboxes: a generic Ubuntu with the tools
+# The image of Iwato's sandboxes: a generic Ubuntu with the tools
 # (git, gh and the credential helper for GitHub providers, tmux, ripgrep,
 # ...), mise with no tools listed, starship and the shell setup, a desktop
 # for GUI apps (Xfce, Firefox and Selkies, an HTML5 remote desktop; it is not
@@ -11,17 +11,14 @@
 # them with mise; python3 stays as part of the OS. Nothing in it is specific
 # to an agent: no agent CLI and no agent settings. Users install their agent
 # with mise (e.g. mise use -g claude); it lands in the home, which
-# persists. The environment's instructions are /AGENTS.md, so OpenShell
-# keeps them instead of installing its own. It links to a file in the home
-# (the sandbox policy lets the workload read the home and /etc, not files
-# directly in /): iwato-entrypoint writes it at start from
-# /etc/iwato/AGENTS.md, and Iwato adds the sandbox's URLs (ADR 0016).
+# persists. The environment's instructions are /AGENTS.md, a link to a file in
+# the home that Iwato writes from /etc/iwato/AGENTS.md with the sandbox's URLs
+# (ADR 0016).
 # The image follows Iwato's convention (docs/adr/0005-sandbox-image-
 # convention.md): it carries Iwato's daemon (/usr/local/lib/iwato/
 # iwato-entrypoint, the sandbox's main process: terminals, and SFTP rooted
 # at the home for the files tab, the editor and image paste; the label
-# iwato.entrypoint names it), OpenShell's Policy Advisor guide
-# (/etc/openshell/skills) and /AGENTS.md; its WORKDIR (/sandbox) is outside
+# iwato.entrypoint names it) and /AGENTS.md; its WORKDIR (/sandbox) is outside
 # the home.
 # OpenShell runs the workload as the image's user (dev) with every capability
 # dropped and no sudo, so OS packages belong here. Iwato sets HOME=/home/dev
@@ -183,9 +180,10 @@ COPY AGENTS.md /etc/iwato/AGENTS.md
 # Package-manager defaults against malicious releases (ADR 0022).
 COPY package-defaults.sh /tmp/package-defaults.sh
 RUN sh /tmp/package-defaults.sh && rm /tmp/package-defaults.sh
-# OpenShell's Policy Advisor guide, which its supervisor means to install but
-# writes into its own container (NVIDIA/OpenShell#3698).
-COPY openshell-skills/ /etc/openshell/skills/
+# Firefox trusts the CA that Iwato inspects TLS with; it does not read the
+# system's bundle.
+RUN install -d -m 755 /etc/firefox/policies \
+    && echo '{"policies":{"Certificates":{"Install":["/run/iwato/mitm-ca.pem"]}}}' > /etc/firefox/policies/policies.json
 # The GPU settings must reach exec'd terminals (the image's ENV does not), so
 # login shells and interactive shells read them; iwato-desktop sources the
 # same file. They are set only where /dev/dxg exists, so there is no ENV.
@@ -209,7 +207,7 @@ RUN install -d -m 755 /usr/local/lib/iwato \
 RUN ln -s /home/dev/.iwato-agents.md /AGENTS.md \
     && ln -s /etc/iwato/gitconfig /etc/gitconfig && ln -s /etc/iwato/tmux.conf /etc/tmux.conf \
     && install -m 755 /etc/iwato/iwato-browser /usr/local/bin/iwato-browser \
-    && chmod 755 /usr/local/bin/iwato-topic /usr/local/bin/iwato-desktop /usr/local/bin/iwato-desktop-doctor && chmod -R a+rX /etc/iwato /etc/openshell \
+    && chmod 755 /usr/local/bin/iwato-topic /usr/local/bin/iwato-desktop /usr/local/bin/iwato-desktop-doctor && chmod -R a+rX /etc/iwato \
     && ln -s /etc/iwato/desktop/gpu-env.sh /etc/profile.d/iwato-gpu.sh \
     && echo '[ -r /etc/iwato/desktop/gpu-env.sh ] && . /etc/iwato/desktop/gpu-env.sh' >> /etc/bash.bashrc \
     && ln -s /etc/iwato/env.sh /etc/profile.d/iwato-env.sh \

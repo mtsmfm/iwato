@@ -139,6 +139,14 @@ func (n *Native) ListProviders(context.Context) ([]ProviderInfo, map[string][]st
 	return list, attached, nil
 }
 
+// PutProviderProfile checks a profile; Iwato's registry holds it.
+func (n *Native) PutProviderProfile(_ context.Context, p providerProfile) error {
+	_, err := policy.ParseProfileYAML(p.yaml)
+	return err
+}
+
+func (n *Native) DeleteProviderProfile(context.Context, string) error { return nil }
+
 func (n *Native) CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error {
 	return n.changeKept(ctx, func(k *kept) error {
 		if _, ok := k.Providers[name]; ok {

@@ -91,7 +91,7 @@ func withHash(m *pb.ProviderProfile) *pb.ProviderProfile {
 // PutProviderProfile imports a scoped provider's or a custom profile, or
 // replaces the gateway's copy. The gateway checks it against the sandboxes
 // its providers are attached to and refuses it with its diagnostics.
-func (o *OpenShell) PutProviderProfile(ctx context.Context, m *pb.ProviderProfile) error {
+func (o *OpenShell) PutProviderProfile(ctx context.Context, p providerProfile) error {
 	_, conn, err := o.clients(ctx)
 	if err != nil {
 		return err
@@ -100,7 +100,7 @@ func (o *OpenShell) PutProviderProfile(ctx context.Context, m *pb.ProviderProfil
 	if api == nil {
 		api = pb.NewOpenShellClient(conn)
 	}
-	return putProfile(ctx, api, withHash(m))
+	return putProfile(ctx, api, withHash(p.proto()))
 }
 
 // DeleteProviderProfile deletes a profile Iwato imported (OpenShell

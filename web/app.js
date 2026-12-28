@@ -5531,6 +5531,7 @@
           info.append(head, element('span', 'panel-meta', on ? t('card.providers.attached') : holder ? t('card.providers.detachOther', { name: holder.name }) : (profile.id ? '' : p.profile + ' · ') + p.keys.join(', ')));
           if (applying && applying.state !== 'pending') info.append(applyNote(applying, false));
           if (profile.oauth && needsReauthorization(p.refresh)) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.reauthorize')));
+          if (!profile.oauth && profile.id && !p.keys.length) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.noValues')));
           const action = on ? button('button-disconnect', t('policy.remove'), () => this.change(p, false)) : button('button-subtle', t('card.providers.attach'), () => this.change(p, true));
           action.disabled = !state.authorized || (!on && !!holder);
           row.append(info, action);

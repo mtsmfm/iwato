@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"iwato/internal/openshell/wslc"
 )
 
 // check is one of the startup checks the page shows (the settings, and a
@@ -46,8 +44,7 @@ func diagnose(ctx context.Context, e *Engine, configPath string, sandboxes int) 
 	}
 	path, _ := filepath.Abs(configPath)
 	out = append(out,
-		check{Level: "ok", Name: "config", Detail: "config", Params: map[string]any{"path": path, "count": sandboxes}},
-		check{Level: "ok", Name: "openshell", Detail: "version", Params: map[string]any{"version": wslc.OpenShellVersion}})
+		check{Level: "ok", Name: "config", Detail: "config", Params: map[string]any{"path": path, "count": sandboxes}})
 	return out
 }
 

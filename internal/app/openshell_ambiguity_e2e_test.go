@@ -104,11 +104,11 @@ func TestOpenShellAmbiguityE2E(t *testing.T) {
 	defer o.DeleteProvider(context.Background(), "github-amb")
 	// A profile with endpoints: api.openai.com enforced, as OpenShell's
 	// own example.
-	m, err := parseProfileYAML([]byte("id: amb-e2e\ndisplay_name: Ambiguity e2e\ncategory: inference\ncredentials:\n  - name: api_key\n    env_vars: [AMB_E2E_KEY]\n    required: true\n    auth_style: bearer\n    header_name: authorization\nendpoints:\n  - host: api.openai.com\n    port: 443\n    protocol: rest\n    access: read-only\n    enforcement: enforce\nbinaries: [/usr/bin/curl]\n"))
+	_, prof, err := parseCustomProfile([]byte("id: amb-e2e\ndisplay_name: Ambiguity e2e\ncategory: inference\ncredentials:\n  - name: api_key\n    env_vars: [AMB_E2E_KEY]\n    required: true\n    auth_style: bearer\n    header_name: authorization\nendpoints:\n  - host: api.openai.com\n    port: 443\n    protocol: rest\n    access: read-only\n    enforcement: enforce\nbinaries: [/usr/bin/curl]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.PutProviderProfile(ctx, m); err != nil {
+	if err := o.PutProviderProfile(ctx, prof); err != nil {
 		t.Fatal(err)
 	}
 	defer o.DeleteProviderProfile(context.Background(), "amb-e2e")

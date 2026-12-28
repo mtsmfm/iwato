@@ -858,12 +858,12 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if v.Phase == "" && (m != nil || e != nil) {
 		ctx, cancel := timeout(r.Context(), 15*time.Second)
 		defer cancel()
-		now := s.gatewayNow(ctx)
+		changes := s.gatewayChanges(ctx)
 		if m != nil {
-			v.Gateway = gatewayChanges(now, *m)
+			v.Gateway = changes(*m)
 		}
 		if e != nil && v.Edge != nil {
-			v.Edge.Gateway = gatewayChanges(now, *e)
+			v.Edge.Gateway = changes(*e)
 		}
 		if v.Gateway || (v.Edge != nil && v.Edge.Gateway) {
 			v.Restart = s.runningSandboxes(ctx)
@@ -892,12 +892,12 @@ func (s *Server) handleUpdatePRs(w http.ResponseWriter, r *http.Request, u *self
 		failCode(w, 502, "update_list", map[string]any{"detail": err.Error()}, "PR のビルドを取得できませんでした: "+err.Error())
 		return
 	}
-	now := s.gatewayNow(ctx)
+	changes := s.gatewayChanges(ctx)
 	out := UpdatePRs{Builds: []UpdateBuild{}}
 	gateway := false
 	for _, m := range metas {
 		b := updateBuildOf(m)
-		b.Gateway = gatewayChanges(now, m)
+		b.Gateway = changes(m)
 		gateway = gateway || b.Gateway
 		out.Builds = append(out.Builds, b)
 	}
@@ -947,12 +947,18 @@ func (s *Server) gatewayNow(ctx context.Context) string {
 	return now
 }
 
-// gatewayChanges reports whether m's gateway image differs from now
-// (gatewayNow). OpenShell restarts the running sandboxes when the gateway
+// gatewayChanges tells whether a build's gateway image differs from the present
+// one (gatewayNow); a native runtime has none. OpenShell restarts the running sandboxes when the gateway
 // is recreated.
-func gatewayChanges(now string, m buildMeta) bool {
-	next := m.Images["iwato-gateway"]
-	return now == "" || next == "" || now != next
+func (s *Server) gatewayChanges(ctx context.Context) func(m buildMeta) bool {
+	if _, ok := s.rt.(gatewayImager); !ok {
+		return func(buildMeta) bool { return false }
+	}
+	now := s.gatewayNow(ctx)
+	return func(m buildMeta) bool {
+		next := m.Images["iwato-gateway"]
+		return now == "" || next == "" || now != next
+	}
 }
 
 func imageDigest(ref string) string {

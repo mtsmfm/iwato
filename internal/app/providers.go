@@ -985,14 +985,13 @@ func (s *Server) handleProviderProfile(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, 200, map[string]any{"id": id, "yaml": string(p.yaml), "source": "custom", "file": s.customProfileFile(id)})
 		return
 	}
-	reader, ok := s.rt.(providerProfileReader)
-	if !ok {
-		fail(w, 501, "providers unavailable")
-		return
-	}
 	ctx, cancel := timeout(r.Context(), 20*time.Second)
 	defer cancel()
-	m, err := reader.ProviderProfile(ctx, id)
+	var m *pb.ProviderProfile
+	var err error
+	if reader, ok := s.rt.(providerProfileReader); ok {
+		m, err = reader.ProviderProfile(ctx, id)
+	}
 	if err != nil {
 		fail(w, 502, safeCLIError(err))
 		return

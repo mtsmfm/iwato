@@ -73,6 +73,9 @@ func (n *Native) Prepare(ctx context.Context) {
 	ready := n.ready
 	n.prepMu.Unlock()
 	err := func() error {
+		if err := n.takeOver(ctx); err != nil {
+			return fmt.Errorf("replacing OpenShell: %w", err)
+		}
 		n.report("native_installing", nil, "サンドボックスの実行環境を用意しています…")
 		if err := n.rt.Install(ctx); err != nil {
 			return err
@@ -341,18 +344,27 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}
 	}
 	b := native.Box{Name: w.Name, Image: image, Home: homeDir, Env: sandboxEnv(w), GPU: w.GPU, CPUs: w.CPUs, MemoryGiB: w.MemoryGiB}
-	for _, p := range w.volumePaths() {
-		v := persistVolume(n.e.config, w, p)
-		if err := n.e.volume(ctx, v, map[string]string{sandboxKey: w.Name, pathKey: p}); err != nil {
-			return err
-		}
-		b.Volumes = append(b.Volumes, native.Volume{Name: v, Path: p})
-	}
 	id, err := n.rec.of(w.Name)
 	if err != nil {
 		return err
 	}
 	b.UID = id.UID
+	for _, p := range w.volumePaths() {
+		v := persistVolume(n.e.config, w, p)
+		had, err := n.e.inspect(ctx, "volume", v)
+		if err != nil {
+			return err
+		}
+		if err := n.e.volume(ctx, v, map[string]string{sandboxKey: w.Name, pathKey: p}); err != nil {
+			return err
+		}
+		if had != nil { // it can be of OpenShell's user
+			if err := n.rt.Adopt(ctx, v, id.UID); err != nil {
+				return err
+			}
+		}
+		b.Volumes = append(b.Volumes, native.Volume{Name: v, Path: p})
+	}
 	if id.Attached == nil {
 		if err := n.changeKept(ctx, func(k *kept) error {
 			id := k.Sandboxes[w.Name]

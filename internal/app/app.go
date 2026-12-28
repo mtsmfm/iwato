@@ -128,7 +128,7 @@ func run(args []string) (err error) {
 		if eng, e = NewEngine(c); e != nil {
 			return e
 		}
-		rt = NewOpenShell(eng, filepath.Dir(*configFile))
+		rt = NewNative(eng, filepath.Dir(*configFile), nil, nil)
 	}
 	if *sessionHours != 0 && (*sessionHours < 1 || *sessionHours > 720) {
 		return errors.New("session-hours must be 1-720")
@@ -282,11 +282,11 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 	}
 	// Before Prepare, which imports them.
 	s.loadProfiles()
-	if o, ok := rt.(*OpenShell); ok {
-		o.engineErr = s.checks.engineErr
-		go s.checks.whenReady(ctx, func() { o.Prepare(ctx) })
-		go o.ResumeTerminals(ctx, s.sandboxList)
-		go s.watchGateway(ctx, o)
+	if n, ok := rt.(*Native); ok {
+		n.sandboxes, n.forbidden = s.sandboxList, s.ownAddresses
+		n.engineErr = s.checks.engineErr
+		go s.checks.whenReady(ctx, func() { n.Prepare(ctx) })
+		go n.Watch(ctx)
 		go s.usageLoop(ctx)
 	}
 	if opts.configPath != "" {
@@ -358,7 +358,7 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 	h := &http.Server{Handler: slowRequests(s.Handler()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	fmt.Printf("Iwato %s\n", version)
 	if fake != nil {
-		fmt.Println("Fake backend for UI tests: no WSLc, OpenShell or real shell")
+		fmt.Println("Fake backend for UI tests: no WSLc, sandbox or real shell")
 	}
 	switch {
 	case logErr != nil:
@@ -372,7 +372,7 @@ func serve(ctx context.Context, c Config, rt Runtime, eng *Engine, fake *fakeRun
 	preparing = preparing || s.images != nil
 	header := "Iwato started"
 	if preparing && s.checks.engine() == nil {
-		header += " (preparing the images and OpenShell: the browser shows the progress)"
+		header += " (preparing the images and the sandboxes' runtime: the browser shows the progress)"
 	}
 	fmt.Print(s.loginBlock(header, "", true))
 	if notice != "" {
@@ -545,6 +545,6 @@ configuration (rotated at 10 MB to iwato.log.1) and to the UI's ログ.
 -verbose also shows it on the console.
   iwato version
   iwato help
-Sandboxes run on OpenShell in WSLc (Windows) or a Docker-compatible engine
+Sandboxes run in WSLc (Windows) or a Docker-compatible engine
 such as Colima (macOS, Linux), and are created and run from the UI.`)
 }

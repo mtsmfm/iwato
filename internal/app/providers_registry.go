@@ -155,7 +155,7 @@ func customProfiles() []providerProfile {
 type profileStore interface {
 	// PutProviderProfile imports the profile or replaces the gateway's
 	// copy (refused with OpenShell's diagnostics).
-	PutProviderProfile(ctx context.Context, m *pb.ProviderProfile) error
+	PutProviderProfile(ctx context.Context, p providerProfile) error
 	// DeleteProviderProfile deletes it (a missing one is fine).
 	DeleteProviderProfile(ctx context.Context, id string) error
 }

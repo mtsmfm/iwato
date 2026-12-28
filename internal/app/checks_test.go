@@ -45,7 +45,7 @@ func TestDiagnosis(t *testing.T) {
 		return []byte("[]"), errors.New("not found")
 	}
 	got := checksText(t, diagnose(context.Background(), e, t.TempDir()+"/iwato.json", 1))
-	for _, want := range []string{"ok wslc version  map[version:wslc 3.0.1]", "ok config config  map[count:1 path:", "ok openshell version"} {
+	for _, want := range []string{"ok wslc version  map[version:wslc 3.0.1]", "ok config config  map[count:1 path:"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in\n%s", want, got)
 		}
