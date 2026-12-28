@@ -56,14 +56,13 @@ cd "$(dirname "$0")/.."
 commit=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit-dirty"
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-# Each exe carries iwato-entrypoint (the sandboxes' daemon) for Linux on
+# Each exe carries iwato-entrypoint, iwato-init and iwato-netd for Linux on
 # its own architecture (internal/termbin). The targets build in
-# parallel, so each exe sees its own iwato-entrypoint in place of
-# internal/termbin/bin/iwato-entrypoint through a go build -overlay, and the file
-# itself is never written. Each pipeline logs to its own file, printed when it
+# parallel, so each exe sees its own ones in internal/termbin/bin/ through a
+# go build -overlay, and the files themselves are never written. Each pipeline logs to its own file, printed when it
 # ends, so the output does not interleave.
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"; rm -f internal/termbin/bin/iwato-entrypoint' EXIT
+trap 'rm -rf "$tmp"' EXIT
 # The macOS build carries the arm64 one: the engine's VM runs Linux on the
 # Mac's architecture.
 build() {
@@ -71,8 +70,11 @@ build() {
   out=dist/$1/iwato gui=""
   # Windows: a GUI program in the notification area, without a console window.
   [ "$os" = windows ] && out=$out.exe gui="-H windowsgui"
-  CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/iwato-entrypoint-$1" ./cmd/iwato-entrypoint &&
-    printf '{"Replace":{"%s":"%s"}}\n' "$PWD/internal/termbin/bin/iwato-entrypoint" "$tmp/iwato-entrypoint-$1" >"$tmp/overlay-$1.json" &&
+  bin=$PWD/internal/termbin/bin
+  mkdir "$tmp/$1" &&
+    CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/$1/" ./cmd/iwato-entrypoint ./cmd/iwato-init ./cmd/iwato-netd &&
+    printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s"}}\n' "$bin/iwato-entrypoint" "$tmp/$1/iwato-entrypoint" \
+      "$bin/iwato-init" "$tmp/$1/iwato-init" "$bin/iwato-netd" "$tmp/$1/iwato-netd" >"$tmp/overlay-$1.json" &&
     CGO_ENABLED=0 GOOS=$os GOARCH=$a go build -overlay "$tmp/overlay-$1.json" -buildvcs=false -trimpath -ldflags="-s -w $gui -X main.buildCommit=$commit -X main.buildTime=$built $release $images" -o "$out" .
 }
 targets="windows-amd64 windows-arm64 darwin-arm64 linux-amd64 linux-arm64"

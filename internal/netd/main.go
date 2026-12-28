@@ -92,7 +92,7 @@ func boot() error {
 // run serves until stop, and then the connections it has until they end.
 func run(stop context.Context, dir, state, adminPath string) error {
 	s := NewServer()
-	a := &admin{server: s, file: state, opened: make(chan struct{}), grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
+	a := &admin{server: s, file: state, stop: stop, opened: make(chan struct{}), grants: newGrants(filepath.Join(filepath.Dir(state), "grants"))}
 	look := hostcheck.NewLookups()
 	go look.Keep(stop)
 	s.guard = newGuard(look)

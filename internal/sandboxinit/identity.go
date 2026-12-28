@@ -16,13 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The runtime's own users, in every container (ADR 0052).
-const (
-	NetdID   = 64640
-	RelayID  = 64641
-	BridgeID = 64642
-)
-
 // Identity is the user a sandbox's programs run as, fixed when it is created.
 type Identity struct {
 	User     string

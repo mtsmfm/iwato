@@ -1,0 +1,127 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"iwato/internal/netproto"
+	"iwato/internal/runtimeinstall"
+	"iwato/internal/sandboxinit"
+)
+
+// Box is a sandbox's container. What it is created with stays until it is
+// created again.
+type Box struct {
+	Name  string
+	Image string
+	UID   int // its user's and group's, of no other sandbox
+	Home  string
+	// Volumes are the persisted paths', which must exist, by the path.
+	Volumes   []Volume
+	Env       map[string]string
+	GPU       bool
+	CPUs      int
+	MemoryGiB int
+}
+
+type Volume struct{ Name, Path string }
+
+type BoxState struct {
+	ID       string // "": there is none
+	Running  bool
+	ExitCode int
+	ImageID  string
+}
+
+func (r *Runtime) boxName(name string) string { return r.Prefix + "-box-" + name }
+
+const (
+	shmSize = "1g"
+	boxStop = 20 // seconds for the terminals' programs to end
+)
+
+func (r *Runtime) CreateBox(ctx context.Context, b Box) error {
+	args := []string{"--label", nameLabel + "=" + b.Name, "--network", "none", "--cap-add", "NET_ADMIN", "--shm-size", shmSize, "--stop-timeout", strconv.Itoa(boxStop),
+		"--mount", mount(r.runtimeVolume(), true, sandboxinit.RuntimeDir), "--mount", mount(r.channelVolume(), true, netproto.Dir)}
+	if r.Docker {
+		// iwato-init has limits of its own, which need what these forbid.
+		args = append(args, "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined")
+	}
+	if b.GPU {
+		if r.Docker {
+			args = append(args, "--device", "nvidia.com/gpu=all")
+		} else {
+			args = append(args, "--gpus", "all")
+		}
+	}
+	if b.CPUs > 0 {
+		args = append(args, "--cpus", strconv.Itoa(b.CPUs))
+	}
+	if b.MemoryGiB > 0 {
+		args = append(args, "--memory", strconv.Itoa(b.MemoryGiB)+"G")
+	}
+	for k, v := range b.Env {
+		args = append(args, "--env", k+"="+v)
+	}
+	boot := []string{"boot", "-uid", strconv.Itoa(b.UID), "-gid", strconv.Itoa(b.UID), "-home", b.Home}
+	for _, v := range b.Volumes {
+		args = append(args, "--mount", mount(v.Name, false, v.Path))
+		if v.Path != b.Home {
+			boot = append(boot, "-writable", v.Path)
+		}
+	}
+	args = append(args, "--entrypoint", sandboxinit.RuntimeDir+"/current/iwato-init", b.Image)
+	_, err := r.create(ctx, r.boxName(b.Name), roleBox, append(args, boot...)...)
+	return err
+}
+
+// StartBox starts the sandbox with the newest iwato-init.
+func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Config) error {
+	s, err := r.Box(ctx, name)
+	if err != nil {
+		return err
+	}
+	if s.ID == "" {
+		return errors.New("the sandbox has no container")
+	}
+	if s.Running {
+		return nil
+	}
+	if err := runtimeinstall.PutConfig(ctx, r.Run, s.ID, c); err != nil {
+		return err
+	}
+	_, err = r.Run.Run(ctx, nil, "container", "start", s.ID)
+	return err
+}
+
+func (r *Runtime) StopBox(ctx context.Context, name string) error {
+	s, err := r.Box(ctx, name)
+	if err != nil || !s.Running {
+		return err
+	}
+	_, err = r.Run.Run(ctx, nil, "container", "stop", "--time", strconv.Itoa(boxStop), s.ID)
+	return err
+}
+
+// RemoveBox leaves the volumes.
+func (r *Runtime) RemoveBox(ctx context.Context, name string) error {
+	s, err := r.Box(ctx, name)
+	if err != nil || s.ID == "" {
+		return err
+	}
+	return r.remove(ctx, s.ID)
+}
+
+func (r *Runtime) Box(ctx context.Context, name string) (BoxState, error) {
+	var c container
+	ok, err := r.inspect(ctx, "container", r.boxName(name), &c)
+	if err != nil || !ok {
+		return BoxState{}, err
+	}
+	if c.label(ownerLabel) != r.Owner || c.label(nameLabel) != name {
+		return BoxState{}, fmt.Errorf("the container %s is not this Iwato's", r.boxName(name))
+	}
+	return BoxState{ID: c.ID, Running: c.State.Running, ExitCode: c.State.ExitCode, ImageID: c.Image}, nil
+}
