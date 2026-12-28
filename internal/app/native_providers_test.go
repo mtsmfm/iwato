@@ -98,8 +98,16 @@ func TestNativeProviders(t *testing.T) {
 	if _, _, err := n.DetachProvider(ctx, "dev", "gh"); err != nil || len(f.attached(t, n, "dev")) != 0 || len(f.env) != 0 {
 		t.Error(err, f.env)
 	}
-	if _, _, err := n.AttachProvider(ctx, "dev", "gh"); err != nil || f.env["GH_TOKEN"] == env["GH_TOKEN"] {
-		t.Error("the same handle after a detach:", err)
+	f.noEnv = errors.New("not reached")
+	if _, _, err := n.AttachProvider(ctx, "dev", "gh"); err != nil || len(f.env) != 0 {
+		t.Error(err, f.env)
+	}
+	f.noEnv = nil
+	if err := n.Sync(ctx, false); err != nil || f.env["GH_TOKEN"] == "" || f.env["GH_TOKEN"] == env["GH_TOKEN"] {
+		t.Error("no handle, or the one from before the detach:", err)
+	}
+	if err := n.CreateProvider(ctx, "odd", "no-such-profile", nil, nil); err == nil {
+		t.Error("made a provider that gives nothing")
 	}
 	if again, err := (&records{path: n.rec.path}).get(); err != nil || again.Providers["gh"].Values["GH_TOKEN"] != "value-2" || again.Sandboxes["dev"].Attached["gh"] == "" {
 		t.Error("not kept:", err)

@@ -36,6 +36,10 @@ type Native struct {
 	behind bool        // netd may not have what is stored
 	unused atomic.Bool // netd may have grants of no provider
 
+	giving   sync.Mutex // one giveEnv at a time: the last has the newest
+	envMu    sync.Mutex
+	envStale map[string]bool // the running sandboxes that may not have their variables
+
 	readMu sync.Mutex
 	read   map[string]*storedPolicy // the last one read of each sandbox
 }
@@ -243,8 +247,15 @@ func (n *Native) send(ctx context.Context, changed *storedPolicy, k *kept) error
 	return nil
 }
 
-// Sync sends netd what is stored, when again or when it may not have it.
+// Sync sends netd what is stored, when again or when it may not have it, and
+// does what else was left undone. It is to be called every now and then.
 func (n *Native) Sync(ctx context.Context, again bool) error {
+	n.envMu.Lock()
+	stale := slices.Collect(maps.Keys(n.envStale))
+	n.envMu.Unlock()
+	for _, name := range stale {
+		n.giveEnv(ctx, name)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if again || n.behind {

@@ -25,6 +25,7 @@ type fakeNetd struct {
 	kept      error // of a request to forget one
 	locked    bool
 	env       map[string]string // the last one given
+	noEnv     error             // of SetEnv
 	running   bool
 }
 
@@ -33,6 +34,9 @@ func (f *fakeNetd) Box(context.Context, string) (native.BoxState, error) {
 }
 
 func (f *fakeNetd) SetEnv(_ context.Context, _ string, vars map[string]string) error {
+	if f.noEnv != nil {
+		return f.noEnv
+	}
 	f.env = vars
 	return nil
 }

@@ -25,18 +25,16 @@ type keptProvider struct {
 	CreatedAt time.Time         `json:"created_at"`
 }
 
-// credentials are the profile's; none when Iwato does not know the profile.
-func (p keptProvider) credentials() []policy.ProfileCredential {
+func (p keptProvider) credentials() ([]policy.ProfileCredential, error) {
 	prof, ok := profileByID(p.Profile)
 	if !ok {
-		return nil
+		return nil, fmt.Errorf("there is no provider profile %s", p.Profile)
 	}
 	parsed, err := policy.ParseProfileYAML(prof.yaml)
 	if err != nil {
-		log.Printf("the provider profile %s: %v", p.Profile, err)
-		return nil
+		return nil, fmt.Errorf("the provider profile %s: %w", p.Profile, err)
 	}
-	return parsed.Credentials
+	return parsed.Credentials, nil
 }
 
 // attachments are what netd replaces id's handles by.
@@ -47,7 +45,11 @@ func (k *kept) attachments(id identity) []netd.AttachmentState {
 		if !ok {
 			continue
 		}
-		a := netd.AttachmentState{ID: id.Attached[name], Provider: name, Credentials: p.credentials(), Secrets: map[string]string{}, Grants: map[string]string{}}
+		creds, err := p.credentials()
+		if err != nil { // it changed since the provider was attached
+			log.Printf("provider %s: %v", name, err)
+		}
+		a := netd.AttachmentState{ID: id.Attached[name], Provider: name, Credentials: creds, Secrets: map[string]string{}, Grants: map[string]string{}}
 		for _, c := range a.Credentials {
 			for _, v := range c.EnvVars {
 				if g := p.Grants[v]; g != "" {
@@ -142,8 +144,10 @@ func (n *Native) CreateProvider(ctx context.Context, name, profile string, crede
 		if _, ok := k.Providers[name]; ok {
 			return fmt.Errorf("provider %s already exists", name)
 		}
-		k.Providers[name] = keptProvider{Profile: profile, Values: maps.Clone(credentials), Config: maps.Clone(config), CreatedAt: time.Now().UTC()}
-		return nil
+		p := keptProvider{Profile: profile, Values: maps.Clone(credentials), Config: maps.Clone(config), CreatedAt: time.Now().UTC()}
+		k.Providers[name] = p
+		_, err := p.credentials()
+		return err
 	})
 }
 
@@ -218,7 +222,11 @@ func (n *Native) dropGrants(ctx context.Context) {
 // no receipt. false: the sandbox has not been made yet.
 func (n *Native) AttachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
 	return n.changeAttached(ctx, sandbox, func(k *kept, attached map[string]string) error {
-		if _, err := k.provider(provider); err != nil {
+		p, err := k.provider(provider)
+		if err != nil {
+			return err
+		}
+		if _, err := p.credentials(); err != nil {
 			return err
 		}
 		if attached[provider] == "" {
@@ -257,9 +265,22 @@ func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kep
 	return true, "", nil
 }
 
-// giveEnv gives a running sandbox's next programs its variables. A start gives
-// them too.
+// giveEnv gives a running sandbox's next programs its variables, or leaves it to
+// the next Sync. A start gives them too.
 func (n *Native) giveEnv(ctx context.Context, sandbox string) {
+	n.giving.Lock()
+	defer n.giving.Unlock()
+	stale := func(is bool) {
+		n.envMu.Lock()
+		defer n.envMu.Unlock()
+		if n.envStale == nil {
+			n.envStale = map[string]bool{}
+		}
+		if n.envStale[sandbox] = true; !is {
+			delete(n.envStale, sandbox)
+		}
+	}
+	stale(false) // before the reading: a change during it is another call's
 	box, err := n.rt.Box(ctx, sandbox)
 	if err == nil && !box.Running {
 		return
@@ -272,6 +293,7 @@ func (n *Native) giveEnv(ctx context.Context, sandbox string) {
 		err = n.rt.SetEnv(ctx, sandbox, k.env(k.Sandboxes[sandbox]))
 	}
 	if err != nil {
+		stale(true)
 		log.Printf("sandbox %s: its providers' variables: %v", sandbox, english(err))
 	}
 }
@@ -295,7 +317,10 @@ func (n *Native) ConfigureRefresh(ctx context.Context, provider, key string, mat
 		if err != nil {
 			return err
 		}
-		creds := p.credentials()
+		creds, err := p.credentials()
+		if err != nil {
+			return err
+		}
 		i := slices.IndexFunc(creds, func(c policy.ProfileCredential) bool { return c.Refresh != nil && slices.Contains(c.EnvVars, key) })
 		if i < 0 {
 			return fmt.Errorf("provider %s has no credential %s that is refreshed", provider, key)
