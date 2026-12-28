@@ -1,6 +1,7 @@
 package termd
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -19,8 +20,16 @@ const (
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// maxEnv bounds the variables together: Linux starts no process with one
+// entry of 128 KiB.
+const maxEnv = 120 << 10
+
 func (e Env) check() error {
+	size := 0
 	for name, value := range e.Vars {
+		if size += len(name) + len(value); size > maxEnv {
+			return errors.New("the variables are too large")
+		}
 		if !envName.MatchString(name) || strings.HasPrefix(strings.ToUpper(name), "__IWATO_") {
 			return fmt.Errorf("invalid variable name %q", name)
 		}
@@ -33,10 +42,14 @@ func (e Env) check() error {
 
 func (e Env) names() []string { return slices.Sorted(maps.Keys(e.Vars)) }
 
-// environ is what a new process gets.
-func (e Env) environ() []string {
-	var env []string
+// environ is base with the variables it does not have: those it has are the
+// owner's own (the image's).
+func (e Env) environ(base []string) []string {
+	env := slices.Clone(base)
 	for _, n := range e.names() {
+		if slices.ContainsFunc(base, func(kv string) bool { return strings.HasPrefix(kv, n+"=") }) {
+			continue
+		}
 		env = append(env, n+"="+e.Vars[n], envShadow+n+"="+e.Vars[n])
 	}
 	return append(env, envIndex+"="+strings.Join(e.names(), " "))

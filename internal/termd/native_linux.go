@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Options are the native runtime's (ADR 0052).
@@ -36,6 +38,10 @@ type Options struct {
 const (
 	maxSFTP     = 16
 	maxForwards = 512
+	// goneCheck is how often a forward looks whether its client is gone, and
+	// goneGrace how long what it sent last has to reach the port.
+	goneCheck = 5 * time.Second
+	goneGrace = 30 * time.Second
 )
 
 // ServeListener runs the daemon on a socket that root bound and listens on
@@ -82,7 +88,7 @@ type native struct {
 func (n *native) environ(own []string) []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return slices.Concat(n.o.Environ, n.env.environ(), own)
+	return append(n.env.environ(n.o.Environ), own...)
 }
 
 // serve answers one request and closes c when its stream has ended.
@@ -197,6 +203,23 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	if WriteMessage(c, KindReady, nil) != nil {
 		return nil
 	}
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		tick := time.NewTicker(goneCheck)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ended:
+				return
+			case <-tick.C:
+				if hungUp(c) {
+					_ = up.SetDeadline(time.Now().Add(goneGrace))
+					return
+				}
+			}
+		}
+	}()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
@@ -210,4 +233,20 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	_ = c.CloseWrite()
 	<-sent
 	return nil
+}
+
+// hungUp tells whether the peer closed the connection, not only its writing
+// side: a read cannot tell them apart, nor see either while data waits.
+func hungUp(c *net.UnixConn) bool {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return true
+	}
+	gone := false
+	err = raw.Control(func(fd uintptr) {
+		p := []unix.PollFd{{Fd: int32(fd)}}
+		_, _ = unix.Poll(p, 0)
+		gone = p[0].Revents&unix.POLLHUP != 0
+	})
+	return gone || err != nil
 }

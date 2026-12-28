@@ -145,11 +145,14 @@ func TestServeListener(t *testing.T) {
 	}
 
 	// The variables reach new terminals and the file; a bad set changes nothing.
-	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"TOKEN": "h1"}}); err != nil {
+	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"TOKEN": "h1", "BASE": "2"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"A;id": "x"}}); code(err) != ErrInvalid {
 		t.Errorf("a bad name: %v", err)
+	}
+	if err := OpenStream(dial(), KindEnv, Env{Vars: map[string]string{"A": strings.Repeat("x", 128<<10)}}); code(err) != ErrInvalid {
+		t.Errorf("a value no process can start with: %v", err)
 	}
 	if fi, err := os.Stat(envFile); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("%v %v", fi, err)
@@ -175,6 +178,33 @@ func TestServeListener(t *testing.T) {
 	stop()
 	if _, err := files.Stat("/a"); err == nil {
 		t.Error("SFTP outlived the daemon")
+	}
+}
+
+// A client that only finished sending still waits for its answer.
+func TestHungUp(t *testing.T) {
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "s"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.DialUnix("unix", nil, ln.Addr().(*net.UnixAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	_, _ = client.Write([]byte("unread"))
+	_ = client.CloseWrite()
+	if hungUp(server) {
+		t.Error("a half-closed client counts as gone")
+	}
+	client.Close()
+	if !hungUp(server) {
+		t.Error("a closed client does not count as gone")
 	}
 }
 
