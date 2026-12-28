@@ -90,8 +90,9 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] `internal/policy`: credentials in the URL path (`auth_style: path`) are refused; needed with the credential part of `iwato-netd`, before the cutover
 - [ ] `internal/policy`: `credential_signing` (SigV4) is not part of the decision yet; same change
 - [ ] Show the parts of a sandbox's policy the native runtime drops (`policy.Dropped`), so that the owner can allow them again; with the cutover
+- [ ] While an old `iwato-netd` finishes its connections, send it each new state too, and remove it when it refuses one: its connections must not outlive the policy; with the cutover
 - [ ] Rules for some programs only allow nothing: `iwato-netd` does not know a connection's program. Show them with the dropped parts
-- [ ] Put `iwato-init` in its volume from the host (`iwato-init install`), and `/etc/iwato-init.json` in the container
+- [ ] Carry `iwato-init` in the exes (as `internal/termbin` does `iwato-entrypoint`) for `internal/runtimeinstall`; with the cutover
 - [ ] Firefox and Chromium keep CAs of their own (NSS): add the sandbox's; with the cutover
 
 ## On hold
