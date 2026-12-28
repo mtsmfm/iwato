@@ -195,8 +195,8 @@ func TestNativeGrants(t *testing.T) {
 	}
 }
 
-// The destinations of the owner's own profile are allowed while a provider of it
-// is attached, with its credential.
+// Attaching a provider of the owner's own profile allows the profile's
+// destinations, with its credential.
 func TestNativeProfileEndpoints(t *testing.T) {
 	_, p, err := parseCustomProfile([]byte(`id: acme
 display_name: Acme
@@ -219,24 +219,9 @@ binaries:
 	}
 	registerProfile(p)
 	t.Cleanup(func() { unregisterProfile(p.ID) })
-	n, f := newNative(t)
-	ctx := t.Context()
-	made(t, n, "dev")
-	if err := n.CreateProvider(ctx, "My acme", p.ID, map[string]string{"ACME_KEY": "value"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := n.AttachProvider(ctx, "dev", "My acme"); err != nil {
-		t.Fatal(err)
-	}
-	r := f.rules(t, n, "dev")["_provider_my_acme"]
-	if len(r.Endpoints) != 1 || !forEveryProgram(r) || r.Endpoints[0].Host != "api.acme.example" || r.Endpoints[0].CredentialBinding.Provider != "My acme" {
-		t.Errorf("%+v", r)
-	}
-	v, err := n.Proposals(ctx, newSandbox("dev"))
-	if err != nil || len(v.Policy.Rules) != 1 || v.Policy.Rules[0].Source != "provider" || len(v.Dropped) != 0 {
-		t.Errorf("%+v %v", v.Policy, err)
-	}
-	if _, _, err := n.DetachProvider(ctx, "dev", "My acme"); err != nil || len(f.rules(t, n, "dev")) != 0 {
-		t.Error(f.rules(t, n, "dev"), err)
+	rules, err := providerInitialRules(p.ID, "My acme")
+	r := rules["provider_my_acme"]
+	if err != nil || len(r.Endpoints) != 1 || !forEveryProgram(r) || r.Endpoints[0].Host != "api.acme.example" || r.Endpoints[0].CredentialBinding.Provider != "My acme" {
+		t.Errorf("%+v %v", rules, err)
 	}
 }

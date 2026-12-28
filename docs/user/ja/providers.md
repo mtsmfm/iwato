@@ -47,11 +47,11 @@ Iwato にないプロファイルのプロバイダー (OpenShell の CLI で作
 - GitHub: GraphQL の引数と、push で書き込むブランチは見られません。使うリポジトリと権限に絞った [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens) を使います。
 - MCP サーバー: ツールは名前でしか絞れず、引数 (どのサイト・プロジェクトか) は見られないので、OAuth のスコープで絞ります。最初に許可するのはサーバー自身が読み取り専用 (`readOnlyHint`) と示すツールです。信頼できるサーバーだけをつなぎ、「許可するツールを選ぶ」で確かめてください。Atlassian の URL は最後が `?tools=all` なので、どのツールも自分の名前で呼ばれます。付けないと Atlassian はほとんどのツールを `execute` 系のツール経由で呼び、そのツールは引数でツールの名前を渡すので読み取りのツールになりません。
 
-これより前に作ったプロバイダー (それぞれ自分のプロファイルを持つもの) は、作ったときのまま動き、そう表示されます。規則をポリシーで扱うには追加し直してください。
+これより前に作ったプロバイダー (それぞれ自分のプロファイルを持つもの) は、規則がポリシーにありません。追加し直してください。
 
 ## カスタムのプロバイダー
 
-「カスタムを YAML で追加」で、OpenShell のプロバイダーのプロファイルとして自分の種類を追加できます。Iwato は保存の前に lint と自分の検査をし、設定フォルダーの `profiles/ID.yaml` に保存します (Iwato の起動時に読むので、ほかのエディタでも直せます)。`iwato-` で始まる ID は Iwato のもののために予約されています。カスタムのプロファイルには `endpoints` が必要です。OpenShell は、宛先に結びついた資格情報しかサンドボックスに渡しません (Iwato 同梱のプロファイルにはありませんが、つなぐと Iwato がそのためのルールを足します)。OpenShell は資格情報を `auth_style` が示す場所にだけ入れます (`bearer` と `basic` は `Authorization` ヘッダー、`header` は `header_name`、`query` は `query_param`、`path` は `path_template`)。指定がなければ `Authorization` だけです。サービスがキーをほかのヘッダー、クエリー、パスで受け取るときは指定してください。ほかの場所に入れたプレースホルダーは 403 (`credential_placement_mismatch`) になります。
+「カスタムを YAML で追加」で、OpenShell のプロバイダーのプロファイルとして自分の種類を追加できます。Iwato は保存の前に lint と自分の検査をし、設定フォルダーの `profiles/ID.yaml` に保存します (Iwato の起動時に読むので、ほかのエディタでも直せます)。`iwato-` で始まる ID は Iwato のもののために予約されています。カスタムのプロファイルには `endpoints` が必要です。プロバイダーをつなぐと、その宛先の規則 (すべてのプログラム向け、資格情報つき) がサンドボックスのポリシーに加わります。あとで宛先を変えたときは、プロバイダーを外してつなぎ直してください。OpenShell は資格情報を `auth_style` が示す場所にだけ入れます (`bearer` と `basic` は `Authorization` ヘッダー、`header` は `header_name`、`query` は `query_param`、`path` は `path_template`)。指定がなければ `Authorization` だけです。サービスがキーをほかのヘッダー、クエリー、パスで受け取るときは指定してください。ほかの場所に入れたプレースホルダーは 403 (`credential_placement_mismatch`) になります。
 
 ## OAuth のプロバイダー
 

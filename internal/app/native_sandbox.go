@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -307,13 +308,20 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 		return err
 	}
 	if box.ID == "" {
-		if err := n.adopt(context.WithoutCancel(ctx), w); err != nil {
+		// Changing a large home's owner takes long: the rest has its own time.
+		untimed, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancel()
+		defer context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				cancel()
+			}
+		})()
+		if err := n.adopt(untimed, w); err != nil {
 			return err
 		}
-		// Changing a large home's owner takes long: the rest has its own time.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), opTimeout("start"))
-		defer cancel()
+		timed, done := context.WithTimeout(untimed, opTimeout("start"))
+		defer done()
+		ctx = timed
 		if err := n.make(ctx, w); err != nil {
 			return err
 		}
@@ -354,6 +362,8 @@ func (n *Native) adopt(ctx context.Context, w Sandbox) error {
 			return err
 		} else if had == nil {
 			continue
+		} else if err := n.e.checkOwner(had, v); err != nil {
+			return err
 		}
 		if err := n.rt.Adopt(ctx, v, id.UID); err != nil {
 			return err
@@ -384,7 +394,8 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}
 		b.Volumes = append(b.Volumes, native.Volume{Name: v, Path: p})
 	}
-	if id.Attached == nil {
+	first := id.Attached == nil
+	if first {
 		if err := n.changeKept(ctx, func(k *kept) error {
 			id := k.Sandboxes[w.Name]
 			id.Attached = map[string]string{}
@@ -404,10 +415,15 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		return err
 	}
 	if _, err := n.changePolicy(ctx, w, PolicyNote{Kind: "create", Message: "The sandbox's first policy"}, func(cur *storedPolicy) (map[string]policy.Rule, error) {
-		if cur.version > 0 {
+		if cur.version == 0 {
+			return withProviderInitialRules(initialNetworkPolicies(w), list, attached[w.Name])
+		}
+		if !first {
 			return nil, errNoChange
 		}
-		return withProviderInitialRules(initialNetworkPolicies(w), list, attached[w.Name])
+		// OpenShell added the destinations of the owner's profiles itself.
+		own := slices.DeleteFunc(list, func(p ProviderInfo) bool { prof, _ := profileByID(p.Profile); return !prof.Custom })
+		return withProviderInitialRules(cur.rules, own, attached[w.Name])
 	}); err != nil {
 		return err
 	}
@@ -526,7 +542,11 @@ func (n *Native) Reset(ctx context.Context, sandboxes []Sandbox, step func(code 
 		warnings = append(warnings, failedTo(code, params, what, err)...)
 	}
 	if _, err := os.Stat(n.openShellDir()); err == nil { // its containers use the volumes
-		warnTo("native", nil, "could not remove OpenShell", n.removeOpenShell(ctx))
+		err := n.removeOpenShell(ctx)
+		if err == nil {
+			err = os.RemoveAll(n.openShellDir())
+		}
+		warnTo("native", nil, "could not remove OpenShell", err)
 	}
 	step("sandboxes", nil, "deleting the sandboxes")
 	for _, sb := range sandboxes {
