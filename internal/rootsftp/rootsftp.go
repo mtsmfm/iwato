@@ -116,8 +116,9 @@ type handler struct {
 	show []string // with wholeFS: paths whose folders on the way are listed
 }
 
-// hidden are what / does not list (wholeFS).
-var hidden = map[string]bool{"proc": true, "sys": true, "dev": true}
+// hidden are what / does not list (wholeFS): endless files, and the native
+// runtime's own folders.
+var hidden = map[string]bool{"proc": true, "sys": true, "dev": true, ".iwato": true, ".iwato-channel": true}
 
 // rel is a request's path (absolute, already cleaned by pkg/sftp) relative
 // to the root.
