@@ -351,12 +351,26 @@ func TestNativeSandbox(t *testing.T) {
 	}
 	state(n, "stopped")
 	l.mu.Lock()
-	l.next = "2"
+	l.next, l.fail = "2", errors.New("not yet")
 	l.mu.Unlock()
-	if err := n.keep(ctx); err != nil {
-		t.Error(err)
+	f.fail = errors.New("no netd")
+	if err := n.keep(ctx); err == nil {
+		t.Error("a netd that takes nothing is not told")
 	}
-	eventually("the sandbox does not start again", func() bool { return n.Status(ctx, w).State == "running" })
+	f.fail = nil
+	eventually("the sandbox does not start again", func() bool {
+		if err := n.keep(ctx); err != nil {
+			t.Error(err)
+		}
+		return n.Status(ctx, w).State == "running"
+	})
+	l.mu.Lock()
+	l.fail = errors.New("busy")
+	l.mu.Unlock()
+	if err := n.Start(ctx, w); err == nil {
+		t.Error("a failed start is not told")
+	}
+	state(n, "running")
 	if err := n.Stop(ctx, w); err != nil {
 		t.Error(err)
 	}

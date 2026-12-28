@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -97,20 +98,21 @@ func (n *Native) setStarted(sandbox, term string, at time.Time) {
 }
 
 // resume attaches the terminals that the sandbox's daemon runs.
-func (n *Native) resume(ctx context.Context, w Sandbox) {
+func (n *Native) resume(ctx context.Context, w Sandbox) error {
 	l, err := n.rt.Terminals(ctx, w.Name)
 	if err != nil {
-		log.Printf("sandbox %s: terminals not resumed: %v", w.Name, english(err))
-		return
+		return err
 	}
+	var errs []error
 	for _, name := range runningTerms(&l) {
 		term, err := n.Attach(ctx, w, TermRef{Name: name}, 0, 0)
 		if err != nil {
-			log.Printf("terminal %s/%s: not resumed: %v", w.Name, name, english(err))
+			errs = append(errs, fmt.Errorf("terminal %s: %w", name, err))
 			continue
 		}
 		term.Close() // the session stays
 	}
+	return errors.Join(errs...)
 }
 
 // OnTerminalEnd registers f, told the sandbox whenever a session of one of its
@@ -124,7 +126,9 @@ func (n *Native) TerminalsIdle(ctx context.Context, w Sandbox) (bool, error) {
 	if err != nil || len(l.Terminals) == 0 {
 		return err == nil, err
 	}
-	n.resume(ctx, w)
+	if err := n.resume(ctx, w); err != nil {
+		log.Printf("sandbox %s: terminals not resumed: %v", w.Name, english(err))
+	}
 	return false, nil
 }
 

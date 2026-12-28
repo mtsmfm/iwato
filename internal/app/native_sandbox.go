@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/netip"
@@ -34,7 +35,12 @@ func NewNative(e *Engine, configDir string, list func() []Sandbox, forbidden fun
 type engineRunner struct{ e *Engine }
 
 func (r engineRunner) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	return r.e.cliWith(ctx, stdin, args...)
+	const limit = 64 << 20 // netd's answers have up to 100 proposals of a sandbox
+	out, err := r.e.cliWith(ctx, stdin, limit, args...)
+	if err == nil && len(out) == limit {
+		err = fmt.Errorf("%s %s printed too much", r.e.tool(), args[0])
+	}
+	return out, err
 }
 
 // nameLocks are locks by a sandbox's name.
@@ -88,8 +94,15 @@ func (n *Native) Prepare(ctx context.Context) {
 		log.Printf("the sandboxes' runtime is not available: %v", english(err))
 		return
 	}
+	n.told = n.rt.NetdID()
+	n.toWake()
 	go func() {
 		n.wake(ctx)
+		n.bring.Lock()
+		defer n.bring.Unlock()
+		if n.Preparation().Phase != "ready" { // a reset
+			return
+		}
 		if err := n.rt.Collect(ctx); err != nil {
 			log.Printf("old versions of iwato-init are kept: %v", english(err))
 		}
@@ -176,38 +189,69 @@ func (n *Native) keep(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	old := n.rt.NetdID()
 	if err := n.rt.EnsureNetd(ctx); err != nil {
 		return err
 	}
-	other := n.rt.NetdID() != old
-	err := n.Sync(ctx, other)
-	if other {
-		go n.wake(context.WithoutCancel(ctx))
+	id := n.rt.NetdID()
+	if err := n.Sync(ctx, id != n.told); err != nil {
+		return err
 	}
-	return err
+	if id != n.told {
+		n.told = id
+		n.toWake()
+	}
+	go n.wake(context.WithoutCancel(ctx))
+	return nil
+}
+
+// wakeTries is how often wake tries a sandbox, once per look of Watch.
+const wakeTries = 3
+
+func (n *Native) toWake() {
+	n.wakeMu.Lock()
+	defer n.wakeMu.Unlock()
+	n.asleep = map[string]int{}
+	for _, w := range n.sandboxes() {
+		n.asleep[w.Name] = wakeTries
+	}
 }
 
 // wake starts the sandboxes that are to run and do not, and attaches the
-// terminals of the others, whose screens Iwato watches (notifier.go).
+// terminals of the others, whose screens Iwato watches (notifier.go): those of
+// toWake that it did not get done yet.
 func (n *Native) wake(ctx context.Context) {
+	if !n.waking.TryLock() {
+		return
+	}
+	defer n.waking.Unlock()
 	var all sync.WaitGroup
 	for _, w := range n.sandboxes() {
+		n.wakeMu.Lock()
+		tries := n.asleep[w.Name]
+		n.asleep[w.Name] = max(0, tries-1)
+		n.wakeMu.Unlock()
+		if tries == 0 {
+			continue
+		}
 		all.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			defer cancel()
 			box, err := n.rt.Box(ctx, w.Name)
 			switch {
 			case err != nil:
-				log.Printf("sandbox %s: %v", w.Name, english(err))
 			case box.Running:
 				n.giveEnv(ctx, w.Name)
-				n.resume(ctx, w)
+				err = n.resume(ctx, w)
 			case box.ID != "":
-				if err := n.restart(ctx, w); err != nil {
-					log.Printf("sandbox %s: not started again: %v", w.Name, english(err))
-				}
+				err = n.restart(ctx, w)
 			}
+			if err != nil {
+				log.Printf("sandbox %s: not brought back: %v", w.Name, english(err))
+				return
+			}
+			n.wakeMu.Lock()
+			n.asleep[w.Name] = 0
+			n.wakeMu.Unlock()
 		})
 	}
 	all.Wait()
@@ -255,7 +299,7 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 		if err := n.make(ctx, w); err != nil {
 			return err
 		}
-	} else if err := n.Sync(ctx, false); err != nil {
+	} else if err := n.syncNetd(ctx, false); err != nil {
 		return err
 	}
 	id, err := n.rec.of(w.Name)
@@ -263,6 +307,9 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 		return err
 	}
 	if err := n.rt.StartBox(ctx, w.Name, sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA}); err != nil {
+		if box.Running { // before this start
+			return err
+		}
 		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		return errors.Join(err, n.rt.StopBox(stop, w.Name))

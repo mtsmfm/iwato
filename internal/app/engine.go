@@ -104,7 +104,7 @@ func (e *Engine) args(a []string) []string {
 	return append(append([]string(nil), e.global...), a...)
 }
 
-func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) { return e.cliWith(ctx, nil, a...) }
+func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) { return e.cliWith(ctx, nil, 2<<20, a...) }
 
 // command is one of the CLI's, to be started.
 func (e *Engine) command(a ...string) *exec.Cmd {
@@ -113,13 +113,14 @@ func (e *Engine) command(a ...string) *exec.Cmd {
 	return c
 }
 
-func (e *Engine) cliWith(ctx context.Context, stdin []byte, a ...string) ([]byte, error) {
+// cliWith gives the command stdin, and returns at most limit bytes of its output.
+func (e *Engine) cliWith(ctx context.Context, stdin []byte, limit int, a ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, e.exe, e.args(a)...)
 	configureProcess(c)
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
-	out := &cappedBuffer{limit: 2 << 20}
+	out := &cappedBuffer{limit: limit}
 	stderr := &cappedBuffer{limit: 8192}
 	c.Stdout, c.Stderr = out, stderr
 	if len(a) > 1 && a[0] == "container" && a[1] == "logs" {

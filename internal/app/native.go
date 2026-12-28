@@ -40,7 +40,7 @@ type Native struct {
 	behind bool        // netd may not have what is stored
 	unused atomic.Bool // netd may have grants of no provider
 
-	giving   sync.Mutex // one giveEnv at a time: the last has the newest
+	giving   nameLocks // one giveEnv of a sandbox at a time: the last has the newest
 	envMu    sync.Mutex
 	envStale map[string]bool // the running sandboxes that may not have their variables
 
@@ -54,6 +54,11 @@ type Native struct {
 	prepErr error
 	prep    ImageState
 	busy    map[string]string // the state of the sandboxes being started or stopped
+
+	told   string // the netd that has everything; under bring
+	waking sync.Mutex
+	wakeMu sync.Mutex
+	asleep map[string]int // the tries left of the sandboxes to wake
 
 	operating nameLocks
 	attaching nameLocks
