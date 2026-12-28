@@ -166,6 +166,7 @@ func TestDocker(t *testing.T) {
 	if s, err := r.Box(t.Context(), "a"); err != nil || s.ID != "" {
 		t.Error(s, err)
 	}
+	must("container", "remove", "--force", server) // the test's own, in netd's network
 	if err := lost.RemoveAll(t.Context()); err != nil {
 		t.Error(err)
 	}
