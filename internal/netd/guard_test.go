@@ -71,7 +71,7 @@ func (l *looks) count() int {
 func TestGuard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &looks{blocked: "bad.github.io", young: "young.com", failing: "down.com"}
-		g := &guard{look: l, known: map[string]*verdict{}}
+		g := newGuard(l)
 		slots := make(chan struct{}, 1)
 		check := func(host string) string {
 			t.Helper()
@@ -125,7 +125,7 @@ func TestGuard(t *testing.T) {
 func TestGuardSlow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := &looks{wait: make(chan struct{})}
-		g := &guard{look: l, known: map[string]*verdict{}}
+		g := newGuard(l)
 		slots, other := make(chan struct{}, 1), make(chan struct{}, 1)
 		ctx, cancel := context.WithCancel(t.Context())
 		results := make(chan error, 4)
@@ -165,46 +165,37 @@ func TestGuardSlow(t *testing.T) {
 // hung is services that do not answer but that bad.com is bad.
 type hung struct{}
 
-func (hung) Filter(ctx context.Context, name string) string {
+func (hung) Filter(_ context.Context, name string) string {
 	if name == "bad.com" {
 		return hostcheck.Blocked
 	}
-	<-ctx.Done()
+	time.Sleep(4 * time.Second)
 	return hostcheck.Unknown
 }
 
 func (hung) Registered(ctx context.Context, _ string) (time.Time, error) {
-	<-ctx.Done()
-	return time.Time{}, ctx.Err()
+	time.Sleep(4 * time.Second)
+	return time.Time{}, errors.Join(ctx.Err(), errors.New("timeout"))
 }
 
+// TestGuardHung: a host passes once its own lookups failed, never because it
+// had to wait for others'.
 func TestGuardHung(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := &guard{look: hung{}, known: map[string]*verdict{}}
-		slots := make(chan struct{}, guardLookups)
-		var all sync.WaitGroup
+		g, slots := newGuard(hung{}), make(chan struct{}, 1)
 		began := time.Now()
 		if why, _ := g.check(t.Context(), slots, "bad.com"); why == "" || time.Since(began) != 0 {
 			t.Error("waits for the registry, or passes a bad host", time.Since(began))
 		}
-		for i := range 100 {
-			all.Go(func() {
-				if why, err := g.check(t.Context(), slots, fmt.Sprintf("www.h%d.com", i)); why != "" || err != nil {
-					t.Error(why, err)
-				}
-			})
+		if why, err := g.check(t.Context(), slots, "www.down.com"); why != "" || err != nil || time.Since(began) != 8*time.Second {
+			t.Error(why, err, time.Since(began))
 		}
-		all.Wait()
-		if d := time.Since(began); d > guardWait {
-			t.Error("took", d)
+		slots <- struct{}{}
+		ctx, cancel := context.WithTimeout(t.Context(), reachWait)
+		defer cancel()
+		if _, err := g.check(ctx, slots, "queued.com"); err == nil {
+			t.Error("passes without a lookup")
 		}
-		time.Sleep(guardLookup) // the last lookups end
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		if _, err := g.check(ctx, slots, "gone.com"); err == nil {
-			t.Error("passes for a connection that is gone")
-		}
-		time.Sleep(guardLookup)
 	})
 }
 

@@ -145,7 +145,9 @@ func (s *Server) handleHostCheck(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	s.hostChecksOnce.Do(func() {
 		if s.hostChecks == nil {
-			s.hostChecks = newHostChecker(hostcheck.NewLookups())
+			look := hostcheck.NewLookups()
+			go look.Keep(context.Background())
+			s.hostChecks = newHostChecker(look)
 		}
 	})
 	jsonResponse(w, 200, s.hostChecks.Check(ctx, host))

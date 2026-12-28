@@ -17,25 +17,24 @@ const (
 	guardKeep    = 6 * time.Hour
 	guardRetry   = time.Minute // after a lookup that failed
 	guardEntries = 2000
-
-	guardLookup = 4 * time.Second // for one name
-	guardWait   = 6 * time.Second // for a host, which passes then
-
 	// guardLookups is how many lookups one sandbox has going on, so that it
 	// delays no other.
-	guardLookups = 16
+	guardLookups = 64
 )
 
 // guard checks the hosts that only the open network allows (ADR 0051): those
 // known for malware or phishing, and domains registered lately, are refused.
-// What cannot be looked up passes.
+// What was asked for and got no answer passes.
 type guard struct {
-	look interface {
-		Filter(ctx context.Context, domain string) string
-		Registered(ctx context.Context, domain string) (time.Time, error)
-	}
+	look  lookups
 	mu    sync.Mutex
 	known map[string]*verdict
+}
+
+// lookups have a time limit of their own.
+type lookups interface {
+	Filter(ctx context.Context, domain string) string
+	Registered(ctx context.Context, domain string) (time.Time, error)
 }
 
 type verdict struct {
@@ -44,8 +43,8 @@ type verdict struct {
 	until  time.Time
 }
 
-func newGuard() *guard {
-	return &guard{look: hostcheck.NewLookups(), known: map[string]*verdict{}}
+func newGuard(look lookups) *guard {
+	return &guard{look: look, known: map[string]*verdict{}}
 }
 
 // check is why host is refused, or "". slots are its sandbox's.
@@ -54,15 +53,10 @@ func (g *guard) check(ctx context.Context, slots chan struct{}, host string) (st
 	if domain == "" || !public {
 		return "the open network has only hosts of public domains; propose a rule for " + host, nil
 	}
-	limited, cancel := context.WithTimeout(ctx, guardWait)
-	defer cancel()
-	reason, err := g.ask(limited, slots, domain, true)
+	reason, err := g.ask(ctx, slots, domain, true)
 	if err == nil && reason == "" && host != domain {
 		// Someone else's on a shared domain, as *.github.io.
-		reason, err = g.ask(limited, slots, host, false)
-	}
-	if err != nil && ctx.Err() == nil {
-		return "", nil
+		reason, err = g.ask(ctx, slots, host, false)
 	}
 	return reason, err
 }
@@ -151,8 +145,7 @@ func (g *guard) drop(which func(*verdict) bool) {
 
 func (g *guard) lookUp(v *verdict, name string, registered bool) {
 	defer close(v.done)
-	ctx, cancel := context.WithTimeout(context.Background(), guardLookup)
-	defer cancel()
+	ctx := context.Background()
 	type date struct {
 		since time.Time
 		err   error

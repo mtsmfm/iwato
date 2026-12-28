@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -52,9 +52,8 @@ type Lookups struct {
 	client    *http.Client
 	dohURL    string
 	bootstrap string
-	mu        sync.Mutex
-	rdap      map[string]string // TLD → RDAP base URL
-	rdapUntil time.Time
+	tried     chan struct{}                     // closed after the first try to read it
+	rdap      atomic.Pointer[map[string]string] // TLD → RDAP base URL
 }
 
 func NewLookups() *Lookups {
@@ -62,6 +61,7 @@ func NewLookups() *Lookups {
 		client:    &http.Client{Timeout: lookupWait, CheckRedirect: checkRedirect},
 		dohURL:    "https://security.cloudflare-dns.com/dns-query",
 		bootstrap: "https://data.iana.org/rdap/dns.json",
+		tried:     make(chan struct{}),
 	}
 }
 
@@ -128,10 +128,16 @@ func dohVerdict(b []byte) string {
 // Registered is when domain was registered, ErrNoDate when its registry does
 // not say.
 func (n *Lookups) Registered(ctx context.Context, domain string) (time.Time, error) {
-	base, err := n.rdapBase(ctx, domain[strings.LastIndex(domain, ".")+1:])
-	if err != nil {
-		return time.Time{}, err
+	select {
+	case <-n.tried:
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
 	}
+	servers := n.rdap.Load()
+	if servers == nil {
+		return time.Time{}, errors.New("no list of RDAP servers")
+	}
+	base := (*servers)[domain[strings.LastIndex(domain, ".")+1:]]
 	if base == "" {
 		return time.Time{}, ErrNoDate
 	}
@@ -142,27 +148,28 @@ func (n *Lookups) Registered(ctx context.Context, domain string) (time.Time, err
 	return rdapRegistration(b)
 }
 
-// rdapBase is the RDAP server for a TLD from IANA's bootstrap file, read
-// once a day (after a failure, again after a minute).
-func (n *Lookups) rdapBase(ctx context.Context, tld string) (string, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if time.Now().After(n.rdapUntil) {
+// Keep reads IANA's list of RDAP servers once a day, and after a failure again
+// in a minute, until ctx ends. Registered waits for the first try.
+func (n *Lookups) Keep(ctx context.Context) {
+	for first := true; ; first = false {
+		again := time.Minute
 		b, err := n.get(ctx, n.bootstrap, "application/json")
-		var m map[string]string
 		if err == nil {
-			m, err = rdapBootstrap(b)
+			var m map[string]string
+			if m, err = rdapBootstrap(b); err == nil {
+				n.rdap.Store(&m)
+				again = 24 * time.Hour
+			}
 		}
-		if err != nil {
-			n.rdapUntil = time.Now().Add(time.Minute)
-		} else {
-			n.rdap, n.rdapUntil = m, time.Now().Add(24*time.Hour)
+		if first {
+			close(n.tried)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(again):
 		}
 	}
-	if n.rdap == nil {
-		return "", errors.New("no list of RDAP servers")
-	}
-	return n.rdap[tld], nil
 }
 
 // rdapBootstrap maps each TLD of IANA's DNS bootstrap file to its first

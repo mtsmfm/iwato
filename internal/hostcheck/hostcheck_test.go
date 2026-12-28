@@ -1,7 +1,14 @@
 package hostcheck
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -52,4 +59,54 @@ func TestRDAPRegistration(t *testing.T) {
 	if err != nil || m["net"] != "https://rdap.verisign.com/com/v1/" || m["top"] != "https://rdap.nic.top/" {
 		t.Fatal(m, err)
 	}
+}
+
+type answers func(*http.Request) (string, error)
+
+func (f answers) RoundTrip(r *http.Request) (*http.Response, error) {
+	b, err := f(r)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(b)), Request: r}, nil
+}
+
+// TestKeep: the list of RDAP servers is not a lookup's to fetch. It comes back
+// a minute after a failure, and an old one serves meanwhile.
+func TestKeep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var up atomic.Bool
+		var lists atomic.Int32
+		n := NewLookups()
+		n.client = &http.Client{Transport: answers(func(r *http.Request) (string, error) {
+			if r.URL.Host != "data.iana.org" {
+				return `{"events":[{"eventAction":"registration","eventDate":"2001-01-01"}]}`, nil
+			}
+			lists.Add(1)
+			time.Sleep(3 * time.Second)
+			if !up.Load() {
+				return "", errors.New("down")
+			}
+			return `{"services":[[["com"],["https://rdap.example.com/"]]]}`, nil
+		})}
+		ctx, cancel := context.WithCancel(t.Context())
+		go n.Keep(ctx)
+		if _, err := n.Registered(t.Context(), "a.com"); err == nil {
+			t.Error("a date without a list")
+		}
+		up.Store(true)
+		time.Sleep(time.Minute + 4*time.Second)
+		if d, err := n.Registered(t.Context(), "a.com"); err != nil || d.Year() != 2001 {
+			t.Error(d, err)
+		}
+		if _, err := n.Registered(t.Context(), "a.jp"); err != ErrNoDate {
+			t.Error(err)
+		}
+		up.Store(false)
+		time.Sleep(24*time.Hour + time.Minute)
+		if _, err := n.Registered(t.Context(), "a.com"); err != nil || lists.Load() < 3 {
+			t.Error("the old list is gone", err, lists.Load())
+		}
+		cancel()
+	})
 }
