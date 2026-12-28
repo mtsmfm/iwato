@@ -3966,8 +3966,9 @@
         }
         if (items.length > 10) box.append(element('p', 'panel-meta', t('policy.more', { count: items.length - 10 })));
         // A rule changes nothing for these reasons; the form takes no IPv6.
-        if (!items[0].host.includes(':') && !items.some((b) => /^(blocked_ip|unsupported_rule|protected_iwato_port|invalid_)/.test(b.reason))) {
-          const allow = button('button-start', t('policy.blocked.allow'), () => this.allowBlocked(items));
+        const curable = items.filter((b) => !b.host.includes(':') && !/^(blocked_ip|unsupported_rule|protected_iwato_port|invalid_)/.test(b.reason));
+        if (curable.length) {
+          const allow = button('button-start', t('policy.blocked.allow'), () => this.allowBlocked(curable));
           allow.setAttribute('aria-label', t('policy.blocked.allow.label', { where }));
           allow.disabled = off;
           box.append(allow);

@@ -130,7 +130,7 @@ func showBlocked(p *CurrentPolicy, since time.Time, blocked []netd.Blocked) []Bl
 			}
 			found := false
 			for i, r := range p.Rules {
-				if j := endpointFor(r, b.Host, port, b.Path); j >= 0 && r.Endpoints[j].Inspect != "" {
+				if j := endpointFor(r, b.Host, port, b.Path, hostMatches); j >= 0 && r.Endpoints[j].Inspect != "" {
 					e := &p.Rules[i].Endpoints[j]
 					if found = true; len(e.Denied) < maxObserved {
 						e.Denied = append(e.Denied, d)
@@ -140,7 +140,7 @@ func showBlocked(p *CurrentPolicy, since time.Time, blocked []netd.Blocked) []Bl
 			if found {
 				continue
 			}
-		} else if before && slices.ContainsFunc(p.Rules, func(r PolicyRuleView) bool { return endpointFor(r, b.Host, port, "") >= 0 }) {
+		} else if before && slices.ContainsFunc(p.Rules, func(r PolicyRuleView) bool { return endpointFor(r, b.Host, port, "", hostMatches) >= 0 }) {
 			continue // allowed since
 		}
 		rest = append(rest, BlockedRequest{Host: b.Host, Port: b.Port, Method: b.Method, Path: b.Path, Reason: b.Reason, Count: b.Count, Last: last})
