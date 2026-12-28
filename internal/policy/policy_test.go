@@ -1,0 +1,810 @@
+package policy
+
+import (
+	"encoding/base64"
+	"errors"
+	"maps"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestAllRepoPresetsAndProfilesCompileAndRoundTrip(t *testing.T) {
+	combined := map[string]Rule{}
+
+	presetFiles, err := filepath.Glob("../../presets/*.yaml")
+	if err != nil || len(presetFiles) == 0 {
+		t.Fatalf("glob presets/*.yaml: files=%v err=%v", presetFiles, err)
+	}
+	for _, path := range presetFiles {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, rules, err := ParsePresetYAML(raw, map[string]string{"repo": "owner/repo"})
+		if err != nil {
+			t.Fatalf("ParsePresetYAML(%s): %v", path, err)
+		}
+		if meta.ID == "" {
+			t.Fatalf("%s: empty preset id", path)
+		}
+		for k, r := range rules {
+			combined["preset_"+meta.ID+"_"+k] = r
+		}
+	}
+
+	provPresetFiles, err := filepath.Glob("../../presets/providers/*.yaml")
+	if err != nil || len(provPresetFiles) == 0 {
+		t.Fatalf("glob presets/providers/*.yaml: files=%v err=%v", provPresetFiles, err)
+	}
+	for _, path := range provPresetFiles {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, rules, err := ParsePresetYAML(raw, map[string]string{"provider": "my-prov"})
+		if err != nil {
+			t.Fatalf("ParsePresetYAML(%s): %v", path, err)
+		}
+		for k, r := range rules {
+			for i := range r.Endpoints {
+				r.Endpoints[i].CredentialBinding = &CredentialBinding{Provider: "my-prov"}
+			}
+			combined["prov_"+meta.ID+"_"+k] = r
+		}
+	}
+
+	profileFiles, err := filepath.Glob("../../profiles/*.yaml")
+	if err != nil || len(profileFiles) == 0 {
+		t.Fatalf("glob profiles/*.yaml: files=%v err=%v", profileFiles, err)
+	}
+	for _, path := range profileFiles {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prof, err := ParseProfileYAML(raw)
+		if err != nil {
+			t.Fatalf("ParseProfileYAML(%s): %v", path, err)
+		}
+		if prof.ID == "" || len(prof.Credentials) == 0 {
+			t.Fatalf("%s: invalid parsed profile %+v", path, prof)
+		}
+	}
+
+	snap, err := CompileSnapshot(combined, SnapshotOptions{Revision: 42})
+	if err != nil {
+		t.Fatalf("CompileSnapshot across %d repo rules: %v", len(combined), err)
+	}
+	if snap.Revision() != 42 {
+		t.Fatalf("Revision=%d, want 42", snap.Revision())
+	}
+
+	// Verify canonical YAML round-trip across all combined rules.
+	y1, err := EncodePolicyYAML(3, combined)
+	if err != nil {
+		t.Fatalf("EncodePolicyYAML(1): %v", err)
+	}
+	d1, err := ParsePolicyYAML(y1)
+	if err != nil {
+		t.Fatalf("ParsePolicyYAML(1): %v", err)
+	}
+	y2, err := EncodePolicyYAML(3, d1)
+	if err != nil {
+		t.Fatalf("EncodePolicyYAML(2): %v", err)
+	}
+	if string(y1) != string(y2) {
+		t.Fatalf("YAML round-trip not canonical")
+	}
+	d2, err := ParsePolicyYAML(y2)
+	if err != nil {
+		t.Fatalf("ParsePolicyYAML(2): %v", err)
+	}
+	if !reflect.DeepEqual(d1, d2) {
+		t.Fatal("decoded rules differed after second round-trip")
+	}
+}
+
+func TestNormalizeHostAndPathSecurity(t *testing.T) {
+	validHosts := []struct {
+		in     string
+		want   string
+		wantIP bool
+	}{
+		{"API.GitHub.com.", "api.github.com", false},
+		{"input-plane.us-east-1.modal.com", "input-plane.us-east-1.modal.com", false},
+		{"93.184.216.34", "93.184.216.34", true},
+		{"[2606:4700:4700::1111]", "2606:4700:4700::1111", true},
+	}
+	for _, tc := range validHosts {
+		got, isIP, _, err := NormalizeHost(tc.in)
+		if err != nil || got != tc.want || isIP != tc.wantIP {
+			t.Fatalf("NormalizeHost(%q) = (%q, %v, %v), want (%q, %v, nil)", tc.in, got, isIP, err, tc.want, tc.wantIP)
+		}
+	}
+
+	ambiguousOrBadHosts := []string{
+		"",
+		"0177.0.0.1",           // octal loopback
+		"0x7f.0.0.1",           // hex loopback
+		"0x7f000001",           // single-integer hex loopback
+		"2130706433",           // single-integer decimal loopback
+		"127.1",                // 2-part shorthand loopback
+		"93.184.55330",         // 3-part shorthand IPv4
+		"[fe80::1%eth0]",       // IPv6 zone ID
+		"api.github.com:443",   // unexpected port
+		"-bad.example.com",     // leading hyphen
+		"evil.com/path",        // path smuggled in host
+		"evil\x00.example.com", // NUL byte
+	}
+	for _, bad := range ambiguousOrBadHosts {
+		if got, _, _, err := NormalizeHost(bad); err == nil {
+			t.Fatalf("NormalizeHost(%q) unexpectedly succeeded as %q", bad, got)
+		}
+	}
+
+	for raw, want := range map[string][2]string{
+		"/%73ecret":        {"/secret", "/secret"},
+		"/a//b/./c":        {"/a/b/c", "/a/b/c"},
+		"/v1/../admin":     {"/admin", "/admin"},
+		"/v1/%2e%2e/admin": {"/admin", "/admin"},
+		"/v1/..;x/admin":   {"/admin", "/admin"},
+		"/a;v=1/b/":        {"/a/b/", "/a/b/"},
+		"/a%3Ab%20c":       {"/a:b%20c", "/a%3Ab%20c"},
+		"/@scope%2fpkg":    {"/@scope%2Fpkg", "/@scope%2Fpkg"},
+		"/v1/.":            {"/v1/", "/v1/"},
+	} {
+		if p, w, err := CanonicalizePath(raw); err != nil || p != want[0] || w != want[1] {
+			t.Errorf("CanonicalizePath(%q) = %q, %q, %v; want %q", raw, p, w, err, want)
+		}
+	}
+	for _, bad := range []string{"", "relative/path", "*", "/../x", "/a%2f..%2fb", "/v1/%5cadmin", "/v1/foo%00bar", "/v1/foo\nbar", "/a%zz", "/é"} {
+		if p, _, err := CanonicalizePath(bad); err == nil {
+			t.Errorf("CanonicalizePath(%q) = %q, want an error", bad, p)
+		}
+	}
+}
+
+func TestGlobMatchingHostPathAndNoBacktracking(t *testing.T) {
+	if !MatchHost("input-plane.*.modal.com", "input-plane.us-east.modal.com") {
+		t.Fatal("expected single-label * to match")
+	}
+	if MatchHost("input-plane.*.modal.com", "input-plane.a.b.modal.com") {
+		t.Fatal("single-label * must not cross DNS dots")
+	}
+	if !MatchHost("**.modal.com", "input-plane.a.b.modal.com") {
+		t.Fatal("** must cross DNS dots")
+	}
+	rule := func(p string) (PathMatcher, error) { return CompileRuleGlob(p, '/') }
+	value := func(p string) (PathMatcher, error) { return CompileRuleGlob(p, '.') }
+	for _, tc := range []struct {
+		compile     func(string) (PathMatcher, error)
+		pattern, in string
+		want        bool
+	}{
+		{rule, "/**/git-upload-pack", "/git-upload-pack", true},
+		{rule, "/**/git-upload-pack", "/o/r.git/git-upload-pack", true},
+		{rule, "/**/git-upload-pack", "/o/r.git/git-receive-pack", false},
+		{rule, "/repos/*", "/repos/a", true},
+		{rule, "/repos/*", "/repos/a/b", false},
+		{rule, "/repos/?", "/repos//", false},
+		{rule, "/a/**", "/a", false},
+		{rule, "/a/**", "/a/", true},
+		{rule, "/a**", "/abc", true},
+		{rule, "/a**", "/a/b", false},
+		{rule, "/a/**/b", "/ab", false},
+		{rule, "/api/[!p]*", "/api/view", true},
+		{rule, "/api/[!p]*", "/api/prompt", false},
+		{CompileEndpointPath, "/v2/mcp/**", "/v2/mcp", true},
+		{CompileEndpointPath, "/v2/mcp/**", "/v2/mcp/sse", true},
+		{CompileEndpointPath, "/v2/mcp/**", "/v2/mcp-other", false},
+		{CompileEndpointPath, "/repos/*", "/repos/a/b", true},
+		{value, "prod-*", "prod-a/b", true},
+		{value, "prod-*", "prod-a.b", false},
+		{value, "**", "a.b", true},
+	} {
+		m, err := tc.compile(tc.pattern)
+		if err != nil || m.Match(tc.in) != tc.want {
+			t.Errorf("%q on %q: want %v (err %v)", tc.pattern, tc.in, tc.want, err)
+		}
+	}
+	if _, err := rule("/{a,b}"); err == nil {
+		t.Error("a brace pattern must not be taken literally")
+	}
+	// Adversarial star pattern: O(M*N) DP completes instantly without exponential backtracking.
+	adv := strings.Repeat("a*", 20) + "z"
+	input := strings.Repeat("a", 200) + "y"
+	if m, err := CompileEndpointPath(adv); err != nil || m.Match(input) {
+		t.Fatal("adversarial non-matching glob matched")
+	}
+}
+
+func TestIPGuardSSRFAndIPv6Unwrapping(t *testing.T) {
+	forbidden := []netip.AddrPort{
+		netip.MustParseAddrPort("127.0.0.1:46464"),
+		netip.MustParseAddrPort("100.90.1.2:46464"),
+	}
+	blocked := []string{
+		"127.0.0.1",
+		"127.128.0.42",
+		"0.0.0.0",
+		"10.0.0.1",
+		"172.16.5.4",
+		"192.168.1.1",
+		"100.64.0.1",             // Tailscale / CGNAT
+		"100.100.100.200",        // Alibaba metadata
+		"169.254.169.254",        // AWS/GCP/Azure metadata
+		"::1",                    // IPv6 loopback
+		"::ffff:127.0.0.1",       // IPv4-mapped loopback
+		"::ffff:169.254.169.254", // IPv4-mapped metadata
+		"64:ff9b::10.0.0.1",      // NAT64 RFC 1918
+		"64:ff9b::a9fe:a9fe",     // NAT64 metadata
+		"2002:7f00:0001::1",      // 6to4 loopback (127.0.0.1)
+		"2001::1",                // Teredo
+		"fd7a:115c:a1e0::1",      // Tailscale ULA
+		"fd00:ec2::254",          // AWS IPv6 metadata
+		"fe80::1",                // IPv6 link-local
+	}
+	for _, s := range blocked {
+		ip := netip.MustParseAddr(s)
+		if IsPublicEgressIP(ip) {
+			t.Fatalf("IsPublicEgressIP(%s) = true, want false", s)
+		}
+		if err := CheckDestinationIP(ip, 443, nil, forbidden); err == nil {
+			t.Fatalf("CheckDestinationIP(%s) unexpectedly allowed", s)
+		}
+	}
+
+	for _, pub := range []string{"1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"} {
+		ip := netip.MustParseAddr(pub)
+		if !IsPublicEgressIP(ip) {
+			t.Fatalf("IsPublicEgressIP(%s) = false, want true", pub)
+		}
+		if err := CheckDestinationIP(ip, 443, nil, forbidden); err != nil {
+			t.Fatalf("CheckDestinationIP(%s) failed: %v", pub, err)
+		}
+	}
+
+	// Owner-authored explicit allowed_ips permits a private host EXCEPT on Iwato's own forbidden port.
+	explicit, err := ParseAllowedPrefixes([]string{"100.90.1.2/32", "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDestinationIP(netip.MustParseAddr("100.90.1.2"), 8080, explicit, forbidden); err != nil {
+		t.Fatalf("explicit tailnet port 8080 should pass: %v", err)
+	}
+	if err := CheckDestinationIP(netip.MustParseAddr("100.90.1.2"), 46464, explicit, forbidden); err == nil {
+		t.Fatal("Iwato's own forbidden port 46464 must stay blocked even with explicit allowed_ips")
+	}
+	if err := CheckDestinationIP(netip.MustParseAddr("127.0.0.2"), 46464, explicit, forbidden); err == nil {
+		t.Fatal("loopback Iwato port 46464 via alternate 127.0.0.2 must stay blocked")
+	}
+}
+
+func TestJurisdictionMultiProtocolAndOpenNetwork(t *testing.T) {
+	ghRaw, err := os.ReadFile("../../presets/providers/iwato-github.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ghRules, err := ParsePresetYAML(ghRaw, map[string]string{"provider": "gh-main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, r := range ghRules {
+		for i := range r.Endpoints {
+			r.Endpoints[i].CredentialBinding = &CredentialBinding{Provider: "gh-main"}
+		}
+		ghRules[k] = r
+	}
+
+	codexRaw, err := os.ReadFile("../../presets/providers/iwato-codex-subscription.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, codexRules, err := ParsePresetYAML(codexRaw, map[string]string{"provider": "codex-sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, r := range codexRules {
+		for i := range r.Endpoints {
+			r.Endpoints[i].CredentialBinding = &CredentialBinding{Provider: "codex-sub"}
+		}
+		codexRules[k] = r
+	}
+
+	npmRaw, err := os.ReadFile("../../presets/1-packages.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pkgRules, err := ParsePresetYAML(npmRaw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rules := map[string]Rule{
+		OpenNetworkRuleName: {
+			Name:     OpenNetworkRuleName,
+			Binaries: []Binary{{Path: "/**"}},
+			Endpoints: []Endpoint{{
+				Port:  80,
+				Ports: []uint32{80, 443},
+				TLS:   TLSModeSkip,
+			}},
+		},
+	}
+	maps.Copy(rules, ghRules)
+	maps.Copy(rules, codexRules)
+	maps.Copy(rules, pkgRules)
+
+	// Add an MCP server endpoint + a sibling REST endpoint on mcp.atlassian.com:443.
+	tr := true
+	rules["provider_atlassian"] = Rule{
+		Name:     "provider_atlassian",
+		Binaries: []Binary{{Path: "/**"}},
+		Endpoints: []Endpoint{
+			{
+				Host:              "mcp.atlassian.com",
+				Port:              443,
+				Ports:             []uint32{443},
+				Path:              "/v2/mcp/**",
+				Protocol:          "mcp",
+				Enforcement:       EnforcementEnforce,
+				CredentialBinding: &CredentialBinding{Provider: "atlassian"},
+				Mcp: &MCPOptions{
+					Versions:                DefaultPinnedMCPVersions,
+					StrictToolNames:         &tr,
+					AllowAllKnownMcpMethods: &tr,
+				},
+				Rules: []L7Rule{{
+					Allow: &L7Allow{
+						Method: "tools/call",
+						Params: map[string]QueryMatcher{"name": {Any: []string{"get_issue"}}},
+					},
+				}},
+			},
+			{
+				Host:        "mcp.atlassian.com",
+				Port:        443,
+				Ports:       []uint32{443},
+				Path:        "/files/**",
+				Protocol:    "rest",
+				Access:      AccessReadOnly,
+				Enforcement: EnforcementEnforce,
+			},
+		},
+	}
+
+	snap, err := CompileSnapshot(rules, SnapshotOptions{Revision: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Host-naming jurisdiction: registry.npmjs.org is named by 1-packages.yaml (read-only + advisory POSTs),
+	// so PUT/POST publish MUST be denied even though iwato_open_network is enabled!
+	npmPut := snap.EvaluateRequest(RequestInput{
+		Host:    "registry.npmjs.org",
+		Port:    443,
+		Method:  "PUT",
+		RawPath: "/my-malicious-package",
+	})
+	if npmPut.Allowed || !npmPut.HostOwned {
+		t.Fatalf("named host fell through to OpenNetwork on PUT: %+v", npmPut)
+	}
+	// Scoped npm package with %2f and HEAD matching GET must succeed anonymously (Explicit, BoundProvider="").
+	npmHead := snap.EvaluateRequest(RequestInput{
+		Host:    "registry.npmjs.org",
+		Port:    443,
+		Method:  "HEAD",
+		RawPath: "/@types%2fnode",
+	})
+	if !npmHead.Allowed || npmHead.CredentialMode != CredentialModeExplicit || npmHead.BoundProvider != "" {
+		t.Fatalf("scoped npm HEAD failed: %+v", npmHead)
+	}
+
+	// 2. Unowned public domain under OpenNetwork: allowed with CredentialModeForbidden + NeedsHostGuardCheck,
+	// while direct IP literal under OpenNetwork is denied!
+	openDec := snap.EvaluateRequest(RequestInput{
+		Host:    "news.ycombinator.com",
+		Port:    443,
+		Method:  "GET",
+		RawPath: "/",
+	})
+	if !openDec.Allowed || openDec.HostOwned || !openDec.NeedsHostGuardCheck || openDec.CredentialMode != CredentialModeForbidden {
+		t.Fatalf("unowned host under OpenNetwork: %+v", openDec)
+	}
+	ipDec := snap.EvaluateConnect(ConnectInput{Host: "1.1.1.1", Port: 443})
+	if ipDec.Allowed {
+		t.Fatalf("direct IP literal must be denied under OpenNetwork: %+v", ipDec)
+	}
+
+	// 3. GitHub: /repos GET allowed with BoundProvider="gh-main", git-receive-pack POST denied,
+	// /graphql query allowed, /graphql mutation denied, nested fragment & duplicate JSON key GraphQL smuggling denied!
+	ghGet := snap.EvaluateRequest(RequestInput{
+		Host:    "api.github.com",
+		Port:    443,
+		Method:  "GET",
+		RawPath: "/repos/mtsmfm/iwato",
+	})
+	if !ghGet.Allowed || ghGet.BoundProvider != "gh-main" {
+		t.Fatalf("GitHub GET: %+v", ghGet)
+	}
+	ghPush := snap.EvaluateRequest(RequestInput{
+		Host:    "github.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/mtsmfm/iwato.git/git-receive-pack",
+	})
+	if ghPush.Allowed {
+		t.Fatalf("unapproved git push should be denied: %+v", ghPush)
+	}
+	gqlHdr := http.Header{"Content-Type": []string{"application/json"}}
+	gqlQuery := snap.EvaluateRequest(RequestInput{
+		Host:    "api.github.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/graphql",
+		Headers: gqlHdr,
+		Body:    []byte(`{"query":"query { viewer { login } }"}`),
+	})
+	if !gqlQuery.Allowed || gqlQuery.Protocol != ProtoGraphQL || gqlQuery.BoundProvider != "gh-main" {
+		t.Fatalf("GitHub GraphQL query: %+v", gqlQuery)
+	}
+	gqlMut := snap.EvaluateRequest(RequestInput{
+		Host:    "api.github.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/graphql",
+		Headers: gqlHdr,
+		Body:    []byte(`{"query":"mutation { createIssue(input:{}) { clientMutationId } }"}`),
+	})
+	if gqlMut.Allowed {
+		t.Fatalf("GitHub GraphQL mutation must be denied under read-only: %+v", gqlMut)
+	}
+	gqlDupKey := snap.EvaluateRequest(RequestInput{
+		Host:    "api.github.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/graphql",
+		Headers: gqlHdr,
+		Body:    []byte(`{"query":"mutation { deleteIssue }","query":"query { viewer { login } }"}`),
+	})
+	if gqlDupKey.Allowed {
+		t.Fatalf("GraphQL duplicate JSON key smuggling must be denied: %+v", gqlDupKey)
+	}
+
+	// 4. Codex same-path WebSocket + HTTP POST fallback (ADR 0042):
+	wsUp := snap.EvaluateRequest(RequestInput{
+		Host:               "chatgpt.com",
+		Port:               443,
+		Method:             "GET",
+		RawPath:            "/backend-api/codex/responses",
+		IsWebSocketUpgrade: true,
+	})
+	if !wsUp.Allowed || wsUp.Protocol != ProtoWebSocket || wsUp.BoundProvider != "codex-sub" {
+		t.Fatalf("Codex WS upgrade: %+v", wsUp)
+	}
+	wsBin := snap.EvaluateRequest(RequestInput{
+		Host:             "chatgpt.com",
+		Port:             443,
+		Method:           "WEBSOCKET_BINARY",
+		RawPath:          "/backend-api/codex/responses",
+		IsWebSocketFrame: true,
+	})
+	if wsBin.Allowed {
+		t.Fatalf("Codex WS binary frame should be denied (only WEBSOCKET_TEXT allowed): %+v", wsBin)
+	}
+	httpFallback := snap.EvaluateRequest(RequestInput{
+		Host:    "chatgpt.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/backend-api/codex/responses",
+	})
+	if !httpFallback.Allowed || httpFallback.Protocol != ProtoREST || httpFallback.BoundProvider != "codex-sub" {
+		t.Fatalf("Codex HTTP POST fallback on same path: %+v", httpFallback)
+	}
+
+	// 5. MCP Streamable HTTP + sibling REST path (ADR 0038 / ADR 0045):
+	mcpAllowed := snap.EvaluateRequest(RequestInput{
+		Host:    "mcp.atlassian.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/v2/mcp",
+		Body:    []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_issue","arguments":{"id":"1"}}}`),
+	})
+	if !mcpAllowed.Allowed || mcpAllowed.Protocol != ProtoMCP || mcpAllowed.BoundProvider != "atlassian" {
+		t.Fatalf("MCP allowed tool get_issue: %+v", mcpAllowed)
+	}
+	mcpDenied := snap.EvaluateRequest(RequestInput{
+		Host:    "mcp.atlassian.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/v2/mcp",
+		Body:    []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_issue"}}`),
+	})
+	if mcpDenied.Allowed {
+		t.Fatalf("MCP unapproved tool delete_issue must be denied: %+v", mcpDenied)
+	}
+	mcpBatchMixed := snap.EvaluateRequest(RequestInput{
+		Host:    "mcp.atlassian.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/v2/mcp",
+		Body:    []byte(`[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_issue"}}]`),
+	})
+	if mcpBatchMixed.Allowed {
+		t.Fatalf("MCP batch containing a denied call must be denied: %+v", mcpBatchMixed)
+	}
+	mcpDupKey := snap.EvaluateRequest(RequestInput{
+		Host:    "mcp.atlassian.com",
+		Port:    443,
+		Method:  "POST",
+		RawPath: "/v2/mcp",
+		Body:    []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_issue"},"params":{"name":"get_issue"}}`),
+	})
+	if mcpDupKey.Allowed {
+		t.Fatalf("MCP duplicate JSON key smuggling must be denied: %+v", mcpDupKey)
+	}
+	mcpSiblingREST := snap.EvaluateRequest(RequestInput{
+		Host:    "mcp.atlassian.com",
+		Port:    443,
+		Method:  "GET",
+		RawPath: "/files/diagram.png",
+	})
+	if !mcpSiblingREST.Allowed || mcpSiblingREST.Protocol != ProtoREST || mcpSiblingREST.BoundProvider != "" {
+		t.Fatalf("sibling REST path on MCP host: %+v", mcpSiblingREST)
+	}
+}
+
+func TestSlotBasedCredentialSubstitution(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+
+	ghProfBytes, err := os.ReadFile("../../profiles/iwato-github.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghProf, err := ParseProfileYAML(ghProfBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b2ProfBytes, err := os.ReadFile("../../profiles/iwato-backblaze.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2Prof, err := ParseProfileYAML(b2ProfBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	comfyProfBytes, err := os.ReadFile("../../profiles/iwato-comfy-cloud.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comfyProf, err := ParseProfileYAML(comfyProfBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ct, envMap := BuildCredentialTable(key, []Attachment{
+		{
+			AttachmentID: "att-gh-1",
+			Provider:     "gh-personal",
+			Profile:      ghProf,
+			Secrets:      map[string]string{"token": "ghs_REAL_GITHUB_SECRET"},
+		},
+		{
+			AttachmentID: "att-b2-1",
+			Provider:     "b2-backup",
+			Profile:      b2Prof,
+			Secrets: map[string]string{
+				"key_id":          "005realKeyID",
+				"application_key": "K005realAppKey",
+			},
+		},
+		{
+			AttachmentID: "att-comfy-1",
+			Provider:     "comfy-main",
+			Profile:      comfyProf,
+			Secrets:      map[string]string{"api_key": "comfy_REAL_KEY"},
+		},
+	})
+
+	ghHandle := envMap["GH_TOKEN"]
+	if ghHandle == "" || envMap["GITHUB_TOKEN"] != ghHandle {
+		t.Fatalf("expected GH_TOKEN == GITHUB_TOKEN handle, got %v", envMap)
+	}
+	// Stable handle across rebuilds with same AttachmentID; rotates on new AttachmentID.
+	if DeriveHandle(key, "att-gh-1", "token") != ghHandle {
+		t.Fatal("DeriveHandle was not deterministic")
+	}
+	if DeriveHandle(key, "att-gh-rotated", "token") == ghHandle {
+		t.Fatal("DeriveHandle did not rotate when AttachmentID changed")
+	}
+
+	// 1. Valid Bearer substitution on BoundProvider="gh-personal", while handle inside LLM prompt body passes through unchanged!
+	hdr := http.Header{
+		"Authorization": []string{"Bearer " + ghHandle},
+		"X-Custom-Note": []string{ghHandle}, // undeclared header: must pass through unchanged
+	}
+	promptBody := []byte(`{"prompt":"Why did my token ` + ghHandle + ` appear in debug output?"}`)
+	_, outBody, err := ct.SubstituteRequest(RequestDecision{
+		Allowed:        true,
+		CredentialMode: CredentialModeExplicit,
+		BoundProvider:  "gh-personal",
+	}, hdr, "", promptBody)
+	if err != nil {
+		t.Fatalf("valid GitHub substitution failed: %v", err)
+	}
+	if got := hdr.Get("Authorization"); got != "Bearer ghs_REAL_GITHUB_SECRET" {
+		t.Fatalf("Authorization = %q", got)
+	}
+	if got := hdr.Get("X-Custom-Note"); got != ghHandle {
+		t.Fatalf("undeclared header was modified: %q", got)
+	}
+	if string(outBody) != string(promptBody) {
+		t.Fatalf("body without RequestBodyCredentialRewrite must pass through untouched: %s", string(outBody))
+	}
+
+	// 2. CredentialModeForbidden (e.g. OpenNetwork / RedirectGrant / GuardedRead) carrying a handle in Authorization MUST return ErrCredentialForbidden (403)!
+	forbHdr := http.Header{"Authorization": []string{"Bearer " + ghHandle}}
+	if _, _, err := ct.SubstituteRequest(RequestDecision{
+		Allowed:        true,
+		CredentialMode: CredentialModeForbidden,
+	}, forbHdr, "", nil); !errors.Is(err, ErrCredentialForbidden) {
+		t.Fatalf("expected ErrCredentialForbidden under CredentialModeForbidden, got %v", err)
+	}
+
+	// 3. Cross-provider exfiltration attempt (sending GitHub handle to comfy-main endpoint) MUST return ErrCredentialForbidden!
+	crossHdr := http.Header{"Authorization": []string{"Bearer " + ghHandle}}
+	if _, _, err := ct.SubstituteRequest(RequestDecision{
+		Allowed:        true,
+		CredentialMode: CredentialModeExplicit,
+		BoundProvider:  "comfy-main",
+	}, crossHdr, "", nil); !errors.Is(err, ErrCredentialForbidden) {
+		t.Fatalf("expected ErrCredentialForbidden on unbound provider handle, got %v", err)
+	}
+
+	// 4. Backblaze B2 Basic auth base64("handle1:handle2") -> base64("005realKeyID:K005realAppKey")!
+	rawBasic := base64.StdEncoding.EncodeToString([]byte(envMap["B2_APPLICATION_KEY_ID"] + ":" + envMap["B2_APPLICATION_KEY"]))
+	b2Hdr := http.Header{"Authorization": []string{"Basic " + rawBasic}}
+	if _, _, err := ct.SubstituteRequest(RequestDecision{
+		Allowed:        true,
+		CredentialMode: CredentialModeExplicit,
+		BoundProvider:  "b2-backup",
+	}, b2Hdr, "", nil); err != nil {
+		t.Fatalf("Backblaze Basic substitution failed: %v", err)
+	}
+	wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("005realKeyID:K005realAppKey"))
+	if b2Hdr.Get("Authorization") != wantBasic {
+		t.Fatalf("Backblaze Authorization = %q, want %q", b2Hdr.Get("Authorization"), wantBasic)
+	}
+
+	// 5. Comfy Cloud X-API-Key header + opted-in JSON body credential rewrite!
+	comfyHandle := envMap["COMFY_API_KEY"]
+	comfyHdr := http.Header{"X-Api-Key": []string{comfyHandle}}
+	comfyBody := []byte(`{"prompt":{"1":{}},"extra_data":{"api_key_comfy_org":"` + comfyHandle + `"}}`)
+	_, rewrittenBody, err := ct.SubstituteRequest(RequestDecision{
+		Allowed:                      true,
+		CredentialMode:               CredentialModeExplicit,
+		BoundProvider:                "comfy-main",
+		RequestBodyCredentialRewrite: true,
+	}, comfyHdr, "", comfyBody)
+	if err != nil {
+		t.Fatalf("Comfy substitution failed: %v", err)
+	}
+	if comfyHdr.Get("X-Api-Key") != "comfy_REAL_KEY" {
+		t.Fatalf("Comfy X-Api-Key = %q", comfyHdr.Get("X-Api-Key"))
+	}
+	if !strings.Contains(string(rewrittenBody), `"api_key_comfy_org":"comfy_REAL_KEY"`) {
+		t.Fatalf("Comfy JSON body not rewritten: %s", string(rewrittenBody))
+	}
+}
+
+// Requests that would slip past a rule if the policy read them differently from
+// the server behind it.
+func TestRulesCannotBeSidestepped(t *testing.T) {
+	rest := Endpoint{Host: "x.example", Port: 443, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessFull}
+	with := func(e Endpoint, f func(*Endpoint)) Endpoint { f(&e); return e }
+	denyQuery := with(rest, func(e *Endpoint) {
+		e.DenyRules = []L7DenyRule{{Method: "*", Path: "/**", Query: map[string]QueryMatcher{"a": {Any: []string{"bad*"}}}}}
+	})
+	denySecret := with(rest, func(e *Endpoint) { e.DenyRules = []L7DenyRule{{Method: "GET", Path: "/secret"}} })
+	denyAll := with(rest, func(e *Endpoint) { e.DenyRules = []L7DenyRule{{Method: "*", Path: "/**"}} })
+	oneLevel := with(rest, func(e *Endpoint) {
+		e.Access, e.Rules = AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "GET", Path: "/repos/*"}}}
+	})
+	gql := with(rest, func(e *Endpoint) { e.Protocol, e.Path, e.Access = "graphql", "/graphql", AccessReadOnly })
+	mcp := with(rest, func(e *Endpoint) {
+		e.Protocol, e.Path, e.Access = "mcp", "/mcp", AccessUnspecified
+		e.Rules = []L7Rule{{Allow: &L7Allow{Method: "tools/call", Params: map[string]QueryMatcher{"name": {Glob: "get_*"}}}}}
+	})
+	ws := with(rest, func(e *Endpoint) { e.Protocol = "websocket" })
+	wsQueryOnly := with(ws, func(e *Endpoint) {
+		e.Access, e.Rules = AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "WEBSOCKET_TEXT", OperationType: "query"}}}
+	})
+
+	get := func(path, query string) RequestInput {
+		return RequestInput{Method: "GET", RawPath: path, RawQuery: query}
+	}
+	post := func(path, query, body string) RequestInput {
+		return RequestInput{Method: "POST", RawPath: path, RawQuery: query, Body: []byte(body)}
+	}
+	for _, tc := range []struct {
+		name string
+		eps  []Endpoint
+		in   RequestInput
+		want bool
+	}{
+		{"deny query: other value", []Endpoint{denyQuery}, get("/", "a=ok"), true},
+		{"deny query: one of two values", []Endpoint{denyQuery}, get("/", "a=bad1&a=ok"), false},
+		{"deny query: unparsable", []Endpoint{denyQuery}, get("/", "a=bad1&%zz"), false},
+		{"deny GET takes HEAD", []Endpoint{denySecret}, RequestInput{Method: "HEAD", RawPath: "/secret"}, false},
+		{"deny path: encoded", []Endpoint{denySecret}, get("/%73ecret", ""), false},
+		{"deny path: double slash", []Endpoint{denySecret}, get("//secret", ""), false},
+		{"deny path: params", []Endpoint{denySecret}, get("/secret;x", ""), false},
+		{"allow * is one segment", []Endpoint{oneLevel}, get("/repos/a/b", ""), false},
+		{"REST deny covers GraphQL", []Endpoint{denyAll, gql}, get("/graphql", "query=%7Ba%7D"), false},
+		{"REST deny covers WebSocket", []Endpoint{denyAll, ws}, RequestInput{Method: "GET", RawPath: "/ws", IsWebSocketUpgrade: true}, false},
+		{"GraphQL conditions do not allow a WebSocket frame", []Endpoint{wsQueryOnly}, RequestInput{Method: "WEBSOCKET_TEXT", RawPath: "/", IsWebSocketFrame: true}, false},
+		{"GraphQL query", []Endpoint{gql}, post("/graphql", "", `{"query":"{a}","operationName":null}`), true},
+		{"GraphQL key alias", []Endpoint{gql}, post("/graphql", "", `{"Query":"mutation{a}","query":"{a}"}`), false},
+		{"GraphQL in URL and body", []Endpoint{gql}, post("/graphql", "query=mutation%7Ba%7D", `{"query":"{a}"}`), false},
+		{"GraphQL twice in URL", []Endpoint{gql}, get("/graphql", "query=%7Ba%7D&query=%7Bb%7D"), false},
+		{"MCP tool", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a"}}`), true},
+		{"MCP params alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a","Name":"delete_a"}}`), false},
+		{"MCP method alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}`), false},
+	} {
+		snap, err := CompileSnapshot(map[string]Rule{"r": {Endpoints: tc.eps}}, SnapshotOptions{})
+		if err != nil {
+			t.Fatal(tc.name, err)
+		}
+		tc.in.Host, tc.in.Port = "x.example", 443
+		if got := snap.EvaluateRequest(tc.in); got.Allowed != tc.want {
+			t.Errorf("%s: allowed = %v (%s), want %v", tc.name, got.Allowed, got.Reason, tc.want)
+		}
+	}
+}
+
+func TestHostlessIPRule(t *testing.T) {
+	snap, err := CompileSnapshot(map[string]Rule{"lan": {Endpoints: []Endpoint{{Port: 8080, Protocol: "rest", Enforcement: EnforcementEnforce, Access: AccessReadOnly, AllowedIPs: []string{"192.168.1.5"}}}}}, SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]bool{"192.168.1.5": true, "192.168.1.6": false} {
+		c := snap.EvaluateConnect(ConnectInput{Host: ip, Port: 8080})
+		r := snap.EvaluateRequest(RequestInput{Host: ip, Port: 8080, Method: "GET", RawPath: "/"})
+		if c.Allowed != want || r.Allowed != want || r.CredentialMode != CredentialModeForbidden {
+			t.Errorf("%s: connect %+v, request %+v, want %v", ip, c, r, want)
+		}
+	}
+}
+
+func TestCredentialHeaderForms(t *testing.T) {
+	prof := &Profile{Credentials: []ProfileCredential{{Name: "token", EnvVars: []string{"T"}, AuthStyle: "bearer", HeaderName: "authorization"}}}
+	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
+	dec := RequestDecision{CredentialMode: CredentialModeExplicit, BoundProvider: "gh"}
+	for _, secret := range []string{"REAL", ""} {
+		ct, env := BuildCredentialTable([]byte("k"), []Attachment{{AttachmentID: "a", Provider: "gh", Profile: prof, Secrets: map[string]string{"token": secret}}})
+		h := env["T"]
+		for in, want := range map[string]string{
+			"Bearer " + h:                "Bearer REAL",
+			"token " + h:                 "token REAL",
+			h:                            "REAL",
+			basic("x-access-token:" + h): basic("x-access-token:REAL"),
+		} {
+			hdr := http.Header{"Authorization": {in}}
+			_, _, err := ct.SubstituteRequest(dec, hdr, "", nil)
+			if secret == "" {
+				if !errors.Is(err, ErrCredentialMissing) {
+					t.Errorf("%q without a value: err = %v", in, err)
+				}
+			} else if err != nil || hdr.Get("Authorization") != want {
+				t.Errorf("%q became %q (%v), want %q", in, hdr.Get("Authorization"), err, want)
+			}
+		}
+	}
+}
