@@ -43,6 +43,9 @@ func TestTakeOver(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(old, "gateway-tls"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := n.takeOver(t.Context()); err == nil || len(w.names("container")) != 3 {
+		t.Error("taken over without the providers:", err)
+	}
 	list := `[{"Name":"gh","Profile":"iwato-github","Config":{"a":"b"},"CreatedAt":"2026-01-02T03:04:05Z"},{"Name":"mine","Profile":"iwato-claude-for-mine"}]`
 	if err := os.WriteFile(filepath.Join(dir, providerListFile), []byte(list), 0o600); err != nil {
 		t.Fatal(err)

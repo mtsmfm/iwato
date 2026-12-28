@@ -13,12 +13,14 @@ import (
 	"strings"
 )
 
+func (n *Native) openShellDir() string { return filepath.Join(filepath.Dir(n.dir), "openshell") }
+
 // takeOver replaces OpenShell, which earlier versions of Iwato ran the sandboxes
 // with (ADR 0052): its containers go, and with them what the sandboxes had
 // outside their homes. The homes, the policies and the settings stay. OpenShell's
 // folder is there until all of it is done.
 func (n *Native) takeOver(ctx context.Context) error {
-	old := filepath.Join(filepath.Dir(n.dir), "openshell")
+	old := n.openShellDir()
 	if _, err := os.Stat(old); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -40,8 +42,10 @@ func (n *Native) takeOver(ctx context.Context) error {
 func (n *Native) takeProviders() error {
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(n.dir), providerListFile))
 	if errors.Is(err, os.ErrNotExist) {
-		noticef("the providers of the earlier Iwato are not known: add them again")
-		return nil
+		dir := filepath.Dir(n.dir)
+		return errCodeEn("takeover_no_providers", map[string]any{"file": providerListFile, "folder": dir},
+			"更新の前に、OpenShell を使う最後の版の Iwato を 1 回起動してください。プロバイダーの一覧を "+dir+" の "+providerListFile+" に書き出します (プロバイダーを引き継がないなら、中身が [] のこのファイルを作ってください)",
+			"first start the last version of Iwato that uses OpenShell once: it writes the list of the providers to "+providerListFile+" in "+dir+" (to go on without the providers, make this file with [] in it)", nil)
 	}
 	var list []ProviderInfo
 	if err == nil {

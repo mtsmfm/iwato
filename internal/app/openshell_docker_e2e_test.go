@@ -129,10 +129,24 @@ func TestDockerE2E(t *testing.T) {
 func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir string, w Sandbox) {
 	real := newSandbox("real")
 	real.Providers = []string{"gh"}
-	if out, err := exec.CommandContext(ctx, e.exe, "image", "pull", "--quiet", sandboxImage()).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	if err := e.EnsureImage(ctx, dir, func(ImageState) {}); err != nil {
+		t.Fatal(err)
 	}
 	n := NewNative(e, dir, func() []Sandbox { return []Sandbox{w, real} }, nil)
+	bin := t.TempDir()
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin+"/", "iwato/cmd/iwato-init", "iwato/cmd/iwato-netd")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	rt := n.rt.(*native.Runtime)
+	for name, to := range map[string]*[]byte{"iwato-init": &rt.InitBinary, "iwato-netd": &rt.NetdBinary} {
+		b, err := os.ReadFile(filepath.Join(bin, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		*to = b
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()

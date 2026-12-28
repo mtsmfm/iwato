@@ -59,10 +59,10 @@ func (r Runtime) Collect(ctx context.Context, run Runner, used []string) error {
 const adoptWait = time.Hour
 
 // Adopt gives the user uid what the owner of the volume's folder has in it. No
-// container may be using it.
-func (r Runtime) Adopt(ctx context.Context, run Runner, volume string, uid int) error {
+// container may be using it. options are for the container.
+func (r Runtime) Adopt(ctx context.Context, run Runner, volume string, uid int, options ...string) error {
 	const dir = "/adopt"
-	return r.runOnce(ctx, run, volume+"-adopt", []string{"--mount", "type=volume,source=" + volume + ",target=" + dir}, adoptWait, "adopt", dir, strconv.Itoa(uid))
+	return r.runOnce(ctx, run, volume+"-adopt", append(options, "--mount", "type=volume,source="+volume+",target="+dir), adoptWait, "adopt", dir, strconv.Itoa(uid))
 }
 
 // runOnce runs the binary as root in a container of its own, without a

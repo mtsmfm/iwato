@@ -40,7 +40,7 @@ func (r *Runtime) RemoveAll(ctx context.Context) error {
 	r.changing.Lock()
 	defer r.changing.Unlock()
 	var errs []error
-	for _, role := range []string{roleBox, roleNetd} {
+	for _, role := range []string{roleBox, roleNetd, roleAdopt} {
 		all, err := r.containers(ctx, role)
 		errs = append(errs, err)
 		for _, c := range all {

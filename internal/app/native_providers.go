@@ -64,6 +64,32 @@ func (k *kept) attachments(id identity) []netd.AttachmentState {
 	return out
 }
 
+// composed are the rules netd enforces: the policy's, and one for each attached
+// provider whose profile (the owner's) names destinations.
+func (k *kept) composed(rules map[string]policy.Rule, id identity) map[string]policy.Rule {
+	out := maps.Clone(rules)
+	for _, name := range slices.Sorted(maps.Keys(id.Attached)) {
+		prof, _ := profileByID(k.Providers[name].Profile)
+		if !prof.Custom {
+			continue
+		}
+		p, err := policy.ParseProfileYAML(prof.yaml)
+		if err != nil {
+			log.Printf("the provider profile %s: %v", prof.ID, err)
+			continue
+		}
+		r := policy.Rule{Name: freeRuleName(out, providerRuleName(name)), Endpoints: p.Endpoints, Binaries: []policy.Binary{{Path: everyProgram}}}
+		for i := range r.Endpoints {
+			r.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: name}
+		}
+		if out == nil {
+			out = map[string]policy.Rule{}
+		}
+		out[r.Name] = r
+	}
+	return out
+}
+
 // env are the variables the sandbox's programs get: handles of its providers'
 // credentials.
 func (k *kept) env(id identity) map[string]string {

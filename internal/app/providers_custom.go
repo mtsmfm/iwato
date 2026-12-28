@@ -247,13 +247,13 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 	// An updated profile changes where its providers' credentials go: the
 	// policies of the sandboxes they are attached to are not to change
 	// meanwhile (policy_lock.go; providerMu is held already).
+	var users []string
 	if prt, ok := s.rt.(providerRuntime); ok {
 		list, attached, err := s.providerState(ctx, prt)
 		if err != nil {
 			fail(w, 409, safeCLIError(err))
 			return
 		}
-		var users []string
 		for _, sb := range s.sandboxList() {
 			if slices.ContainsFunc(list, func(x ProviderInfo) bool { return x.Profile == m.Id && slices.Contains(attached[sb.Name], x.Name) }) {
 				users = append(users, sb.Name)
@@ -280,6 +280,9 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 	if n, ok := s.rt.(*Native); ok {
 		if err := n.Sync(ctx, true); err != nil {
 			log.Printf("the provider profile %s is applied later: %v", m.Id, english(err))
+		}
+		for _, name := range users {
+			n.giveEnv(ctx, name)
 		}
 	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "id": m.Id, "file": file})

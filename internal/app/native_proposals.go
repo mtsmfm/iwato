@@ -107,11 +107,16 @@ func (n *Native) Proposals(ctx context.Context, w Sandbox) (ProposalView, error)
 	}
 	slices.SortStableFunc(v.Pending, func(a, b PendingProposal) int { return cmp.Compare(a.CreatedAt, b.CreatedAt) })
 	slices.SortStableFunc(v.Rejected, func(a, b RejectedProposal) int { return cmp.Compare(b.DecidedAt, a.DecidedAt) })
-	v.Policy = policyView(p.status(), p.rules)
-	v.Policy.base, v.Policy.effective = p.rules, p.rules
+	k, err := n.rec.get()
+	if err != nil {
+		return v, err
+	}
+	rules := k.composed(p.rules, k.Sandboxes[w.Name])
+	v.Policy = policyView(p.status(), rules)
+	v.Policy.base, v.Policy.effective = p.rules, rules
 	v.Unlinked = linkChunks(v.Policy, chunks)
 	v.Blocked = showBlocked(v.Policy, p.at, blocked)
-	v.Dropped = droppedParts(p.rules)
+	v.Dropped = droppedParts(rules)
 	return v, nil
 }
 

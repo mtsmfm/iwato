@@ -274,15 +274,16 @@ func (n *Native) state(changed *storedPolicy, k *kept) (*netd.State, error) {
 				return nil, fmt.Errorf("the policy of %s: %w", name, err)
 			}
 		}
-		text, err := encodeStorePolicy(&policy.SandboxPolicy{NetworkPolicies: p.rules})
-		if err != nil {
-			return nil, err
-		}
 		id := k.Sandboxes[name]
 		if id.ID == "" {
 			id = ids[name]
 		}
-		s.Sandboxes = append(s.Sandboxes, netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: p.rules, PolicyYAML: string(text), Attachments: k.attachments(id)})
+		rules := k.composed(p.rules, id)
+		text, err := encodeStorePolicy(&policy.SandboxPolicy{NetworkPolicies: rules})
+		if err != nil {
+			return nil, err
+		}
+		s.Sandboxes = append(s.Sandboxes, netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: rules, PolicyYAML: string(text), Attachments: k.attachments(id)})
 	}
 	return s, nil
 }

@@ -118,7 +118,10 @@ func (m buildMeta) check(tag string) error {
 		}
 	}
 	for name, d := range m.Images {
-		if (name != "iwato-gateway" && name != "iwato-sandbox") || !imageIDPattern.MatchString(d) {
+		if name == "iwato-gateway" {
+			return errors.New("iwato-build.json: a build with OpenShell, which cannot use this version's homes")
+		}
+		if name != "iwato-sandbox" || !imageIDPattern.MatchString(d) {
 			return fmt.Errorf("iwato-build.json: bad image %q", name)
 		}
 	}

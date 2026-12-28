@@ -25,6 +25,7 @@ const (
 	ownerLabel = "iwato.owner"
 	roleNetd   = "netd"
 	roleBox    = "sandbox"
+	roleAdopt  = "adopt"
 	nameLabel  = "iwato.sandbox"
 )
 
@@ -72,6 +73,16 @@ func (r *Runtime) Install(ctx context.Context) error {
 			return err
 		}
 	}
+	// One that an Iwato left when it ended holds a home.
+	left, err := r.containers(ctx, roleAdopt)
+	if err != nil {
+		return err
+	}
+	for _, c := range left {
+		if err := r.remove(ctx, c.ID); err != nil {
+			return err
+		}
+	}
 	return r.runtime().Install(ctx, r.Run)
 }
 
@@ -82,7 +93,7 @@ func (r *Runtime) runtime() runtimeinstall.Runtime {
 // Adopt gives the user uid what the owner of a volume has in it, before a sandbox
 // of that user starts with it.
 func (r *Runtime) Adopt(ctx context.Context, volume string, uid int) error {
-	return r.runtime().Adopt(ctx, r.Run, volume, uid)
+	return r.runtime().Adopt(ctx, r.Run, volume, uid, "--label", ownerLabel+"="+r.Owner, "--label", RoleLabel+"="+roleAdopt)
 }
 
 // ensureVolume makes a volume of ours, or checks that it is.
