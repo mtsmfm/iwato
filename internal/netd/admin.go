@@ -42,6 +42,8 @@ type SandboxState struct {
 	Secret   string                 `json:"secret"`
 	Revision uint64                 `json:"revision"` // of the policy
 	Rules    map[string]policy.Rule `json:"rules"`
+	// PolicyYAML is the policy as the sandbox's agents read it.
+	PolicyYAML string `json:"policy_yaml,omitempty"`
 	// The CA of sandboxinit.Config and its key, in PEM. Without them nothing is
 	// inspected, and what needs to be is refused.
 	CA    string `json:"ca,omitempty"`
@@ -54,10 +56,12 @@ type SandboxState struct {
 // admin` exec: JSON values, an answer to each request in order. A request asks
 // for one thing at most.
 type Request struct {
-	Set     *State `json:"set,omitempty"`
-	Grant   *Grant `json:"grant,omitempty"`   // to keep refreshed from now on
-	Refresh string `json:"refresh,omitempty"` // the ID of one to refresh at once
-	Forget  string `json:"forget,omitempty"`  // the ID of one to delete
+	Set     *State    `json:"set,omitempty"`
+	Grant   *Grant    `json:"grant,omitempty"`   // to keep refreshed from now on
+	Refresh string    `json:"refresh,omitempty"` // the ID of one to refresh at once
+	Forget  string    `json:"forget,omitempty"`  // the ID of one to delete
+	Asked   string    `json:"asked,omitempty"`   // the ID of the sandbox whose proposals to answer
+	Decide  *Decision `json:"decide,omitempty"`
 }
 
 type Answer struct {
@@ -66,7 +70,13 @@ type Answer struct {
 	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
 	Connections map[string]int              `json:"connections"` // open, by sandbox
 	Grants      map[string]GrantStatus      `json:"grants,omitempty"`
-	// KeepsGrants: this netd takes Grant, Refresh and Forget. A new one does once
+	// Waiting are the proposals the owner has not decided, by sandbox, and
+	// Proposals and Blocked those of the sandbox asked for.
+	Waiting   map[string]int `json:"waiting,omitempty"`
+	Proposals []Proposal     `json:"proposals,omitempty"`
+	Blocked   []Blocked      `json:"blocked,omitempty"`
+	// KeepsGrants: this netd takes Grant, Refresh, Forget and Decide, and new
+	// proposals. A new one does once
 	// the one before it was told to stop.
 	KeepsGrants bool `json:"keeps_grants"`
 }
@@ -125,7 +135,7 @@ func (a *admin) apply(s State) error {
 		if len(d) > 0 {
 			dropped[b.ID] = d
 		}
-		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p}
+		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p, PolicyYAML: b.PolicyYAML}
 		if b.CA != "" {
 			var err error
 			if box.ca, err = newAuthority(b.CA, b.CAKey); err != nil {
@@ -151,6 +161,7 @@ func (a *admin) apply(s State) error {
 	for id := range a.ids {
 		if !ids[id] {
 			a.server.Remove(id)
+			a.server.advisor.remove(id)
 		}
 	}
 	for _, b := range boxes {
@@ -162,7 +173,7 @@ func (a *admin) apply(s State) error {
 
 func (a *admin) do(q Request) error {
 	n := 0
-	for _, is := range []bool{q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != ""} {
+	for _, is := range []bool{q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != "", q.Asked != "", q.Decide != nil} {
 		if is {
 			n++
 		}
@@ -178,6 +189,8 @@ func (a *admin) do(q Request) error {
 		return a.grants.refresh(q.Refresh, true)
 	case q.Forget != "":
 		return a.grants.forget(q.Forget)
+	case q.Decide != nil:
+		return a.server.advisor.decide(*q.Decide)
 	}
 	return nil
 }
@@ -186,6 +199,15 @@ func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner()}
+	r.Waiting = map[string]int{}
+	for id := range a.ids {
+		ps, _, _ := a.server.advisor.proposals(id)
+		for _, p := range ps {
+			if p.Status == pending {
+				r.Waiting[id]++
+			}
+		}
+	}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -216,7 +238,14 @@ func (a *admin) serve(ln net.Listener) {
 					_ = out.Encode(a.answer(err))
 					return
 				}
-				if out.Encode(a.answer(a.do(q))) != nil {
+				r := a.answer(a.do(q))
+				if q.Asked != "" && r.Error == "" {
+					if r.Proposals, _, err = a.server.advisor.proposals(q.Asked); err != nil {
+						r.Error = err.Error()
+					}
+					r.Blocked = a.server.advisor.denials(q.Asked)
+				}
+				if out.Encode(r) != nil {
 					return
 				}
 			}
