@@ -21,6 +21,15 @@
 //	'L' list: the daemon answers 'l' and closes
 //	'K' kill: JSON Kill; the daemon answers 'k' (or 'e') once it ended
 //
+// and only to a native runtime's daemon (ServeListener):
+//
+//	'S' sftp: the daemon answers 'R' (or 'e'); SFTP bytes follow (CapSFTPStream)
+//	'D' dial: JSON Forward; the daemon answers 'R' (or 'e'); the port's bytes
+//	    follow (CapForward)
+//	'V' env: JSON Env; the daemon answers 'R' (or 'e') and closes (CapEnv)
+//
+// The client sends nothing after 'S' or 'D' until 'R' (OpenStream).
+//
 // On an open connection, from Iwato:
 //
 //	'i' input: bytes for the terminal
@@ -80,6 +89,10 @@ const (
 	CapStatus = "status"
 	// CapProgram: 'p' messages, and the hello's Program.
 	CapProgram = "program"
+	// CapSFTPStream, CapForward and CapEnv: 'S', 'D' and 'V' (ServeListener).
+	CapSFTPStream = "sftp-stream"
+	CapForward    = "forward"
+	CapEnv        = "env"
 )
 
 // Capabilities are this daemon's.
@@ -119,6 +132,10 @@ const (
 	KindCwd     byte = 'w'
 	KindGone    byte = 'g'
 	KindProgram byte = 'p'
+	KindSFTP    byte = 'S'
+	KindDial    byte = 'D'
+	KindEnv     byte = 'V'
+	KindReady   byte = 'R'
 )
 
 // Path is where the sandbox image carries iwato-entrypoint (root's, 0555;
@@ -184,6 +201,7 @@ const (
 	ErrInvalid     = "invalid"     // a bad request
 	ErrStart       = "start"       // the command did not start
 	ErrUnavailable = "unavailable" // (the CLI's) the daemon cannot be reached
+	ErrRefused     = "refused"     // nothing answers on the port, or it is reserved
 )
 
 // Error is a refused request.
@@ -197,6 +215,37 @@ func (e *Error) Error() string { return e.Message }
 // Kill names the terminal to end.
 type Kill struct {
 	Name string `json:"name"`
+}
+
+// Forward names the port of the sandbox's loopback to connect to.
+type Forward struct {
+	Port uint16 `json:"port"`
+}
+
+// Env is every variable Iwato sets, replacing the ones it set before: new
+// terminals get them, and shells that read the env file (EnvScript).
+type Env struct {
+	Vars map[string]string `json:"vars"`
+}
+
+// OpenStream sends an 'S', 'D' or 'V' request and waits for its answer. After
+// it, rw carries the stream's bytes.
+func OpenStream(rw io.ReadWriter, kind byte, v any) error {
+	if err := WriteJSON(rw, kind, v); err != nil {
+		return err
+	}
+	k, p, err := ReadMessage(rw)
+	if err != nil {
+		return err
+	}
+	if k == KindReady {
+		return nil
+	}
+	e := &Error{}
+	if k != KindError || json.Unmarshal(p, e) != nil {
+		return errors.New("termd: unexpected answer")
+	}
+	return e
 }
 
 // Terminal is one running terminal in a List.
