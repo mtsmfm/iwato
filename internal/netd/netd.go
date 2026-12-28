@@ -267,13 +267,15 @@ func (s *Server) enter(id string) (leave func(), ok bool) {
 
 // connected notes the address a request goes to, and ends it when the policy
 // does not permit that (any more).
-func (s *Server) connected(id string, f *inflight, ip netip.Addr) {
+func (s *Server) connected(id string, f *inflight, ip netip.Addr) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f.ip = ip
 	if b := s.boxes[id]; b == nil || !f.allowed(b.Policy) {
 		f.cancel(errRevoked)
+		return false
 	}
+	return true
 }
 
 // begin decides a request and, when allowed, registers it for Set until done.

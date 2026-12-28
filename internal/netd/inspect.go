@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpguts"
@@ -131,6 +132,16 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(w, r, http.StatusForbidden, "method_not_allowed")
 		return
 	}
+	body := &upload{Reader: r.Body}
+	body.ended.Store(r.ContentLength == 0)
+	r.Body = body
+	// With full duplex net/http closes the connection after an answer amid an
+	// upload without saying so.
+	last := func(h http.Header) {
+		if r.ProtoMajor == 1 && !body.ended.Load() {
+			h.Set("Connection", "close")
+		}
+	}
 	if limit := p.BodyLimit(in); limit > 0 { // the server gets nothing before it
 		b, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		if err != nil {
@@ -166,8 +177,14 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header()["Content-Type"], w.Header()["Date"] = nil, nil
 	_ = http.NewResponseController(w).EnableFullDuplex() // servers may answer amid an upload
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) {
-		if a, ok := c.Conn.RemoteAddr().(*net.TCPAddr); ok {
-			i.s.connected(i.box, f, a.AddrPort().Addr().Unmap())
+		a, ok := c.Conn.RemoteAddr().(*net.TCPAddr)
+		if !ok || i.s.connected(i.box, f, a.AddrPort().Addr().Unmap()) {
+			return
+		}
+		// Over HTTP/1 net/http would still send the request. HTTP/2 does not,
+		// and has others' on the connection.
+		if t, ok := c.Conn.(*tls.Conn); !ok || t.ConnectionState().NegotiatedProtocol != "h2" {
+			c.Conn.Close()
 		}
 	}})
 	proxy := httputil.ReverseProxy{
@@ -187,6 +204,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			last(w.Header())
 			var refused *netproto.Reply
 			if errors.As(unlessRevoked(ctx, err), &refused) && refused.Code == netproto.CodeDenied {
 				refuseRequest(w, r, http.StatusForbidden, refused.Message)
@@ -202,7 +220,9 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					p := i.s.policy(i.box)
 					return p != nil && p.EvaluateRequest(in).Allowed
 				}}
+				return nil
 			}
+			last(res.Header)
 			return nil
 		},
 	}
@@ -240,6 +260,24 @@ func (i *inspection) upstream(p *policy.Snapshot, d policy.RequestDecision) http
 	}
 	return t
 }
+
+// upload is a request's body that knows whether it was read to its end.
+type upload struct {
+	io.Reader
+	ended atomic.Bool
+}
+
+func (u *upload) Read(p []byte) (int, error) {
+	n, err := u.Reader.Read(p)
+	if err == io.EOF {
+		u.ended.Store(true)
+	}
+	return n, err
+}
+
+// Close leaves it to net/http, which sends the answer first: closing waits for
+// the rest of the body.
+func (u *upload) Close() error { return nil }
 
 // reached is a connection to an address the policy permitted.
 type reached struct {

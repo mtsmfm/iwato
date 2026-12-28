@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,6 +374,64 @@ func TestInspectGrant(t *testing.T) {
 	set(rest("/lan/**", policy.AccessReadOnly))
 	if _, err := res.Body.Read(make([]byte, 1)); err == nil || err == io.EOF {
 		t.Error("a request to an address that is not granted any more:", err)
+	}
+}
+
+// TestInspectRevokeWhileDialing: a request whose address grant goes while it
+// connects is not sent.
+func TestInspectRevokeWhileDialing(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		granted := rest("/lan/**", policy.AccessFull)
+		granted.AllowedIPs = []string{"10.0.0.0/8"}
+		var got atomic.Int32
+		s, c, set := inspected(t, h2, func(http.ResponseWriter, *http.Request) { got.Add(1) }, granted)
+		s.resolve = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		dial := s.dial
+		s.dial = func(ctx context.Context, a netip.AddrPort) (*net.TCPConn, error) {
+			set(rest("/lan/**", policy.AccessFull))
+			return dial(ctx, a)
+		}
+		if status, answer, _, _ := do(t, c, "POST", "https://a.example/lan/x", "{}"); status == 200 {
+			t.Errorf("h2=%v: %d %s", h2, status, answer)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got.Load() != 0 {
+			t.Errorf("h2=%v: the server got the request", h2)
+		}
+	}
+}
+
+// TestInspectEarlyAnswer: an answer amid an upload says that the connection
+// closes, any other keeps it.
+func TestInspectEarlyAnswer(t *testing.T) {
+	_, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/early" {
+			_ = http.NewResponseController(w).EnableFullDuplex() // or it waits for the rest first
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+	}, rest("/**", policy.AccessFull))
+	for path, want := range map[string]bool{"/early": true, "/whole": false} {
+		r, w := io.Pipe()
+		q, _ := http.NewRequest("POST", "https://a.example"+path, r)
+		go func() {
+			_, _ = w.Write([]byte("begin"))
+			if !want {
+				w.Close()
+			}
+		}()
+		res, err := c.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		w.Close()
+		if res.Close != want {
+			t.Errorf("%s: %d, close %v", path, res.StatusCode, res.Close)
+		}
 	}
 }
 
