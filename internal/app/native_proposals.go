@@ -37,6 +37,9 @@ func (n *Native) asked(ctx context.Context, w Sandbox) ([]policy.Chunk, []netd.B
 	}
 	var chunks []policy.Chunk
 	for _, p := range a.Proposals {
+		if isProviderRule(p.Name) { // no name of a stored rule
+			p.Name = "proposed" + p.Name
+		}
 		rule := cloneRule(p.Rule)
 		rule.Name = p.Name
 		chunks = append(chunks, policy.Chunk{ID: p.ID, Status: p.Status, RuleName: p.Name, ProposedRule: &rule, Rationale: p.Intent, CreatedAt: p.CreatedAt, DecidedAt: p.DecidedAt, RejectionReason: p.Reason})
@@ -106,20 +109,22 @@ func (n *Native) Proposals(ctx context.Context, w Sandbox) (ProposalView, error)
 	v.Policy = policyView(p.status(), p.rules)
 	v.Policy.base, v.Policy.effective = p.rules, p.rules
 	v.Unlinked = linkChunks(v.Policy, chunks)
-	v.Blocked = showBlocked(v.Policy, blocked)
+	v.Blocked = showBlocked(v.Policy, p.at, blocked)
 	v.Dropped = droppedParts(p.rules)
 	return v, nil
 }
 
 // showBlocked puts the refused requests on the endpoints they went to, and
-// returns the others. Those that would pass now are left out.
-func showBlocked(p *CurrentPolicy, blocked []netd.Blocked) []BlockedRequest {
+// returns the others. Those from before the policy (since) that would pass now
+// are left out.
+func showBlocked(p *CurrentPolicy, since time.Time, blocked []netd.Blocked) []BlockedRequest {
 	var rest []BlockedRequest
 	for _, b := range blocked {
 		port, last := uint32(b.Port), b.Last.UnixMilli()
+		before := b.Last.Before(since.Add(2 * time.Second)) // a commit's time has whole seconds
 		if b.Method != "" {
 			d := ObservedRequest{Method: b.Method, Path: b.Path, Count: b.Count, Last: last, Reason: b.Reason}
-			if allowedNow(p, b.Host, port, d) {
+			if before && allowedNow(p, b.Host, port, d) {
 				continue
 			}
 			found := false
@@ -134,7 +139,7 @@ func showBlocked(p *CurrentPolicy, blocked []netd.Blocked) []BlockedRequest {
 			if found {
 				continue
 			}
-		} else if slices.ContainsFunc(p.Rules, func(r PolicyRuleView) bool { return endpointFor(r, b.Host, port, "") >= 0 }) {
+		} else if before && slices.ContainsFunc(p.Rules, func(r PolicyRuleView) bool { return endpointFor(r, b.Host, port, "") >= 0 }) {
 			continue // allowed since
 		}
 		rest = append(rest, BlockedRequest{Host: b.Host, Port: b.Port, Method: b.Method, Path: b.Path, Reason: b.Reason, Count: b.Count, Last: last})
@@ -169,7 +174,7 @@ func (n *Native) providersOf(ctx context.Context, w Sandbox) ([]ProviderInfo, []
 func (n *Native) DecideProposal(ctx context.Context, w Sandbox, action, request, digest string, scope *ProposalScope) (PolicyChange, error) {
 	switch action {
 	case "approve":
-		b, err := n.ApproveProposals(ctx, w, []ProposalApproval{{ID: request, Digest: digest, Scope: scope}}, nil)
+		b, err := n.approve(ctx, w, []ProposalApproval{{ID: request, Digest: digest, Scope: scope}}, nil, true)
 		if err != nil {
 			return PolicyChange{}, err
 		}
@@ -201,6 +206,11 @@ func (n *Native) DecideProposal(ctx context.Context, w Sandbox, action, request,
 // ApproveProposals adds a rule for each proposal, as one version of the policy.
 // One that cannot be approved is skipped.
 func (n *Native) ApproveProposals(ctx context.Context, w Sandbox, items []ProposalApproval, check approvalCheck) (ApprovalBatch, error) {
+	return n.approve(ctx, w, items, check, false)
+}
+
+// approve takes a rejected proposal only when rejected is set.
+func (n *Native) approve(ctx context.Context, w Sandbox, items []ProposalApproval, check approvalCheck, rejected bool) (ApprovalBatch, error) {
 	out := ApprovalBatch{Skipped: []ProposalSkip{}}
 	chunks, _, err := n.asked(ctx, w)
 	if err != nil {
@@ -212,7 +222,7 @@ func (n *Native) ApproveProposals(ctx context.Context, w Sandbox, items []Propos
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(decisions, func(d netd.Decision) bool { return d.ID == c.ID }) {
+		if c.Status == "rejected" && !rejected || slices.ContainsFunc(decisions, func(d netd.Decision) bool { return d.ID == c.ID }) {
 			return errCode("request_decided", nil, "この依頼は決定済みです")
 		}
 		scope, err := shownScope(*c.ProposedRule, it.Scope)
@@ -339,8 +349,8 @@ func (n *Native) UndoProposal(ctx context.Context, w Sandbox, request string, re
 			return nil, errCode("proposal_rule_exists", nil, "この提案の規則はあります。「取り消す」を使ってください")
 		case !restore && !there:
 			return nil, errCode("proposal_rule_missing", nil, "この提案の規則がありません。「規則を戻して取り消す」を使ってください")
-		case restore:
-			return nil, errNoChange
+		case restore || slices.ContainsFunc(chunks, func(o policy.Chunk) bool { return o.ID != c.ID && o.Status == "approved" && o.RuleName == c.RuleName }):
+			return nil, errNoChange // another one's too
 		}
 		rules := cloneRules(cur.rules)
 		delete(rules, c.RuleName)

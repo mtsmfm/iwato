@@ -348,7 +348,12 @@ func (s *Server) approveMany(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	for _, c := range batch.Changes {
 		approved = append(approved, map[string]string{"id": c.Request, "rule": c.Rule})
 	}
-	if e != nil && len(batch.Changes) > 0 {
+	var coded *codedError
+	if untold := errors.As(e, &coded) && coded.code == "approval_untold"; untold {
+		for _, c := range batch.Changes {
+			s.recordPolicyChange(sb.Name, c)
+		}
+	} else if e != nil && len(batch.Changes) > 0 {
 		detail := safeCLIError(e)
 		failCodeWith(w, 409, "approve_many_apply_failed", map[string]any{"count": len(batch.Changes), "detail": detail}, detail, map[string]any{"approved": approved, "skipped": batch.Skipped})
 		return
@@ -927,17 +932,17 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, parts []st
 		s.files.Forget(sb.Name)
 	}
 	s.ingress.forget(sb.Name)
-	if st, ok := s.rt.(policyStoreRuntime); ok {
-		if e := st.ForgetPolicyStore(sb.Name); e != nil {
-			log.Printf("sandbox %s: could not delete its policy history: %v", sb.Name, e)
-		}
-	}
 	s.mu.Lock()
 	delete(s.policyChanges, sb.Name)
 	s.mu.Unlock()
 	if e := s.forgetSandbox(sb.Name); e != nil {
 		failCode(w, 500, "delete_unlisted", map[string]any{"detail": e.Error()}, "サンドボックスは削除しましたが、設定から外せませんでした: "+e.Error())
 		return
+	}
+	if st, ok := s.rt.(policyStoreRuntime); ok {
+		if e := st.ForgetPolicyStore(sb.Name); e != nil {
+			log.Printf("sandbox %s: could not delete its policy history: %v", sb.Name, e)
+		}
 	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }

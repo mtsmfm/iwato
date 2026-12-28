@@ -85,6 +85,9 @@ func (n *Native) changeNoted(ctx context.Context, w Sandbox, note *PolicyNote, c
 	old := rulesKey(cur.rules)
 	rules, err := change(cur)
 	if errors.Is(err, errNoChange) || err == nil && cur.version > 0 && rulesKey(rules) == old {
+		if n.behind {
+			return cur.version, n.send(ctx, nil)
+		}
 		return cur.version, nil
 	}
 	if err != nil {
@@ -109,11 +112,18 @@ func (n *Native) changeNoted(ctx context.Context, w Sandbox, note *PolicyNote, c
 	return next.version, nil
 }
 
-// edit is changePolicy for a change of the rules alone.
+// edit is changePolicy for a provider's rules, which may not make two providers'
+// credentials meet.
 func (n *Native) edit(ctx context.Context, w Sandbox, kind, message string, change func(map[string]policy.Rule) (map[string]policy.Rule, error)) (PolicyChange, error) {
 	note := noteOf(ctx, message)
 	note.Kind = cmp.Or(kind, note.Kind)
-	v, err := n.changePolicy(ctx, w, note, func(cur *storedPolicy) (map[string]policy.Rule, error) { return change(cloneRules(cur.rules)) })
+	v, err := n.changePolicy(ctx, w, note, func(cur *storedPolicy) (map[string]policy.Rule, error) {
+		rules, err := change(cloneRules(cur.rules))
+		if err != nil {
+			return nil, err
+		}
+		return rules, ambiguityError(newAmbiguities(cur.rules, rules))
+	})
 	return PolicyChange{Kind: cmp.Or(kind, "edit"), Version: v, At: time.Now().Unix()}, err
 }
 
@@ -143,6 +153,9 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 	change := PolicyChange{Kind: "edit", Host: edit.Host, At: time.Now().Unix()}
 	var err error
 	change.Version, err = n.changePolicy(ctx, w, noteOf(ctx, "Edit the policy"), func(cur *storedPolicy) (map[string]policy.Rule, error) {
+		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "add" && !forEveryProgram(r) {
+			edit.Rule = freeRuleName(cur.rules, edit.Rule) // its other endpoints stay closed
+		}
 		ops, err := edit.operations(cur.rules, cur.rules)
 		if err != nil {
 			return nil, err
@@ -213,9 +226,14 @@ func (n *Native) PolicyCommitDiff(_ context.Context, w Sandbox, sha string) (Pol
 	return policyCommitDiff(n.store, w, sha)
 }
 
-// ForgetPolicyStore is called when the sandbox was deleted.
+// ForgetPolicyStore is called when the sandbox has left the configuration.
 func (n *Native) ForgetPolicyStore(name string) error {
-	return errors.Join(n.store.remove(name), n.ids.forget(name))
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	n.behind = true
+	return errors.Join(n.store.remove(name), n.ids.forget(name), n.send(ctx, nil))
 }
 
 func (n *Native) PolicyStore(_ context.Context, w Sandbox) (PolicyStoreState, error) {
@@ -325,6 +343,10 @@ type DroppedPart struct {
 	Blocked bool   `json:"blocked,omitempty"`
 }
 
+func forEveryProgram(r policy.Rule) bool {
+	return slices.ContainsFunc(r.Binaries, func(b policy.Binary) bool { return b.Path == everyProgram || b.Path == "**" })
+}
+
 func droppedParts(rules map[string]policy.Rule) []DroppedPart {
 	var out []DroppedPart
 	_, dropped := policy.CompileSnapshot(rules, policy.SnapshotOptions{})
@@ -337,7 +359,7 @@ func droppedParts(rules map[string]policy.Rule) []DroppedPart {
 	}
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[name]
-		if len(r.Endpoints) > 0 && !slices.ContainsFunc(r.Binaries, func(b policy.Binary) bool { return b.Path == everyProgram || b.Path == "**" }) {
+		if len(r.Endpoints) > 0 && !forEveryProgram(r) {
 			out = append(out, DroppedPart{Rule: name, Reason: "a rule for some programs only is not supported"})
 		}
 	}

@@ -54,7 +54,7 @@ type identity struct {
 	Secret string `json:"secret"`
 	CA     string `json:"ca"`
 	CAKey  string `json:"ca_key"`
-	UID    int    `json:"uid"` // its user's, of no other sandbox
+	UID    int    `json:"uid"` // its user's, of no other sandbox; kept after a deletion, as its home can be
 }
 
 // firstUID is the first sandbox's.
@@ -128,15 +128,19 @@ func (i *identities) of(name string) (identity, error) {
 	if err != nil {
 		return identity{}, err
 	}
-	if id, ok := k.Sandboxes[name]; ok {
+	id := k.Sandboxes[name]
+	if id.ID != "" {
 		return id, nil
 	}
-	id := identity{ID: strings.ToLower(rand.Text()), Secret: rand.Text(), UID: firstUID}
+	id.ID, id.Secret = strings.ToLower(rand.Text()), rand.Text()
 	if id.CA, id.CAKey, err = native.NewCA(); err != nil {
 		return identity{}, err
 	}
-	for _, x := range k.Sandboxes {
-		id.UID = max(id.UID, x.UID+1)
+	if id.UID == 0 {
+		id.UID = firstUID
+		for _, x := range k.Sandboxes {
+			id.UID = max(id.UID, x.UID+1)
+		}
 	}
 	next := &keptIdentities{HandleKey: k.HandleKey, Sandboxes: maps.Clone(k.Sandboxes)}
 	next.Sandboxes[name] = id
@@ -150,11 +154,8 @@ func (i *identities) forget(name string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := k.Sandboxes[name]; !ok {
-		return nil
-	}
 	next := &keptIdentities{HandleKey: k.HandleKey, Sandboxes: maps.Clone(k.Sandboxes)}
-	delete(next.Sandboxes, name)
+	next.Sandboxes[name] = identity{UID: k.Sandboxes[name].UID}
 	return i.save(next)
 }
 

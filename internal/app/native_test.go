@@ -115,6 +115,17 @@ func TestNativePolicy(t *testing.T) {
 		t.Error("a rule that netd cannot apply:", b)
 	}
 
+	// A rule for some programs is not opened by an addition to it.
+	if c, err := n.EditPolicy(ctx, newSandbox("other"), PolicyEdit{Op: "add", Rule: "x", Host: "x.example", Ports: []uint32{443}}); err != nil || c.Rule != "x" {
+		t.Error(c, err)
+	}
+	if _, err := n.ReplacePolicyRules(ctx, newSandbox("other"), 1, map[string]policy.Rule{"x": storeRule("closed.example")}); err != nil {
+		t.Error(err)
+	}
+	if c, err := n.EditPolicy(ctx, newSandbox("other"), PolicyEdit{Op: "add", Rule: "x", Host: "x.example", Ports: []uint32{443}}); err != nil || c.Rule != "x_2" || forEveryProgram(f.rules(t, n, "other")["x"]) {
+		t.Error(c, err)
+	}
+
 	// What netd does not take is no version.
 	f.fail = errors.New("no netd")
 	if _, err := n.EditPolicy(ctx, w, PolicyEdit{Op: "remove", Rule: "a"}); err == nil {
@@ -123,6 +134,12 @@ func TestNativePolicy(t *testing.T) {
 	f.fail = nil
 	version(2, "a", "b")
 	sets := f.sets
+	if _, err := n.RemoveProvider(ctx, w, "none"); err != nil || f.sets != sets+1 {
+		t.Error("netd is not told by a change of nothing:", err)
+	}
+	f.fail = errors.New("no netd")
+	_, _ = n.EditPolicy(ctx, w, PolicyEdit{Op: "remove", Rule: "a"})
+	f.fail, sets = nil, f.sets
 	if err := n.Sync(ctx, false); err != nil || f.sets != sets+1 {
 		t.Error("netd may have the failed one:", err)
 	}
@@ -170,8 +187,8 @@ func TestNativePolicy(t *testing.T) {
 	if err := n.ForgetPolicyStore("dev"); err != nil {
 		t.Error(err)
 	}
-	if x, _ := n.ids.of("dev"); x.ID == id.ID {
-		t.Error("a deleted sandbox's identity is used again")
+	if x, _ := n.ids.of("dev"); x.ID == id.ID || x.UID != id.UID {
+		t.Errorf("a deleted sandbox made again: %+v", x)
 	}
 	if rules, _ := n.PolicyRules(ctx, w); rules != nil {
 		t.Error("a deleted sandbox's policy is left")
@@ -247,18 +264,44 @@ func TestNativeProposals(t *testing.T) {
 	if c, err := n.DecideProposal(ctx, w, "approve", v.Pending[0].ID, v.Pending[0].Digest, nil); err != nil || c.Rule != "api" || len(f.rules(t, n, "dev")) != 1 {
 		t.Error(c, err, f.rules(t, n, "dev"))
 	}
-	// A rejected one can be approved after all.
+	// A rejected one can be approved after all, but not with others from an old page.
+	if b, err := n.ApproveProposals(ctx, w, []ProposalApproval{{ID: v.Rejected[0].ID, Digest: v.Rejected[0].Digest}}, nil); err != nil || len(b.Changes) != 0 {
+		t.Error("approved a rejected one with others:", err)
+	}
 	if c, err := n.DecideProposal(ctx, w, "approve", v.Rejected[0].ID, v.Rejected[0].Digest, nil); err != nil || c.Rule != "bad" {
 		t.Error(c, err)
 	}
 
+	// The rule of two proposals goes with the last of them.
+	f.propose("p4", "bad", "bad.example", "/**")
+	f.propose("p5", "_provider_x", "odd.example", "/**")
+	for range 2 {
+		p := view().Pending
+		if _, err := n.DecideProposal(ctx, w, "approve", p[len(p)-1].ID, p[len(p)-1].Digest, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules = f.rules(t, n, "dev")
+	if _, ok := rules["proposed_provider_x"]; !ok || len(rules) != 3 {
+		t.Errorf("%+v", rules)
+	}
+	for _, left := range []int{3, 2} {
+		p := view().Policy.Rules
+		i := slices.IndexFunc(p, func(r PolicyRuleView) bool { return r.Name == "bad" })
+		if _, err := n.UndoProposal(ctx, w, p[i].Chunks[0].ID, false); err != nil || len(f.rules(t, n, "dev")) != left {
+			t.Error(left, err, f.rules(t, n, "dev"))
+		}
+	}
+
+	old := time.Now().Add(-time.Hour)
 	f.blocked = []netd.Blocked{
 		{Host: "api.example", Port: 443, Method: "POST", Path: "/v1/x", Count: 2, Last: time.Now(), Reason: "no rule"},
-		{Host: "api.example", Port: 443, Method: "GET", Path: "/v1/x", Count: 1, Last: time.Now()}, // allowed since
-		{Host: "api.example", Port: 443, Count: 1, Last: time.Now()},                               // so is this
+		{Host: "api.example", Port: 443, Method: "GET", Path: "/v1/x", Count: 1, Last: old}, // allowed since
+		{Host: "api.example", Port: 443, Count: 1, Last: old},                               // so is this
+		{Host: "api.example", Port: 443, Count: 1, Last: time.Now().Add(time.Hour), Reason: "blocked_ip"},
 		{Host: "new.example", Port: 443, Count: 1, Last: time.Now(), Reason: "no rule"}}
 	v = view()
-	if len(v.Blocked) != 1 || v.Blocked[0].Host != "new.example" {
+	if len(v.Blocked) != 2 || v.Blocked[0].Reason != "blocked_ip" || v.Blocked[1].Host != "new.example" {
 		t.Errorf("%+v", v.Blocked)
 	}
 	if d := v.Policy.Rules[0].Endpoints[0].Denied; len(d) != 1 || d[0].Method != "POST" || d[0].Count != 2 {
