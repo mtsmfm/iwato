@@ -16,6 +16,8 @@ import (
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+
+	"iwato/internal/netd"
 )
 
 // fakeRevision is one version of a fake sandbox's network policy.
@@ -706,7 +708,51 @@ func (d *Fake) Proposals(ctx context.Context, w Sandbox) (ProposalView, error) {
 	if !d.created(w) {
 		return ProposalView{Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}, errCode("sandbox_missing", nil, "サンドボックスがありません")
 	}
-	return d.openShell().Proposals(ctx, w)
+	v, err := d.openShell().Proposals(ctx, w)
+	if err == nil && v.Policy != nil {
+		d.mu.Lock()
+		blocked := slices.Clone(d.blocked[w.Name])
+		d.mu.Unlock()
+		v.Blocked = showBlocked(v.Policy, time.Now(), blocked)
+		for _, p := range droppedParts(v.Policy.base) {
+			if p.Rule == fakeOldRule {
+				v.Dropped = append(v.Dropped, p)
+			}
+		}
+	}
+	return v, err
+}
+
+// fakeOldRule is for one program only, which the native runtime does not know
+// (the fake terminal's oldrule).
+const fakeOldRule = "old_downloads"
+
+func (d *Fake) fakeOldRule(ctx context.Context, sandbox string) string {
+	rule := v1.NetworkPolicyRule{Name: fakeOldRule, Binaries: policyBinaries("/usr/bin/wget"), Endpoints: []v1.PolicyNetworkEndpoint{l4Endpoint("downloads.example.com", 443)}}
+	if err := d.ApplyPolicyOps(ctx, Sandbox{Name: sandbox}, []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: rule.Name, Rule: rule}}}); err != nil {
+		return "oldrule: " + err.Error()
+	}
+	return "added " + rule.Name
+}
+
+// fakeBlock has the native runtime refuse a request (the fake terminal's block
+// HOST [METHOD PATH]).
+func (d *Fake) fakeBlock(sandbox, line string) string {
+	f := strings.Fields(line)
+	if len(f) != 1 && len(f) != 3 {
+		return "block HOST [METHOD PATH]"
+	}
+	b := netd.Blocked{Host: f[0], Port: 443, Reason: "no_matching_rule", Count: 1, First: time.Now(), Last: time.Now()}
+	if len(f) == 3 {
+		b.Method, b.Path = f[1], f[2]
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.blocked == nil {
+		d.blocked = map[string][]netd.Blocked{}
+	}
+	d.blocked[sandbox] = append([]netd.Blocked{b}, d.blocked[sandbox]...)
+	return "blocked " + f[0]
 }
 
 func (d *Fake) PendingProposals(ctx context.Context, w Sandbox) ([]PendingProposal, error) {

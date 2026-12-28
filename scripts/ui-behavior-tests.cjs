@@ -460,10 +460,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
       env.setProposalHandler((path) => path.endsWith('/approve') ? response({ok: true}) : path.endsWith('/preview') ? response(preview) : response({...proposalItem, pending: [], rejected: [item], ...more}));
       if (more.host) env.setHostHandler(more.host);
       await readPolicy(env);
-      find(env.policy().children[1].children[3], '承認する').click(); await flush(); await runTimers(env);
+      find(env.policy().children[1].children[5], '承認する').click(); await flush(); await runTimers(env);
       return env;
     };
-    const opened = (env) => nodes(env.policy().children[1].children[3]).find((n) => n.className === 'review-detail');
+    const opened = (env) => nodes(env.policy().children[1].children[5]).find((n) => n.className === 'review-detail');
     const gw = await openRejected(rejectedProposal, {hostGateways: ['host.docker.internal'], listenPort: 17600});
     assert.match(texts(opened(gw)), /host\.docker\.internal は Iwato が動くマシンのループバックに届きます/);
     assert.match(texts(opened(gw)), /ポート 17600 は Iwato 自身のポートです/); assert.match(texts(opened(gw)), /検査せずに許可します \(L4\)/);
@@ -481,7 +481,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     // Closed: the list's button again, nothing sent.
     const closed = await openRejected(fine);
     find(opened(closed), '閉じる').click(); await flush();
-    assert.equal(opened(closed), undefined); assert(find(closed.policy().children[1].children[3], '承認する')); assert.equal(mutations(closed).length, 0);
+    assert.equal(opened(closed), undefined); assert(find(closed.policy().children[1].children[5], '承認する')); assert.equal(mutations(closed).length, 0);
     // The credential it would carry is a checkbox, as for a pending one, and an endpoint left uninspected next to an inspected one still goes as proposed.
     const mixed = {...fine, endpoints: [fine.endpoints[0], {host: 'y.example', ports: [443]}]};
     const tok = await openRejected(mixed, {}, {yaml: 'allow_x:\n  endpoints: []\n', attach: [{provider: 'gh', host: 'x.example', path: '/a'}]});
@@ -550,7 +550,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     : path.endsWith('/policy/store') ? response(drifted ? {state: 'drift', version: 7, head: {sha: shaA}, drift: driftDetails} : {state: 'synced', version: 3})
     : /\/policy\/[a-z-]+$/.test(path) || path.endsWith('/revert') || path.endsWith('/import') || path.endsWith('/overwrite') ? response({ok: true}) : response(drifted ? {...withPolicy, policy: {...withPolicy.policy, version: 7}} : withPolicy));
   await readPolicy(pol);
-  const current = pol.policy().children[1].children[2];
+  const current = pol.policy().children[1].children[4];
   const listed = texts(current);
   for (const want of ['版 3 · サンドボックスへの反映待ち', 'git', '/usr/bin/git', 'github.com:443 · 検査 (遮断)', 'GET /o/r.git/**', 'すべて /o/r.git/info/**', '拒否: DELETE /** (すべて)', '解決先 IP を 100.64.0.0/10 に限定 (内部アドレスも許可)', 'api.example.com:443,8443 · 検査 (監査 · すべて通す)', '読み取りだけ', 'example.com:80 · すべてのメソッドとパス']) assert(listed.split('\n').includes(want), want + ' in\n' + listed);
   // The last of a kind goes with its endpoint or rule: no × for it.
@@ -562,13 +562,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     // The filter hides the rules without every word, across renders.
     const header = pol.policy().children[0];
     const filter = nodes(header).find((n) => n.className === 'text-input policy-filter'); assert.equal(filter.parent.hidden, false, 'shown with rules');
-    const shownRules = () => pol.policy().children[1].children[2].children.filter((n) => n.dataset.rule && !n.hidden).map((n) => n.dataset.rule);
+    const shownRules = () => pol.policy().children[1].children[4].children.filter((n) => n.dataset.rule && !n.hidden).map((n) => n.dataset.rule);
     const count = () => nodes(header).find((n) => n.className === 'panel-meta policy-filter-count').textContent;
     filter.value = 'EXAMPLE.com:80'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api']); assert.equal(count(), '1 件');
     filter.value = 'github delete'; filter.listeners.input(); assert.deepEqual(shownRules(), ['git'], 'a deny rule and the host');
     filter.value = 'パッケージ'; filter.listeners.input(); assert.deepEqual(shownRules(), ['api'], 'the preset\'s name');
     filter.value = 'zzz'; filter.listeners.input(); assert.deepEqual(shownRules(), []); assert.equal(count(), '合う規則はありません');
-    const gitRow = () => pol.policy().children[1].children[2].children.find((n) => n.dataset.rule === 'git'); const row = gitRow();
+    const gitRow = () => pol.policy().children[1].children[4].children.find((n) => n.dataset.rule === 'git'); const row = gitRow();
     drifted = true; await readPolicy(pol); drifted = false; await readPolicy(pol);
     assert.notEqual(gitRow(), row, 'rendered again'); assert.deepEqual(shownRules(), [], 'kept by a render');
     assert(nodes(pol.policy().children[0]).includes(filter), 'the filter stays in the header: typing goes on');
@@ -577,13 +577,13 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('a preset\'s rule names it, and the filter narrows the rules by name, host, path and preset');
   const posted = (op) => pol.requests.filter((r) => r.path === '/api/sandboxes/api/policy/' + op);
   find(current, '規則「git」を外す').click(); await flush(); assert.equal(posted('remove').length, 0, 'removing asks first');
-  pol.setConfirm(true); find(pol.policy().children[1].children[2], '規則「git」を外す').click(); await flush();
+  pol.setConfirm(true); find(pol.policy().children[1].children[4], '規則「git」を外す').click(); await flush();
   assert.deepEqual(JSON.parse(posted('remove')[0].body), {rule: 'git'}); assert.equal(posted('remove')[0].headers['X-CSRF-Token'], 'csrf123');
-  find(pol.policy().children[1].children[2], 'GET /o/r.git/** を外す').click(); await flush();
+  find(pol.policy().children[1].children[4], 'GET /o/r.git/** を外す').click(); await flush();
   assert.deepEqual(JSON.parse(posted('remove-allow')[0].body), {rule: 'git', host: 'github.com', ports: [443], rules: [{method: 'GET', path: '/o/r.git/**'}]});
-  find(pol.policy().children[1].children[2], '宛先 api.example.com:443,8443 を外す').click(); await flush();
+  find(pol.policy().children[1].children[4], '宛先 api.example.com:443,8443 を外す').click(); await flush();
   assert.deepEqual(JSON.parse(posted('remove-endpoint')[0].body), {rule: 'api', host: 'api.example.com', ports: [443, 8443]});
-  find(pol.policy().children[1].children[2], 'プログラム /usr/bin/wget を外す').click(); await flush();
+  find(pol.policy().children[1].children[4], 'プログラム /usr/bin/wget を外す').click(); await flush();
   assert.deepEqual(JSON.parse(posted('remove-binary')[0].body), {rule: 'api', binary: '/usr/bin/wget'});
   assert.match(pol.policy().children[0].children[3].textContent, /外しました。.*10 秒ほど/);
   ok('the policy tab lists the rules piece by piece and takes out a rule, a program, an endpoint, or a method and path after a confirmation');
@@ -595,7 +595,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     pol.els['approve-scope-all'].checked = false; pol.els['approve-scope-readwrite'].checked = true; pol.els['policy-audit'].checked = true;
     return true;
   });
-  find(pol.policy().children[1].children[2], '規則を追加').click(); await flush();
+  find(pol.policy().children[1].children[4], '規則を追加').click(); await flush();
   assert.deepEqual(JSON.parse(posted('add')[0].body), {rule: '', host: 'api.example.org', ports: [443, 8443], anyBinary: true, access: 'read-write', audit: true});
   assert.equal(pol.els['policy-form'].hidden, true); assert.equal(pol.els['approve-scope'].hidden, true);
   pol.setConfirmHandler((question) => {
@@ -605,14 +605,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     const row = pol.els['approve-rules'].children[0]; row.children[0].value = 'GET'; row.children[1].value = '/assets/**';
     return true;
   });
-  find(pol.policy().children[1].children[2], '宛先を追加').click(); await flush();
+  find(pol.policy().children[1].children[4], '宛先を追加').click(); await flush();
   assert.deepEqual(JSON.parse(posted('add')[1].body), {rule: 'git', host: 'cdn.example.org', ports: [443], rules: [{method: 'GET', path: '/assets/**'}]}, 'an existing rule keeps its programs');
   pol.setConfirmHandler((question) => {
     assert.match(question, /github\.com:443 に、許可するメソッドとパスを追加/); assert.equal(pol.els['approve-scope'].dataset.mode, 'allow'); assert.equal(pol.els['policy-form'].hidden, true);
     const row = pol.els['approve-rules'].children[0]; row.children[0].value = 'POST'; row.children[1].value = ' /o/r.git/git-receive-pack ';
     return true;
   });
-  find(pol.policy().children[1].children[2], 'メソッドとパスを追加').click(); await flush();
+  find(pol.policy().children[1].children[4], 'メソッドとパスを追加').click(); await flush();
   assert.deepEqual(JSON.parse(posted('add-allow')[0].body), {rule: 'git', host: 'github.com', ports: [443], rules: [{method: 'POST', path: '/o/r.git/git-receive-pack'}]});
   ok('adding a rule, an endpoint of a rule, or methods and paths posts what the dialog says');
   {
@@ -630,7 +630,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const den = await environment({fake: false, status: 'running'});
   den.setProposalHandler((path) => /\/policy\/[a-z-]+$/.test(path) ? response({ok: true}) : response(denied));
   await readPolicy(den);
-  const cur = () => den.policy().children[1].children[2];
+  const cur = () => den.policy().children[1].children[4];
   const shown = texts(cur());
   for (const want of ['止められたリクエスト:', 'POST /api/builds', '×3 · /usr/bin/curl · ', '許可にないメソッドとパスです', '拒否の規則に当たりました (許可を足しても通りません)', 'プログラム /usr/bin/wget', 'POST /repos/o/r/releases']) assert(shown.includes(want), want + ' in\n' + shown);
   const items = nodes(cur()).filter((x) => x.className === 'policy-denied-item');
@@ -673,7 +673,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(JSON.parse(postedTo('add').at(-1).body), {rule: '', host: 'api.github.com', ports: [443], anyBinary: true, rules: [{method: 'POST', path: '/repos/o/r/releases'}]});
   ok('denied requests list under their endpoint; picked ones go into add-allow, a provider\'s into a new rule by hand');
   }
-  find(pol.policy().children[1].children[2], '履歴').click(); await flush();
+  find(pol.policy().children[1].children[4], '履歴').click(); await flush();
   const hist = nodes(policyDialog(pol)).find((n) => n.className === 'policy-history'); assert.equal(hist.hidden, false);
   assert.equal(policyDialog(pol).attributes['aria-modal'], 'true'); assert.equal(pol.policy().children[0].children.length, 3, 'the error and done lines moved into the dialog');
   assert.equal(pol.requests.at(-1).path, '/api/sandboxes/api/policy/commits');
@@ -723,7 +723,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.equal(pol.policy().children[0].children[4].hidden, true, 'synced: no banner');
   }
   ok('a drift shows a banner with what import and overwrite do, OpenShell\'s versions since Iwato\'s, and asks before an import removes rules');
-  find(pol.policy().children[1].children[2], 'プリセット').click(); await flush(); await flush();
+  find(pol.policy().children[1].children[4], 'プリセット').click(); await flush(); await flush();
   const presetBox = () => nodes(policyDialog(pol)).find((x) => x.className === 'policy-presets');
   assert.match(texts(presetBox()), /パッケージのダウンロード/); assert.match(texts(presetBox()), /読めないプリセット bad\.yaml: field x not found/); assert.match(texts(presetBox()), /読めないプリセット odd\.yaml: 規則 r: \$\{x\} という params はありません/, 'a coded file error is worded by the page');
   assert.equal(nodes(presetBox()).filter((x) => x.textContent === '入れる').length, 2, 'a preset without parameters that is in is not offered again');
@@ -2632,7 +2632,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   vm.runInContext(`(() => { const D = Date, at = ${noon.getTime()}; globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(at); } static now() { return at; } }; })()`, lists.context);
   lists.setProposalHandler((path) => /\/proposals\/[a-z]+$/.test(path) ? response({ok: true}) : response(data));
   await readPolicy(lists);
-  const [pend, cur, rej] = [1, 2, 3].map((i) => lists.policy().children[1].children[i]);
+  const [pend, cur, rej] = [1, 4, 5].map((i) => lists.policy().children[1].children[i]);
   nodes(pend).find((n) => n.className === 'button policy-drafts-toggle').click(); await flush();
   const items = nodes(pend).filter((n) => n.className === 'review-item');
   const opened = nodes(pend).find((n) => n.className === 'review-detail');
@@ -2665,19 +2665,19 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.match(lists.policy().children[0].children[3].textContent, /取り消しました。提案は承認待ちに戻りました/);
   ok('the policy labels provider rules read-only, undoes a proposal (listing the endpoints that go with the rule), and takes out rules by hand');
   // Approved without its rule: put back and undone.
-  const cur2 = lists.policy().children[1].children[2];
+  const cur2 = lists.policy().children[1].children[4];
   const unl = cur2.children.find((n) => n.className === 'policy-rule policy-unlinked');
   assert.match(texts(unl), /allow_mise — 規則がありません/); assert.match(texts(unl), /このままだと同じ通信の提案は OpenShell から出ません/);
   find(unl, '規則を戻して取り消す').click(); await flush();
   assert.match(lists.confirmations.at(-1), /規則「allow_mise」を戻してから取り消し/);
   assert.deepEqual(JSON.parse(lists.requests.filter((r) => r.path === '/api/sandboxes/api/proposals/restore')[0].body), {requestId: id('c')});
-  assert.match(texts(lists.policy().children[1].children[2]), /規則なし 1/, 'the folded header counts it');
+  assert.match(texts(lists.policy().children[1].children[4]), /規則なし 1/, 'the folded header counts it');
   ok('an approved proposal without its rule offers to put the rule back and undo');
   // Rejected: newest 10, then the rest; hits since; OpenShell's own.
-  const rejItems = () => lists.policy().children[1].children[3].children.filter((n) => n.className === 'proposal-item');
-  assert.equal(rejItems().length, 10); assert.match(texts(lists.policy().children[1].children[3]), /^却下した提案 \(12\)/);
+  const rejItems = () => lists.policy().children[1].children[5].children.filter((n) => n.className === 'proposal-item');
+  assert.equal(rejItems().length, 10); assert.match(texts(lists.policy().children[1].children[5]), /^却下した提案 \(12\)/);
   assert.match(texts(rejItems()[0]), /に却下 · 却下後も 2 回、最後は \d\d:\d\d/); assert.match(texts(rejItems()[1]), /OpenShell が自動で却下 \(承認済みの提案と同じ宛先\)/); assert.doesNotMatch(texts(rejItems()[2]), /却下後も/);
-  find(lists.policy().children[1].children[3], 'もっと見る (ほか 2 件)').click(); await flush();
+  find(lists.policy().children[1].children[5], 'もっと見る (ほか 2 件)').click(); await flush();
   assert.equal(rejItems().length, 12);
   find(rejItems()[0], '承認する').click(); await flush();
   for (const [id, x] of [...lists.timeouts]) if (x.ms === 250) { lists.timeouts.delete(id); x.fn(); }
@@ -2700,7 +2700,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   await pol.tickPoll();
   assert.equal(pol.card().dataset.tab, 'policy', 'a refresh keeps the policy tab of a stopped sandbox');
   assert.match(pol.policy().children[0].children[1].textContent, /新しい提案は届きません。ポリシーの確認と編集はできます/);
-  assert(JSON.stringify(pol.policy().children[1].children[2].children.map(function walk(n) { return [n.textContent, n.children.map(walk)]; })).includes('allow_api_anthropic_com_443'), 'the current policy shows');
+  assert(JSON.stringify(pol.policy().children[1].children[4].children.map(function walk(n) { return [n.textContent, n.children.map(walk)]; })).includes('allow_api_anthropic_com_443'), 'the current policy shows');
   pol.sandbox.status = 'error'; await pol.tickPoll();
   assert.equal(pol.card().dataset.tab, 'policy', 'and of a failed one');
   pol.sandbox.status = 'not-created'; await pol.tickPoll();
@@ -2731,7 +2731,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(badges()[0].textContent, '反映できませんでした: invalid rule'); assert.equal(badges()[0].dataset.state, 'failed');
   policy = {...policy, loadError: ''}; ap.sandbox.status = 'stopped';
   await ap.tickPoll();
-  assert.equal(badges()[1].textContent, '承認済み · 起動時に反映'); assert.match(texts(ap.policy().children[1].children[2]), /版 6 · 起動時に反映/);
+  assert.equal(badges()[1].textContent, '承認済み · 起動時に反映'); assert.match(texts(ap.policy().children[1].children[4]), /版 6 · 起動時に反映/);
   assert.deepEqual(live(), [], 'a stopped sandbox loads it when it starts: no faster polling');
   ok('a change shows 反映待ち until the sandbox loads it, then 反映済み; 起動時に反映 while stopped; the load error');
   }

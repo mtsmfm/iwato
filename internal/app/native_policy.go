@@ -344,6 +344,9 @@ type DroppedPart struct {
 	Host    string `json:"host,omitempty"`
 	Reason  string `json:"reason"`
 	Blocked bool   `json:"blocked,omitempty"`
+	// Programs: the rule is for some programs only; the edit "any-program"
+	// makes it apply.
+	Programs bool `json:"programs,omitempty"`
 }
 
 func forEveryProgram(r policy.Rule) bool {
@@ -363,7 +366,7 @@ func droppedParts(rules map[string]policy.Rule) []DroppedPart {
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[name]
 		if len(r.Endpoints) > 0 && !forEveryProgram(r) {
-			out = append(out, DroppedPart{Rule: name, Reason: "a rule for some programs only is not supported"})
+			out = append(out, DroppedPart{Rule: name, Reason: "a rule for some programs only is not supported", Programs: true})
 		}
 	}
 	return out

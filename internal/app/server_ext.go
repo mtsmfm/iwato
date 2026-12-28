@@ -492,7 +492,7 @@ type policyRuntime interface {
 	PolicyAt(context.Context, Sandbox, uint32) (*CurrentPolicy, error)
 }
 
-var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "enforce": true}
+var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "enforce": true, "any-program": true}
 
 // handlePolicy changes the sandbox's network policy (POST
 // /api/sandboxes/NAME/policy/OP with a PolicyEdit), and lists its
