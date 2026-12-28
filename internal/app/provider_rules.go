@@ -376,11 +376,7 @@ func withProviderEndpoints(rules map[string]policy.Rule, provider string, want m
 }
 
 func (o *OpenShell) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (PolicyChange, error) {
-	msg := fmt.Sprintf("Remove the credential from %s:%s%s of rule %s", b.Host, joinPorts(b.Ports), b.Path, b.Rule)
-	if b.Provider != "" {
-		msg = fmt.Sprintf("Attach provider %s's credential to %s:%s%s of rule %s", b.Provider, b.Host, joinPorts(b.Ports), b.Path, b.Rule)
-	}
-	return o.providerChange(ctx, w, "binding", msg, func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
+	return o.providerChange(ctx, w, "binding", bindingMessage(b), func(cur map[string]policy.Rule) (map[string]policy.Rule, error) {
 		return setBinding(cur, b)
 	})
 }

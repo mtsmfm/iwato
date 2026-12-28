@@ -113,6 +113,23 @@ func TestAdvisor(t *testing.T) {
 	if _, v := call("GET", "/v1/proposals/"+two, ""); v["status"] != "rejected" || v["rejection_reason"] != "narrower" {
 		t.Error(v)
 	}
+	// An approval can be undone, and made again under another name.
+	if s.advisor.decide(Decision{Sandbox: "box", ID: two, Undo: true}) == nil {
+		t.Error("undid a rejection")
+	}
+	for _, d := range []struct {
+		Decision
+		status, name string
+	}{{Decision{Undo: true}, pending, "r"}, {Decision{Approve: true, Name: "GitHub_2"}, approved, "GitHub_2"}} {
+		d.Sandbox, d.ID = "box", one
+		if err := s.advisor.decide(d.Decision); err != nil {
+			t.Error(err)
+		}
+		ps, _, _ := s.advisor.proposals("box")
+		if i := slices.IndexFunc(ps, func(p Proposal) bool { return p.ID == one }); ps[i].Status != d.status || ps[i].Name != d.name || ps[i].DecidedAt.IsZero() != (d.status == pending) {
+			t.Errorf("%+v", ps[i])
+		}
+	}
 	if s.advisor.decide(Decision{Sandbox: "box", ID: one}) == nil || s.advisor.decide(Decision{Sandbox: "other", ID: one, Approve: true}) == nil {
 		t.Error("decided")
 	}

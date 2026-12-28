@@ -435,6 +435,7 @@ type ProposalSkip struct {
 	Error       string               `json:"error"`
 	Ambiguities []AmbiguityView      `json:"ambiguities,omitempty"`
 	Conflicts   []CredentialConflict `json:"conflicts,omitempty"`
+	cause       error
 }
 
 func proposalSkip(id string, err error) ProposalSkip {
@@ -667,6 +668,19 @@ func lostProposals(chunks []v1.PolicyChunk, now time.Time) map[string]bool {
 // approvalPlan is the rule approving chunk (narrowed by scope) adds to
 // rules.
 func (o *OpenShell) approvalPlan(ctx context.Context, w Sandbox, rules map[string]v1.NetworkPolicyRule, chunk *v1.PolicyChunk, scope *ProposalScope) (v1.NetworkPolicyRule, error) {
+	composed, err := o.withProviders(ctx, w, rules)
+	if err != nil {
+		return v1.NetworkPolicyRule{}, err
+	}
+	return planApproval(rules, composed, chunk, scope, func() ([]ProviderInfo, []string, error) {
+		list, attached, err := o.listProvidersFor(ctx)
+		return list, attached[w.Name], err
+	})
+}
+
+// planApproval is approvalPlan with composed, the rules with the providers'
+// rules, and the providers there are and the sandbox's.
+func planApproval(rules, composed map[string]v1.NetworkPolicyRule, chunk *v1.PolicyChunk, scope *ProposalScope, providers func() ([]ProviderInfo, []string, error)) (v1.NetworkPolicyRule, error) {
 	proposed := *chunk.ProposedRule
 	if scope != nil {
 		proposed = scope.apply(proposed)
@@ -678,10 +692,6 @@ func (o *OpenShell) approvalPlan(ctx context.Context, w Sandbox, rules map[strin
 	if name == "" {
 		name = "approved"
 	}
-	composed, err := o.withProviders(ctx, w, rules)
-	if err != nil {
-		return v1.NetworkPolicyRule{}, err
-	}
 	var attach *bool
 	if scope != nil {
 		attach = scope.Attach
@@ -692,11 +702,11 @@ func (o *OpenShell) approvalPlan(ctx context.Context, w Sandbox, rules map[strin
 	}
 	if scope != nil && scope.Offer {
 		// The credentials offered for the hosts they are meant for.
-		list, attached, err := o.listProvidersFor(ctx)
+		list, attached, err := providers()
 		if err != nil {
 			return v1.NetworkPolicyRule{}, err
 		}
-		plan = bindOffers(plan, list, attached[w.Name])
+		plan = bindOffers(plan, list, attached)
 	}
 	return plan, nil
 }
@@ -947,6 +957,11 @@ type ProposalView struct {
 	Limits       ProposalLimits `json:"limits"`
 	HostGateways []string       `json:"hostGateways"`
 	ListenPort   uint32         `json:"listenPort,omitempty"`
+	// Blocked are the connections and requests the native runtime refused that
+	// go to no endpoint of the policy (those that do are the endpoint's Denied).
+	Blocked []BlockedRequest `json:"blocked,omitempty"`
+	// Dropped are the parts of the policy the native runtime does not apply.
+	Dropped []DroppedPart `json:"dropped,omitempty"`
 }
 
 // PendingProposal is a proposal (OpenShell's draft chunk) as the policy tab
