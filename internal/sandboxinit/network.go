@@ -138,8 +138,9 @@ func (n *network) outbound(c *net.TCPConn) {
 type halfCloser interface{ CloseWrite() error }
 
 // join copies both ways until both have ended, and closes both. It has no
-// timeout: the kernel tells when a program or netd is gone, and netd is the one
-// to find lost servers.
+// timeout: netd is the one to end connections whose server is lost or takes
+// nothing more. Until it does, a program that left amid an upload is not
+// noticed.
 func join(c *net.TCPConn, up net.Conn) {
 	defer c.Close()
 	defer up.Close()
