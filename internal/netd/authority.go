@@ -38,6 +38,9 @@ func newAuthority(certPEM, keyPEM string) (*authority, error) {
 	if !pair.Leaf.IsCA {
 		return nil, errors.New("not a CA's certificate")
 	}
+	if len(pair.Leaf.Subject.Names) == 0 { // OpenSSL takes what it signs for self-signed
+		return nil, errors.New("the CA has no name")
+	}
 	leaf, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
