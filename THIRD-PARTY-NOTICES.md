@@ -6,9 +6,11 @@ Go modules (sources and checksums: `go.mod`, `go.sum`):
 - github.com/NVIDIA/OpenShell/sdk/go, Apache-2.0
 - github.com/coder/websocket, ISC
 - github.com/gorilla/websocket, BSD-2-Clause
+- github.com/google/nftables, Apache-2.0; github.com/jsimonetti/rtnetlink, MIT
 - github.com/pkg/sftp, BSD-2-Clause; github.com/kr/fs, BSD-3-Clause
 - go.yaml.in/yaml/v3, MIT and Apache-2.0
 - golang.org/x/crypto, golang.org/x/sys, golang.org/x/net, golang.org/x/text, golang.org/x/sync, golang.org/x/oauth2, BSD-3-Clause
+- golang.org/x/crypto/x509roots/fallback, BSD-3-Clause: the public CA certificates of Mozilla's NSS (https://hg.mozilla.org/projects/nss), whose list is under MPL-2.0
 - google.golang.org/grpc, google.golang.org/genproto, Apache-2.0
 - google.golang.org/protobuf, BSD-3-Clause
 - rsc.io/qr, BSD-3-Clause

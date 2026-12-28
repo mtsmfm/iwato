@@ -7,10 +7,13 @@ require (
 	github.com/ai-openshell/sdk-go v0.1.13
 	github.com/coder/websocket v1.8.17
 	github.com/go-git/go-git/v5 v5.19.5
+	github.com/google/nftables v0.3.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
+	github.com/jsimonetti/rtnetlink v1.4.2
 	github.com/pkg/sftp v1.13.13
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.62.0
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20260113154411-7d0074ccc6f1
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
@@ -44,7 +47,6 @@ require (
 	github.com/hdevalence/ed25519consensus v0.2.0 // indirect
 	github.com/huin/goupnp v1.3.0 // indirect
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
-	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/kr/fs v0.1.0 // indirect

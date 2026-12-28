@@ -3,8 +3,10 @@
 package sandboxinit
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"iwato/internal/mux"
+	"iwato/internal/netproto"
 	"iwato/internal/termd"
 )
 
@@ -71,6 +74,34 @@ func TestDocker(t *testing.T) {
 	}
 	installer("v1", "install", "/.iwato", "v1")
 
+	// netd's stand-in: this test's binary, as netd's user.
+	channel, netd := prefix+"-channel", prefix+"-netd"
+	must("volume", "create", channel)
+	t.Cleanup(func() { _, _ = docker("volume", "rm", "-f", channel) })
+	must("run", "--rm", "--user", "0:0", "-v", channel+":/c", "ubuntu:24.04", "sh", "-c", fmt.Sprintf("chown %d:%d /c && chmod 2710 /c", NetdID, RelayID))
+	test := filepath.Join(bin, "test")
+	build = exec.Command("go", "test", "-c", "-o", test, "iwato/internal/sandboxinit")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	ca, key := testCA(t)
+	must("run", "-d", "--name", netd, "--network", "none", "--user", fmt.Sprintf("%d:%d", NetdID, NetdID), "-v", channel+":"+netproto.Dir,
+		"-v", test+":/t:ro", "-e", "CA="+ca, "-e", "KEY="+key, "--entrypoint", "/t", "ubuntu:24.04", "fake-netd")
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := docker("logs", netd)
+			t.Log("netd:", out)
+		}
+		_, _ = docker("rm", "-f", netd)
+	})
+	config, _ := json.Marshal(Config{Sandbox: "box", Secret: "sesame", CA: ca})
+	var tarball bytes.Buffer
+	w := tar.NewWriter(&tarball)
+	_ = w.WriteHeader(&tar.Header{Name: strings.TrimPrefix(ConfigPath, "/"), Mode: 0o400, Size: int64(len(config))})
+	_, _ = w.Write(config)
+	w.Close()
+
 	for i, image := range []string{"ubuntu:24.04", "alpine:3.21"} {
 		t.Run(image, func(t *testing.T) {
 			name := fmt.Sprintf("%s-%d", prefix, i)
@@ -85,13 +116,39 @@ func TestDocker(t *testing.T) {
 				_, _ = docker("rm", "-f", "-v", name)
 			})
 			// No engine filter: the limits must be Iwato's own.
-			must("create", "--name", name, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
+			must("create", "--name", name, "--cap-add", "NET_ADMIN", "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
 				"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
-				"-v", volume+":/.iwato:ro", "-v", name+"-home:/home/dev", "-v", "/data",
+				"-v", volume+":/.iwato:ro", "-v", channel+":"+netproto.Dir+":ro", "-v", name+"-home:/home/dev", "-v", "/data",
 				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data", "-writable", "/etc/hostname", "-writable", "/absent")
 
+			cp := exec.Command("docker", "cp", "-", name+":/")
+			cp.Stdin = bytes.NewReader(tarball.Bytes())
+			if out, err := cp.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
 			must("start", name)
 			b := openBridge(t, name)
+			https := `wget -qO- https://api.example.test/x`
+			if image != "alpine:3.21" { // no client there
+				https = `echo "connect 443 api.example.test /x"`
+			}
+			for script, want := range map[string]string{
+				`getent ahostsv4 api.example.test | grep -c STREAM`: "1\n",
+				https: "connect 443 api.example.test /x\n",
+				// Not the sandbox's own server on that port, nor the relay's.
+				`(nc -l -p 5432 </dev/null >/dev/null 2>&1 &); sleep 0.2; ` + get("api.example.test:5432"): "connect 5432 api.example.test /x\n",
+				get("127.0.0.54:"+strconv.Itoa(relayPort)) + ` || echo cut`:                                "cut\n",
+				get("192.0.2.1:22"):                         "connect 22 192.0.2.1 /x\n",
+				get("api.example.test"):                     "connect 80 api.example.test /x\n",
+				get(policyHost):                             "policy 0  /x\n",
+				get("denied.example.test") + ` || echo cut`: "cut\n",
+				`cat ` + ConfigPath + ` ` + netproto.SocketPath + ` 2>/dev/null || echo refused`:                  "refused\n",
+				`grep -c "BEGIN Iwato" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; echo $NODE_EXTRA_CA_CERTS`: map[bool]string{true: "1\n", false: ""}[image == "alpine:3.21"] + caFile + "\n",
+			} {
+				if got := b.run(t, script); got != want {
+					t.Errorf("%s\n got %q\nwant %q", script, got, want)
+				}
+			}
 			if v := b.version(t); !strings.Contains(v, "/versions/v1/") {
 				t.Errorf("serves %s", v)
 			}
@@ -144,6 +201,15 @@ func TestDocker(t *testing.T) {
 	if out := installer("v2", "collect", "/.iwato"); out != "v2" {
 		t.Errorf("collected %q", out)
 	}
+}
+
+// get is a GET of /x without a client: bash has /dev/tcp, busybox wget.
+func get(host string) string {
+	name, port, ok := strings.Cut(host, ":")
+	if !ok {
+		port = "80"
+	}
+	return `if [ -e /bin/bash ]; then bash -c 'exec 3<>/dev/tcp/` + name + `/` + port + ` && printf "GET /x HTTP/1.0\r\nHost: x\r\n\r\n" >&3 && sed "1,/^.$/d" <&3 | grep .' 2>/dev/null; else wget -qO- http://` + host + `/x 2>/dev/null; fi`
 }
 
 type testBridge struct{ *mux.Session }
