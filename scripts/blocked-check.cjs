@@ -57,7 +57,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await refused('db.example').waitFor();
     check(await refused('files.example').count() === 0, 'the allowed ones leave the list, the others stay');
     const dropped = card.locator('.policy-dropped');
-    check((await dropped.innerText()).includes('old_downloads'), 'a rule without effect is listed');
+    check((await dropped.innerText()).includes('old_downloads'), 'a rule that is not used is listed');
     await page.screenshot({ path: path.join(dir, 'blocked.png'), fullPage: true });
     await dropped.getByRole('button', { name: 'すべてのプログラムに許可' }).click();
     await page.locator('#confirm-ok').click();

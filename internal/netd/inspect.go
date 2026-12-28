@@ -352,7 +352,11 @@ type reached struct {
 func (c reached) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(netip.AddrPortFrom(c.ip, 0)) }
 
 func (i *inspection) block(r *http.Request, reason string) {
-	i.s.advisor.block(i.box, i.st.host, i.st.port, r.Method, r.URL.EscapedPath(), reason)
+	path, _, err := policy.CanonicalizePath(r.URL.EscapedPath()) // as a rule for it has it
+	if err != nil {
+		path = r.URL.EscapedPath()
+	}
+	i.s.advisor.block(i.box, i.st.host, i.st.port, r.Method, path, reason)
 }
 
 // refuseRequest answers in place of the server. Agents know "policy_denied".

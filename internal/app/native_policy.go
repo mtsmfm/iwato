@@ -159,6 +159,13 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "add" && !forEveryProgram(r) {
 			edit.Rule = freeRuleName(cur.rules, edit.Rule) // its other endpoints stay closed
 		}
+		if r, ok := cur.rules[edit.Rule]; ok && edit.Op == "any-program" {
+			change.Rule = edit.Rule
+			out := maps.Clone(cur.rules)
+			r.Binaries = []policy.Binary{{Path: everyProgram}}
+			out[edit.Rule] = r
+			return out, nil
+		}
 		ops, err := edit.operations(cur.rules, cur.rules)
 		if err != nil {
 			return nil, err

@@ -361,6 +361,38 @@ func TestNativeProposals(t *testing.T) {
 	}
 }
 
+func TestShowBlockedByWildcard(t *testing.T) {
+	now := time.Now()
+	p := &CurrentPolicy{Rules: []PolicyRuleView{{Endpoints: []EndpointView{{Host: "*.example.com", Ports: []uint32{443}}}}}}
+	got := showBlocked(p, now, []netd.Blocked{
+		{Host: "a.example.com", Port: 443, Last: now.Add(-time.Hour)},
+		{Host: "example.com", Port: 443, Last: now.Add(-time.Hour)}})
+	if len(got) != 1 || got[0].Host != "example.com" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Allowed for every program, a rule stays its own, with its credential.
+func TestAnyProgram(t *testing.T) {
+	n, f := newNative(t)
+	w, ctx := newSandbox("dev"), t.Context()
+	old := storeRule("x.example")
+	old.Endpoints[0].CredentialBinding = &policy.CredentialBinding{Provider: "gh"}
+	if _, err := n.ReplacePolicyRules(ctx, w, 0, map[string]policy.Rule{"x": old}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.EditPolicy(ctx, w, PolicyEdit{Op: "add", Host: "x.example", Ports: []uint32{443}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.EditPolicy(ctx, w, PolicyEdit{Op: "any-program", Rule: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.rules(t, n, "dev")
+	if x := r["x"]; len(r) != 2 || !forEveryProgram(x) || x.Endpoints[0].CredentialBinding == nil {
+		t.Errorf("%+v", r)
+	}
+}
+
 func TestDroppedParts(t *testing.T) {
 	audit := storeRule("audit.example")
 	audit.Binaries = []policy.Binary{{Path: everyProgram}}

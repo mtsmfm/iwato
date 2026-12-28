@@ -3965,10 +3965,14 @@
           box.append(what);
         }
         if (items.length > 10) box.append(element('p', 'panel-meta', t('policy.more', { count: items.length - 10 })));
-        const allow = button('button-start', t('policy.blocked.allow'), () => this.allowBlocked(items));
-        allow.setAttribute('aria-label', t('policy.blocked.allow.label', { where }));
-        allow.disabled = off;
-        box.append(allow);
+        // A rule changes nothing for these reasons; the form takes no IPv6.
+        const curable = items.filter((b) => !b.host.includes(':') && !/^(blocked_ip|unsupported_rule|protected_iwato_port|invalid_)/.test(b.reason));
+        if (curable.length) {
+          const allow = button('button-start', t('policy.blocked.allow'), () => this.allowBlocked(curable));
+          allow.setAttribute('aria-label', t('policy.blocked.allow.label', { where }));
+          allow.disabled = off;
+          box.append(allow);
+        }
         this.blocked.append(box);
       }
     }
@@ -3995,7 +3999,7 @@
       for (const d of list) {
         const box = element('div', 'policy-denied');
         box.append(element('p', 'policy-blocked-where', d.rule + (d.host ? ' · ' + d.host : '')),
-          element('p', 'panel-meta policy-denied-reason', d.programs ? t('policy.dropped.programs') : (d.blocked ? t('policy.dropped.blocked') : '') + d.reason));
+          element('p', 'panel-meta policy-denied-reason', d.programs ? t('policy.dropped.programs') : (d.blocked ? t('policy.dropped.blocked') : t('policy.dropped.part')) + d.reason));
         if (d.programs) {
           const any = button('button-start', t('policy.dropped.anyProgram'), async () => {
             if (this.mutating || !state.authorized) return;
