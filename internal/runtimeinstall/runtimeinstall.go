@@ -26,8 +26,8 @@ type Runner interface {
 // Runtime is iwato-init and the volume it goes to, which must exist.
 type Runtime struct {
 	Volume string
-	// Image is any image of the engine's architecture that is present: the
-	// installer runs in it, and nothing of the image does.
+	// Image is one Iwato publishes, present in the engine. Nothing of it runs,
+	// but the engine fills a new volume with what an image has at RuntimeDir.
 	Image  string
 	Binary []byte // iwato-init for Linux
 }
@@ -44,52 +44,54 @@ func (r Runtime) ID() string {
 // Install makes this version the one sandboxes start with. Running ones keep
 // theirs.
 func (r Runtime) Install(ctx context.Context, run Runner) error {
-	_, err := r.runOnce(ctx, run, "install", sandboxinit.RuntimeDir, r.ID())
-	return err
+	return r.runOnce(ctx, run, "install", sandboxinit.RuntimeDir, r.ID())
 }
 
 // Collect removes the versions that are neither the current one nor in used,
 // the IDs running sandboxes started from.
 func (r Runtime) Collect(ctx context.Context, run Runner, used []string) error {
-	_, err := r.runOnce(ctx, run, append([]string{"collect", sandboxinit.RuntimeDir}, used...)...)
-	return err
+	return r.runOnce(ctx, run, append([]string{"collect", sandboxinit.RuntimeDir}, used...)...)
 }
 
 // runOnce runs the binary as root in a container of its own, without a
-// network, and returns what it printed.
-func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) (string, error) {
+// network.
+func (r Runtime) runOnce(ctx context.Context, run Runner, args ...string) error {
 	const path = "iwato-installer"
 	archive, err := oneFile(path, 0o755, r.Binary)
 	if err != nil {
-		return "", err
+		return err
 	}
-	name := r.Volume + "-installer"
-	remove := func() {
+	remove := func(container string) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_, _ = run.Run(ctx, nil, "container", "remove", "--force", name)
+		_, _ = run.Run(ctx, nil, "container", "remove", "--force", container)
 	}
-	remove() // one an earlier Iwato left when it ended here
-	defer remove()
-	if _, err := run.Run(ctx, nil, append([]string{"container", "create", "--name", name, "--user", "0:0", "--workdir", "/", "--network", "none", "--no-healthcheck",
-		"--mount", "type=volume,source=" + r.Volume + ",target=" + sandboxinit.RuntimeDir, "--entrypoint", "/" + path, r.Image}, args...)...); err != nil {
-		return "", err
-	}
-	if _, err := run.Run(ctx, archive, "container", "cp", "-", name+":/"); err != nil {
-		return "", err
-	}
-	if _, err := run.Run(ctx, nil, "container", "start", name); err != nil {
-		return "", err
-	}
-	code, err := wait(ctx, run, name)
+	name := r.Volume + "-installer"
+	remove(name) // one an earlier Iwato left when it ended here
+	out, err := run.Run(ctx, nil, append([]string{"container", "create", "--name", name, "--user", "0:0", "--workdir", "/", "--network", "none", "--no-healthcheck",
+		"--mount", "type=volume,source=" + r.Volume + ",target=" + sandboxinit.RuntimeDir, "--entrypoint", "/" + path, r.Image}, args...)...)
 	if err != nil {
-		return "", err
+		return err
 	}
-	out, err := run.Run(ctx, nil, "container", "logs", name)
-	if code != 0 {
-		return "", fmt.Errorf("iwato-init %s: exit code %d: %s", args[0], code, strings.TrimSpace(string(out)))
+	// By its ID from here on: another Iwato may have taken the name.
+	lines := strings.Fields(string(out))
+	if len(lines) == 0 {
+		return errors.New("container create printed no ID")
 	}
-	return string(out), err
+	id := lines[len(lines)-1]
+	defer remove(id)
+	if _, err := run.Run(ctx, archive, "container", "cp", "-", id+":/"); err != nil {
+		return err
+	}
+	if _, err := run.Run(ctx, nil, "container", "start", id); err != nil {
+		return err
+	}
+	code, err := wait(ctx, run, id)
+	if err != nil || code == 0 {
+		return err
+	}
+	logs, _ := run.Run(ctx, nil, "container", "logs", id)
+	return fmt.Errorf("iwato-init %s: exit code %d: %s", args[0], code, strings.TrimSpace(string(logs)))
 }
 
 // wait polls until a started container ends.
