@@ -221,7 +221,7 @@ func boot(args []string) error {
 	stopR.Close()
 
 	runtime.LockOSThread()
-	if err := dropTo(RelayID, RelayID); err != nil {
+	if err := DropTo(RelayID, RelayID); err != nil {
 		return err
 	}
 	for i, f := range append([]*os.File{stopW}, files...) {
@@ -377,7 +377,7 @@ func workload(args []string) error {
 		return err
 	}
 	runtime.LockOSThread()
-	if err := dropTo(o.id.UID, o.id.GID); err != nil {
+	if err := DropTo(o.id.UID, o.id.GID); err != nil {
 		return err
 	}
 	paths := slices.Concat([]string{o.id.Home, "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", userDir}, devices(), o.writable)
@@ -426,7 +426,7 @@ func serveTermd(args []string) error {
 	// Not for the user's programs, which start from here.
 	unix.CloseOnExec(3)
 	unix.CloseOnExec(4)
-	if err := checkSelf(o.id.UID, o.id.GID, true); err != nil {
+	if err := CheckSelf(o.id.UID, o.id.GID, true); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
@@ -465,7 +465,7 @@ func relay(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSelf(RelayID, RelayID, false); err != nil {
+	if err := CheckSelf(RelayID, RelayID, false); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {

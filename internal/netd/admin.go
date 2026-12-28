@@ -1,0 +1,181 @@
+//go:build linux
+
+package netd
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"iwato/internal/policy"
+)
+
+// State is everything Iwato tells netd. It is replaced as a whole.
+type State struct {
+	Sandboxes []SandboxState `json:"sandboxes"`
+	// Forbidden are addresses no sandbox reaches whatever its policy: Iwato's own.
+	Forbidden []netip.AddrPort `json:"forbidden,omitempty"`
+}
+
+type SandboxState struct {
+	ID       string                 `json:"id"`
+	Secret   string                 `json:"secret"`
+	Revision uint64                 `json:"revision"` // of the policy
+	Rules    map[string]policy.Rule `json:"rules"`
+}
+
+// Request and Answer are what Iwato and netd exchange over an `iwato-netd
+// admin` exec: JSON values, an answer to each request in order.
+type Request struct {
+	Set *State `json:"set,omitempty"` // without it, only the answer
+}
+
+type Answer struct {
+	Error string `json:"error,omitempty"`
+	// Dropped are the parts of each sandbox's policy that are not supported.
+	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
+	Connections map[string]int              `json:"connections"` // open, by sandbox
+}
+
+// admin applies states and keeps the last one in file: netd restarts without
+// Iwato too.
+type admin struct {
+	mu      sync.Mutex
+	server  *Server
+	file    string
+	ids     map[string]bool
+	dropped map[string][]policy.Dropped
+}
+
+// load applies the state an earlier netd kept.
+func (a *admin) load() error {
+	f, err := os.Open(a.file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var s State
+	if err := decoder(f).Decode(&s); err != nil {
+		return fmt.Errorf("%s: %w", a.file, err)
+	}
+	return a.apply(s)
+}
+
+func (a *admin) set(s State) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.apply(s); err != nil {
+		return err
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return save(a.file, b)
+}
+
+// apply takes s as a whole or not at all.
+func (a *admin) apply(s State) error {
+	ids, dropped := map[string]bool{}, map[string][]policy.Dropped{}
+	var boxes []Sandbox
+	for _, b := range s.Sandboxes {
+		if b.ID == "" || b.Secret == "" || ids[b.ID] {
+			return fmt.Errorf("sandbox %q has no id or secret, or is there twice", b.ID)
+		}
+		ids[b.ID] = true
+		p, d := policy.CompileSnapshot(b.Rules, policy.SnapshotOptions{Revision: b.Revision, ForbiddenAddrs: s.Forbidden})
+		if len(d) > 0 {
+			dropped[b.ID] = d
+		}
+		boxes = append(boxes, Sandbox{ID: b.ID, Secret: b.Secret, Policy: p})
+	}
+	for id := range a.ids {
+		if !ids[id] {
+			a.server.Remove(id)
+		}
+	}
+	for _, b := range boxes {
+		a.server.Set(b)
+	}
+	a.ids, a.dropped = ids, dropped
+	return nil
+}
+
+func (a *admin) answer(err error) Answer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := Answer{Dropped: a.dropped, Connections: a.server.connections()}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	return r
+}
+
+func (a *admin) serve(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		if err != nil {
+			log.Printf("the admin socket: %v", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		go func() {
+			defer c.Close()
+			in, out := decoder(c), json.NewEncoder(c)
+			for {
+				var q Request
+				err := in.Decode(&q)
+				if errors.Is(err, io.EOF) {
+					return
+				}
+				if err != nil {
+					_ = out.Encode(a.answer(err))
+					return
+				}
+				if q.Set != nil {
+					err = a.set(*q.Set)
+				}
+				if out.Encode(a.answer(err)) != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+// decoder refuses fields this netd does not know: one could be a limit that a
+// newer Iwato put in a rule.
+func decoder(r io.Reader) *json.Decoder {
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	return d
+}
+
+func save(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".state-") // 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	err = errors.Join(err, f.Sync(), f.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}

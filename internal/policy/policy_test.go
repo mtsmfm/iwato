@@ -971,3 +971,13 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestPathNeedsInspection: a path cannot be told from the outside.
+func TestPathNeedsInspection(t *testing.T) {
+	for path, want := range map[string]bool{"": false, "/**": false, "/v1/**": true} {
+		snap, _ := CompileSnapshot(map[string]Rule{"r": {Binaries: []Binary{{Path: "/**"}}, Endpoints: []Endpoint{{Host: "a.example", Port: 443, Path: path, TLS: TLSModeSkip}}}}, SnapshotOptions{})
+		if d := snap.EvaluateConnect(ConnectInput{Host: "a.example", Port: 443}); !d.Allowed || d.TerminateTLS != want {
+			t.Errorf("%q: %+v", path, d)
+		}
+	}
+}

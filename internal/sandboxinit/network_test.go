@@ -85,6 +85,8 @@ func serveFakeNetd(c net.Conn, ca *tls.Certificate) {
 		return
 	}
 	_ = netproto.Write(c, netproto.Reply{})
+	stream := netproto.NewStream(c)
+	c = stream
 	if q.Port == 443 {
 		root, _ := x509.ParseCertificate(ca.Certificate[0])
 		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -99,8 +101,10 @@ func serveFakeNetd(c net.Conn, ca *tls.Certificate) {
 	body := fmt.Sprintf("%s %d %s %s\n", q.Kind, q.Port, q.Host, r.URL)
 	fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 	if t, ok := c.(*tls.Conn); ok {
-		_ = t.CloseWrite()
+		_ = t.CloseWrite() // the stream's too
+		return
 	}
+	_ = stream.CloseWrite()
 }
 
 func TestNames(t *testing.T) {
@@ -158,14 +162,14 @@ func TestNames(t *testing.T) {
 }
 
 func TestOutbound(t *testing.T) {
-	n := newNetwork(func(_ context.Context, q netproto.Request) (net.Conn, error) {
+	n := newNetwork(func(_ context.Context, q netproto.Request) (*netproto.Stream, error) {
 		a, b := net.Pipe()
 		q.Sandbox, q.Secret, q.Run = "box", "sesame", "r"
 		go serveFakeNetd(b, nil)
 		if err := netproto.Start(a, q); err != nil {
 			return nil, err
 		}
-		return a, nil
+		return netproto.NewStream(a), nil
 	})
 	dest := make(chan netip.AddrPort, 1)
 	n.dest = func(*net.TCPConn) (netip.AddrPort, error) { return <-dest, nil }
@@ -215,8 +219,8 @@ func TestConnectionLimit(t *testing.T) {
 	go n.accept(ln, func(c *net.TCPConn) { _, _ = io.Copy(c, c); c.Close() }) // an echo
 	echo := func() (net.Conn, error) {
 		c, err := net.Dial("tcp4", ln.Addr().String())
-		if err != nil {
-			t.Fatal(err)
+		if err != nil { // refused before Dial returned
+			return nil, err
 		}
 		t.Cleanup(func() { c.Close() })
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))

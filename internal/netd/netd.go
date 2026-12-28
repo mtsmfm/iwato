@@ -1,0 +1,340 @@
+//go:build linux
+
+// Package netd is iwato-netd (ADR 0052), which carries every outbound
+// connection of the sandboxes: their relays ask for one over internal/netproto,
+// and it decides by the sandbox's policy, looks the name up and connects.
+package netd
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"iwato/internal/netproto"
+	"iwato/internal/policy"
+)
+
+const (
+	// maxConns bounds one sandbox's connections, so that it leaves the others
+	// theirs.
+	maxConns  = 2048
+	askWait   = 10 * time.Second // for a relay's request
+	reachWait = 30 * time.Second // to look up and connect; less than the relay waits
+	// answerWait is how long a server that takes no more has for its answer.
+	answerWait = 10 * time.Second
+	dialWait   = 10 * time.Second // for one address
+	// stallWait ends a connection whose server takes nothing of what it is
+	// sent, about as long as Linux tries to reach one that is gone.
+	stallWait = 15 * time.Minute
+)
+
+// Sandbox is what netd knows of one.
+type Sandbox struct {
+	ID, Secret string
+	Policy     *policy.Snapshot
+}
+
+// Server serves the relays of the sandboxes it was given.
+type Server struct {
+	mu    sync.Mutex
+	boxes map[string]*box
+
+	resolve func(context.Context, string) ([]netip.Addr, error)
+	dial    func(context.Context, netip.AddrPort) (*net.TCPConn, error)
+	serving sync.WaitGroup
+}
+
+type box struct {
+	Sandbox
+	streams map[*stream]bool
+}
+
+// stream is a connection of a sandbox. cancel ends it at any stage.
+type stream struct {
+	host   string
+	port   uint16
+	ip     netip.Addr // once connected
+	cancel context.CancelCauseFunc
+}
+
+var errRevoked = errors.New("the sandbox's policy no longer allows it")
+
+func NewServer() *Server {
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait)}
+}
+
+// Set adds a sandbox or replaces what is known of it, and ends the connections
+// its policy no longer allows.
+func (s *Server) Set(sb Sandbox) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[sb.ID]
+	if b == nil {
+		b = &box{streams: map[*stream]bool{}}
+		s.boxes[sb.ID] = b
+	}
+	b.Sandbox = sb
+	for st := range b.streams {
+		if d, err := decide(sb.Policy, st.host, st.port); err != nil || st.ip.IsValid() && !permits(sb.Policy, d, st.ip) {
+			st.cancel(errRevoked)
+		}
+	}
+}
+
+// Remove forgets a sandbox and ends its connections.
+func (s *Server) Remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b := s.boxes[id]; b != nil {
+		delete(s.boxes, id)
+		for st := range b.streams {
+			st.cancel(errRevoked)
+		}
+	}
+}
+
+// Serve accepts relays until ln closes.
+func (s *Server) Serve(ln *net.UnixListener) error {
+	for {
+		c, err := ln.AcceptUnix()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		if err != nil {
+			log.Printf("accepting a relay: %v", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		s.serving.Go(func() { s.serve(c) })
+	}
+}
+
+// Wait returns once the connections have ended, after Serve did.
+func (s *Server) Wait() { s.serving.Wait() }
+
+func (s *Server) connections() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := map[string]int{}
+	for id, b := range s.boxes {
+		n[id] = len(b.streams)
+	}
+	return n
+}
+
+func (s *Server) serve(c *net.UnixConn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(askWait))
+	var q netproto.Request
+	if err := netproto.Read(c, &q); err != nil {
+		return
+	}
+	_ = c.SetDeadline(time.Time{})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	st := &stream{host: q.Host, port: q.Port, cancel: cancel}
+	server, err := s.connect(ctx, q, st)
+	defer s.forget(q.Sandbox, st)
+	var r *netproto.Reply
+	if err != nil && !errors.As(err, &r) {
+		r = &netproto.Reply{Code: netproto.CodeUnreachable, Message: err.Error()}
+	}
+	if r != nil {
+		_ = netproto.Write(c, r)
+		return
+	}
+	stop := context.AfterFunc(ctx, func() { cut(c, server) })
+	defer stop()
+	if err := netproto.Write(c, netproto.Reply{}); err != nil {
+		cut(c, server)
+		return
+	}
+	join(netproto.NewStream(c), server)
+}
+
+// connect registers the stream, so that a change of the policy reaches it from
+// then on, and connects it.
+func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream) (*net.TCPConn, error) {
+	p, d, err := s.admit(q, st)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+	addrs := []netip.Addr{d.LiteralIP}
+	if !d.IsIPLiteral {
+		if addrs, err = s.resolve(ctx, d.Host); err != nil {
+			return nil, unlessRevoked(ctx, fmt.Errorf("looking up %s: %w", d.Host, err))
+		}
+	}
+	addrs, err = p.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, addrs)
+	if err != nil {
+		return nil, denied(err.Error())
+	}
+	for _, ip := range addrs {
+		var c *net.TCPConn
+		if c, err = s.dial(ctx, netip.AddrPortFrom(ip, d.Port)); err != nil {
+			continue
+		}
+		// The policy may have changed meanwhile: Set checks the address of
+		// those that have one.
+		s.mu.Lock()
+		b := s.boxes[q.Sandbox]
+		ok := b != nil && b.streams[st]
+		if ok {
+			d, derr := decide(b.Policy, st.host, st.port)
+			ok = derr == nil && permits(b.Policy, d, ip)
+			st.ip = ip
+		}
+		s.mu.Unlock()
+		if !ok {
+			c.Close()
+			return nil, denied(errRevoked.Error())
+		}
+		return c, nil
+	}
+	return nil, unlessRevoked(ctx, err)
+}
+
+func (s *Server) admit(q netproto.Request, st *stream) (*policy.Snapshot, policy.ConnectDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[q.Sandbox]
+	if b == nil || b.Secret == "" || subtle.ConstantTimeCompare([]byte(b.Secret), []byte(q.Secret)) != 1 {
+		return nil, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown sandbox"}
+	}
+	if q.Kind != netproto.KindConnect {
+		return nil, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown kind of request"}
+	}
+	d, err := decide(b.Policy, q.Host, q.Port)
+	if err != nil {
+		return nil, d, err
+	}
+	if len(b.streams) >= maxConns {
+		return nil, d, &netproto.Reply{Code: netproto.CodeUnreachable, Message: "the sandbox has too many connections"}
+	}
+	b.streams[st] = true
+	return b.Policy, d, nil
+}
+
+func (s *Server) forget(id string, st *stream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b := s.boxes[id]; b != nil {
+		delete(b.streams, st)
+	}
+}
+
+// decide is the policy's answer for connections carried as they are. Those it
+// wants inspected or their host looked up in the reputation lists are refused:
+// nothing here does that.
+func decide(p *policy.Snapshot, host string, port uint16) (policy.ConnectDecision, error) {
+	if p == nil {
+		return policy.ConnectDecision{}, denied("no_policy")
+	}
+	d := p.EvaluateConnect(policy.ConnectInput{Host: host, Port: port})
+	switch {
+	case !d.Allowed:
+		return d, denied(d.Reason)
+	case d.TerminateTLS:
+		return d, denied("inspection_unavailable")
+	case d.NeedsHostGuardCheck:
+		return d, denied("host_check_unavailable")
+	}
+	return d, nil
+}
+
+func permits(p *policy.Snapshot, d policy.ConnectDecision, ip netip.Addr) bool {
+	_, err := p.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, []netip.Addr{ip})
+	return err == nil
+}
+
+func denied(why string) error {
+	return &netproto.Reply{Code: netproto.CodeDenied, Message: why}
+}
+
+func unlessRevoked(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errRevoked) {
+		return denied(errRevoked.Error())
+	}
+	return err
+}
+
+func lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host+".") // no search domains
+}
+
+// dialer connects with stall as how long the server may take nothing.
+func dialer(stall time.Duration) func(context.Context, netip.AddrPort) (*net.TCPConn, error) {
+	d := net.Dialer{Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
+	return func(ctx context.Context, to netip.AddrPort) (*net.TCPConn, error) {
+		c, err := d.DialContext(ctx, "tcp", to.String())
+		if err != nil {
+			return nil, err
+		}
+		tc := c.(*net.TCPConn)
+		raw, err := tc.SyscallConn()
+		if err == nil {
+			cerr := raw.Control(func(fd uintptr) {
+				err = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, int(stall/time.Millisecond))
+			})
+			err = errors.Join(err, cerr)
+		}
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		return tc, nil
+	}
+}
+
+// cut ends both sides as broken: a server must not take what it got for all.
+func cut(c net.Conn, server *net.TCPConn) {
+	_ = server.SetLinger(0)
+	server.Close()
+	c.Close()
+}
+
+// join copies both ways until both have ended. An end on one side is passed on
+// as one, a break as a break.
+func join(c *netproto.Stream, server *net.TCPConn) {
+	data := netproto.NewTCP(server)
+	uploaded := make(chan error, 1)
+	var received atomic.Bool
+	go func() {
+		_, err := io.Copy(data, c)
+		switch {
+		case err == nil:
+			_ = server.CloseWrite()
+		case c.Cut():
+			cut(c, server)
+		default: // the server takes no more, but may have answered
+			_ = server.SetReadDeadline(time.Now().Add(answerWait))
+		}
+		uploaded <- err
+		if err == nil {
+			// A silent server would hide that the relay left.
+			if c.WaitClosed(); !received.Load() {
+				cut(c, server)
+			}
+		}
+	}()
+	_, err := io.Copy(c, data)
+	received.Store(err == nil)
+	if err != nil || c.CloseWrite() != nil || <-uploaded != nil {
+		cut(c, server)
+		return
+	}
+	server.Close()
+	c.Close()
+}

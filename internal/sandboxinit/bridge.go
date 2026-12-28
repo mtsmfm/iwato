@@ -31,7 +31,7 @@ func bridge(args []string) error {
 		}
 		return unix.Exec(self, []string{self, "bridge", "limited"}, []string{})
 	}
-	if err := checkSelf(BridgeID, BridgeID, true); err != nil {
+	if err := CheckSelf(BridgeID, BridgeID, true); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
