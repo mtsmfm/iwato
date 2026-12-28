@@ -136,12 +136,12 @@ func (s *Session) fail(err error) {
 }
 
 func (s *Session) write(kind byte, id uint32, p []byte) error {
-	b := make([]byte, headSize, headSize+len(p))
+	b := append(make([]byte, headSize), p...)
 	b[0] = kind
 	binary.BigEndian.PutUint32(b[1:], id)
 	binary.BigEndian.PutUint32(b[5:], uint32(len(p)))
 	s.wmu.Lock()
-	_, err := s.rw.Write(append(b, p...))
+	_, err := s.rw.Write(b)
 	s.wmu.Unlock()
 	if err != nil {
 		s.fail(err)
