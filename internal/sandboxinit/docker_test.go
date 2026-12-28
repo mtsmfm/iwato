@@ -116,7 +116,11 @@ func TestDocker(t *testing.T) {
 				_, _ = docker("rm", "-f", "-v", name)
 			})
 			// No engine filter: the limits must be Iwato's own.
-			must("create", "--name", name, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
+			capability := "NET_ADMIN"
+			if image == "alpine:3.21" { // not needed there: starts without
+				capability = "CHOWN"
+			}
+			must("create", "--name", name, "--cap-add", capability, "--network", "none", "--no-healthcheck", "--user", "0:0", "--workdir", "/", "--stop-signal", "SIGTERM",
 				"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
 				"-v", volume+":/.iwato:ro", "-v", channel+":"+netproto.Dir+":ro", "-v", name+"-home:/home/dev", "-v", "/data",
 				"--entrypoint", "/.iwato/current/iwato-init", image, "boot", "-uid", uid, "-gid", uid, "-writable", "/data", "-writable", "/etc/hostname", "-writable", "/absent")
