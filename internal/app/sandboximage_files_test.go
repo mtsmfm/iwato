@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"iwato/internal/agentsmd"
-	"iwato/internal/termd"
 )
 
 // The sandbox image gives no sudo and assumes no egress proxy: OpenShell's
@@ -133,15 +132,11 @@ func TestSandboxImageHasTheDesktopAndEndsAsDev(t *testing.T) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
 	}
-	// The image convention: the workspace is outside the home, and the
-	// image carries the daemon (named by its label).
-	if !strings.HasSuffix(strings.TrimSpace(text), "USER dev\nWORKDIR /sandbox\nCMD [\"/bin/bash\", \"-l\"]") {
-		t.Error("the image must end as dev, in /sandbox")
+	if !strings.HasSuffix(strings.TrimSpace(text), "USER dev\nCMD [\"/bin/bash\", \"-l\"]") {
+		t.Error("the image must end as dev")
 	}
-	for _, want := range []string{"LABEL iwato.entrypoint=" + termd.Path, "/usr/local/lib/iwato/iwato-entrypoint", "/run/iwato/mitm-ca.pem"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("Dockerfile lacks %q", want)
-		}
+	if !strings.Contains(text, "/run/iwato/mitm-ca.pem") {
+		t.Error("Firefox does not trust the CA")
 	}
 	if strings.Contains(text, "BASE_IMAGE") {
 		t.Error("the image has no base image argument")

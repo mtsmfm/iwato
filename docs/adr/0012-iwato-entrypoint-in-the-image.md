@@ -1,6 +1,6 @@
 # 0012. iwato-entrypoint in the image is the sandbox's first process, with versions and capabilities
 
-- Status: Accepted; its SFTP root superseded by [0032](0032-files-from-the-root.md)
+- Status: Superseded by [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-10-17
 
 Supersedes 0011.

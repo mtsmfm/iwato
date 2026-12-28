@@ -116,18 +116,6 @@ Only when the owning process is **gone** (live ones are never touched; the proce
 
 `run` keeps `selkies session` as a child (no exec). On TERM/INT it sends TERM to the child and its descendants (`pgrep -P`), waits 5 seconds, KILLs the rest, removes the pidfile and exits 143. A normal exit removes the pidfile too.
 
-### Xvfb fails with "Failed to compile keymap"
-
-Symptom (WSLc, non-root `dev`): `XKB: Failed to compile keymap` → `Failed to activate virtual core keyboard` → `[selkies-session] Xvfb did not come up`. `_XSERVTransmkdir: Owner of /tmp/.X11-unix should be set to root` is an **unrelated warning** (Xvfb created `/tmp/.X11-unix` as `dev`).
-
-Cause, under a seccomp filter that refuses `setuid`/`setgid` (OpenShell's; `iwato-init`'s does not):
-
-- To build a keymap, Xvfb starts xkbcomp with `Popen` (`os/utils.c` in xorg-server 21.1.12). Before exec the child calls `setgid(getgid())` and `setuid(getuid())` and `_exit(127)`s if either fails
-- The filter makes `setuid`/`setgid` fail with EPERM **even when the id does not change** (Python's `os.setuid(os.getuid())` gets `Operation not permitted`). The child dies before exec, xkbcomp never runs, and the server says it cannot compile the keymap
-- Not the cause: `/var/lib/xkb` is read-only, but the server writes to `/tmp/` when `access(XKM_OUTPUT_DIR, W_OK|X_OK)` fails; the owner of `/tmp/.X11-unix` is only a warning; `-xkbdir` makes no difference. Xvfb has no verbosity option (`-verbose`/`-logverbose` are Xorg's), and ptrace is blocked by seccomp
-
-Fix: `sandboximage/desktop/iwato-noid.c`, a small LD_PRELOAD library `libiwato-noid.so` whose `setuid`/`setgid` return 0 when the id is already the caller's and otherwise call the real ones. The Dockerfile builds it with the image's toolchain (`/usr/local/lib/iwato/libiwato-noid.so`), and `iwato-desktop run` preloads it for the whole session (selkies-session starts Xvfb, so the environment is the reliable way). A missing file only warns. `TestDesktopScriptPreloadsTheSetuidShim` checks the preload and the warning. If Xvfb still fails, look at `iwato-desktop-doctor` (in the image: `id`, directories, whether `setuid` works, `LD_PRELOAD`, a 5-second Xvfb trial, the log's tail).
-
 ### Links: "Failed to execute default Web Browser"
 
 - The message is `xfce4-mime-helper`'s (xfce4-settings, behind `exo-open --launch WebBrowser`)
@@ -141,7 +129,7 @@ Fix: `sandboximage/desktop/iwato-noid.c`, a small LD_PRELOAD library `libiwato-n
 
 Not yet recorded as checked on real hardware:
 
-- Whether `/tmp` and `/sandbox` really survive stop → start on WSLc (if not, the cleanup just finds nothing)
+- Whether `/tmp` really survives stop → start on WSLc (if not, the cleanup just finds nothing)
 - Some cleaned-up names are guesses (PulseAudio's `dbus-socket`, Selkies' `selkies-*`/`pixelflux-*`). Look with `ls -la /tmp ~/.config/pulse $XDG_RUNTIME_DIR` while the desktop runs
 - Whether Firefox starts cleanly after being killed (session restore dialog etc.)
 - With only `/dev/dxg` and no `/dev/dri`, whether Selkies can use NVENC (its encoder selection is written around DRI render nodes, `DRI_NODE`); otherwise it runs x264 on the CPU

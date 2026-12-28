@@ -74,7 +74,7 @@ func Main(args []string) error {
 	case "bridge":
 		return bridge(args)
 	case "sftp":
-		return rootsftp.Serve("/", nil, os.Stdin, os.Stdout)
+		return rootsftp.Serve("/", os.Stdin, os.Stdout)
 	case "install": // the installer container: install DIR ID
 		if len(args) != 2 {
 			return errors.New("usage: iwato-init install DIR ID")

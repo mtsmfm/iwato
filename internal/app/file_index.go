@@ -63,12 +63,10 @@ type indexRoot struct {
 }
 
 // indexRoots are the folders the search covers, each with its own cap so
-// that none crowds another out: with the files from /, the home, /tmp
-// (where agents leave files) and the workspace; otherwise the files' root
-// (an older daemon's home).
+// that none crowds another out: the home and /tmp (where agents leave files).
 func indexRoots(root FilesRoot) []indexRoot {
 	if root.Path == "/" {
-		return []indexRoot{{homeDir, maxIndexEntries * 8 / 10}, {"/tmp", maxIndexEntries / 10}, {conventionWorkspace, maxIndexEntries / 10}}
+		return []indexRoot{{homeDir, maxIndexEntries * 9 / 10}, {"/tmp", maxIndexEntries / 10}}
 	}
 	return []indexRoot{{root.Path, maxIndexEntries}}
 }

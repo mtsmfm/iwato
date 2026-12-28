@@ -53,11 +53,8 @@ const exportHome = `h=` + homeDir + `
 if [ -d "$h" ] && [ -w "$h" ]; then HOME=$h; export HOME; fi
 `
 
-// enterWork moves a terminal's shell to ~/work (workDir, made when missing,
-// as the sandbox user) when its home is the home volume and the workspace
-// is not the home itself: the image convention's WORKDIR (/sandbox) is
-// outside the home, where nothing persists. A sandbox whose workspace is
-// the home (made from the standard image before the convention) keeps it.
+// enterWork moves a terminal's shell to ~/work (workDir, made when missing, as
+// the sandbox user) when its home is the home volume.
 const enterWork = `if [ "$HOME" = ` + homeDir + ` ] && [ "$(pwd -P)" != "$HOME" ]; then
   mkdir -p "$HOME/` + workDir + `" 2>/dev/null; cd "$HOME/` + workDir + `" 2>/dev/null || :
 fi

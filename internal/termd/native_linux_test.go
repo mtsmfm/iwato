@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +25,7 @@ import (
 // The test binary is also the SFTP command.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "serve-sftp" {
-		if rootsftp.Serve(os.Args[2], nil, os.Stdin, os.Stdout) != nil {
+		if rootsftp.Serve(os.Args[2], os.Stdin, os.Stdout) != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -250,7 +251,7 @@ func TestServeListener(t *testing.T) {
 	r := bufio.NewReader(c)
 	k, p, err := ReadMessage(r)
 	var h Hello
-	if err != nil || k != KindHello || json.Unmarshal(p, &h) != nil || !Has(h.Version, h.Capabilities, CapForward) {
+	if err != nil || k != KindHello || json.Unmarshal(p, &h) != nil || !slices.Contains(h.Capabilities, CapForward) {
 		t.Fatalf("hello: %c %s %v", k, p, err)
 	}
 	for out := ""; !strings.Contains(out, "1-h1-o-xterm-256color"); {

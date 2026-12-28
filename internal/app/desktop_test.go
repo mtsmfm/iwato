@@ -456,53 +456,6 @@ func TestDesktopStopKillsWhatIgnoresTERM(t *testing.T) {
 	}
 }
 
-// Xvfb starts xkbcomp in a child that calls setgid(getgid()) and
-// setuid(getuid()); the sandbox's seccomp filter makes both fail, so the
-// session is started with the shim preloaded (root cause: docs/dev/gpu.md).
-func TestDesktopScriptPreloadsTheSetuidShim(t *testing.T) {
-	needSh(t)
-	d := prepareDesktop(t)
-	stub := "#!/bin/sh\necho \"PRELOAD=[${LD_PRELOAD:-}]\"\n"
-	if err := os.WriteFile(filepath.Join(d, "bin", "selkies"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	lib := filepath.Join(d, "libiwato-noid.so")
-	if err := os.WriteFile(lib, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := runDesktopIn(t, d, "IWATO_DXG=/nonexistent/dxg", "IWATO_NOID_LIB="+lib, "LD_PRELOAD=/other.so")
-	if !strings.Contains(out, "PRELOAD=["+lib+" /other.so]") {
-		t.Errorf("the shim is not preloaded ahead of an existing LD_PRELOAD:\n%s", out)
-	}
-	out = runDesktopIn(t, d, "IWATO_DXG=/nonexistent/dxg", "IWATO_NOID_LIB="+filepath.Join(d, "missing.so"))
-	if !strings.Contains(out, "PRELOAD=[]") || !strings.Contains(out, "not found") {
-		t.Errorf("a missing shim must be reported and not preloaded:\n%s", out)
-	}
-}
-
-// The shim is built in the image, shipped as source, and the doctor script is
-// installed.
-func TestSandboxImageBuildsTheSetuidShim(t *testing.T) {
-	b, err := imageFiles.ReadFile("sandboximage/Dockerfile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"COPY desktop/iwato-noid.c", "gcc -shared -fPIC", "/usr/local/lib/iwato/libiwato-noid.so", "build-essential", "desktop: cannot build the setuid shim", "iwato-desktop-doctor"} {
-		if !strings.Contains(string(b), want) {
-			t.Errorf("Dockerfile lacks %q", want)
-		}
-	}
-	c, err := imageFiles.ReadFile("sandboximage/desktop/iwato-noid.c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"int setuid(", "int setgid(", "RTLD_NEXT"} {
-		if !strings.Contains(string(c), want) {
-			t.Errorf("iwato-noid.c lacks %q", want)
-		}
-	}
-}
-
 // A terminal exports BROWSER=iwato-browser (it writes to /dev/tty); the desktop
 // session has no controlling terminal, so the session gets Firefox instead, and
 // turns off Firefox's own sandbox, which cannot be set up under Landlock and

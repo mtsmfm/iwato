@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 		})
 		return
 	case "sftp":
-		_ = rootsftp.Serve("/", nil, os.Stdin, os.Stdout)
+		_ = rootsftp.Serve("/", os.Stdin, os.Stdout)
 		return
 	}
 	os.Exit(m.Run())

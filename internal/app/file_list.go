@@ -9,10 +9,6 @@ import (
 	"strings"
 )
 
-// conventionWorkspace is the workspace of the standard image (ADR 0005),
-// whose daemon serves /.
-const conventionWorkspace = "/sandbox"
-
 // rgFilesScript lists the files under $1 (absolute; nothing when it is not
 // there) as VS Code's quick open does: rg --files, hidden files too,
 // following .gitignore in git repositories (not the global or parent ones,

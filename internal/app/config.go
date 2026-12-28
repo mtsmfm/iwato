@@ -235,12 +235,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// homeDir is the sandbox user's home. Iwato sets HOME to it and keeps it on
-// a volume: only what is under it outlives the sandbox (the image
-// convention, docs/adr/0005). The workspace (the image's WORKDIR, /sandbox)
-// is outside it and is not kept; terminals start in workDir under the home,
-// and the files tab, the editor and image paste see the home through the
-// daemon's SFTP server.
+// homeDir is the sandbox user's home. Iwato keeps it on a volume: only what is
+// under it outlives the sandbox. Terminals start in workDir under it.
 const homeDir = "/home/dev"
 
 // workDir is where work happens, under the home: terminals start there

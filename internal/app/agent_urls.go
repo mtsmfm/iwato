@@ -12,8 +12,7 @@ import (
 )
 
 // The standard image's /AGENTS.md links to a file in the home
-// (agentsmd.Generated): the image's text, which iwato-entrypoint writes at
-// start, and a section on the sandbox's published URLs, which Iwato
+// (agentsmd.Generated): the image's text and a section on the sandbox's published URLs, which Iwato
 // writes into running sandboxes whenever it changes (ADR 0016).
 
 // urlsWriter is a runtime that can write the section.

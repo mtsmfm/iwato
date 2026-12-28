@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Options are the native runtime's (ADR 0052).
+// Options are ServeListener's.
 type Options struct {
 	// PeerUID is the only user served: the bridge's, never the workload's.
 	PeerUID int
@@ -61,7 +61,8 @@ func ServeListener(ctx context.Context, ln *net.UnixListener, o Options) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := newDaemon(append(slices.Clone(Capabilities), CapSFTPStream, CapForward, CapEnv, CapRun))
+	d := &daemon{started: time.Now(), terms: map[string]*term{}}
+	d.path, _ = os.Executable()
 	d.native = &native{ctx: ctx, o: o, sftp: make(chan struct{}, maxSFTP), forwards: make(chan struct{}, maxForwards), runs: make(chan struct{}, maxRuns)}
 	d.listen(ctx, ln, o.PeerUID)
 	return nil

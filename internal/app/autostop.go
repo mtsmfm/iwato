@@ -14,10 +14,7 @@ import (
 // terminal runs, and stops the sandbox when none does. Everything else in
 // the sandbox (background servers, the desktop) stops with it.
 //
-// The runtime asks the sandbox's daemon (iwato-entrypoint's list, which
-// every daemon version answers). Without a daemon the main terminal is the
-// sandbox's main process, whose end already stops the sandbox; the runtime
-// says it cannot tell and nothing happens.
+// When the runtime cannot tell, nothing happens.
 
 // autoStopGrace is how long the sandbox waits after its last terminal ended.
 const autoStopGrace time.Duration = 0

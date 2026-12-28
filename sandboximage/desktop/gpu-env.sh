@@ -5,7 +5,7 @@
 if [ -e "${IWATO_DXG:-/dev/dxg}" ]; then
   export GALLIUM_DRIVER=d3d12 LIBVA_DRIVER_NAME=d3d12
   # iwato-desktop links the NVIDIA driver store's full libcuda here.
-  iwato_nv="${IWATO_NVIDIA_LIBS:-${HOME:-/sandbox}/.local/lib/wsl-nvidia}"
+  iwato_nv="${IWATO_NVIDIA_LIBS:-${HOME:-/home/dev}/.local/lib/wsl-nvidia}"
   if [ -e "$iwato_nv/libcuda.so.1" ]; then
     case ":${LD_LIBRARY_PATH:-}:" in
       *":$iwato_nv:"*) ;;
