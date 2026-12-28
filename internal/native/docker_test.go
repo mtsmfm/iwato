@@ -151,10 +151,27 @@ func TestDocker(t *testing.T) {
 	set(lost)
 	get("after a lost key")
 
+	if err := lost.Collect(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := r.StopBox(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StartBox(t.Context(), "a", config); err != nil {
+		t.Fatal("the current iwato-init was collected:", err)
+	}
 	if err := r.RemoveBox(t.Context(), "a"); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := r.Box(t.Context(), "a"); err != nil || s.ID != "" {
 		t.Error(s, err)
+	}
+	if err := lost.RemoveAll(t.Context()); err != nil {
+		t.Error(err)
+	}
+	for _, kind := range [][]string{{"container", "list", "--all"}, {"volume", "list"}} {
+		if left := must(append(kind, "--quiet", "--filter", "label="+ownerLabel+"="+o.Owner)...); left != "" {
+			t.Error("left:", kind[0], left)
+		}
 	}
 }

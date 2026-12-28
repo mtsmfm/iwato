@@ -104,6 +104,8 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 		return none()
 	case "network create":
 		e.network = true
+	case "network remove":
+		e.network = false
 	case "container inspect":
 		id, c := e.find(last)
 		if c == nil {
@@ -328,7 +330,7 @@ func TestNotOurs(t *testing.T) {
 		t.Error("took another's volume")
 	}
 	delete(e.volumes, r.stateVolume())
-	e.containers["x"] = &fakeContainer{running: true, copied: 1, labels: map[string]string{ownerLabel: "other", roleLabel: roleNetd, versionLabel: r.version()}}
+	e.containers["x"] = &fakeContainer{running: true, copied: 1, labels: map[string]string{ownerLabel: "other", RoleLabel: roleNetd, versionLabel: r.version()}}
 	if err := r.EnsureNetd(t.Context()); err != nil || e.containers["x"] == nil || r.netd == "x" {
 		t.Error("took another's container:", err)
 	}
@@ -351,5 +353,24 @@ func TestNewCA(t *testing.T) {
 	c, err := x509.ParseCertificate(b.Bytes)
 	if err != nil || !c.IsCA || c.Subject.CommonName == "" || !strings.Contains(key, "PRIVATE KEY") {
 		t.Error(c, err)
+	}
+}
+
+func TestRemoveAll(t *testing.T) {
+	e := newEngine()
+	r := testRuntime(t, e, t.TempDir(), "one")
+	e.volumes[r.runtimeVolume()] = map[string]string{ownerLabel: "another"}
+	if err := r.EnsureNetd(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.containers["x"] = &fakeContainer{name: "x", labels: map[string]string{ownerLabel: "another", RoleLabel: roleNetd}}
+	if err := r.RemoveAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.containers) != 1 || len(e.volumes) != 1 || e.network || r.NetdID() != "" {
+		t.Error("left:", e.containers, e.volumes, e.network)
+	}
+	if err := r.EnsureNetd(t.Context()); err != nil {
+		t.Error("not again:", err)
 	}
 }

@@ -292,6 +292,9 @@ func (n *Native) giveEnv(ctx context.Context, sandbox string) {
 	if err == nil {
 		err = n.rt.SetEnv(ctx, sandbox, k.env(k.Sandboxes[sandbox]))
 	}
+	if err == nil {
+		n.writeTermEnv(ctx, sandbox)
+	}
 	if err != nil {
 		stale(true)
 		log.Printf("sandbox %s: its providers' variables: %v", sandbox, english(err))

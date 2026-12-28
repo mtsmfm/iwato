@@ -1248,6 +1248,20 @@ func (o *OpenShell) openTrace(conn *grpc.ClientConn, w Sandbox, t TermRef, cols,
 	if !o.e.config.TermTrace || conn == nil {
 		return nil
 	}
+	return newTrace(w, t, cols, rows, func(args []string) (io.WriteCloser, error) {
+		// Not the request's context: the recording lives as long as the terminal.
+		p, err := client.Start(context.Background(), conn, openshellWorkspace, w.Name, args, client.Options{Env: termEnv})
+		if err != nil {
+			return nil, err
+		}
+		go func() { _, _ = io.Copy(io.Discard, p) }()
+		return procWriter{p}, nil
+	})
+}
+
+// newTrace is a terminal's recording: start runs a program in the sandbox and
+// returns its input.
+func newTrace(w Sandbox, t TermRef, cols, rows int, start func(args []string) (io.WriteCloser, error)) *hostterm.Recorder {
 	base := fmt.Sprintf("%s-%s-%s", w.Name, t.Name, time.Now().UTC().Format("20060102T150405Z"))
 	// Part 1 is base.jsonl, the next base-2.jsonl, …
 	name := func(part int) string {
@@ -1263,14 +1277,11 @@ func (o *OpenShell) openTrace(conn *grpc.ClientConn, w Sandbox, t TermRef, cols,
 			args = append(args, name(part-traceParts))
 		}
 		return hostterm.NewAsyncWriter(func() (io.WriteCloser, error) {
-			// Not the request's context: the recording lives as long as the terminal.
-			p, err := client.Start(context.Background(), conn, openshellWorkspace, w.Name, args, client.Options{Env: termEnv})
-			if err != nil {
-				return nil, err
+			p, err := start(args)
+			if err == nil {
+				log.Printf("terminal %s/%s: recording its output in the sandbox, ~/.local/state/iwato/term-trace/%s", w.Name, t.Name, name(part))
 			}
-			go func() { _, _ = io.Copy(io.Discard, p) }()
-			log.Printf("terminal %s/%s: recording its output in the sandbox, ~/.local/state/iwato/term-trace/%s", w.Name, t.Name, name(part))
-			return procWriter{p}, nil
+			return p, err
 		}, failed, 256)
 	}
 	return hostterm.NewRecorder(parts, hostterm.TraceHeader{Sandbox: w.Name, Term: t.Name, Cols: cols, Rows: rows}, traceMax)
@@ -1372,6 +1383,10 @@ func (o *OpenShell) TerminalScreens(w Sandbox) map[string]termScreen {
 	o.termMu.Lock()
 	sessions := maps.Clone(o.terms[w.Name])
 	o.termMu.Unlock()
+	return termScreens(sessions)
+}
+
+func termScreens(sessions map[string]*hostterm.Session) map[string]termScreen {
 	out := map[string]termScreen{}
 	for name, s := range sessions {
 		select {

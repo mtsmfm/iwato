@@ -121,11 +121,16 @@ func indexPrunes() []string {
 	return append(args, "-path", "*/go/pkg")
 }
 
-// IndexFiles lists at most limit entries under root (absolute) as the
-// sandbox user: rg's files and the folders on their way, else find's
-// entries (errNoFind without either).
 func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, root string, limit int) ([]indexEntry, bool, error) {
-	out, truncated, code, err := o.runIndex(ctx, w, append([]string{"/bin/sh", "-c", rgFilesScript, "iwato-rg-files", root}, rgGlobs()...))
+	return indexFiles(root, limit, func(argv []string) ([]byte, bool, int, error) { return o.runIndex(ctx, w, argv) })
+}
+
+// indexFiles lists at most limit entries under root (absolute) as the
+// sandbox user: rg's files and the folders on their way, else find's
+// entries (errNoFind without either). run runs a program there and returns
+// at most maxIndexBytes of its output (true: cut there; the status is then 0).
+func indexFiles(root string, limit int, run func(argv []string) ([]byte, bool, int, error)) ([]indexEntry, bool, error) {
+	out, truncated, code, err := run(append([]string{"/bin/sh", "-c", rgFilesScript, "iwato-rg-files", root}, rgGlobs()...))
 	if err != nil {
 		return nil, false, err
 	}
@@ -141,7 +146,7 @@ func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, root string, limi
 		entries, cut := filesAndFolders(root, out, limit)
 		return entries, truncated || cut, nil
 	}
-	out, truncated, code, err = o.runIndex(ctx, w, append([]string{"/bin/sh", "-c", indexFilesScript, "iwato-index-files", root}, indexPrunes()...))
+	out, truncated, code, err = run(append([]string{"/bin/sh", "-c", indexFilesScript, "iwato-index-files", root}, indexPrunes()...))
 	switch {
 	case err != nil:
 		return nil, false, err

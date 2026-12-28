@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"iwato/internal/dockercli"
+	"iwato/internal/native"
 )
 
 // Engine runs the engine's CLI (wslc.exe on Windows, docker elsewhere) for
@@ -103,12 +104,27 @@ func (e *Engine) args(a []string) []string {
 	return append(append([]string(nil), e.global...), a...)
 }
 
-func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) {
+func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) { return e.cliWith(ctx, nil, a...) }
+
+// command is one of the CLI's, to be started.
+func (e *Engine) command(a ...string) *exec.Cmd {
+	c := exec.Command(e.exe, e.args(a)...)
+	configureProcess(c)
+	return c
+}
+
+func (e *Engine) cliWith(ctx context.Context, stdin []byte, a ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, e.exe, e.args(a)...)
 	configureProcess(c)
+	if stdin != nil {
+		c.Stdin = bytes.NewReader(stdin)
+	}
 	out := &cappedBuffer{limit: 2 << 20}
 	stderr := &cappedBuffer{limit: 8192}
 	c.Stdout, c.Stderr = out, stderr
+	if len(a) > 1 && a[0] == "container" && a[1] == "logs" {
+		c.Stderr = out // where the CLI has the container's
+	}
 	if err := c.Run(); err != nil {
 		return out.Bytes(), fmt.Errorf("%s %s: %w: %s", e.tool(), strings.Join(a[:min(2, len(a))], " "), err, strings.TrimSpace(stderr.String()))
 	}
@@ -267,6 +283,9 @@ func (e *Engine) volumes(ctx context.Context) ([]Volume, error) {
 			continue
 		}
 		l := obj(d["Labels"])
+		if val(l[native.RoleLabel]) != "" {
+			continue // the runtime's own
+		}
 		vs = append(vs, Volume{Name: name, Sandbox: val(l[sandboxKey]), Path: val(l[pathKey]), CreatedAt: val(d["CreatedAt"])})
 	}
 	return vs, nil
