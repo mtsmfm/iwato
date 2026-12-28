@@ -27,6 +27,7 @@ type engine struct {
 	network    bool
 	sealed     string // the key netd's files are sealed with
 	calls      []string
+	broken     bool   // netd does not answer
 	fail       string // this command fails once
 	down       bool
 }
@@ -145,7 +146,7 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 		delete(e.containers, last)
 	case "container exec":
 		c := e.containers[args[len(args)-3]]
-		if c == nil || !c.running || c.copied == 0 {
+		if c == nil || !c.running || c.copied == 0 || e.broken {
 			return nil, errors.New("not running")
 		}
 		var q netd.Request
@@ -274,6 +275,9 @@ func TestNetd(t *testing.T) {
 		if err := three.EnsureNetd(t.Context()); err == nil {
 			t.Error("the failure is not told")
 		}
+		if _, err := three.Ask(t.Context(), netd.Request{Set: &netd.State{}}); err == nil {
+			t.Error("an old one goes on with the old state unnoticed")
+		}
 		fourth := ensure(three)
 		third.refuses, e.fail = true, "container remove"
 		if _, err := three.Ask(t.Context(), netd.Request{Set: &netd.State{}}); err == nil {
@@ -296,7 +300,14 @@ func TestNetd(t *testing.T) {
 			t.Error("the new volume has no label")
 		}
 
-		// One that cannot be read is not replaced.
+		// A start that fails leaves nothing behind.
+		n, e.broken = len(e.containers), true
+		if err := testRuntime(t, e, lost.Dir, "four").EnsureNetd(t.Context()); err == nil || len(e.containers) != n {
+			t.Errorf("%d containers were %d: %v", len(e.containers), n, err)
+		}
+		e.broken = false
+
+		// A key that cannot be read is not replaced.
 		if err := os.WriteFile(lost.keyFile(), []byte("short"), 0o600); err != nil {
 			t.Fatal(err)
 		}

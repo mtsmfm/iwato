@@ -143,7 +143,10 @@ func (r *Runtime) startNetd(ctx context.Context) (string, error) {
 			err = errors.New("iwato-netd refuses the key of its new files")
 		}
 	}
-	return id, err
+	if err != nil {
+		return "", errors.Join(err, r.remove(context.WithoutCancel(ctx), id))
+	}
+	return id, nil
 }
 
 // unlock waits until a started netd takes the key. wrong: it is not the files'.
@@ -290,6 +293,9 @@ func (r *Runtime) Ask(ctx context.Context, q netd.Request) (netd.Answer, error) 
 func (r *Runtime) set(ctx context.Context, q netd.Request) (netd.Answer, error) {
 	r.changing.Lock()
 	defer r.changing.Unlock()
+	if !r.retired {
+		return netd.Answer{}, errors.New("iwato-netd is not ready") // others may run that this would not reach
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setWait)
 	defer cancel()
 	id, old := r.current()
