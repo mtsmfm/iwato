@@ -24,6 +24,16 @@ type State struct {
 	Sandboxes []SandboxState `json:"sandboxes"`
 	// Forbidden are addresses no sandbox reaches whatever its policy: Iwato's own.
 	Forbidden []netip.AddrPort `json:"forbidden,omitempty"`
+	// HandleKey is what policy.DeriveHandle makes the sandboxes' handles with.
+	HandleKey []byte `json:"handle_key,omitempty"`
+}
+
+// AttachmentState is a policy.Attachment.
+type AttachmentState struct {
+	ID          string                     `json:"id"`
+	Provider    string                     `json:"provider"`
+	Credentials []policy.ProfileCredential `json:"credentials"`
+	Secrets     map[string]string          `json:"secrets"` // by the credential's name
 }
 
 type SandboxState struct {
@@ -35,6 +45,8 @@ type SandboxState struct {
 	// inspected, and what needs to be is refused.
 	CA    string `json:"ca,omitempty"`
 	CAKey string `json:"ca_key,omitempty"`
+
+	Attachments []AttachmentState `json:"attachments,omitempty"`
 }
 
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
@@ -110,6 +122,16 @@ func (a *admin) apply(s State) error {
 				return fmt.Errorf("sandbox %q's CA: %w", b.ID, err)
 			}
 		}
+		var attached []policy.Attachment
+		providers := map[string]bool{}
+		for _, at := range b.Attachments {
+			if len(s.HandleKey) < 32 || at.ID == "" || at.Provider == "" || providers[at.Provider] {
+				return fmt.Errorf("sandbox %q: provider %q has no id or handle key, or is there twice", b.ID, at.Provider)
+			}
+			providers[at.Provider] = true
+			attached = append(attached, policy.Attachment{AttachmentID: at.ID, Provider: at.Provider, Profile: &policy.Profile{Credentials: at.Credentials}, Secrets: at.Secrets})
+		}
+		box.creds, _ = policy.BuildCredentialTable(s.HandleKey, attached)
 		boxes = append(boxes, box)
 	}
 	for id := range a.ids {

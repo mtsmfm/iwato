@@ -52,7 +52,6 @@ type compiledEndpoint struct {
 	denies                       []compiledRule
 	explicitAllowedIPs           []netip.Prefix
 	allowEncodedSlash            bool
-	websocketCredentialRewrite   bool
 	requestBodyCredentialRewrite bool
 	maxBodyBytes                 uint32
 	mcpVersions                  []string
@@ -141,7 +140,6 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 		tlsSkip:                      e.TLS == TLSModeSkip,
 		access:                       e.Access,
 		allowEncodedSlash:            e.AllowEncodedSlash,
-		websocketCredentialRewrite:   e.WebsocketCredentialRewrite,
 		requestBodyCredentialRewrite: e.RequestBodyCredentialRewrite,
 		mcpStrictToolNames:           true,
 		mcpVersions:                  []string{"2025-11-25"}, // OpenShell's default
@@ -161,6 +159,13 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 	}
 	if ce.protocol != ProtoNone && e.Enforcement != EnforcementEnforce {
 		drop(errors.New("audit mode is not supported: the rules are enforced"))
+	}
+	// Requests pass without these, and their handles stay handles.
+	if e.WebsocketCredentialRewrite {
+		drop(errors.New("credentials inside WebSocket messages are not supported"))
+	}
+	if e.CredentialSigning != "" {
+		drop(errors.New("signing requests is not supported"))
 	}
 	if e.CredentialBinding != nil {
 		ce.boundProvider = strings.TrimSpace(e.CredentialBinding.Provider)
