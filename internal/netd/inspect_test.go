@@ -533,6 +533,20 @@ func TestCredentials(t *testing.T) {
 		s.Set(b)
 		return env
 	}
+	before, err := c.Post("https://a.example/api/wait", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Body.Close()
+	big := strings.Repeat(" ", policy.MaxBodyCredentialRewriteBytes)
+	whole, err := c.Post("https://a.example/jobs", "", strings.NewReader(big+"{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(whole.Body); !strings.HasSuffix(string(b), fmt.Sprintf("{}|%d\n", len(big)+2)) {
+		t.Errorf("a long body without a provider: %d bytes", len(b))
+	}
+	whole.Body.Close()
 	env := attach("1", "secret")
 	send := func(path, auth, key, body string) (*http.Response, string) {
 		t.Helper()
@@ -549,7 +563,6 @@ func TestCredentials(t *testing.T) {
 	}
 	basic := func(pass string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pass)) }
 	token, key := env["TOKEN"], env["KEY"]
-	big := strings.Repeat(" ", policy.MaxBodyCredentialRewriteBytes)
 	for _, q := range []struct{ path, auth, key, body, want string }{
 		{"/api/x?q=" + env["Q"], "Bearer " + token, key, token, "Bearer secret|k&1|q=q+1|" + token + "|54"},
 		{"/api/x", basic(token), "mine", "", basic("secret") + "|mine|||0"},
@@ -564,6 +577,21 @@ func TestCredentials(t *testing.T) {
 		if (res.StatusCode == 200) != (q.want != "") || res.StatusCode == 200 && got != q.want || strings.Contains(got, "secret") && res.StatusCode != 200 {
 			t.Errorf("%s %.60s: %d %.200s", q.path, q.auth, res.StatusCode, got)
 		}
+	}
+
+	// Attaching ends no request that had no credentials.
+	if _, err := bufio.NewReader(before.Body).ReadString('\n'); err != nil {
+		t.Error("the answer from before:", err)
+	}
+	ending := make(chan error, 1)
+	go func() {
+		_, err := before.Body.Read(make([]byte, 1))
+		ending <- err
+	}()
+	select {
+	case err := <-ending:
+		t.Error("attaching ended a request:", err)
+	case <-time.After(200 * time.Millisecond):
 	}
 
 	// A refreshed token leaves requests alone, another account does not.

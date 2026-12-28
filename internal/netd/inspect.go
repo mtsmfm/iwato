@@ -56,18 +56,22 @@ type inflight struct {
 	cancel context.CancelCauseFunc
 
 	creds   *policy.CredentialTable
-	account string // whose credentials it may carry
+	account string // whose credentials it may carry, "" for none
 }
 
 // account names the provider a request's endpoint is bound to and its
 // attachment, which differs once it is detached or has another account.
 func account(creds *policy.CredentialTable, d policy.RequestDecision) string {
-	return d.BoundProvider + "\x00" + creds.Attached(d.BoundProvider)
+	id := creds.Attached(d.BoundProvider)
+	if id == "" {
+		return ""
+	}
+	return d.BoundProvider + "\x00" + id
 }
 
 func (f *inflight) allowed(b Sandbox) bool {
 	d := decideRequest(b.Policy, f.in)
-	if !d.Allowed || f.account != account(b.creds, d) {
+	if !d.Allowed || f.account != "" && f.account != account(b.creds, d) {
 		return false
 	}
 	if !f.ip.IsValid() {
@@ -268,10 +272,13 @@ func substitute(r *http.Request, creds *policy.CredentialTable, d policy.Request
 	out := r.WithContext(r.Context())
 	out.Header = r.Header.Clone()
 	var body []byte
-	if d.RequestBodyCredentialRewrite && r.ContentLength != 0 {
+	if d.RequestBodyCredentialRewrite && r.ContentLength != 0 && creds.Attached(d.BoundProvider) != "" {
 		var err error
 		if body, err = io.ReadAll(io.LimitReader(r.Body, policy.MaxBodyCredentialRewriteBytes+1)); err != nil {
 			return r, err
+		}
+		if len(body) > policy.MaxBodyCredentialRewriteBytes {
+			return r, policy.ErrCredentialBodyLimit
 		}
 	}
 	query, body, err := creds.SubstituteRequest(d, out.Header, to.RawQuery, body)
