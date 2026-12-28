@@ -121,6 +121,14 @@ func TestDockerE2E(t *testing.T) {
 	if err := o.CreateProvider(ctx, "gh", githubProfileID, map[string]string{"GITHUB_TOKEN": "e2e-SECRET"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The version before did not write the list of the providers, and its gateway
+	// is stopped.
+	if err := os.Remove(filepath.Join(dir, providerListFile)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, e.exe, "container", "stop", c.prefix()+"-gateway").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	nativeAfterOpenShell(ctx, t, e, dir, w)
 }
 

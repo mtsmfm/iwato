@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func (n *Native) openShellDir() string { return filepath.Join(filepath.Dir(n.dir), "openshell") }
@@ -27,7 +28,7 @@ func (n *Native) takeOver(ctx context.Context) error {
 		return err
 	}
 	n.report("native_replacing", nil, "OpenShell のコンテナを片付けています…")
-	if err := n.takeProviders(); err != nil {
+	if err := n.takeProviders(ctx); err != nil {
 		return err
 	}
 	if err := n.removeOpenShell(ctx); err != nil {
@@ -39,16 +40,24 @@ func (n *Native) takeOver(ctx context.Context) error {
 
 // takeProviders takes the providers over without their secrets, which only
 // OpenShell's gateway had.
-func (n *Native) takeProviders() error {
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(n.dir), providerListFile))
-	if errors.Is(err, os.ErrNotExist) {
-		dir := filepath.Dir(n.dir)
-		return errCodeEn("takeover_no_providers", map[string]any{"file": providerListFile, "folder": dir},
-			"更新の前に、OpenShell を使う最後の版の Iwato を 1 回起動してください。プロバイダーの一覧を "+dir+" の "+providerListFile+" に書き出します (プロバイダーを引き継がないなら、中身が [] のこのファイルを作ってください)",
-			"first start the last version of Iwato that uses OpenShell once: it writes the list of the providers to "+providerListFile+" in "+dir+" (to go on without the providers, make this file with [] in it)", nil)
-	}
+func (n *Native) takeProviders(ctx context.Context) error {
+	dir := filepath.Dir(n.dir)
+	file := filepath.Join(dir, providerListFile)
+	b, err := os.ReadFile(file)
 	var list []ProviderInfo
-	if err == nil {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// The version with OpenShell before this one did not write it yet.
+		if list, err = n.gatewayProviders(ctx); err != nil {
+			return errCodeEn("takeover_no_providers", map[string]any{"file": providerListFile, "folder": dir},
+				"OpenShell からプロバイダーの一覧を読めませんでした。前の版の Iwato を起動し、準備が終わったら閉じて、すぐにこの版を起動してください (プロバイダーを引き継がないなら、中身が [] の "+providerListFile+" を "+dir+" に作ってください)",
+				"could not read the list of the providers from OpenShell: start the version of Iwato before this one, close it once it is ready, and start this one right after (to go on without the providers, make "+providerListFile+" with [] in it in "+dir+")", err)
+		}
+		// An interrupted takeover goes on without the gateway.
+		if b, err = json.Marshal(list); err == nil {
+			err = writeProfileFile(file, b)
+		}
+	case err == nil:
 		err = json.Unmarshal(b, &list)
 	}
 	if err != nil {
@@ -62,6 +71,56 @@ func (n *Native) takeProviders() error {
 		}
 		return nil
 	})
+}
+
+// gatewayProviders asks OpenShell's CLI in the gateway's container. A stopped
+// gateway is started first; with WSLc that fails, as it waits for the driver that
+// only the earlier versions run.
+func (n *Native) gatewayProviders(ctx context.Context) ([]ProviderInfo, error) {
+	gateway := n.e.config.prefix() + "-gateway"
+	d, err := n.e.inspect(ctx, "container", gateway)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, fmt.Errorf("no container %s", gateway)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	started := false
+	if running, _ := obj(d["State"])["Running"].(bool); !running {
+		if _, err := n.e.run(ctx, "container", "start", gateway); err != nil {
+			return nil, err
+		}
+		started = true
+	}
+	list, token := []ProviderInfo{}, ""
+	for {
+		a := []string{"container", "exec", gateway, "openshell", "provider", "list", "--output", "json"}
+		if token != "" {
+			a = append(a, "--page-token", token)
+		}
+		out, err := n.e.run(ctx, a...)
+		if err != nil && started && sleepCtx(ctx, time.Second) {
+			continue
+		}
+		var page struct {
+			Providers []struct{ Name, Type string }
+			Next      string `json:"next_page_token"`
+		}
+		if err == nil {
+			err = json.Unmarshal(out, &page)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range page.Providers {
+			list = append(list, ProviderInfo{Name: p.Name, Profile: p.Type, CreatedAt: time.Now()})
+		}
+		if token = page.Next; token == "" {
+			return list, nil
+		}
+	}
 }
 
 func (n *Native) removeOpenShell(ctx context.Context) error {

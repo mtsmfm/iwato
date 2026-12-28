@@ -27,10 +27,15 @@ func TestTakeOver(t *testing.T) {
 	w.add("network", "iwato-personal", nil, nil)
 	w.add("network", "bridge", nil, nil)
 	w.add("image", "iwato-personal-gateway:old", nil, nil)
-	busy := true
+	busy, gateway := true, []string{}
 	e := &Engine{config: c, run: func(_ context.Context, a ...string) ([]byte, error) {
 		if busy && a[0] == "network" && a[1] == "remove" {
 			return nil, errors.New("busy")
+		}
+		if a[0] == "container" && a[1] == "exec" && len(gateway) > 0 {
+			out := gateway[0]
+			gateway = gateway[1:]
+			return []byte(out), nil
 		}
 		return w.run(a...)
 	}}
@@ -46,9 +51,10 @@ func TestTakeOver(t *testing.T) {
 	if err := n.takeOver(t.Context()); err == nil || len(w.names("container")) != 3 {
 		t.Error("taken over without the providers:", err)
 	}
-	list := `[{"Name":"gh","Profile":"iwato-github","Config":{"a":"b"},"CreatedAt":"2026-01-02T03:04:05Z"},{"Name":"mine","Profile":"iwato-claude-for-mine"}]`
-	if err := os.WriteFile(filepath.Join(dir, providerListFile), []byte(list), 0o600); err != nil {
-		t.Fatal(err)
+	w.objs["container"]["iwato-personal-gateway"]["State"] = map[string]any{"Running": true}
+	gateway = []string{ // as v0.1.14's CLI answers
+		`{"next_page_token":"x","providers":[{"credential_keys":["GITHUB_TOKEN"],"id":"1","name":"gh","resource_version":1,"type":"iwato-github","workspace":"default"}]}`,
+		`{"next_page_token":"","providers":[{"credential_keys":["K"],"id":"2","name":"mine","resource_version":1,"type":"iwato-claude-for-mine","workspace":"default"}]}`,
 	}
 	if err := n.takeOver(t.Context()); err == nil {
 		t.Error("what is left is not told")
@@ -70,7 +76,7 @@ func TestTakeOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := k.Providers["gh"]; p.Profile != "iwato-github" || p.Config["a"] != "b" || p.CreatedAt.IsZero() || len(p.Values) != 0 {
+	if p := k.Providers["gh"]; p.Profile != "iwato-github" || p.CreatedAt.IsZero() || len(p.Values) != 0 {
 		t.Errorf("%+v", p)
 	}
 	if p := k.Providers["mine"]; p.Profile != "iwato-claude" {
