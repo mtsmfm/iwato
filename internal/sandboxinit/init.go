@@ -46,7 +46,6 @@ const (
 	runDir = "/run/iwato"
 	// InitPath is this start's iwato-init: a newer one installed meanwhile
 	// is for the next start.
-	InitPath   = runDir + "/init"
 	socketPath = runDir + "/termd.sock"
 	userDir    = runDir + "/user"
 	envFile    = userDir + "/env.sh"

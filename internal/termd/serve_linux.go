@@ -261,7 +261,7 @@ func (d *daemon) serve(c *net.UnixConn) {
 			return
 		}
 		d.attach(c, r, o)
-	case KindSFTP, KindDial, KindEnv:
+	case KindSFTP, KindDial, KindEnv, KindRun:
 		if d.native != nil {
 			d.native.serve(c, r, kind, p)
 			return

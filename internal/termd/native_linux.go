@@ -38,10 +38,13 @@ type Options struct {
 const (
 	maxSFTP     = 16
 	maxForwards = 512
-	// goneCheck is how often a forward looks whether its client is gone, and
+	maxRuns     = 16
+	// goneCheck is how often a stream looks whether its client is gone, and
 	// goneGrace how long what it sent last has to reach the port.
 	goneCheck = 5 * time.Second
 	goneGrace = 30 * time.Second
+	// runGrace is how long what a program left running may hold its output.
+	runGrace = 2 * time.Second
 )
 
 // ServeListener runs the daemon on a socket that root bound and listens on
@@ -56,8 +59,8 @@ func ServeListener(ctx context.Context, ln *net.UnixListener, o Options) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := newDaemon(append(slices.Clone(Capabilities), CapSFTPStream, CapForward, CapEnv))
-	d.native = &native{ctx: ctx, o: o, sftp: make(chan struct{}, maxSFTP), forwards: make(chan struct{}, maxForwards)}
+	d := newDaemon(append(slices.Clone(Capabilities), CapSFTPStream, CapForward, CapEnv, CapRun))
+	d.native = &native{ctx: ctx, o: o, sftp: make(chan struct{}, maxSFTP), forwards: make(chan struct{}, maxForwards), runs: make(chan struct{}, maxRuns)}
 	d.listen(ctx, ln, o.PeerUID)
 	return nil
 }
@@ -78,11 +81,11 @@ func DialSocket(path string, owner int) (*net.UnixConn, error) {
 
 // native is what ServeListener's daemon serves besides terminals.
 type native struct {
-	ctx            context.Context
-	o              Options
-	sftp, forwards chan struct{} // one entry each while it runs
-	mu             sync.Mutex
-	env            Env
+	ctx                  context.Context
+	o                    Options
+	sftp, forwards, runs chan struct{} // one entry each while it runs
+	mu                   sync.Mutex
+	env                  Env
 }
 
 func (n *native) environ(own []string) []string {
@@ -104,6 +107,13 @@ func (n *native) serve(c *net.UnixConn, r *bufio.Reader, kind byte, p []byte) {
 			e = &Error{ErrInvalid, "invalid dial request"}
 		} else {
 			e = n.forward(c, r, d.Port)
+		}
+	case KindRun:
+		var o Run
+		if json.Unmarshal(p, &o) != nil || len(o.Cmd) == 0 {
+			e = &Error{ErrInvalid, "invalid run request"}
+		} else {
+			e = n.run(c, r, o)
 		}
 	case KindEnv:
 		var env Env
@@ -203,23 +213,7 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	if WriteMessage(c, KindReady, nil) != nil {
 		return nil
 	}
-	ended := make(chan struct{})
-	defer close(ended)
-	go func() {
-		tick := time.NewTicker(goneCheck)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ended:
-				return
-			case <-tick.C:
-				if hungUp(c) {
-					_ = up.SetDeadline(time.Now().Add(goneGrace))
-					return
-				}
-			}
-		}
-	}()
+	defer onHangUp(c, func() { _ = up.SetDeadline(time.Now().Add(goneGrace)) })()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
@@ -233,6 +227,75 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	_ = c.CloseWrite()
 	<-sent
 	return nil
+}
+
+// run has a program's input and output on c until it ends.
+func (n *native) run(c *net.UnixConn, r *bufio.Reader, o Run) *Error {
+	select {
+	case n.runs <- struct{}{}:
+		defer func() { <-n.runs }()
+	default:
+		return &Error{ErrLimit, fmt.Sprintf("at most %d programs", maxRuns)}
+	}
+	ctx, cancel := context.WithCancel(n.ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, o.Cmd[0], o.Cmd[1:]...)
+	cmd.Env, cmd.Dir = n.environ(o.Env), "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { killSession(cmd.Process.Pid); return nil }
+	cmd.WaitDelay = runGrace
+	out := &outputWriter{c}
+	cmd.Stdout, cmd.Stderr = out, out
+	in, err := cmd.StdinPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		return &Error{ErrStart, err.Error()}
+	}
+	defer onHangUp(c, cancel)()
+	go func() {
+		_, _ = io.Copy(in, r)
+		_ = in.Close()
+	}()
+	_ = cmd.Wait()
+	status := cmd.ProcessState.ExitCode()
+	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		status = 128 + int(ws.Signal())
+	}
+	_ = WriteJSON(c, KindExit, Exit{Status: status})
+	return nil
+}
+
+// outputWriter sends what is written as output messages.
+type outputWriter struct{ w io.Writer }
+
+func (o *outputWriter) Write(p []byte) (int, error) {
+	if err := WriteMessage(o.w, KindOutput, p); err != nil { // a pipe's 32 KiB at most
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// onHangUp calls f once the client of c is gone, unless stop is called before.
+func onHangUp(c *net.UnixConn, f func()) (stop func()) {
+	ended := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(goneCheck)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ended:
+				return
+			case <-tick.C:
+				if hungUp(c) {
+					f()
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(ended) }
 }
 
 // hungUp tells whether the peer closed the connection, not only its writing

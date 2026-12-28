@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"iwato/internal/netproto"
 	"iwato/internal/runtimeinstall"
@@ -38,8 +40,9 @@ type BoxState struct {
 func (r *Runtime) boxName(name string) string { return r.Prefix + "-box-" + name }
 
 const (
-	shmSize = "1g"
-	boxStop = 20 // seconds for the terminals' programs to end
+	shmSize  = "1g"
+	boxStop  = 20 // seconds for the terminals' programs to end
+	boxReady = time.Minute
 )
 
 func (r *Runtime) CreateBox(ctx context.Context, b Box) error {
@@ -77,7 +80,8 @@ func (r *Runtime) CreateBox(ctx context.Context, b Box) error {
 	return err
 }
 
-// StartBox starts the sandbox with the newest iwato-init.
+// StartBox starts the sandbox with the newest iwato-init, and returns once its
+// daemon answers.
 func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Config) error {
 	s, err := r.Box(ctx, name)
 	if err != nil {
@@ -86,14 +90,32 @@ func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Confi
 	if s.ID == "" {
 		return errors.New("the sandbox has no container")
 	}
-	if s.Running {
-		return nil
+	if !s.Running {
+		if err := runtimeinstall.PutConfig(ctx, r.Run, s.ID, c); err != nil {
+			return err
+		}
+		if _, err = r.Run.Run(ctx, nil, "container", "start", s.ID); err != nil {
+			return err
+		}
 	}
-	if err := runtimeinstall.PutConfig(ctx, r.Run, s.ID, c); err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, boxReady)
+	defer cancel()
+	for {
+		_, err := r.Terminals(ctx, name)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || errors.Is(err, ErrStopped) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			logs, _ := r.Run.Run(ctx, nil, "container", "logs", "--tail", "20", s.ID)
+			return fmt.Errorf("the sandbox does not start: %w: %s", err, strings.TrimSpace(string(logs)))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	_, err = r.Run.Run(ctx, nil, "container", "start", s.ID)
-	return err
 }
 
 func (r *Runtime) StopBox(ctx context.Context, name string) error {
@@ -102,6 +124,7 @@ func (r *Runtime) StopBox(ctx context.Context, name string) error {
 		return err
 	}
 	_, err = r.Run.Run(ctx, nil, "container", "stop", "--time", strconv.Itoa(boxStop), s.ID)
+	r.closeBridges(name)
 	return err
 }
 
@@ -111,6 +134,7 @@ func (r *Runtime) RemoveBox(ctx context.Context, name string) error {
 	if err != nil || s.ID == "" {
 		return err
 	}
+	defer r.closeBridges(name)
 	return r.remove(ctx, s.ID)
 }
 

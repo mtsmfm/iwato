@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,6 +125,59 @@ func TestServeListener(t *testing.T) {
 	for _, p := range []uint16{0, reserved, 1} {
 		if err := OpenStream(dial(), KindDial, Forward{Port: p}); code(err) != ErrRefused {
 			t.Errorf("port %d: %v", p, err)
+		}
+	}
+
+	run := func(o Run, in string) (out string, status int) {
+		t.Helper()
+		c := dial()
+		_ = WriteJSON(c, KindRun, o)
+		_, _ = c.Write([]byte(in))
+		_ = c.CloseWrite()
+		for {
+			kind, p, err := ReadMessage(c)
+			if err != nil {
+				t.Fatalf("%v: %v after %q", o.Cmd, err, out)
+			}
+			switch kind {
+			case KindOutput:
+				out += string(p)
+			case KindExit:
+				var e Exit
+				_ = json.Unmarshal(p, &e)
+				return out, e.Status
+			case KindError:
+				return string(p), -1
+			}
+		}
+	}
+	if out, status := run(Run{Cmd: []string{"/bin/sh", "-c", `cat; echo "$BASE$X" >&2; exit 3`}, Env: []string{"X=2"}}, "in "); out != "in 12\n" || status != 3 {
+		t.Errorf("run: %q %d", out, status)
+	}
+	if _, status := run(Run{Cmd: []string{"/bin/sh", "-c", "kill -9 $$"}}, ""); status != 137 {
+		t.Error("killed:", status)
+	}
+	if out, status := run(Run{Cmd: []string{"/bin/sh", "-c", "sleep 60 & echo $!"}}, ""); status != 0 {
+		t.Error("something left running:", out, status)
+	} else if pid, _ := strconv.Atoi(strings.TrimSpace(out)); pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if out, status := run(Run{Cmd: []string{"/nothing"}}, ""); status != -1 || !strings.Contains(out, ErrStart) {
+		t.Error("nothing to run:", out, status)
+	}
+	// A program ends with its client.
+	c = dial()
+	pidFile := filepath.Join(dir, "pid")
+	_ = WriteJSON(c, KindRun, Run{Cmd: []string{"/bin/sh", "-c", `echo $$ >"$1.new"; mv "$1.new" "$1"; exec sleep 60`, "sh", pidFile}})
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		b, _ := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	c.Close()
+	for deadline := time.Now().Add(goneCheck + 5*time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a program outlives its client")
 		}
 	}
 

@@ -959,7 +959,7 @@ func (o *OpenShell) Attach(ctx context.Context, w Sandbox, t TermRef, cols, rows
 		if t.New {
 			cmd = shellCommand
 		}
-		var h *client.Held
+		var h *hostterm.Held
 		h, err = client.AttachHeld(ctx, conn, openshellWorkspace, w.Name, d.bin, w.Name, t.Name, cols, rows, cmd, o.env)
 		var te *termd.Error
 		if t.Name == mainTerm && cmd == nil && errors.As(err, &te) && te.Code == termd.ErrAbsent {

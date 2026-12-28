@@ -27,6 +27,8 @@
 //	'D' dial: JSON Forward; the daemon answers 'R' (or 'e'); the port's bytes
 //	    follow (CapForward)
 //	'V' env: JSON Env; the daemon answers 'R' (or 'e') and closes (CapEnv)
+//	'C' run: JSON Run, then the program's input; the daemon answers 'o' as
+//	    the program writes and 'q' at its end, or 'e' (CapRun)
 //
 // The client sends nothing after 'S' or 'D' until 'R' (OpenStream).
 //
@@ -89,10 +91,12 @@ const (
 	CapStatus = "status"
 	// CapProgram: 'p' messages, and the hello's Program.
 	CapProgram = "program"
-	// CapSFTPStream, CapForward and CapEnv: 'S', 'D' and 'V' (ServeListener).
+	// CapSFTPStream, CapForward, CapEnv and CapRun: 'S', 'D', 'V' and 'C'
+	// (ServeListener).
 	CapSFTPStream = "sftp-stream"
 	CapForward    = "forward"
 	CapEnv        = "env"
+	CapRun        = "run"
 )
 
 // Capabilities are this daemon's.
@@ -135,6 +139,7 @@ const (
 	KindSFTP    byte = 'S'
 	KindDial    byte = 'D'
 	KindEnv     byte = 'V'
+	KindRun     byte = 'C'
 	KindReady   byte = 'R'
 )
 
@@ -220,6 +225,12 @@ type Kill struct {
 // Forward names the port of the sandbox's loopback to connect to.
 type Forward struct {
 	Port uint16 `json:"port"`
+}
+
+// Run is a program without a terminal. It ends when its client goes away.
+type Run struct {
+	Cmd []string `json:"cmd"`
+	Env []string `json:"env,omitempty"`
 }
 
 // Env is every variable Iwato sets, replacing the ones it set before: new

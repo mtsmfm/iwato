@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -154,4 +155,36 @@ func TestDataBeforeClose(t *testing.T) {
 			t.Error(s)
 		}
 	})
+}
+
+func TestReadDeadline(t *testing.T) {
+	a, b := net.Pipe()
+	go func() {
+		_ = Serve(b, func(st *Stream) {
+			p := make([]byte, 1)
+			_, _ = st.Read(p)
+			_, _ = st.Write([]byte("late"))
+			_, _ = st.Read(p)
+		})
+	}()
+	s := Client(a)
+	defer s.Close()
+	st, err := s.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := make([]byte, 8)
+	time.AfterFunc(20*time.Millisecond, func() { _ = st.SetReadDeadline(time.Now()) }) // while it reads
+	if _, err := st.Read(p); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error(err)
+	}
+	_ = st.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err := st.Read(p); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error(err)
+	}
+	_ = st.SetReadDeadline(time.Time{})
+	_, _ = st.Write([]byte("x"))
+	if n, err := st.Read(p); err != nil || string(p[:n]) != "late" {
+		t.Errorf("%q %v", p[:n], err)
+	}
 }
