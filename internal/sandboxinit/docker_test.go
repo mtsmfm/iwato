@@ -279,7 +279,7 @@ func (b testBridge) run(t *testing.T, script string) string {
 	t.Helper()
 	st := b.open(t)
 	defer st.Close()
-	_ = termd.WriteJSON(st, termd.KindOpen, termd.Open{Name: "t", Cmd: []string{"/bin/sh", "-c", script}, Dir: "/"})
+	_ = termd.WriteJSON(st, termd.KindOpen, termd.Open{Name: "t", Cmd: []string{"/bin/sh", "-c", "sleep 0.1; " + script}, Dir: "/"}) // the daemon attaches first
 	var out []byte
 	for {
 		kind, p, err := termd.ReadMessage(st)
