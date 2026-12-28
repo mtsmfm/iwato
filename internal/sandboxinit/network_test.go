@@ -185,6 +185,8 @@ func TestOutbound(t *testing.T) {
 		{n.names.addr("a.example"), 5432, "connect 5432 a.example /x\n"},
 		{policyLocal, 80, "policy 0  /x\n"},
 		{policyLocal, 81, ""},
+		{netip.MustParseAddr("192.0.2.1"), 22, "connect 22 192.0.2.1 /x\n"},
+		{relayAddr, relayPort, ""},
 		{n.names.addr("denied.example"), 80, ""},
 		{netip.MustParseAddr("127.200.0.1"), 80, ""}, // no name's
 	} {
@@ -199,6 +201,51 @@ func TestOutbound(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", to, got, c.want)
 		}
+	}
+}
+
+// TestJoinAfterServer: an upload goes on after the server finished sending,
+// and a program that leaves the connection open does not keep it.
+func TestJoinAfterServer(t *testing.T) {
+	pair := func() (a, b *net.TCPConn) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		c, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close(); s.Close() })
+		return c.(*net.TCPConn), s.(*net.TCPConn)
+	}
+	program, c := pair()
+	up, server := pair()
+	const idle = 500 * time.Millisecond
+	done := make(chan struct{})
+	go func() { defer close(done); join(c, up, idle) }()
+	_ = server.CloseWrite()
+	if _, err := io.ReadAll(program); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 { // longer than idle in all
+		time.Sleep(idle / 5)
+		if _, err := program.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still open")
+	}
+	if b, _ := io.ReadAll(server); string(b) != "xxxxxxxx" {
+		t.Errorf("the server got %q", b)
 	}
 }
 

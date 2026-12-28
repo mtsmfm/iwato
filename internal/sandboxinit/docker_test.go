@@ -138,6 +138,7 @@ func TestDocker(t *testing.T) {
 				// Not the sandbox's own server on that port, nor the relay's.
 				`(nc -l -p 5432 </dev/null >/dev/null 2>&1 &); sleep 0.2; ` + get("api.example.test:5432"): "connect 5432 api.example.test /x\n",
 				get("127.0.0.54:"+strconv.Itoa(relayPort)) + ` || echo cut`:                                "cut\n",
+				get("192.0.2.1:22"):                         "connect 22 192.0.2.1 /x\n",
 				get("api.example.test"):                     "connect 80 api.example.test /x\n",
 				get(policyHost):                             "policy 0  /x\n",
 				get("denied.example.test") + ` || echo cut`: "cut\n",

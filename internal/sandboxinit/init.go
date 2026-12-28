@@ -187,7 +187,7 @@ func boot(args []string) error {
 	var files []*os.File // the relay's, after stopW
 	if config != nil {
 		o.network = true
-		if err := errors.Join(addAddress(), redirect()); err != nil {
+		if err := errors.Join(addAddress(), redirect(), addRoute()); err != nil {
 			return fmt.Errorf("the network needs CAP_NET_ADMIN and nftables: %w", err)
 		}
 		if err := installCA(config.CA, systemBundles, caFile, bundleFile); err != nil {

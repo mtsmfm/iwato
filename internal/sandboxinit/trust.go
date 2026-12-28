@@ -93,6 +93,9 @@ func installCA(ca string, bundles []string, caFile, bundleFile string) error {
 		// Tools replace their own CAs by bundleFile's: connections netd does
 		// not inspect need the public ones.
 		for r := range bundle.Roots() {
+			if r.Constraint != nil { // trusted in part, which a file cannot say
+				continue
+			}
 			image = append(image, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate})...)
 		}
 	}

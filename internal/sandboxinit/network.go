@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +27,9 @@ const (
 	netdWait = 5 * time.Second
 	// answerWait is how long netd has to decide and to reach the destination.
 	answerWait = time.Minute
+	// idleWait is how long a connection the server has finished with stays
+	// without the program sending anything.
+	idleWait = time.Minute
 )
 
 // network carries the sandbox's outbound connections to netd. It decides
@@ -96,7 +100,7 @@ func refuse(c *net.TCPConn) {
 	c.Close()
 }
 
-// outbound serves a connection to a name's address.
+// outbound serves a connection to a name's address, or to an outside one.
 func (n *network) outbound(c *net.TCPConn) {
 	to, err := n.dest(c)
 	if err != nil { // to the relay itself
@@ -108,6 +112,8 @@ func (n *network) outbound(c *net.TCPConn) {
 		q = netproto.Request{Kind: netproto.KindPolicy}
 	} else if host, ok := n.names.host(to.Addr()); ok {
 		q.Host = host
+	} else if !to.Addr().IsLoopback() {
+		q.Host = to.Addr().String()
 	} else {
 		refuse(c)
 		return
@@ -117,19 +123,42 @@ func (n *network) outbound(c *net.TCPConn) {
 		refuse(c)
 		return
 	}
-	join(c, up)
+	join(c, up, idleWait)
 }
 
 type halfCloser interface{ CloseWrite() error }
 
+// upload is what the program sends. Once the server has finished, each read
+// and the write before it have idle to go on.
+type upload struct {
+	c        *net.TCPConn
+	up       net.Conn
+	idle     time.Duration
+	finished atomic.Bool
+}
+
+func (u *upload) Read(p []byte) (int, error) {
+	if u.finished.Load() {
+		u.extend()
+	}
+	return u.c.Read(p)
+}
+
+func (u *upload) extend() {
+	t := time.Now().Add(u.idle)
+	_ = u.c.SetReadDeadline(t)
+	_ = u.up.SetWriteDeadline(t)
+}
+
 // join copies both ways until both have ended, and closes both.
-func join(c *net.TCPConn, up net.Conn) {
+func join(c *net.TCPConn, up net.Conn, idle time.Duration) {
+	from := &upload{c: c, up: up, idle: idle}
 	defer c.Close()
 	defer up.Close()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		if _, err := io.Copy(up, c); err != nil {
+		if _, err := io.Copy(up, from); err != nil {
 			// Either side: up may still have an answer to an upload it cut.
 			_ = up.SetReadDeadline(time.Now().Add(goneGrace))
 			return
@@ -143,5 +172,7 @@ func join(c *net.TCPConn, up net.Conn) {
 		return
 	}
 	_ = c.CloseWrite()
+	from.finished.Store(true)
+	from.extend()
 	<-sent
 }

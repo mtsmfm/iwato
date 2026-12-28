@@ -10,19 +10,21 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
+	"github.com/jsimonetti/rtnetlink"
 	"golang.org/x/sys/unix"
 )
 
-// redirect sends every TCP connection to a name's address to the relay. The
-// addresses are loopback ones, so that otherwise a server of the sandbox's own
-// on that port would answer for the outside host. Nothing else goes to them.
+// redirect sends every TCP connection to a name's address or an outside one to
+// the relay, and refuses the rest. The names' addresses are loopback ones:
+// otherwise a server of the sandbox's own on that port would answer for the
+// outside host.
 func redirect() error {
-	to := func(p netip.Prefix) []expr.Any {
+	to := func(op expr.CmpOp, p netip.Prefix) []expr.Any {
 		addr, mask := p.Masked().Addr().As4(), net.CIDRMask(p.Bits(), 32)
 		return []expr.Any{
 			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}, // the destination
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: mask, Xor: make([]byte, 4)},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr[:]},
+			&expr.Cmp{Op: op, Register: 1, Data: addr[:]},
 		}
 	}
 	tcp := func(op expr.CmpOp) []expr.Any {
@@ -53,10 +55,31 @@ func redirect() error {
 		}
 		c.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: all})
 	}
-	add(nat, to(pool), tcp(expr.CmpOpEq), toRelay)
-	add(nat, to(netip.PrefixFrom(policyLocal, 32)), tcp(expr.CmpOpEq), port80, toRelay)
-	add(rest, to(pool), tcp(expr.CmpOpNeq), []expr.Any{&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}})
+	own := netip.MustParsePrefix("127.0.0.0/8")
+	add(nat, to(expr.CmpOpEq, pool), tcp(expr.CmpOpEq), toRelay)
+	add(nat, to(expr.CmpOpNeq, own), tcp(expr.CmpOpEq), toRelay)
+	add(nat, to(expr.CmpOpEq, netip.PrefixFrom(policyLocal, 32)), tcp(expr.CmpOpEq), port80, toRelay)
+	add(rest, to(expr.CmpOpEq, pool), tcp(expr.CmpOpNeq), []expr.Any{&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}})
+	add(rest, to(expr.CmpOpNeq, own), tcp(expr.CmpOpNeq), []expr.Any{&expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}})
 	return c.Flush()
+}
+
+// addRoute gives outside addresses a route, without which connecting to them
+// fails before redirect's rules see it.
+func addRoute() error {
+	lo, err := net.InterfaceByName("lo")
+	if err != nil {
+		return err
+	}
+	c, err := rtnetlink.Dial(nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Route.Replace(&rtnetlink.RouteMessage{
+		Family: unix.AF_INET, Table: unix.RT_TABLE_MAIN, Protocol: unix.RTPROT_BOOT, Scope: unix.RT_SCOPE_LINK, Type: unix.RTN_UNICAST,
+		Attributes: rtnetlink.RouteAttributes{OutIface: uint32(lo.Index), Src: loopback.AsSlice()},
+	})
 }
 
 // originalDest is where a redirected connection was going.
