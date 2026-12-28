@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 )
 
 // Dir is the volume with netd's sockets, read-only in a sandbox. SocketPath
@@ -20,8 +21,12 @@ import (
 // the one before alone.
 const (
 	Dir        = "/.iwato-channel"
-	SocketPath = Dir + "/current.sock"
+	SocketPath = Dir + "/" + current
+	current    = "current.sock"
 )
+
+// SocketPathIn is SocketPath with the volume at dir.
+func SocketPathIn(dir string) string { return filepath.Join(dir, current) }
 
 // Kinds of request.
 const (

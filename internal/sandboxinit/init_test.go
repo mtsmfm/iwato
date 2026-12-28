@@ -126,7 +126,7 @@ func TestLimits(t *testing.T) {
 	if b, _ := os.ReadFile(dir + "/../kept"); string(b) != "kept" {
 		t.Errorf("changed outside: %q", b)
 	}
-	if err := checkSelf(os.Getuid(), os.Getgid()+1, false); err == nil {
+	if err := CheckSelf(os.Getuid(), os.Getgid()+1, false); err == nil {
 		t.Error("another group passes for the boundary")
 	}
 }

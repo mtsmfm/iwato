@@ -18,8 +18,8 @@ import (
 // These change only the calling thread: the caller
 // locks it and execs right after, which leaves that thread alone.
 
-// dropTo gives up root for good.
-func dropTo(uid, gid int) error {
+// DropTo gives up root for good.
+func DropTo(uid, gid int) error {
 	if err := unix.Setgroups(nil); err != nil {
 		return fmt.Errorf("setgroups: %w", err)
 	}
@@ -44,9 +44,9 @@ func noNewPrivs() error {
 	return nil
 }
 
-// checkSelf makes sure of what the exec before should have left: a boundary
+// CheckSelf makes sure of what the exec before should have left: a boundary
 // that did not take must not go unnoticed.
-func checkSelf(uid, gid int, filtered bool) error {
+func CheckSelf(uid, gid int, filtered bool) error {
 	b, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return err

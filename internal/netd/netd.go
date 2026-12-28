@@ -53,6 +53,7 @@ type Server struct {
 	resolve   func(context.Context, string) ([]netip.Addr, error)
 	dial      func(context.Context, netip.AddrPort) (*net.TCPConn, error)
 	goneCheck time.Duration
+	serving   sync.WaitGroup
 }
 
 type box struct {
@@ -116,8 +117,21 @@ func (s *Server) Serve(ln *net.UnixListener) error {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go s.serve(c)
+		s.serving.Go(func() { s.serve(c) })
 	}
+}
+
+// Wait returns once the connections have ended, after Serve did.
+func (s *Server) Wait() { s.serving.Wait() }
+
+func (s *Server) connections() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := map[string]int{}
+	for id, b := range s.boxes {
+		n[id] = len(b.streams)
+	}
+	return n
 }
 
 func (s *Server) serve(c *net.UnixConn) {
