@@ -36,18 +36,18 @@ const (
 type network struct {
 	names *names
 	// open starts a connection; the request's identity is open's to fill in.
-	open  func(context.Context, netproto.Request) (net.Conn, error)
+	open  func(context.Context, netproto.Request) (*netproto.Stream, error)
 	dest  func(*net.TCPConn) (netip.AddrPort, error) // where a connection was going
 	conns chan struct{}
 }
 
-func newNetwork(open func(context.Context, netproto.Request) (net.Conn, error)) *network {
+func newNetwork(open func(context.Context, netproto.Request) (*netproto.Stream, error)) *network {
 	return &network{names: newNames(maxNames), open: open, dest: originalDest, conns: make(chan struct{}, maxConns)}
 }
 
 // openNetd connects to netd as cfg's sandbox.
-func openNetd(socket string, owner int, cfg relayConfig) func(context.Context, netproto.Request) (net.Conn, error) {
-	return func(ctx context.Context, q netproto.Request) (net.Conn, error) {
+func openNetd(socket string, owner int, cfg relayConfig) func(context.Context, netproto.Request) (*netproto.Stream, error) {
+	return func(ctx context.Context, q netproto.Request) (*netproto.Stream, error) {
 		q.Sandbox, q.Secret, q.Run = cfg.Sandbox, cfg.Secret, cfg.Run
 		ctx, cancel := context.WithTimeout(ctx, netdWait)
 		defer cancel()
@@ -56,7 +56,7 @@ func openNetd(socket string, owner int, cfg relayConfig) func(context.Context, n
 			if err == nil {
 				_ = c.SetDeadline(time.Now().Add(answerWait))
 				if err = netproto.Start(c, q); err == nil {
-					return c, c.SetDeadline(time.Time{})
+					return netproto.NewStream(c), c.SetDeadline(time.Time{})
 				}
 				c.Close()
 				return nil, err // maybe sent: not tried again
@@ -135,13 +135,10 @@ func (n *network) outbound(c *net.TCPConn) {
 	join(c, up)
 }
 
-type halfCloser interface{ CloseWrite() error }
-
 // join copies both ways until both have ended, and closes both. It has no
 // timeout: netd is the one to end connections whose server is lost or takes
-// nothing more. Until it does, a program that left amid an upload is not
-// noticed.
-func join(c *net.TCPConn, up net.Conn) {
+// nothing more.
+func join(c *net.TCPConn, up *netproto.Stream) {
 	defer c.Close()
 	defer up.Close()
 	sent := make(chan struct{})
@@ -152,14 +149,15 @@ func join(c *net.TCPConn, up net.Conn) {
 			_ = up.SetReadDeadline(time.Now().Add(goneGrace))
 			return
 		}
-		if h, ok := up.(halfCloser); ok {
-			_ = h.CloseWrite()
-		}
+		_ = up.CloseWrite()
 	}()
 	if _, err := io.Copy(c, up); err != nil {
 		refuse(c) // cut, not finished
 		return
 	}
 	_ = c.CloseWrite()
+	up.WaitClosed() // both have ended, or netd gave up on the upload
+	_ = c.SetReadDeadline(time.Now())
+	up.Close()
 	<-sent
 }

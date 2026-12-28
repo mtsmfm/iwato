@@ -213,7 +213,7 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 			case <-ended:
 				return
 			case <-tick.C:
-				if HungUp(c) {
+				if hungUp(c) {
 					_ = up.SetDeadline(time.Now().Add(goneGrace))
 					return
 				}
@@ -235,9 +235,9 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	return nil
 }
 
-// HungUp tells whether the peer closed the connection, not only its writing
+// hungUp tells whether the peer closed the connection, not only its writing
 // side: a read cannot tell them apart, nor see either while data waits.
-func HungUp(c *net.UnixConn) bool {
+func hungUp(c *net.UnixConn) bool {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return true

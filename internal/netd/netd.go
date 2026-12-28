@@ -15,13 +15,13 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"iwato/internal/netproto"
 	"iwato/internal/policy"
-	"iwato/internal/termd"
 )
 
 const (
@@ -30,13 +30,12 @@ const (
 	maxConns  = 2048
 	askWait   = 10 * time.Second // for a relay's request
 	reachWait = 30 * time.Second // to look up and connect; less than the relay waits
-	dialWait  = 10 * time.Second // for one address
+	// answerWait is how long a server that takes no more has for its answer.
+	answerWait = 10 * time.Second
+	dialWait   = 10 * time.Second // for one address
 	// stallWait ends a connection whose server takes nothing of what it is
 	// sent, about as long as Linux tries to reach one that is gone.
 	stallWait = 15 * time.Minute
-	// goneCheck is how often a connection whose program has finished sending is
-	// checked for a relay that left.
-	goneCheck = 30 * time.Second
 )
 
 // Sandbox is what netd knows of one.
@@ -50,10 +49,9 @@ type Server struct {
 	mu    sync.Mutex
 	boxes map[string]*box
 
-	resolve   func(context.Context, string) ([]netip.Addr, error)
-	dial      func(context.Context, netip.AddrPort) (*net.TCPConn, error)
-	goneCheck time.Duration
-	serving   sync.WaitGroup
+	resolve func(context.Context, string) ([]netip.Addr, error)
+	dial    func(context.Context, netip.AddrPort) (*net.TCPConn, error)
+	serving sync.WaitGroup
 }
 
 type box struct {
@@ -72,7 +70,7 @@ type stream struct {
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), goneCheck: goneCheck}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait)}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections
@@ -161,7 +159,7 @@ func (s *Server) serve(c *net.UnixConn) {
 		cut(c, server)
 		return
 	}
-	join(c, server, s.goneCheck)
+	join(netproto.NewStream(c), server)
 }
 
 // connect registers the stream, so that a change of the policy reaches it from
@@ -301,42 +299,41 @@ func dialer(stall time.Duration) func(context.Context, netip.AddrPort) (*net.TCP
 }
 
 // cut ends both sides as broken: a server must not take what it got for all.
-func cut(c *net.UnixConn, server *net.TCPConn) {
+func cut(c net.Conn, server *net.TCPConn) {
 	_ = server.SetLinger(0)
 	server.Close()
 	c.Close()
 }
 
 // join copies both ways until both have ended. An end on one side is passed on
-// as one, an error cuts both.
-func join(c *net.UnixConn, server *net.TCPConn, goneCheck time.Duration) {
-	received := make(chan struct{})
+// as one, a break as a break.
+func join(c *netproto.Stream, server *net.TCPConn) {
+	uploaded := make(chan error, 1)
+	var received atomic.Bool
 	go func() {
-		defer close(received)
-		if _, err := io.Copy(c, server); err != nil {
+		_, err := io.Copy(server, c)
+		switch {
+		case err == nil:
+			_ = server.CloseWrite()
+		case c.Cut():
 			cut(c, server)
-			return
+		default: // the server takes no more, but may have answered
+			_ = server.SetReadDeadline(time.Now().Add(answerWait))
 		}
-		_ = c.CloseWrite()
-	}()
-	if _, err := io.Copy(server, c); err != nil {
-		cut(c, server)
-	} else {
-		_ = server.CloseWrite()
-	}
-	// Nothing reads c any more: a silent server would hide that the relay left.
-	tick := time.NewTicker(goneCheck)
-	defer tick.Stop()
-	for {
-		select {
-		case <-received:
-			c.Close()
-			server.Close()
-			return
-		case <-tick.C:
-			if termd.HungUp(c) {
+		uploaded <- err
+		if err == nil {
+			// A silent server would hide that the relay left.
+			if c.WaitClosed(); !received.Load() {
 				cut(c, server)
 			}
 		}
+	}()
+	_, err := io.Copy(c, server)
+	received.Store(err == nil)
+	if err != nil || c.CloseWrite() != nil || <-uploaded != nil {
+		cut(c, server)
+		return
 	}
+	server.Close()
+	c.Close()
 }

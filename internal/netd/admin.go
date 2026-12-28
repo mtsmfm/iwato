@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"iwato/internal/policy"
 )
@@ -53,6 +54,7 @@ type admin struct {
 	file    string
 	ids     map[string]bool
 	dropped map[string][]policy.Dropped
+	stopped bool // the state is another netd's to keep
 }
 
 // load applies the state an earlier netd kept.
@@ -75,7 +77,7 @@ func (a *admin) load() error {
 func (a *admin) set(s State) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.apply(s); err != nil {
+	if err := a.apply(s); err != nil || a.stopped {
 		return err
 	}
 	b, err := json.Marshal(s)
@@ -112,6 +114,12 @@ func (a *admin) apply(s State) error {
 	return nil
 }
 
+func (a *admin) stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopped = true
+}
+
 func (a *admin) answer(err error) Answer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -125,9 +133,13 @@ func (a *admin) answer(err error) Answer {
 func (a *admin) serve(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
 		if err != nil {
 			log.Printf("the admin socket: %v", err)
-			return
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		go func() {
 			defer c.Close()

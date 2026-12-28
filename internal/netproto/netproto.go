@@ -1,8 +1,8 @@
 // Package netproto is what a sandbox's relay (internal/sandboxinit) and
 // iwato-netd say to each other (ADR 0052). The relay opens one connection to
 // SocketPath per outbound connection and sends a Request; netd answers with a
-// Reply, and when that has no Code the connection's bytes follow, as the
-// program in the sandbox sent them (TLS included: netd inspects it).
+// Reply, and when that has no Code the connection's bytes follow in a Stream,
+// as the program in the sandbox sent them (TLS included: netd inspects it).
 //
 // A message is a big-endian uint32 length and JSON. Either side may be older:
 // fields are only added, and unknown ones ignored.

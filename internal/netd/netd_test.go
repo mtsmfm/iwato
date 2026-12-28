@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func snapshot(hosts ...string) *policy.Snapshot {
 
 // start serves with every address being a listener of the test's, and returns
 // what a relay does to ask and the server's side of the connections.
-func start(t *testing.T, stall time.Duration) (s *Server, ask func(netproto.Request) (*net.UnixConn, error), servers chan *net.TCPConn) {
+func start(t *testing.T, stall time.Duration) (s *Server, ask func(netproto.Request) (*netproto.Stream, error), servers chan *net.TCPConn) {
 	t.Helper()
 	tl, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -47,7 +48,6 @@ func start(t *testing.T, stall time.Duration) (s *Server, ask func(netproto.Requ
 		}
 	}()
 	s = NewServer()
-	s.goneCheck = 50 * time.Millisecond
 	s.resolve = func(_ context.Context, h string) ([]netip.Addr, error) {
 		if h == "private.example" {
 			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
@@ -68,14 +68,14 @@ func start(t *testing.T, stall time.Duration) (s *Server, ask func(netproto.Requ
 	}
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(func() { ln.Close(); tl.Close() })
-	return s, func(q netproto.Request) (*net.UnixConn, error) {
+	return s, func(q netproto.Request) (*netproto.Stream, error) {
 		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { c.Close() })
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-		return c, netproto.Start(c, q)
+		return netproto.NewStream(c), netproto.Start(c, q)
 	}, servers
 }
 
@@ -133,12 +133,12 @@ func TestRequests(t *testing.T) {
 	if b, err := io.ReadAll(server); err != nil || string(b) != "question" {
 		t.Errorf("the server got %q %v", b, err)
 	}
-	time.Sleep(3 * s.goneCheck)
 	_, _ = server.Write([]byte("answer"))
 	server.Close()
 	if b, err := io.ReadAll(c); err != nil || string(b) != "answer" {
 		t.Errorf("the program got %q %v", b, err)
 	}
+	c.WaitClosed()
 	if n := open(s, 0); n != 0 {
 		t.Errorf("%d connections left", n)
 	}
@@ -162,8 +162,8 @@ func TestPolicyChange(t *testing.T) {
 	if _, err := io.ReadAll(serverA); err == nil {
 		t.Error("the server of a cut connection sees an end, not an error")
 	}
-	if _, err := a.Read(make([]byte, 1)); err == nil {
-		t.Error("a is still open")
+	if _, err := a.Read(make([]byte, 1)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Error("a was not cut:", err)
 	}
 	_, _ = serverB.Write([]byte("x"))
 	if _, err := io.ReadFull(b, make([]byte, 1)); err != nil {
@@ -197,7 +197,51 @@ func TestStalledServer(t *testing.T) {
 	}
 }
 
-// TestRelayLeft: neither does a silent one.
+// TestEarlyAnswer: the answer of a server that does not take the whole upload
+// arrives.
+func TestEarlyAnswer(t *testing.T) {
+	s, ask, servers := start(t, stallWait)
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("db.example")})
+	c, err := ask(request("db.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-servers
+	_, _ = server.Write([]byte("too large"))
+	_ = server.CloseWrite()
+	go func() { _, _ = io.Copy(c, strings.NewReader(strings.Repeat("x", 64<<20))) }()
+	time.Sleep(100 * time.Millisecond)
+	server.Close() // with the upload unread: a reset
+	if b, err := io.ReadAll(c); string(b) != "too large" || err != nil {
+		t.Errorf("%q %v", b, err)
+	}
+	if n := open(s, 0); n != 0 {
+		t.Errorf("%d connections left", n)
+	}
+}
+
+// TestCutUpload: a server sees a break, not an end, when the relay leaves.
+func TestCutUpload(t *testing.T) {
+	s, ask, servers := start(t, stallWait)
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("db.example")})
+	c, err := ask(request("db.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-servers
+	_, _ = c.Write([]byte("half"))
+	if _, err := io.ReadFull(server, make([]byte, 4)); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := server.Read(make([]byte, 1)); err == io.EOF || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the server sees", err)
+	}
+}
+
+// TestRelayLeft: a silent server does not keep the connection of a program that
+// has finished sending and left.
 func TestRelayLeft(t *testing.T) {
 	s, ask, servers := start(t, stallWait)
 	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("db.example")})
@@ -206,6 +250,8 @@ func TestRelayLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer (<-servers).Close()
+	_ = c.CloseWrite()
+	time.Sleep(50 * time.Millisecond)
 	c.Close()
 	if n := open(s, 0); n != 0 {
 		t.Errorf("%d connections left", n)

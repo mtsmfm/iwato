@@ -38,7 +38,8 @@ const (
 //
 // An update starts the new container next to the old one and then stops that:
 // new connections go to the last one started, and a stopped one carries those
-// it has until they end or the engine's stop timeout does.
+// it has until they end or the engine's stop timeout does. Meanwhile Iwato sends
+// it every new state too, and removes it when it refuses one.
 func Main(args []string) error {
 	log.SetFlags(0) // the engine's log has the time
 	switch strings.Join(args, " ") {
@@ -109,7 +110,7 @@ func run(stop context.Context, dir, state, adminPath string) error {
 	if err != nil {
 		return err
 	}
-	context.AfterFunc(stop, func() { ln.Close() })
+	context.AfterFunc(stop, func() { a.stop(); ln.Close() })
 	log.Print("serving")
 	if err := s.Serve(ln); err != nil {
 		return err

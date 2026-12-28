@@ -104,7 +104,7 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 			if !slices.Contains(dec.MatchedRules, ce.ruleName) {
 				dec.MatchedRules = append(dec.MatchedRules, ce.ruleName)
 			}
-			if ce.blocked || len(ce.denies) > 0 || !ce.tlsSkip && ce.protocol != ProtoNone {
+			if ce.blocked || len(ce.denies) > 0 || !ce.tlsSkip && (ce.protocol != ProtoNone || !ce.path.matchAll) {
 				dec.TerminateTLS = true
 			}
 			if !ce.denyOnly {
