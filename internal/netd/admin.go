@@ -31,6 +31,10 @@ type SandboxState struct {
 	Secret   string                 `json:"secret"`
 	Revision uint64                 `json:"revision"` // of the policy
 	Rules    map[string]policy.Rule `json:"rules"`
+	// The CA of sandboxinit.Config and its key, in PEM. Without them nothing is
+	// inspected, and what needs to be is refused.
+	CA    string `json:"ca,omitempty"`
+	CAKey string `json:"ca_key,omitempty"`
 }
 
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
@@ -99,7 +103,14 @@ func (a *admin) apply(s State) error {
 		if len(d) > 0 {
 			dropped[b.ID] = d
 		}
-		boxes = append(boxes, Sandbox{ID: b.ID, Secret: b.Secret, Policy: p})
+		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p}
+		if b.CA != "" {
+			var err error
+			if box.ca, err = newAuthority(b.CA, b.CAKey); err != nil {
+				return fmt.Errorf("sandbox %q's CA: %w", b.ID, err)
+			}
+		}
+		boxes = append(boxes, box)
 	}
 	for id := range a.ids {
 		if !ids[id] {

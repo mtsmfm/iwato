@@ -5,14 +5,8 @@ package netd
 import (
 	"archive/tar"
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"math/big"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -93,11 +87,13 @@ func TestDocker(t *testing.T) {
 		t.Fatal("netd does not serve")
 		return ""
 	}
+	ca, caKey := testCA(t)
 	set := func(netd string, host string, allowed ...string) {
 		t.Helper()
 		b, _ := json.Marshal(Request{Set: &State{
-			Sandboxes: []SandboxState{{ID: "box", Secret: "sesame", Rules: map[string]policy.Rule{"r": {
-				Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{{Host: host, Port: 5432, AllowedIPs: allowed}}}}}},
+			Sandboxes: []SandboxState{{ID: "box", Secret: "sesame", CA: ca, CAKey: caKey, Rules: map[string]policy.Rule{"r": {
+				Binaries: []policy.Binary{{Path: "/**"}}, Endpoints: []policy.Endpoint{{Host: host, Port: 5432, AllowedIPs: allowed},
+					{Host: "api.example", Port: 443, Protocol: "rest", Access: policy.AccessReadOnly, Path: "/v1/**", Enforcement: policy.EnforcementEnforce}}}}}},
 			Forbidden: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:1")},
 		}})
 		user := fmt.Sprintf("%d:%d", sandboxinit.NetdID, sandboxinit.NetdID)
@@ -107,16 +103,7 @@ func TestDocker(t *testing.T) {
 		}
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, c, c, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, _ := json.Marshal(sandboxinit.Config{Sandbox: "box", Secret: "sesame", CA: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))})
+	config, _ := json.Marshal(sandboxinit.Config{Sandbox: "box", Secret: "sesame", CA: ca})
 	var archive bytes.Buffer
 	w := tar.NewWriter(&archive)
 	_ = w.WriteHeader(&tar.Header{Name: strings.TrimPrefix(sandboxinit.ConfigPath, "/"), Mode: 0o400, Size: int64(len(config))})
@@ -151,6 +138,10 @@ func TestDocker(t *testing.T) {
 
 	set(netd1, "db.example", address)
 	eventually("an allowed host", "db.example", "hello")
+	// The answer is netd's, so that the sandbox trusts its certificate.
+	if out, _ := docker(nil, "exec", "--user", "10001:10001", box, "wget", "-T", "10", "-qO-", "https://api.example/admin"); !strings.Contains(out, "403") {
+		t.Errorf("a path the policy does not allow, over HTTPS: %q", out)
+	}
 	if got := get("other.example"); got != "refused" {
 		t.Errorf("a host the policy does not name: %q", got)
 	}

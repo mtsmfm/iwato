@@ -303,6 +303,30 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	return base
 }
 
+// BodyLimit is how much of a request's body EvaluateRequest reads: 0 when none,
+// and with more than it the request is refused.
+func (s *Snapshot) BodyLimit(in RequestInput) int {
+	host, _, _, err := NormalizeHost(in.Host)
+	if err != nil {
+		return 0
+	}
+	path, _, err := CanonicalizePath(in.RawPath)
+	if err != nil {
+		return 0
+	}
+	limit := 0
+	eps, _ := s.endpointsFor(host, in.Port, in.Binary)
+	for _, ce := range eps {
+		if ce.path.Match(path) && ce.inspectsBody() {
+			if ce.maxBodyBytes == 0 {
+				limit = max(limit, DefaultMaxBodyBytes)
+			}
+			limit = max(limit, int(ce.maxBodyBytes))
+		}
+	}
+	return limit
+}
+
 // VerifyDestinationIPs runs Stage 6 (single-resolution post-DNS IP guard)
 // against all candidate IPs returned by the trusted resolver and returns the
 // verified IPs permitted for upstream dialing. If ANY resolved IP fails or list

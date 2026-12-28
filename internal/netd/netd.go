@@ -8,6 +8,7 @@ package netd
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	_ "golang.org/x/crypto/x509roots/fallback" // for images without CAs
 	"golang.org/x/sys/unix"
 
 	"iwato/internal/netproto"
@@ -42,6 +44,7 @@ const (
 type Sandbox struct {
 	ID, Secret string
 	Policy     *policy.Snapshot
+	ca         *authority // nil: nothing is inspected
 }
 
 // Server serves the relays of the sandboxes it was given.
@@ -51,20 +54,26 @@ type Server struct {
 
 	resolve func(context.Context, string) ([]netip.Addr, error)
 	dial    func(context.Context, netip.AddrPort) (*net.TCPConn, error)
+	roots   *x509.CertPool // nil: the system's, or else Mozilla's
 	serving sync.WaitGroup
 }
 
 type box struct {
 	Sandbox
 	streams map[*stream]bool
+	// requests is how many are being served: HTTP/2 has many on a connection.
+	requests int
 }
 
 // stream is a connection of a sandbox. cancel ends it at any stage.
 type stream struct {
 	host   string
 	port   uint16
-	ip     netip.Addr // once connected
+	ip     netip.Addr // once connected; not when inspected
 	cancel context.CancelCauseFunc
+
+	inspected bool
+	requests  map[*inflight]bool
 }
 
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
@@ -85,8 +94,15 @@ func (s *Server) Set(sb Sandbox) {
 	}
 	b.Sandbox = sb
 	for st := range b.streams {
-		if d, err := decide(sb.Policy, st.host, st.port); err != nil || st.ip.IsValid() && !permits(sb.Policy, d, st.ip) {
+		d, err := decide(b.Sandbox, st.host, st.port)
+		if err != nil || !st.inspected && (d.TerminateTLS || st.ip.IsValid() && !permits(sb.Policy, d, st.ip)) {
 			st.cancel(errRevoked)
+			continue
+		}
+		for f := range st.requests {
+			if !f.allowed(sb.Policy) {
+				f.cancel(errRevoked)
+			}
 		}
 	}
 }
@@ -143,14 +159,26 @@ func (s *Server) serve(c *net.UnixConn) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	st := &stream{host: q.Host, port: q.Port, cancel: cancel}
-	server, err := s.connect(ctx, q, st)
+	sb, d, err := s.admit(q, st)
 	defer s.forget(q.Sandbox, st)
+	var server *net.TCPConn
+	if err == nil && !d.TerminateTLS {
+		server, err = s.connect(ctx, q, st, sb.Policy, d)
+	}
 	var r *netproto.Reply
 	if err != nil && !errors.As(err, &r) {
 		r = &netproto.Reply{Code: netproto.CodeUnreachable, Message: err.Error()}
 	}
 	if r != nil {
 		_ = netproto.Write(c, r)
+		return
+	}
+	if server == nil {
+		stop := context.AfterFunc(ctx, func() { c.Close() })
+		defer stop()
+		if netproto.Write(c, netproto.Reply{}) == nil {
+			s.inspect(netproto.NewStream(c), q.Sandbox, st, sb.ca)
+		}
 		return
 	}
 	stop := context.AfterFunc(ctx, func() { cut(c, server) })
@@ -162,69 +190,143 @@ func (s *Server) serve(c *net.UnixConn) {
 	join(netproto.NewStream(c), server)
 }
 
-// connect registers the stream, so that a change of the policy reaches it from
-// then on, and connects it.
-func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream) (*net.TCPConn, error) {
-	p, d, err := s.admit(q, st)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, reachWait)
-	defer cancel()
-	addrs := []netip.Addr{d.LiteralIP}
-	if !d.IsIPLiteral {
-		if addrs, err = s.resolve(ctx, d.Host); err != nil {
-			return nil, unlessRevoked(ctx, fmt.Errorf("looking up %s: %w", d.Host, err))
-		}
-	}
-	addrs, err = p.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, addrs)
-	if err != nil {
-		return nil, denied(err.Error())
-	}
-	for _, ip := range addrs {
-		var c *net.TCPConn
-		if c, err = s.dial(ctx, netip.AddrPortFrom(ip, d.Port)); err != nil {
-			continue
-		}
+// connect connects a stream that was admitted.
+func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream, p *policy.Snapshot, d policy.ConnectDecision) (*net.TCPConn, error) {
+	c, revoked, err := s.reach(ctx, p, d.Host, d.Port, d.ExplicitAllowedIPs, func(ip netip.Addr) bool {
 		// The policy may have changed meanwhile: Set checks the address of
 		// those that have one.
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		b := s.boxes[q.Sandbox]
-		ok := b != nil && b.streams[st]
-		if ok {
-			d, derr := decide(b.Policy, st.host, st.port)
-			ok = derr == nil && permits(b.Policy, d, ip)
-			st.ip = ip
+		if b == nil || !b.streams[st] {
+			return false
 		}
-		s.mu.Unlock()
-		if !ok {
-			c.Close()
-			return nil, denied(errRevoked.Error())
-		}
-		return c, nil
+		d, err := decide(b.Sandbox, st.host, st.port)
+		st.ip = ip
+		return err == nil && !d.TerminateTLS && permits(b.Policy, d, ip)
+	})
+	if revoked {
+		return nil, denied(errRevoked.Error())
 	}
-	return nil, unlessRevoked(ctx, err)
+	return c, err
 }
 
-func (s *Server) admit(q netproto.Request, st *stream) (*policy.Snapshot, policy.ConnectDecision, error) {
+// reach looks host up and connects to one of its addresses that the policy
+// permits and still accepts once connected.
+func (s *Server) reach(ctx context.Context, p *policy.Snapshot, host string, port uint16, granted []netip.Prefix, still func(netip.Addr) bool) (c *net.TCPConn, revoked bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+	addrs := []netip.Addr{}
+	if ip, perr := netip.ParseAddr(host); perr == nil {
+		addrs = append(addrs, ip)
+	} else if addrs, err = s.resolve(ctx, host); err != nil {
+		return nil, false, unlessRevoked(ctx, fmt.Errorf("looking up %s: %w", host, err))
+	}
+	addrs, err = p.VerifyDestinationIPs(port, granted, addrs)
+	if err != nil {
+		return nil, false, denied(err.Error())
+	}
+	for _, ip := range addrs {
+		if c, err = s.dial(ctx, netip.AddrPortFrom(ip, port)); err != nil {
+			continue
+		}
+		if !still(ip) {
+			c.Close()
+			return nil, true, nil
+		}
+		return c, false, nil
+	}
+	return nil, false, unlessRevoked(ctx, err)
+}
+
+// policy is a sandbox's current one, nil when it is gone.
+func (s *Server) policy(id string) *policy.Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b := s.boxes[id]; b != nil {
+		return b.Policy
+	}
+	return nil
+}
+
+// enter counts a request against its sandbox's limit until leave.
+func (s *Server) enter(id string) (leave func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[id]
+	if b == nil || b.requests >= maxConns {
+		return nil, false
+	}
+	b.requests++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		b.requests--
+	}, true
+}
+
+// connected notes the address a request goes to, and ends it when the policy
+// does not permit that (any more).
+func (s *Server) connected(id string, f *inflight, ip netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.ip = ip
+	if b := s.boxes[id]; b == nil || !f.allowed(b.Policy) {
+		f.cancel(errRevoked)
+		return false
+	}
+	return true
+}
+
+// begin decides a request and, when allowed, registers it for Set until done.
+func (s *Server) begin(id string, st *stream, f *inflight) (d policy.RequestDecision, done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[id]
+	if b == nil || !b.streams[st] {
+		return policy.RequestDecision{Reason: "no_policy"}, func() {}
+	}
+	if d = decideRequest(b.Policy, f.in); d.Allowed {
+		st.requests[f] = true
+	}
+	return d, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(st.requests, f)
+	}
+}
+
+// decideRequest is the policy's answer for one request.
+func decideRequest(p *policy.Snapshot, in policy.RequestInput) policy.RequestDecision {
+	d := p.EvaluateRequest(in)
+	if d.Allowed && d.NeedsHostGuardCheck {
+		d.Allowed, d.Reason = false, "host_check_unavailable"
+	}
+	return d
+}
+
+// admit decides a connection and registers it, so that a change of the policy
+// reaches it from then on.
+func (s *Server) admit(q netproto.Request, st *stream) (Sandbox, policy.ConnectDecision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.boxes[q.Sandbox]
 	if b == nil || b.Secret == "" || subtle.ConstantTimeCompare([]byte(b.Secret), []byte(q.Secret)) != 1 {
-		return nil, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown sandbox"}
+		return Sandbox{}, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown sandbox"}
 	}
 	if q.Kind != netproto.KindConnect {
-		return nil, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown kind of request"}
+		return Sandbox{}, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown kind of request"}
 	}
-	d, err := decide(b.Policy, q.Host, q.Port)
+	d, err := decide(b.Sandbox, q.Host, q.Port)
 	if err != nil {
-		return nil, d, err
+		return Sandbox{}, d, err
 	}
 	if len(b.streams) >= maxConns {
-		return nil, d, &netproto.Reply{Code: netproto.CodeUnreachable, Message: "the sandbox has too many connections"}
+		return Sandbox{}, d, &netproto.Reply{Code: netproto.CodeUnreachable, Message: "the sandbox has too many connections"}
 	}
+	st.inspected, st.requests = d.TerminateTLS, map[*inflight]bool{}
 	b.streams[st] = true
-	return b.Policy, d, nil
+	return b.Sandbox, d, nil
 }
 
 func (s *Server) forget(id string, st *stream) {
@@ -235,18 +337,17 @@ func (s *Server) forget(id string, st *stream) {
 	}
 }
 
-// decide is the policy's answer for connections carried as they are. Those it
-// wants inspected or their host looked up in the reputation lists are refused:
-// nothing here does that.
-func decide(p *policy.Snapshot, host string, port uint16) (policy.ConnectDecision, error) {
-	if p == nil {
+// decide is the policy's answer for a connection. Those whose host it wants
+// looked up in the reputation lists are refused: nothing here does that.
+func decide(b Sandbox, host string, port uint16) (policy.ConnectDecision, error) {
+	if b.Policy == nil {
 		return policy.ConnectDecision{}, denied("no_policy")
 	}
-	d := p.EvaluateConnect(policy.ConnectInput{Host: host, Port: port})
+	d := b.Policy.EvaluateConnect(policy.ConnectInput{Host: host, Port: port})
 	switch {
 	case !d.Allowed:
 		return d, denied(d.Reason)
-	case d.TerminateTLS:
+	case d.TerminateTLS && b.ca == nil:
 		return d, denied("inspection_unavailable")
 	case d.NeedsHostGuardCheck:
 		return d, denied("host_check_unavailable")
