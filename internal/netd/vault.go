@@ -8,6 +8,8 @@ import (
 	"errors"
 )
 
+var errSealed = errors.New("damaged, or sealed with another key")
+
 // vault seals what netd keeps in its volume. Its key is Iwato's, which hands it
 // to each netd that starts: a copy of the volume alone shows no secret.
 type vault struct{ aead cipher.AEAD }
@@ -32,7 +34,7 @@ func (v *vault) seal(name string, b []byte) []byte {
 func (v *vault) open(name string, b []byte) ([]byte, error) {
 	b, err := v.aead.Open(nil, nil, b, []byte(name))
 	if err != nil {
-		return nil, errors.New("damaged, or sealed with another key")
+		return nil, errSealed
 	}
 	return b, nil
 }

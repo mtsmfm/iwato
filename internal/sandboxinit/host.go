@@ -1,5 +1,12 @@
 package sandboxinit
 
+// The runtime's own users, in every container (ADR 0052).
+const (
+	NetdID   = 64640
+	RelayID  = 64641
+	BridgeID = 64642
+)
+
 // RuntimeDir is where a sandbox has the runtime volume, read-only.
 const RuntimeDir = "/.iwato"
 

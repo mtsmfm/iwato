@@ -1,10 +1,9 @@
-// Package termbin carries the iwato-entrypoint binary (cmd/iwato-entrypoint)
-// built for Linux on this exe's architecture. scripts/build-exe.sh puts it
-// in bin/ for the exe's build (go build -overlay). The sandbox image
-// carries its own; this one is what the WSLc driver starts each new
-// workload with (no-core-dumps) and places, as iwato-term, in sandboxes
-// that run it from the legacy path. Without it (go test, a plain go build)
-// Binary is nil.
+// Package termbin carries Iwato's Linux binaries, built for this exe's
+// architecture: iwato-entrypoint (what the WSLc driver starts each new workload
+// with, and places in sandboxes that run it from the legacy path; the sandbox
+// image has its own), and iwato-init and iwato-netd of the native runtime (ADR
+// 0052). scripts/build-exe.sh puts them in bin/ for the exe's build (go build
+// -overlay). Without them (go test, a plain go build) they are nil.
 package termbin
 
 import (
@@ -15,10 +14,13 @@ import (
 //go:embed all:bin
 var files embed.FS
 
-// Binary returns iwato-entrypoint, or nil when this build has none for its
-// architecture.
-func Binary() []byte {
-	b, err := files.ReadFile("bin/iwato-entrypoint")
+func Binary() []byte { return binary("iwato-entrypoint") }
+func Init() []byte   { return binary("iwato-init") }
+func Netd() []byte   { return binary("iwato-netd") }
+
+// binary is nil when this build has none for its architecture.
+func binary(name string) []byte {
+	b, err := files.ReadFile("bin/" + name)
 	if err != nil || !isELF(b, runtime.GOARCH) {
 		return nil
 	}

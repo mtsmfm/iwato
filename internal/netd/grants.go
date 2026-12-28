@@ -34,33 +34,6 @@ const (
 	maxTokenAnswer  = 1 << 20
 )
 
-// Grant is an OAuth authorization that netd keeps refreshed. Iwato hands it
-// over once, with an ID it uses for no other, and keeps no copy.
-type Grant struct {
-	ID           string            `json:"id"`
-	TokenURL     string            `json:"token_url"`
-	ClientID     string            `json:"client_id"`
-	ClientSecret string            `json:"client_secret,omitempty"`
-	BasicAuth    bool              `json:"basic_auth,omitempty"` // client_secret_basic, not client_secret_post
-	Form         map[string]string `json:"form,omitempty"`       // more of the request, such as resource
-
-	RefreshToken  string    `json:"refresh_token"`
-	AccessToken   string    `json:"access_token"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	RefreshBefore int       `json:"refresh_before,omitempty"` // seconds
-	MaxLifetime   int       `json:"max_lifetime,omitempty"`   // seconds
-}
-
-// GrantStatus is a grant's state without its values.
-type GrantStatus struct {
-	ExpiresAt   time.Time `json:"expires_at"`
-	RefreshedAt time.Time `json:"refreshed_at"`
-	RetryAt     time.Time `json:"retry_at"`
-	Failure     string    `json:"failure,omitempty"` // of the last try
-	Failures    int       `json:"failures,omitempty"`
-	Reauthorize bool      `json:"reauthorize,omitempty"` // the server takes the grant no more
-}
-
 type keptGrant struct {
 	Grant
 	IssuedAt    time.Time `json:"issued_at"`

@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 		}
 		if _, err := os.Stat(state); err == nil {
 			wrong, _ := json.Marshal(Request{Unlock: []byte(strings.Repeat("w", 32))})
-			if a := ask(string(wrong)); a.Error == "" || !a.Locked {
+			if a := ask(string(wrong)); !a.WrongKey || !a.Locked {
 				t.Errorf("unlocked with another key: %+v", a)
 			}
 		}

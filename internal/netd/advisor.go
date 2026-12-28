@@ -46,47 +46,6 @@ const (
 	maxProposalWait = 300 * time.Second
 )
 
-const (
-	pending  = "pending"
-	approved = "approved"
-	rejected = "rejected"
-)
-
-// Proposal is a rule an agent asks the owner for. It does not change but for
-// the decision.
-type Proposal struct {
-	ID        string      `json:"id"`
-	Intent    string      `json:"intent"`
-	Name      string      `json:"name"`
-	Rule      policy.Rule `json:"rule"`
-	CreatedAt time.Time   `json:"created_at"`
-
-	Status    string    `json:"status"`
-	Reason    string    `json:"reason,omitempty"` // the owner's, for the agent
-	DecidedAt time.Time `json:"decided_at"`
-}
-
-// Decision is the owner's. The rule of an approved proposal has to be in the
-// state sent before: the agent tries again at once.
-type Decision struct {
-	Sandbox string `json:"sandbox"`
-	ID      string `json:"id"`
-	Approve bool   `json:"approve,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-}
-
-// Blocked is what the policy refused, counted until netd ends.
-type Blocked struct {
-	Host   string    `json:"host"`
-	Port   uint16    `json:"port"`
-	Method string    `json:"method,omitempty"` // of an inspected request, without its query
-	Path   string    `json:"path,omitempty"`
-	Reason string    `json:"reason"` // the last one
-	Count  int       `json:"count"`
-	First  time.Time `json:"first"`
-	Last   time.Time `json:"last"`
-}
-
 type blockedKey struct {
 	host         string
 	port         uint16
