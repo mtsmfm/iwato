@@ -182,6 +182,22 @@ func TestServeListener(t *testing.T) {
 		}
 		got += len(p)
 	}
+	// What a program left running does not keep it from ending by writing on.
+	for _, left := range []string{"while :; do echo x; sleep 0.1; done", "yes"} {
+		c = dial()
+		_ = c.SetReadDeadline(time.Now().Add(4 * runGrace))
+		_ = WriteJSON(c, KindRun, Run{Cmd: []string{"/bin/sh", "-c", left + " & exit 3"}})
+		for {
+			kind, _, err := ReadMessage(c)
+			if err != nil {
+				t.Fatal(left, err)
+			}
+			if kind == KindExit {
+				break
+			}
+		}
+		c.Close()
+	}
 	// A program ends with its client.
 	c = dial()
 	pidFile := filepath.Join(dir, "pid")

@@ -43,8 +43,9 @@ const (
 	// goneGrace how long what it sent last has to reach the port.
 	goneCheck = 5 * time.Second
 	goneGrace = 30 * time.Second
-	// runGrace is how long what a program left running may hold its output
-	// without writing.
+	// runGrace is how long the end of a program's output is waited for, while
+	// what it left running holds it, and runRest how much of it is read.
+	runRest  = 1 << 20 // more than a pipe holds
 	runGrace = 2 * time.Second
 )
 
@@ -264,13 +265,20 @@ func (n *native) run(c *net.UnixConn, r *bufio.Reader, o Run) *Error {
 	go func() {
 		defer close(sent)
 		buf := make([]byte, 32<<10)
-		for {
+		for wait, rest := runGrace, runRest; wait > 0 && rest > 0; {
+			over := false
 			select {
 			case <-ended:
-				_ = out.SetReadDeadline(time.Now().Add(runGrace))
+				over = true
+				_ = out.SetReadDeadline(time.Now().Add(wait))
 			default:
 			}
+			from := time.Now()
 			m, err := out.Read(buf)
+			if over { // the client's slowness does not count
+				wait -= time.Since(from)
+				rest -= m
+			}
 			if m > 0 && WriteMessage(c, KindOutput, buf[:m]) != nil || err != nil {
 				return
 			}
