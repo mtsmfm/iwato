@@ -72,7 +72,7 @@ func (f answers) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // TestKeep: the list of RDAP servers is not a lookup's to fetch. It comes back
-// a minute after a failure, and an old one serves meanwhile.
+// seconds after a failure at the start, and an old one serves meanwhile.
 func TestKeep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var up atomic.Bool
@@ -95,7 +95,7 @@ func TestKeep(t *testing.T) {
 			t.Error("a date without a list")
 		}
 		up.Store(true)
-		time.Sleep(time.Minute + 4*time.Second)
+		time.Sleep(9 * time.Second)
 		if d, err := n.Registered(t.Context(), "a.com"); err != nil || d.Year() != 2001 {
 			t.Error(d, err)
 		}

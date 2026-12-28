@@ -149,10 +149,14 @@ func (n *Lookups) Registered(ctx context.Context, domain string) (time.Time, err
 }
 
 // Keep reads IANA's list of RDAP servers once a day, and after a failure again
-// in a minute, until ctx ends. Registered waits for the first try.
+// in a minute (sooner while there is none: the network may not be up yet), until
+// ctx ends. Registered waits for the first try.
 func (n *Lookups) Keep(ctx context.Context) {
 	for first := true; ; first = false {
 		again := time.Minute
+		if n.rdap.Load() == nil {
+			again = 5 * time.Second
+		}
 		b, err := n.get(ctx, n.bootstrap, "application/json")
 		if err == nil {
 			var m map[string]string
