@@ -155,6 +155,8 @@ func (o *OpenShell) Prepare(ctx context.Context) {
 	o.mu.Unlock()
 	if err != nil {
 		log.Printf("OpenShell is not available: %v", english(err))
+	} else if _, _, err := o.ListProviders(ctx); err != nil { // keeps the list (providerListFile)
+		log.Printf("listing the providers: %v", english(err))
 	}
 }
 

@@ -1,10 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -232,7 +236,29 @@ func (o *OpenShell) ListProviders(ctx context.Context) ([]ProviderInfo, map[stri
 	for _, sb := range sandboxes {
 		attached[sb.Name] = slices.Clone(sb.Spec.Providers)
 	}
+	o.keepProviderList(list)
 	return list, attached, nil
+}
+
+// providerListFile, beside iwato.json, has the providers without their secrets:
+// the runtime that follows OpenShell (ADR 0052) takes them over from it, as
+// nothing can ask the gateway then.
+const providerListFile = "providers.json"
+
+func (o *OpenShell) keepProviderList(list []ProviderInfo) {
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return
+	}
+	file := filepath.Join(filepath.Dir(o.dir), providerListFile)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if old, err := os.ReadFile(file); err == nil && bytes.Equal(old, b) {
+		return
+	}
+	if err := writeProfileFile(file, b); err != nil {
+		log.Printf("the list of the providers is not kept: %v", english(err))
+	}
 }
 
 func (o *OpenShell) CreateProvider(ctx context.Context, name, profile string, credentials, config map[string]string) error {
