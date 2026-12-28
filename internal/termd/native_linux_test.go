@@ -199,11 +199,11 @@ func TestHungUp(t *testing.T) {
 	defer server.Close()
 	_, _ = client.Write([]byte("unread"))
 	_ = client.CloseWrite()
-	if hungUp(server) {
+	if HungUp(server) {
 		t.Error("a half-closed client counts as gone")
 	}
 	client.Close()
-	if !hungUp(server) {
+	if !HungUp(server) {
 		t.Error("a closed client does not count as gone")
 	}
 }
