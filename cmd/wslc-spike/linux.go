@@ -1616,10 +1616,16 @@ func ensureHomeMountpoint(home string, uid, gid int) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	if st.Uid == 0 {
+	// Note: when Docker/WSLc mounts a brand-new empty volume over /home/dev,
+	// it copies the image's /home/dev UID/GID (1000:1000 in iwato-sandbox) onto
+	// the volume root before PID 1 starts. Always align the mountpoint inode
+	// itself (O_NOFOLLOW, never recursing) to SandboxIdentity's uid:gid.
+	if int(st.Uid) != uid || int(st.Gid) != gid {
 		if err := unix.Fchown(fd, uid, gid); err != nil {
 			return err
 		}
+	}
+	if st.Mode&0o777 != 0o700 {
 		if err := unix.Fchmod(fd, 0o700); err != nil {
 			return err
 		}
@@ -1841,8 +1847,14 @@ func verifyRealWorkloads() (string, error) {
 	if err := os.WriteFile(filepath.Join(mdir, "Makefile"), []byte("all:\n\t@echo make-ok-$$(id -u)-$$(id -un)\n"), 0o600); err != nil {
 		return "", err
 	}
-	mOut, err := exec.Command(makeBin, "-C", mdir).CombinedOutput()
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(mOut)), "make-ok-") {
+	mOut, err := exec.Command(makeBin, "--no-print-directory", "-C", mdir).CombinedOutput()
+	var makeRecipe string
+	for line := range strings.SplitSeq(string(mOut), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "make-ok-") {
+			makeRecipe = strings.TrimSpace(line)
+		}
+	}
+	if err != nil || makeRecipe == "" {
 		return "", fmt.Errorf("%s failed: err=%v out=%s", makeBin, err, strings.TrimSpace(string(mOut)))
 	}
 
@@ -1916,7 +1928,7 @@ func verifyRealWorkloads() (string, error) {
 	}
 
 	return fmt.Sprintf("shm=%dMiB make=%q(%s) xvfb=%s gpu=%s",
-		shmMiB, makeVer, strings.TrimSpace(string(mOut)), xvfbStatus, gpuStatus), nil
+		shmMiB, makeVer, makeRecipe, xvfbStatus, gpuStatus), nil
 }
 
 func verifyTwoTierCA(requireCurl bool) (string, error) {

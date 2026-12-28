@@ -33,6 +33,7 @@ type hostConfig struct {
 	transferMiB   int
 	containers    int
 	pauseForSleep bool
+	only          string
 }
 
 type engineCLI struct {
@@ -130,6 +131,7 @@ func runHost(args []string) error {
 	fs.IntVar(&cfg.transferMiB, "transfer-mib", 1024, "MiB to stream over readonly Unix socket")
 	fs.IntVar(&cfg.containers, "containers", 10, "concurrent containers for UID 1000 inotify & exec load test")
 	fs.BoolVar(&cfg.pauseForSleep, "pause-for-sleep", false, "pause with 50 open exec -i pipes so you can test Windows sleep/wake")
+	fs.StringVar(&cfg.only, "only", "", "optional comma-separated step numbers to run (e.g. 7,8)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -283,8 +285,22 @@ func runHost(args []string) error {
 	bridgeUser := fmt.Sprintf("%d:%d", bridgeUID, bridgeGID)
 	devUser := fmt.Sprintf("%d:%d", devUID, devGID)
 
+	onlySet := map[string]bool{}
+	if cfg.only != "" {
+		for tok := range strings.SplitSeq(cfg.only, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok != "" {
+				onlySet[tok] = true
+			}
+		}
+	}
+
 	var failures []string
 	step := func(title string, fn func() error) {
+		num, _, _ := strings.Cut(title, ".")
+		if len(onlySet) > 0 && !onlySet[strings.TrimSpace(num)] {
+			return
+		}
 		fmt.Printf("\n== %s\n", title)
 		began := time.Now()
 		if err := fn(); err != nil {
@@ -293,6 +309,12 @@ func runHost(args []string) error {
 			return
 		}
 		fmt.Printf("[PASS] %s (%s)\n", title, time.Since(began).Round(time.Millisecond))
+	}
+
+	if len(onlySet) > 0 && !onlySet["1"] {
+		if _, err := runInstaller(true, "runtime-install", "-dir", "/.iwato", "-build", "v2", "-channel-init", "/channel"); err != nil {
+			return err
+		}
 	}
 
 	rtA := trackCtr(prefix + "-sb-a")
