@@ -141,17 +141,18 @@ func (n *network) outbound(c *net.TCPConn) {
 func join(c *net.TCPConn, up *netproto.Stream) {
 	defer c.Close()
 	defer up.Close()
+	data := netproto.NewTCP(c)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		if _, err := io.Copy(up, c); err != nil {
+		if _, err := io.Copy(up, data); err != nil {
 			// Either side: up may still have an answer to an upload it cut.
 			_ = up.SetReadDeadline(time.Now().Add(goneGrace))
 			return
 		}
 		_ = up.CloseWrite()
 	}()
-	if _, err := io.Copy(c, up); err != nil {
+	if _, err := io.Copy(data, up); err != nil {
 		refuse(c) // cut, not finished
 		return
 	}

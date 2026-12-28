@@ -110,7 +110,7 @@ func run(stop context.Context, dir, state, adminPath string) error {
 	if err != nil {
 		return err
 	}
-	context.AfterFunc(stop, func() { a.stop(); ln.Close() })
+	context.AfterFunc(stop, func() { ln.Close() })
 	log.Print("serving")
 	if err := s.Serve(ln); err != nil {
 		return err

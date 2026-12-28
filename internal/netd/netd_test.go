@@ -220,6 +220,28 @@ func TestEarlyAnswer(t *testing.T) {
 	}
 }
 
+// TestBrokenAnswer: half an answer of a server that resets amid an upload is
+// not all of it.
+func TestBrokenAnswer(t *testing.T) {
+	s, ask, servers := start(t, stallWait)
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("db.example")})
+	for range 20 {
+		c, err := ask(request("db.example"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := <-servers
+		go func() { _, _ = io.Copy(c, strings.NewReader(strings.Repeat("x", 64<<20))) }()
+		_, _ = server.Write([]byte("half"))
+		time.Sleep(20 * time.Millisecond)
+		_ = server.SetLinger(0)
+		server.Close()
+		if b, err := io.ReadAll(c); err == nil {
+			t.Fatalf("%q reads as complete", b)
+		}
+	}
+}
+
 // TestCutUpload: a server sees a break, not an end, when the relay leaves.
 func TestCutUpload(t *testing.T) {
 	s, ask, servers := start(t, stallWait)

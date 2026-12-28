@@ -102,6 +102,13 @@ func TestRun(t *testing.T) {
 		t.Error("the first left its connection:", err)
 	case <-time.After(200 * time.Millisecond):
 	}
+	// A stopped one still takes a state, and keeps it.
+	if a := ask1(`{"set":{"sandboxes":[]}}`); a.Error != "" {
+		t.Error(a.Error)
+	}
+	if b, _ := os.ReadFile(state); strings.Contains(string(b), `"box"`) {
+		t.Errorf("kept %s", b)
+	}
 	open.Close()
 	select {
 	case err := <-done1:

@@ -308,10 +308,11 @@ func cut(c net.Conn, server *net.TCPConn) {
 // join copies both ways until both have ended. An end on one side is passed on
 // as one, a break as a break.
 func join(c *netproto.Stream, server *net.TCPConn) {
+	data := netproto.NewTCP(server)
 	uploaded := make(chan error, 1)
 	var received atomic.Bool
 	go func() {
-		_, err := io.Copy(server, c)
+		_, err := io.Copy(data, c)
 		switch {
 		case err == nil:
 			_ = server.CloseWrite()
@@ -328,7 +329,7 @@ func join(c *netproto.Stream, server *net.TCPConn) {
 			}
 		}
 	}()
-	_, err := io.Copy(c, server)
+	_, err := io.Copy(c, data)
 	received.Store(err == nil)
 	if err != nil || c.CloseWrite() != nil || <-uploaded != nil {
 		cut(c, server)

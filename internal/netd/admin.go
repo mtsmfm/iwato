@@ -54,7 +54,6 @@ type admin struct {
 	file    string
 	ids     map[string]bool
 	dropped map[string][]policy.Dropped
-	stopped bool // the state is another netd's to keep
 }
 
 // load applies the state an earlier netd kept.
@@ -77,7 +76,7 @@ func (a *admin) load() error {
 func (a *admin) set(s State) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.apply(s); err != nil || a.stopped {
+	if err := a.apply(s); err != nil {
 		return err
 	}
 	b, err := json.Marshal(s)
@@ -112,12 +111,6 @@ func (a *admin) apply(s State) error {
 	}
 	a.ids, a.dropped = ids, dropped
 	return nil
-}
-
-func (a *admin) stop() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.stopped = true
 }
 
 func (a *admin) answer(err error) Answer {
