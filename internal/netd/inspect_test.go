@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -499,6 +501,143 @@ func TestInspectTrailers(t *testing.T) {
 		_, _ = io.Copy(io.Discard, res.Body)
 		if res.StatusCode != http.StatusOK {
 			t.Fatal(res.Status)
+		}
+	}
+}
+
+// TestCredentials: handles become secrets where the provider's profile puts them
+// and only on its endpoints, and the requests of a detached one end.
+func TestCredentials(t *testing.T) {
+	bound := func(e policy.Endpoint) policy.Endpoint {
+		e.CredentialBinding = &policy.CredentialBinding{Provider: "corp"}
+		return e
+	}
+	jobs := bound(rest("/jobs", policy.AccessFull))
+	jobs.RequestBodyCredentialRewrite = true
+	s, c, set := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s|%s|%s|%s|%d\n", r.Header.Get("Authorization"), r.Header.Get("X-Key"), r.URL.RawQuery, b, r.ContentLength)
+		if r.URL.Path == "/api/wait" {
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}
+	})
+	set(bound(rest("/api/**", policy.AccessFull)), jobs, rest("/other", policy.AccessFull))
+	attach := func(id, token string) map[string]string {
+		s.mu.Lock()
+		b := s.boxes["box"].Sandbox
+		s.mu.Unlock()
+		var env map[string]string
+		b.creds, env = policy.BuildCredentialTable([]byte("key"), []policy.Attachment{{AttachmentID: id, Provider: "corp", Secrets: map[string]string{"token": token, "key": "k&1", "q": "q 1"}, Profile: &policy.Profile{Credentials: []policy.ProfileCredential{
+			{Name: "token", EnvVars: []string{"TOKEN"}, HeaderName: "authorization"}, {Name: "key", EnvVars: []string{"KEY"}, HeaderName: "x-key"}, {Name: "q", EnvVars: []string{"Q"}, QueryParam: "q"}, {Name: "none", EnvVars: []string{"NONE"}, HeaderName: "authorization"}}}}})
+		s.Set(b)
+		return env
+	}
+	before, err := c.Post("https://a.example/api/wait", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Body.Close()
+	big := strings.Repeat(" ", policy.MaxBodyCredentialRewriteBytes)
+	whole, err := c.Post("https://a.example/jobs", "", strings.NewReader(big+"{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(whole.Body); !strings.HasSuffix(string(b), fmt.Sprintf("{}|%d\n", len(big)+2)) {
+		t.Errorf("a long body without a provider: %d bytes", len(b))
+	}
+	whole.Body.Close()
+	env := attach("1", "secret")
+	send := func(path, auth, key, body string) (*http.Response, string) {
+		t.Helper()
+		r, _ := http.NewRequest("POST", "https://a.example"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", auth)
+		r.Header.Set("X-Key", key)
+		res, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		line, _ := bufio.NewReader(res.Body).ReadString('\n')
+		return res, strings.TrimSpace(line)
+	}
+	basic := func(pass string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pass)) }
+	token, key := env["TOKEN"], env["KEY"]
+	for _, q := range []struct{ path, auth, key, body, want string }{
+		{"/api/x?q=" + env["Q"], "Bearer " + token, key, token, "Bearer secret|k&1|q=q+1|" + token + "|54"},
+		{"/api/x", basic(token), "mine", "", basic("secret") + "|mine|||0"},
+		{"/jobs", "", "", `{"a":["` + token + `"]}`, `|||{"a":["secret"]}|16`},
+		{"/jobs", "", "", big + "{}", ""},
+		{"/api/x", key, "", "", ""},
+		{"/api/x", env["NONE"], "", "", ""},
+		{"/other", "Bearer " + token, "", "", ""},
+		{"/other", "Bearer mine", "", token, "Bearer mine|||" + token + "|54"},
+	} {
+		res, got := send(q.path, q.auth, q.key, q.body)
+		if (res.StatusCode == 200) != (q.want != "") || res.StatusCode == 200 && got != q.want || strings.Contains(got, "secret") && res.StatusCode != 200 {
+			t.Errorf("%s %.60s: %d %.200s", q.path, q.auth, res.StatusCode, got)
+		}
+	}
+
+	// Attaching ends no request that had no credentials.
+	if _, err := bufio.NewReader(before.Body).ReadString('\n'); err != nil {
+		t.Error("the answer from before:", err)
+	}
+	ending := make(chan error, 1)
+	go func() {
+		_, err := before.Body.Read(make([]byte, 1))
+		ending <- err
+	}()
+	select {
+	case err := <-ending:
+		t.Error("attaching ended a request:", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// A refreshed token leaves requests alone, another account does not.
+	res, got := send("/api/wait", "Bearer "+token, "", "")
+	if !strings.HasPrefix(got, "Bearer secret|") {
+		t.Error(got)
+	}
+	attach("1", "newer")
+	if _, got := send("/api/x", "Bearer "+token, "", ""); !strings.HasPrefix(got, "Bearer newer|") {
+		t.Error("after a refresh:", got)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := res.Body.Read(make([]byte, 1))
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		t.Error("a refresh ended a request:", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	attach("2", "another")
+	select {
+	case err := <-ended:
+		if err == nil || err == io.EOF {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("another account's request goes on")
+	}
+	// The earlier account's handle is nothing any more.
+	if _, got := send("/api/x", "Bearer "+token, "", ""); !strings.HasPrefix(got, "Bearer "+token) {
+		t.Error("the detached handle:", got)
+	}
+}
+
+// TestCredentialsInClear: a program cannot have a secret sent unencrypted to
+// the port of HTTPS.
+func TestCredentialsInClear(t *testing.T) {
+	creds, env := policy.BuildCredentialTable([]byte("key"), []policy.Attachment{{AttachmentID: "1", Provider: "corp", Secrets: map[string]string{"token": "secret"}, Profile: &policy.Profile{Credentials: []policy.ProfileCredential{{Name: "token", EnvVars: []string{"T"}}}}}})
+	for port, want := range map[uint16]bool{443: false, 8080: true} {
+		r, _ := http.NewRequest("GET", "http://a.example/", nil)
+		r.Header.Set("Authorization", "Bearer "+env["T"])
+		out, err := substitute(r, creds, policy.RequestDecision{Port: port, CredentialMode: policy.CredentialModeExplicit, BoundProvider: "corp"}, &url.URL{Scheme: "http"})
+		if (err == nil) != want || want && out.Header.Get("Authorization") != "Bearer secret" || r.Header.Get("Authorization") != "Bearer "+env["T"] {
+			t.Errorf("port %d: %v", port, err)
 		}
 	}
 }

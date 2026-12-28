@@ -64,7 +64,6 @@ type RequestDecision struct {
 	Protocol                     InspectProtocol
 	CredentialMode               CredentialMode
 	BoundProvider                string // non-empty only when CredentialMode == CredentialModeExplicit and an allowing endpoint binds a provider
-	WebsocketCredentialRewrite   bool
 	RequestBodyCredentialRewrite bool
 	ExplicitAllowedIPs           []netip.Prefix
 	MatchedRule                  string
@@ -297,7 +296,6 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 	base.CredentialMode = CredentialModeExplicit
 	base.BoundProvider = chosen.boundProvider
 	base.MatchedRule = chosen.ruleName
-	base.WebsocketCredentialRewrite = chosen.websocketCredentialRewrite
 	base.RequestBodyCredentialRewrite = chosen.requestBodyCredentialRewrite
 	base.ExplicitAllowedIPs = allowedIPs
 	return base

@@ -87,8 +87,8 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## Native runtime (ADR 0052)
 
-- [ ] `internal/policy`: credentials in the URL path (`auth_style: path`) are refused; needed with the credential part of `iwato-netd`, before the cutover
-- [ ] `internal/policy`: `credential_signing` (SigV4) is not part of the decision yet; same change
+- Not supported, as no provider of Iwato's uses them: credentials in the URL path (`auth_style: path`), inside WebSocket messages, and `credential_signing` (SigV4)
+- Limit: a program that speaks plain HTTP to an endpoint bound to a provider has its credential sent unencrypted, except to port 443
 - [ ] Show the parts of a sandbox's policy the native runtime drops (`policy.Dropped`), so that the owner can allow them again; with the cutover
 - [ ] While an old `iwato-netd` finishes its connections, send it each new state too, and remove it when it refuses one: its connections must not outlive the policy; with the cutover
 - [ ] Rules for some programs only allow nothing: `iwato-netd` does not know a connection's program. Show them with the dropped parts

@@ -45,6 +45,7 @@ type Sandbox struct {
 	ID, Secret string
 	Policy     *policy.Snapshot
 	ca         *authority // nil: nothing is inspected
+	creds      *policy.CredentialTable
 }
 
 // Server serves the relays of the sandboxes it was given.
@@ -100,7 +101,7 @@ func (s *Server) Set(sb Sandbox) {
 			continue
 		}
 		for f := range st.requests {
-			if !f.allowed(sb.Policy) {
+			if !f.allowed(sb) {
 				f.cancel(errRevoked)
 			}
 		}
@@ -271,7 +272,7 @@ func (s *Server) connected(id string, f *inflight, ip netip.Addr) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f.ip = ip
-	if b := s.boxes[id]; b == nil || !f.allowed(b.Policy) {
+	if b := s.boxes[id]; b == nil || !f.allowed(b.Sandbox) {
 		f.cancel(errRevoked)
 		return false
 	}
@@ -288,6 +289,7 @@ func (s *Server) begin(id string, st *stream, f *inflight) (d policy.RequestDeci
 	}
 	if d = decideRequest(b.Policy, f.in); d.Allowed {
 		st.requests[f] = true
+		f.creds, f.account = b.creds, account(b.creds, d)
 	}
 	return d, func() {
 		s.mu.Lock()

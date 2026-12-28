@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,38 @@ import (
 	"iwato/internal/netproto"
 	"iwato/internal/policy"
 )
+
+// TestApplyCredentials: a state's attachments become the sandbox's credentials,
+// and one that cannot be told apart is refused with the whole state.
+func TestApplyCredentials(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	at := AttachmentState{ID: "1", Provider: "corp", Credentials: []policy.ProfileCredential{{Name: "token"}}, Secrets: map[string]string{"token": "secret"}}
+	state := func(key []byte, ats ...AttachmentState) State {
+		b, err := json.Marshal(State{HandleKey: key, Sandboxes: []SandboxState{{ID: "box", Secret: "sesame", Attachments: ats}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s State
+		if err := decoder(strings.NewReader(string(b))).Decode(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a := admin{server: NewServer()}
+	if err := a.apply(state(key, at)); err != nil {
+		t.Fatal(err)
+	}
+	h := http.Header{"Authorization": {"Bearer " + policy.DeriveHandle(key, "1", "token")}}
+	d := policy.RequestDecision{CredentialMode: policy.CredentialModeExplicit, BoundProvider: "corp"}
+	if _, _, err := a.server.boxes["box"].creds.SubstituteRequest(d, h, "", nil); err != nil || h.Get("Authorization") != "Bearer secret" {
+		t.Error(h, err)
+	}
+	for _, s := range []State{state(nil, at), state(key, at, at)} {
+		if a.apply(s) == nil {
+			t.Error("accepted")
+		}
+	}
+}
 
 // TestRun goes through an update: a second netd takes over from the first with
 // the state that one kept, and the first ends once its connections have.

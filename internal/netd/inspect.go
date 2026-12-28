@@ -54,14 +54,30 @@ type inflight struct {
 	in     policy.RequestInput
 	ip     netip.Addr // once connected
 	cancel context.CancelCauseFunc
+
+	creds   *policy.CredentialTable
+	account string // whose credentials it may carry, "" for none
 }
 
-func (f *inflight) allowed(p *policy.Snapshot) bool {
-	d := decideRequest(p, f.in)
-	if !d.Allowed || !f.ip.IsValid() {
-		return d.Allowed
+// account names the provider a request's endpoint is bound to and its
+// attachment, which differs once it is detached or has another account.
+func account(creds *policy.CredentialTable, d policy.RequestDecision) string {
+	id := creds.Attached(d.BoundProvider)
+	if id == "" {
+		return ""
 	}
-	_, err := p.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, []netip.Addr{f.ip})
+	return d.BoundProvider + "\x00" + id
+}
+
+func (f *inflight) allowed(b Sandbox) bool {
+	d := decideRequest(b.Policy, f.in)
+	if !d.Allowed || f.account != "" && f.account != account(b.creds, d) {
+		return false
+	}
+	if !f.ip.IsValid() {
+		return true
+	}
+	_, err := b.Policy.VerifyDestinationIPs(d.Port, d.ExplicitAllowedIPs, []netip.Addr{f.ip})
 	return err == nil
 }
 
@@ -173,6 +189,10 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseRequest(w, r, http.StatusBadRequest, "invalid_path")
 		return
 	}
+	if r, err = substitute(r, f.creds, d, to); err != nil {
+		refuseRequest(w, r, http.StatusForbidden, err.Error())
+		return
+	}
 	// Not the ones net/http adds when the server sent none.
 	w.Header()["Content-Type"], w.Header()["Date"] = nil, nil
 	_ = http.NewResponseController(w).EnableFullDuplex() // servers may answer amid an upload
@@ -241,6 +261,38 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// substitute is r, to be sent to the URL, with its handles replaced by the
+// credentials. r itself keeps them: it is decided again when the policy changes.
+func substitute(r *http.Request, creds *policy.CredentialTable, d policy.RequestDecision, to *url.URL) (*http.Request, error) {
+	if to.Scheme == "http" && d.Port == 443 {
+		d.CredentialMode = policy.CredentialModeForbidden // the program chose not to encrypt
+	}
+	out := r.WithContext(r.Context())
+	out.Header = r.Header.Clone()
+	var body []byte
+	if d.RequestBodyCredentialRewrite && r.ContentLength != 0 && creds.Attached(d.BoundProvider) != "" {
+		var err error
+		if body, err = io.ReadAll(io.LimitReader(r.Body, policy.MaxBodyCredentialRewriteBytes+1)); err != nil {
+			return r, err
+		}
+		if len(body) > policy.MaxBodyCredentialRewriteBytes {
+			return r, policy.ErrCredentialBodyLimit
+		}
+	}
+	query, body, err := creds.SubstituteRequest(d, out.Header, to.RawQuery, body)
+	if err != nil {
+		return r, err
+	}
+	to.RawQuery = query
+	if body != nil {
+		out.Body, out.ContentLength, out.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+		if r.Header["Content-Length"] != nil {
+			out.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		}
+	}
+	return out, nil
 }
 
 func (i *inspection) upstream(p *policy.Snapshot, d policy.RequestDecision) http.RoundTripper {

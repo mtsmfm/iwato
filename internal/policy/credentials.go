@@ -72,6 +72,15 @@ type CredentialTable struct {
 	byHandle      map[string]handleRecord
 	declaredHdrs  map[string]bool // lowercase header names declared by any attached profile
 	declaredQuery map[string]bool
+	attached      map[string]string // provider -> attachment ID
+}
+
+// Attached is the ID of provider's attachment, "" when it has none.
+func (ct *CredentialTable) Attached(provider string) string {
+	if ct == nil {
+		return ""
+	}
+	return ct.attached[provider]
 }
 
 // BuildCredentialTable constructs a lookup table and returns the environment
@@ -81,6 +90,7 @@ func BuildCredentialTable(instanceKey []byte, attachments []Attachment) (*Creden
 		byHandle:      map[string]handleRecord{},
 		declaredHdrs:  map[string]bool{"authorization": true},
 		declaredQuery: map[string]bool{},
+		attached:      map[string]string{},
 	}
 	envMap := map[string]string{}
 
@@ -88,6 +98,7 @@ func BuildCredentialTable(instanceKey []byte, attachments []Attachment) (*Creden
 		if att.Profile == nil {
 			continue
 		}
+		ct.attached[att.Provider] = att.AttachmentID
 		for _, cred := range att.Profile.Credentials {
 			h := DeriveHandle(instanceKey, att.AttachmentID, cred.Name)
 			hdr := strings.ToLower(strings.TrimSpace(cred.HeaderName))
