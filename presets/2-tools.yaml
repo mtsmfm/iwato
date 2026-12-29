@@ -35,6 +35,29 @@ network_policies:
         enforcement: enforce
         rules:
           - allow: { method: GET, path: "/dist/**" }
+          - allow: { method: GET, path: "/download/release/**" } # node-gyp's headers
+    binaries: ["/**"]
+  # mise checks Python's and Ruby's GitHub attestations against the trust
+  # roots of Sigstore and GitHub.
+  preset_tools_tuf_repo_cdn_sigstore_dev:
+    endpoints:
+      - host: tuf-repo-cdn.sigstore.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/*.json" }
+          - allow: { method: GET, path: "/targets/**" }
+    binaries: ["/**"]
+  preset_tools_tuf_repo_github_com:
+    endpoints:
+      - host: tuf-repo.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/*.json" }
+          - allow: { method: GET, path: "/targets/**" }
     binaries: ["/**"]
   preset_tools_dl_google_com:
     endpoints:
