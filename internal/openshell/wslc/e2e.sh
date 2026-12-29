@@ -118,10 +118,9 @@ GO=$(cd "$ROOT" && go env GOROOT)/bin/go
 mkdir -p "$WORK/fake" "$WORK/state" "$WORK/db" "$WORK/home"
 # The image's daemon at its path, and at the legacy path, where an older
 # driver put it in the sandboxes it made (the driver now places it there on
-# their starts: -legacy-term below); the Policy Advisor guide and /AGENTS.md.
+# their starts: -legacy-term below); /AGENTS.md.
 sudo install -D -m 0555 "$WORK/iwato-entrypoint" /usr/local/lib/iwato/iwato-entrypoint
 sudo install -D -m 0555 "$WORK/iwato-entrypoint" /usr/local/lib/iwato/iwato-term
-sudo mkdir -p /etc/openshell/skills && sudo cp -r "$ROOT/sandboximage/openshell-skills/." /etc/openshell/skills/ && sudo chmod -R a+rX /etc/openshell
 [ -n "${madeagents:-}" ] && sudo install -m 0444 "$ROOT/sandboximage/AGENTS.md" /AGENTS.md
 # iwato's sandbox image names its user (dev), so the driver resolves it;
 # its WORKDIR is the default workspace, /sandbox (the image convention).

@@ -52,6 +52,7 @@ type Native struct {
 	prepMu  sync.Mutex
 	ready   chan struct{} // closed once Prepare ended
 	prepErr error
+	agreed  bool // the owner, to take over (native_takeover.go)
 	prep    ImageState
 	busy    map[string]string // the state of the sandboxes being started or stopped
 
@@ -87,6 +88,7 @@ type nativeRuntime interface {
 	Collect(context.Context) error
 	RemoveAll(context.Context) error
 
+	Adopt(ctx context.Context, volume string, uid int) error
 	CreateBox(context.Context, native.Box) error
 	StartBox(ctx context.Context, name string, c sandboxinit.Config) error
 	StopBox(ctx context.Context, name string) error

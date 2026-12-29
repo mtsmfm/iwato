@@ -194,3 +194,38 @@ func TestNativeGrants(t *testing.T) {
 		t.Error(err, len(f.grants))
 	}
 }
+
+// Attaching a provider of the owner's own profile allows the profile's
+// destinations, with its credential.
+func TestNativeProfileEndpoints(t *testing.T) {
+	_, p, err := parseCustomProfile([]byte(`id: acme
+display_name: Acme
+credentials:
+  - name: key
+    env_vars: [ACME_KEY]
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: api.acme.example
+    port: 443
+    protocol: rest
+    access: full
+    enforcement: enforce
+binaries:
+  - path: /usr/bin/curl
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerProfile(p)
+	t.Cleanup(func() { unregisterProfile(p.ID) })
+	rules, err := providerInitialRules(p.ID, "My acme")
+	r := rules["provider_my_acme"]
+	if err != nil || len(r.Endpoints) != 1 || !forEveryProgram(r) || r.Endpoints[0].Host != "api.acme.example" || r.Endpoints[0].CredentialBinding.Provider != "My acme" {
+		t.Errorf("%+v %v", rules, err)
+	}
+	n, _ := newNative(t)
+	if a, err := (&Server{rt: n}).attachAmbiguities(t.Context(), newSandbox("dev"), ProviderInfo{Name: "My acme", Profile: p.ID}); len(a) != 0 || err != nil {
+		t.Error("it conflicts with itself:", a, err)
+	}
+}

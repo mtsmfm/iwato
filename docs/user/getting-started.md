@@ -61,9 +61,19 @@ On Windows started by a double-click there is no console: use the log. Otherwise
 
 The exes and binaries from GitHub Releases check for a new build when they start and every 6 hours: the edge pre-release for a new commit, a release for a newer release. When there is one, **Update** shows in the sidebar and in **Settings**. Iwato then downloads its new program from the same release, checks it against the release's SHA-256, replaces itself and restarts on the same URL; the page reconnects by itself and you stay signed in.
 
-Sandboxes and their terminals keep running, unless the update brings a new gateway: then OpenShell restarts the running sandboxes, which ends their processes and terminals (files are kept). The confirmation lists them first. On Windows, if the new gateway also brings a new OpenShell supervisor, existing sandboxes keep the old one until recreated (**Recreate to update**). Builds you made yourself do not check.
+Sandboxes and their terminals keep running. Builds you made yourself do not check.
 
 To try a change before it is merged, the edge build's **Settings** has **Try a pull request build**: the open pull requests' builds, each with its commit. Installing one works like an update (the same checks; the confirmation shows the full commit). That build offers only its own pull request's newer pushes, and **Back to edge** returns, even to an older build. An unmerged build may break things: if it breaks remote access, getting back may need the PC.
+
+### Updating from a version that used OpenShell
+
+Iwato now runs the sandboxes itself. The first start of a version without OpenShell asks before it changes anything: until you press **Switch**, you can quit Iwato and start the previous version again (after an automatic update it is beside Iwato's program, with `.old` added to its name: put it back in place). Switching cannot be undone: it removes OpenShell's containers, which ends what ran in the sandboxes. Then:
+
+- Homes, settings, policies and their history stay. Start each sandbox once: it is made again with its home, whose files change their owner to the sandbox's new user (this can take minutes for a large home). What was outside the home is gone, as after **Recreate**
+- Every provider is still listed and attached, but its secret was in OpenShell: under **Providers**, press **Reconnect** or enter the value again. One of a profile of your own has no rule in the policy: once the sandbox has started, detach it and attach it again
+- Waiting and rejected proposals are gone
+- Rules for some programs only have no effect: the policy tab lists them, with a button to allow them for every program
+- An older version cannot use the homes any more. To try the new version first, run it with an `iwato.json` in a folder of its own whose `namespace` differs: it makes sandboxes of its own and leaves the others alone
 
 ## Command line
 

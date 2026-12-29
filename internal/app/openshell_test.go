@@ -59,13 +59,11 @@ func TestSandboxImageHasNoSudoOrEgressProxy(t *testing.T) {
 }
 
 // The image is generic: no agent CLI or agent settings, and its
-// environment instructions are /AGENTS.md (which OpenShell then keeps
-// instead of installing its own) and the topic files it points to
-// (etc/agents). OpenShell's Policy Advisor guide (openshell-skills) is
-// OpenShell's text.
+// environment instructions are /AGENTS.md and the topic files it points to
+// (etc/agents).
 func TestSandboxImageIsAgentNeutral(t *testing.T) {
 	err := fs.WalkDir(imageFiles, "sandboximage", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || p == "sandboximage/AGENTS.md" || strings.HasPrefix(p, "sandboximage/etc/agents/") || strings.HasPrefix(p, "sandboximage/openshell-skills/") {
+		if err != nil || d.IsDir() || p == "sandboximage/AGENTS.md" || strings.HasPrefix(p, "sandboximage/etc/agents/") {
 			return err
 		}
 		b, err := imageFiles.ReadFile(p)
@@ -90,8 +88,7 @@ func TestSandboxImageIsAgentNeutral(t *testing.T) {
 
 // /AGENTS.md is read in every session, so it stays short and points to the
 // topic files (COPY etc/ puts them in /etc/iwato/agents): every topic file is
-// named in it, and every /etc/iwato/agents/ path the texts (and OpenShell's
-// guide) name exists.
+// named in it, and every /etc/iwato/agents/ path the texts name exists.
 func TestAgentsMDIndexesTheTopicFiles(t *testing.T) {
 	const dir = "/etc/iwato/agents/"
 	index, _ := imageFiles.ReadFile("sandboximage/AGENTS.md")
@@ -103,7 +100,7 @@ func TestAgentsMDIndexesTheTopicFiles(t *testing.T) {
 		t.Fatal("no topic files in sandboximage/etc/agents")
 	}
 	named := regexp.MustCompile(regexp.QuoteMeta(dir) + `[a-z-]+\.md`)
-	for _, p := range append([]string{"sandboximage/AGENTS.md", "sandboximage/openshell-skills/policy_advisor.md"}, topics...) {
+	for _, p := range append([]string{"sandboximage/AGENTS.md"}, topics...) {
 		b, _ := imageFiles.ReadFile(p)
 		for _, ref := range named.FindAllString(string(b), -1) {
 			if _, err := imageFiles.ReadFile("sandboximage/etc/agents/" + strings.TrimPrefix(ref, dir)); err != nil {
@@ -160,11 +157,11 @@ func TestSandboxImageHasTheDesktopAndEndsAsDev(t *testing.T) {
 		}
 	}
 	// The image convention: the workspace is outside the home, and the
-	// image carries the daemon (named by its label) and the guide.
+	// image carries the daemon (named by its label).
 	if !strings.HasSuffix(strings.TrimSpace(text), "USER dev\nWORKDIR /sandbox\nCMD [\"/bin/bash\", \"-l\"]") {
 		t.Error("the image must end as dev, in /sandbox")
 	}
-	for _, want := range []string{"LABEL " + daemonLabel + "=" + termd.Path, "/usr/local/lib/iwato/iwato-entrypoint", "COPY openshell-skills/ /etc/openshell/skills/"} {
+	for _, want := range []string{"LABEL " + daemonLabel + "=" + termd.Path, "/usr/local/lib/iwato/iwato-entrypoint", "/run/iwato/mitm-ca.pem"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}

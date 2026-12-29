@@ -52,10 +52,20 @@ var providerRules struct {
 }
 
 // providerInitialRules are the rules attaching provider name of profile
-// adds, every endpoint bound to it: none for a profile Iwato has none for
-// (the owner's, ones imported with OpenShell's CLI, the per-provider ones
-// made before ADR 0022), whose endpoints OpenShell binds itself.
+// adds, every endpoint bound to it: the destinations of a profile of the owner's,
+// for every program, and none for a profile Iwato has none for.
 func providerInitialRules(profile, name string) (map[string]policy.Rule, error) {
+	if prof, _ := profileByID(profile); prof.Custom {
+		p, err := policy.ParseProfileYAML(prof.yaml)
+		if err != nil || len(p.Endpoints) == 0 {
+			return nil, err
+		}
+		for i := range p.Endpoints {
+			p.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: name}
+		}
+		key := strings.TrimPrefix(providerRuleName(name), "_")
+		return map[string]policy.Rule{key: {Name: key, Endpoints: p.Endpoints, Binaries: []policy.Binary{{Path: everyProgram}}}}, nil
+	}
 	p, ok := providerRulePresets()[profile]
 	if !ok {
 		var mcp *networkPreset

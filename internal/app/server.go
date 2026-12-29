@@ -319,6 +319,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/pair", s.handlePair)
 	mux.HandleFunc("/api/launch", s.handleLaunch)
 	mux.HandleFunc("/api/images/retry", s.handleImagesRetry)
+	mux.HandleFunc("/api/takeover", s.handleTakeOver)
 	mux.HandleFunc("/api/images", s.handleImages)
 	mux.HandleFunc("/api/images/update", s.handleImages)
 	mux.HandleFunc("/api/update", s.handleUpdate)

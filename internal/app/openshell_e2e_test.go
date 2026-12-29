@@ -152,7 +152,7 @@ func TestOpenShellE2E(t *testing.T) {
 	// The image carries the Policy Advisor guide (NVIDIA/OpenShell#3698;
 	// here e2e.sh puts it on this machine).
 	otherView := viewTerminal(t, other, 80, 24)
-	if err := otherView.Input([]byte("echo OTHER-$((1+1)) $PWD $HOME $(test -r /etc/openshell/skills/policy_advisor.md && echo GUIDE)\r")); err != nil {
+	if err := otherView.Input([]byte("echo OTHER-$((1+1)) $PWD $HOME $(test -r /AGENTS.md && echo GUIDE)\r")); err != nil {
 		t.Fatal(err)
 	}
 	if !showsText(t, otherView, "OTHER-2 "+work+" "+homeDir+" GUIDE", 30*time.Second) {

@@ -60,7 +60,7 @@ const relayFiles = 100
 // Main runs one command of iwato-init.
 func Main(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: iwato-init boot|bridge|install|collect")
+		return errors.New("usage: iwato-init boot|bridge|install|collect|adopt")
 	}
 	switch cmd, args := args[0], args[1:]; cmd {
 	case "boot":
@@ -84,6 +84,15 @@ func Main(args []string) error {
 			return err
 		}
 		return Install(args[0], args[1], b)
+	case "adopt": // adopt DIR UID
+		if len(args) != 2 {
+			return errors.New("usage: iwato-init adopt DIR UID")
+		}
+		uid, err := strconv.Atoi(args[1])
+		if err != nil || uid <= 0 {
+			return fmt.Errorf("invalid user %q", args[1])
+		}
+		return adopt(args[0], uid)
 	case "collect": // collect DIR [ID IN USE]...
 		if len(args) < 1 {
 			return errors.New("usage: iwato-init collect DIR [ID]...")

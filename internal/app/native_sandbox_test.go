@@ -66,6 +66,7 @@ type liveRuntime struct {
 	stop      func()
 	fail      error // of the next start
 	removed   bool
+	adopted   int
 }
 
 func newLive(t *testing.T, f *fakeNetd) *liveRuntime {
@@ -111,6 +112,8 @@ func (l *liveRuntime) Ask(ctx context.Context, q netd.Request) (netd.Answer, err
 func (l *liveRuntime) Install(context.Context) error   { return nil }
 func (l *liveRuntime) Collect(context.Context) error   { return nil }
 func (l *liveRuntime) RemoveAll(context.Context) error { l.removed = true; return nil }
+
+func (l *liveRuntime) Adopt(_ context.Context, _ string, uid int) error { l.adopted = uid; return nil }
 
 func (l *liveRuntime) EnsureNetd(context.Context) error {
 	l.mu.Lock()
@@ -267,7 +270,7 @@ func TestNativeSandbox(t *testing.T) {
 	if s := n.Status(ctx, w); s.State != "running" || !s.ImageOutdated {
 		t.Errorf("%+v", s)
 	}
-	if b := l.box; b.UID != firstUID || b.Home != homeDir || b.CPUs != 3 || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
+	if b := l.box; b.UID != firstUID || l.adopted != firstUID || b.Home != homeDir || b.CPUs != 3 || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
 		t.Errorf("%+v %v", b, volumes)
 	}
 	if id, _ := n.rec.of("dev"); l.config != (sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA}) || len(id.Attached) != 1 {
@@ -390,7 +393,7 @@ func TestNativeSandbox(t *testing.T) {
 	if err := n.Start(ctx, newSandbox("dev")); err != nil {
 		t.Error(err)
 	}
-	if again, _ := n.rec.of("dev"); again.ID != id.ID || len(again.Attached) != 1 {
+	if again, _ := n.rec.of("dev"); again.ID != id.ID || len(again.Attached) != 1 || l.adopted != firstUID {
 		t.Errorf("%+v", again)
 	}
 	if p, _ := n.stored("dev"); p.version != 1 {

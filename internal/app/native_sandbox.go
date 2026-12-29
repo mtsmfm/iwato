@@ -73,6 +73,9 @@ func (n *Native) Prepare(ctx context.Context) {
 	ready := n.ready
 	n.prepMu.Unlock()
 	err := func() error {
+		if err := n.takeOver(ctx); err != nil {
+			return err
+		}
 		n.report("native_installing", nil, "サンドボックスの実行環境を用意しています…")
 		if err := n.rt.Install(ctx); err != nil {
 			return err
@@ -304,6 +307,21 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 		return err
 	}
 	if box.ID == "" {
+		// Changing a large home's owner takes long: the rest has its own time.
+		asked := ctx
+		untimed, cancel := context.WithCancel(context.WithoutCancel(asked))
+		defer cancel()
+		defer context.AfterFunc(asked, func() {
+			if errors.Is(asked.Err(), context.Canceled) {
+				cancel()
+			}
+		})()
+		if err := n.adopt(untimed, w); err != nil {
+			return err
+		}
+		timed, done := context.WithTimeout(untimed, opTimeout("start"))
+		defer done()
+		ctx = timed
 		if err := n.make(ctx, w); err != nil {
 			return err
 		}
@@ -331,6 +349,29 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 	return nil
 }
 
+// adopt gives the sandbox's user what is in its volumes, which can be of
+// OpenShell's user.
+func (n *Native) adopt(ctx context.Context, w Sandbox) error {
+	id, err := n.rec.of(w.Name)
+	if err != nil {
+		return err
+	}
+	for _, p := range w.volumePaths() {
+		v := persistVolume(n.e.config, w, p)
+		if had, err := n.e.inspect(ctx, "volume", v); err != nil {
+			return err
+		} else if had == nil {
+			continue
+		} else if err := n.e.checkOwner(had, v); err != nil {
+			return err
+		}
+		if err := n.rt.Adopt(ctx, v, id.UID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // make creates the sandbox's container. What Iwato keeps of the sandbox (its
 // providers and policy) is of the first one.
 func (n *Native) make(ctx context.Context, w Sandbox) error {
@@ -341,6 +382,11 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}
 	}
 	b := native.Box{Name: w.Name, Image: image, Home: homeDir, Env: sandboxEnv(w), GPU: w.GPU, CPUs: w.CPUs, MemoryGiB: w.MemoryGiB}
+	id, err := n.rec.of(w.Name)
+	if err != nil {
+		return err
+	}
+	b.UID = id.UID
 	for _, p := range w.volumePaths() {
 		v := persistVolume(n.e.config, w, p)
 		if err := n.e.volume(ctx, v, map[string]string{sandboxKey: w.Name, pathKey: p}); err != nil {
@@ -348,11 +394,6 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 		}
 		b.Volumes = append(b.Volumes, native.Volume{Name: v, Path: p})
 	}
-	id, err := n.rec.of(w.Name)
-	if err != nil {
-		return err
-	}
-	b.UID = id.UID
 	if id.Attached == nil {
 		if err := n.changeKept(ctx, func(k *kept) error {
 			id := k.Sandboxes[w.Name]
@@ -383,7 +424,14 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 	if err := n.Sync(ctx, true); err != nil {
 		return err
 	}
-	return n.rt.CreateBox(ctx, b)
+	if err := n.rt.CreateBox(ctx, b); err != nil {
+		return err
+	}
+	// The engine gave a new home what the image has there, of the image's user.
+	if err := n.adopt(ctx, w); err != nil {
+		return errors.Join(err, n.rt.RemoveBox(context.WithoutCancel(ctx), w.Name)) // the next start does it again
+	}
+	return nil
 }
 
 func (n *Native) Status(ctx context.Context, w Sandbox) Status {
@@ -493,6 +541,16 @@ func (n *Native) Reset(ctx context.Context, sandboxes []Sandbox, step func(code 
 	var warnings []resetWarn
 	warnTo := func(code string, params map[string]any, what string, err error) {
 		warnings = append(warnings, failedTo(code, params, what, err)...)
+	}
+	if _, err := os.Stat(n.openShellDir()); err == nil { // its containers use the volumes
+		err := os.WriteFile(filepath.Join(n.openShellDir(), takenOverFile), nil, 0o600) // for the next start, when some of it fails
+		if err == nil {
+			err = n.removeOpenShell(ctx)
+		}
+		if err == nil {
+			err = os.RemoveAll(n.openShellDir())
+		}
+		warnTo("native", nil, "could not remove OpenShell", err)
 	}
 	step("sandboxes", nil, "deleting the sandboxes")
 	for _, sb := range sandboxes {

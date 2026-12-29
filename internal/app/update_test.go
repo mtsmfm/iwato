@@ -63,7 +63,7 @@ func fakeReleases(t *testing.T, commits map[string]string, tamper bool) (*httpte
 		bin := []byte("#!/bin/sh\necho iwato 0.1.0 " + commit[:7] + " 2026-10-20T00:00:00Z\n")
 		sum := sha256.Sum256(bin)
 		m := buildMeta{Version: "0.1.0", Commit: commit, Channel: tag, PR: prOfTag(tag),
-			Images: map[string]string{"iwato-gateway": "sha256:" + strings.Repeat("2", 64)},
+			Images: map[string]string{"iwato-sandbox": "sha256:" + strings.Repeat("2", 64)},
 			Assets: map[string]string{asset: hex.EncodeToString(sum[:])}}
 		if m.PR > 0 {
 			m.Channel, m.Title = "pr", "PR "+tag

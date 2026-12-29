@@ -868,9 +868,15 @@
     $('images-banner').classList.toggle('banner-note', !down);
     $('images-recheck').hidden = !down;
     $('images-log').hidden = !!down;
+    const asks = !down && phase === 'failed' && images.detailCode === 'takeover_confirm';
+    $('images-takeover').hidden = !asks;
     if (down) {
       $('images-title').textContent = t('checks.blocked', { name: down.name });
       $('images-text').textContent = [down.detail, down.hint, t('checks.waiting')].filter(Boolean).join('\n');
+      $('images-retry').hidden = true;
+    } else if (asks) {
+      $('images-title').textContent = t('images.takeover.title');
+      $('images-text').textContent = t('images.takeover.text');
       $('images-retry').hidden = true;
     } else if (!ready) {
       const message = imagesMessage(images);
@@ -2051,6 +2057,16 @@
     try { await api('/api/checks'); await refreshSandboxes({ force: true }); } catch (error) {
       showNotice(t('notice.retryFailed'), error.message);
     } finally { $('images-recheck').disabled = false; }
+  }
+
+  async function confirmTakeOver() {
+    const list = element('ul', 'takeover-list');
+    for (const key of ['ends', 'gone', 'again', 'kept', 'back']) list.append(element('li', '', t('images.takeover.' + key)));
+    if (!await askConfirm(t('images.takeover.ask'), { ok: t('images.takeover.ok'), danger: true, details: list })) return;
+    $('images-takeover').disabled = true;
+    try { await api('/api/takeover', { method: 'POST', body: '{}' }); await refreshSandboxes({ force: true }); } catch (error) {
+      showNotice(t('notice.retryFailed'), error.message);
+    } finally { $('images-takeover').disabled = false; }
   }
 
   async function retryImages() {
@@ -5535,6 +5551,7 @@
           info.append(head, element('span', 'panel-meta', on ? t('card.providers.attached') : holder ? t('card.providers.detachOther', { name: holder.name }) : (profile.id ? '' : p.profile + ' · ') + p.keys.join(', ')));
           if (applying && applying.state !== 'pending') info.append(applyNote(applying, false));
           if (profile.oauth && needsReauthorization(p.refresh)) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.reauthorize')));
+          if (!profile.oauth && profile.id && !p.keys.length) info.append(element('span', 'panel-meta provider-refresh', t('card.providers.noValues')));
           const action = on ? button('button-disconnect', t('policy.remove'), () => this.change(p, false)) : button('button-subtle', t('card.providers.attach'), () => this.change(p, true));
           action.disabled = !state.authorized || (!on && !!holder);
           row.append(info, action);
@@ -7336,6 +7353,7 @@
   $('images-log').addEventListener('click', openLog);
   $('log-close').addEventListener('click', closeLog);
   $('images-retry').addEventListener('click', retryImages);
+  $('images-takeover').addEventListener('click', confirmTakeOver);
   $('images-recheck').addEventListener('click', recheckEngine);
   $('create-button').addEventListener('click', () => $('create-panel').hidden ? openCreate() : ($('create-panel').hidden = true));
   $('create-name').addEventListener('input', createHint);
