@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -41,10 +42,7 @@ func makeGroups() error {
 			return err
 		}
 	}
-	if err := writeGroup(initGroup+"/cgroup.procs", "0"); err != nil {
-		return err
-	}
-	if err := writeGroup(cgroupRoot+"/cgroup.subtree_control", "+cpu +memory"); err != nil {
+	if err := divide(); err != nil {
 		return err
 	}
 	for _, f := range []string{"cpu.max", "memory.max", "memory.swap.max"} {
@@ -53,6 +51,25 @@ func makeGroups() error {
 		}
 	}
 	return nil
+}
+
+// divide turns the groups' limits on, which the kernel refuses while a process
+// is in the container's own group: Iwato's execs can come there already.
+func divide() error {
+	for try := 0; ; try++ {
+		b, err := os.ReadFile(cgroupRoot + "/cgroup.procs")
+		if err != nil {
+			return err
+		}
+		for _, pid := range strings.Fields(string(b)) {
+			_ = writeGroup(initGroup+"/cgroup.procs", pid) // it can have ended
+		}
+		err = writeGroup(cgroupRoot+"/cgroup.subtree_control", "+cpu +memory")
+		if !errors.Is(err, unix.EBUSY) || try == 100 {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // writeGroup, unlike os.WriteFile, never creates the file.

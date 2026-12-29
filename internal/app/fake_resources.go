@@ -30,11 +30,11 @@ func fakeMemory(sb Sandbox) uint64 {
 	return uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+float64(len(sb.Name)))))
 }
 
-func (d *Fake) SetLimits(_ context.Context, sb Sandbox, _, memoryGiB int) error {
+func (d *Fake) SetLimits(_ context.Context, sb Sandbox, _, memoryGiB int, save func() error) error {
 	if used := fakeMemory(sb); d.running(sb.Name) && memoryGiB > 0 && used > uint64(memoryGiB)<<30 {
 		return errMemoryInUse(used)
 	}
-	return nil
+	return save()
 }
 
 func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {

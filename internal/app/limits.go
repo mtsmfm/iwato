@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 )
 
 // limitsRuntime changes a running sandbox's CPU and memory limits without a
-// restart (internal/sandboxinit's limits.go).
+// restart (internal/sandboxinit's limits.go), and saves them. No start comes
+// between the two.
 type limitsRuntime interface {
-	SetLimits(ctx context.Context, sb Sandbox, cpus, memoryGiB int) error
+	SetLimits(ctx context.Context, sb Sandbox, cpus, memoryGiB int, save func() error) error
 }
 
 func errMemoryInUse(used uint64) error {
@@ -44,48 +46,40 @@ func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, parts []st
 		fail(w, 501, "limits unavailable")
 		return
 	}
-	op, _, busy := s.beginOp(sb.Name, "limits")
-	if busy != "" {
-		failBusy(w, busy)
-		return
-	}
-	var err error
-	defer func() { s.endOp(sb.Name, op, err) }()
-	if sb, ok = s.lookupSandbox(sb.Name); !ok {
-		fail(w, 404, "unknown sandbox")
+	if kind := s.opKind(sb.Name); kind != "" { // rather than wait for it
+		failBusy(w, opBusy[kind])
 		return
 	}
 	cpus, memoryGiB := sb.CPUs, sb.MemoryGiB
 	if body.CPUs != nil && *body.CPUs != cpus {
 		cpus = *body.CPUs
-		if err = s.checkCPUs(cpus); err != nil {
+		if err := s.checkCPUs(cpus); err != nil {
 			failErr(w, 400, err)
 			return
 		}
 	}
 	if body.MemoryGiB != nil && *body.MemoryGiB != memoryGiB {
 		memoryGiB = *body.MemoryGiB
-		if err = s.checkMemory(memoryGiB); err != nil {
+		if err := s.checkMemory(memoryGiB); err != nil {
 			failErr(w, 400, err)
 			return
 		}
 	}
-	if err = rt.SetLimits(op.ctx, sb, cpus, memoryGiB); err != nil {
-		if ce := (*codedError)(nil); errors.As(err, &ce) {
-			failErr(w, 409, err)
-		} else {
-			fail(w, 502, safeCLIError(err))
-		}
-		return
-	}
-	err = s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
-		if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
-			list[i].CPUs, list[i].MemoryGiB = cpus, memoryGiB
-		}
-		return list, nil
+	ctx, cancel := timeout(r.Context(), time.Minute)
+	defer cancel()
+	err := rt.SetLimits(ctx, sb, cpus, memoryGiB, func() error {
+		return s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
+			if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
+				list[i].CPUs, list[i].MemoryGiB = cpus, memoryGiB
+			}
+			return list, nil
+		})
 	})
-	if err != nil {
-		failErr(w, 500, err)
+	if ce := (*codedError)(nil); errors.As(err, &ce) {
+		failErr(w, 409, err)
+		return
+	} else if err != nil {
+		fail(w, 502, safeCLIError(err))
 		return
 	}
 	jsonResponse(w, 200, map[string]any{"ok": true})
