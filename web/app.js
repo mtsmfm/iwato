@@ -2132,6 +2132,16 @@
     bind(out, key, params);
     bindAttribute(input, 'aria-valuetext', key, params);
   }
+  // A sandbox's network modes, the loosest last; '' is "strict".
+  const networkModes = ['', 'read', 'open'];
+  const networkName = (mode) => mode || 'strict';
+  const showNetworkNote = () => bind($('create-network-note'), 'network.' + networkName($('create-network').value) + '.note');
+  $('create-network').addEventListener('change', showNetworkNote);
+  // Why traffic was refused, for the reasons that need words.
+  function blockedReason(reason) {
+    const key = { only_reads: 'onlyReads', only_anonymous_reads: 'anonymous', read_limit: 'readLimit', not_inspectable: 'notInspectable' }[reason];
+    return key ? t('policy.blocked.reason.' + key) : reason;
+  }
   // The slider's limit: 0 (none) at all of them.
   function limitChoice(input) { const n = Number(input.value); return n > 0 && n < Number(input.max) ? n : 0; }
   // The Resources tab's slider (the create form's are in index.html).
@@ -2161,7 +2171,7 @@
         name,
         image: String($('create-image').value || '').trim(),
         presets: createPresetChoice(),
-        openNetwork: $('create-open-network').checked,
+        network: $('create-network').value,
         providers: createProviderChoice(),
         gpu: !$('create-gpu-label').hidden && $('create-gpu').checked
       };
@@ -2173,7 +2183,8 @@
       $('create-name').value = '';
       $('create-image').value = '';
       $('create-gpu').checked = false;
-      $('create-open-network').checked = false;
+      $('create-network').value = 'read';
+      showNetworkNote();
       $('create-cpus').value = $('create-cpus').max;
       showLimit('cpus', $('create-cpus'), $('create-cpus-value'));
       $('create-memory').value = String(memoryDefault(Number($('create-memory').max)));
@@ -2661,10 +2672,10 @@
       this.rejectedReview = null;
       // The views, 一覧 (the lists) and YAML, switched in the header that
       // stays at the top while the lists scroll.
-      this.openNetworkBox = element('section', 'policy-sec policy-open-network');
-      this.openNetworkBox.hidden = true;
+      this.networkBox = element('section', 'policy-sec policy-network');
+      this.networkBox.hidden = true;
       this.list = element('div', 'policy-list');
-      this.list.append(this.openNetworkBox, this.pending, this.blocked, this.dropped, this.current, this.rejected);
+      this.list.append(this.networkBox, this.pending, this.blocked, this.dropped, this.current, this.rejected);
       const seg = (key) => {
         const b = button('policy-view-seg', '', () => this.showView(key));
         b.dataset.seg = key;
@@ -2727,7 +2738,7 @@
       return {
         available: data.available === true, error: text(data.error, 1000),
         notCreated: data.notCreated === true,
-        openNetwork: data.openNetwork === true,
+        network: networkModes.includes(data.network) ? data.network : '',
         pending: proposals(data.pending, 'pending-approval', 50),
         rejected: proposals(data.rejected, 'rejected', 200),
         unlinked: proposals(data.unlinked, 'approved', 50),
@@ -2750,7 +2761,7 @@
         version: Number(policy.version) || 0,
         rules: list(policy.rules, 80).filter((r) => r && typeof r.name === 'string' && r.name).map((r) => ({
           name: text(r.name, 200),
-          source: ['proposal', 'hand', 'open-network'].includes(r.source) ? r.source : 'hand',
+          source: ['proposal', 'hand', 'network-mode'].includes(r.source) ? r.source : 'hand',
           chunk: r.chunk && /^[a-f0-9]{32}$/.test(r.chunk.id) ? { id: r.chunk.id, intent: text(r.chunk.intent, 600), decidedAt: Number(r.chunk.decidedAt) || 0, drops: strings(r.chunk.drops, 20, 300) } : null,
           presets: list(r.presets, 8).filter((x) => x && typeof x.id === 'string').map((x) => ({ id: text(x.id, 60), label: text(x.label, 400) })),
           binaries: list(r.binaries, 20).filter((b) => typeof b === 'string').map((b) => text(b, 300)),
@@ -2808,7 +2819,7 @@
       if (this.mutating || this.approving.size) label = t('policy.status.sending');
       if (this.status.textContent !== label) this.status.textContent = label;
       this.root.dataset.state = agent ? 'pending-approval' : data?.available ? 'ready' : 'unavailable';
-      this.renderOpenNetwork(data);
+      this.renderNetwork(data);
       this.renderPending(data);
       this.renderBlocked(data?.blocked || []);
       this.renderDropped(data?.dropped || []);
@@ -3468,34 +3479,39 @@
       this.render();
     }
 
-    renderOpenNetwork(data) {
+    renderNetwork(data) {
       const show = Boolean(data && (data.available || data.notCreated));
-      const on = Boolean(data?.openNetwork);
-      const key = show ? JSON.stringify([on, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
-      if (key === this.openNetworkKey) return;
-      this.openNetworkKey = key;
-      this.openNetworkBox.hidden = !show;
-      this.openNetworkBox.replaceChildren();
+      const key = show ? JSON.stringify([data.network, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
+      if (key === this.networkKey) return;
+      this.networkKey = key;
+      this.networkBox.hidden = !show;
+      this.networkBox.replaceChildren();
       if (!show) return;
-      this.openNetworkBox.dataset.enabled = String(on);
-      const head = element('div', 'policy-open-network-head');
-      const title = element('h4', 'policy-sec-title', t('policy.openNetwork.title'));
-      const badge = element('span', 'policy-src policy-open-network-state', t(on ? 'policy.openNetwork.on' : 'policy.openNetwork.off'));
-      badge.dataset.source = on ? 'open-network' : 'hand';
-      const toggle = button(on ? 'button-subtle' : 'button-start', t(on ? 'policy.openNetwork.disable' : 'policy.openNetwork.enable'), () => this.setOpenNetwork(!on));
-      toggle.disabled = this.mutating || !state.authorized;
-      head.append(title, badge, toggle);
-      const note = element('p', 'panel-meta', t(on ? 'policy.openNetwork.noteOn' : 'policy.openNetwork.noteOff'));
-      this.openNetworkBox.append(head, note);
+      this.networkBox.dataset.mode = networkName(data.network);
+      const choices = element('div', 'policy-network-modes');
+      choices.setAttribute('role', 'group');
+      choices.setAttribute('aria-label', t('policy.network.title'));
+      for (const mode of networkModes) {
+        const on = mode === data.network;
+        const choice = button('policy-view-seg', t('network.' + networkName(mode)), () => this.setNetwork(mode));
+        choice.dataset.mode = networkName(mode);
+        choice.setAttribute('aria-pressed', String(on));
+        choice.disabled = on || this.mutating || !state.authorized;
+        choices.append(choice);
+      }
+      const head = element('div', 'policy-network-head');
+      head.append(element('h4', 'policy-sec-title', t('policy.network.title')), choices);
+      this.networkBox.append(head, element('p', 'panel-meta', t('network.' + networkName(data.network) + '.note')));
     }
 
-    async setOpenNetwork(enabled) {
+    async setNetwork(mode) {
       if (this.mutating || !state.authorized) return;
-      const ok = await askConfirm(t(enabled ? 'policy.openNetwork.confirmOn' : 'policy.openNetwork.confirmOff', { sandbox: JSON.stringify(this.sandbox.name) }),
-        { ok: t(enabled ? 'policy.openNetwork.enable' : 'policy.openNetwork.disable'), danger: !enabled });
+      const name = networkName(mode);
+      const params = { sandbox: JSON.stringify(this.sandbox.name), mode: t('network.' + name) };
+      const ok = await askConfirm(t('policy.network.confirm', params) + '\n\n' + t('network.' + name + '.note') + '\n\n' + t('policy.network.confirm.rest'), { ok: t('policy.network.set') });
       if (!ok) return;
-      await this.post('/policy/open-network', { enabled }, t(enabled ? 'policy.openNetwork.doneOn' : 'policy.openNetwork.doneOff'), (result) => {
-        if (result?.onCreate) this.done.textContent = t(enabled ? 'policy.openNetwork.doneOnCreate' : 'policy.openNetwork.doneOffCreate');
+      await this.post('/policy/network', { mode }, t('policy.network.done', params), (result) => {
+        if (result?.onCreate) this.done.textContent = t('policy.network.doneOnCreate', params);
       });
     }
 
@@ -3590,9 +3606,9 @@
         // (until a while after it is loaded).
         const title = element('div', 'policy-rule-title');
         title.append(element('p', 'policy-rule-name', r.name));
-        if (r.source === 'open-network') {
-          const tag = element('span', 'policy-src', t('policy.src.openNetwork'));
-          tag.dataset.source = 'open-network';
+        if (r.source === 'network-mode') {
+          const tag = element('span', 'policy-src', t('policy.network.title'));
+          tag.dataset.source = 'network-mode';
           title.append(tag);
         } else if (r.presets.length) {
           const tag = element('span', 'policy-src', t('policy.src.preset', { name: window.IwatoI18n.list(r.presets.map(presetName)) }));
@@ -3615,7 +3631,7 @@
         const badge = change && this.changeBadge(change);
         if (badge) title.append(badge);
         head.append(title);
-        if (r.source !== 'open-network') {
+        if (r.source !== 'network-mode') {
           const addTo = button('button-subtle policy-addto', t('policy.addEndpoint'), () => this.addEndpoint(r));
           addTo.disabled = off;
           head.append(addTo);
@@ -3667,8 +3683,12 @@
           const endpoint = element('div', 'policy-endpoint');
           endpoint.append(line('policy-host', where + t(e.inspect ? 'policy.inspect' : 'policy.inspect.none'),
             r.endpoints.length > 1 && (() => this.edit('remove-endpoint', target, t('policy.remove.endpoint.confirm', { rule: r.name, where }), t('policy.remove.endpoint.effect'))), t('policy.remove.endpoint', { where })));
-          if (r.source === 'open-network') endpoint.append(line('policy-allowed-ips', t('policy.openNetwork.summary')));
-          else if (e.allowedIps.length) endpoint.append(line('policy-allowed-ips', allowedIPsLabel(e.host, e.allowedIps)));
+          if (r.source === 'network-mode') { // its content is fixed
+            endpoint.append(line('policy-allowed-ips', t('policy.network.summary')));
+            body.append(endpoint);
+            continue;
+          }
+          if (e.allowedIps.length) endpoint.append(line('policy-allowed-ips', allowedIPsLabel(e.host, e.allowedIps)));
           if (e.access) endpoint.append(line('policy-allow', accessLabel(e.access) || e.access));
           for (const x of e.rules) {
             const label = (x.method === '*' ? t('policy.method.all') : x.method) + ' ' + pathLabel(x.path);
@@ -3703,7 +3723,7 @@
       const reasonLabel = (reason) => {
         if (reason === 'explicit_deny') return t('policy.denied.denyRule');
         if (reason === 'path_not_permitted' || reason === 'method_not_allowed') return t('policy.denied.notAllowed');
-        return reason;
+        return blockedReason(reason);
       };
       const picks = [];
       for (const x of e.denied) {
@@ -3760,7 +3780,7 @@
         for (const b of items.slice(0, 10)) {
           const what = element('div', 'policy-denied-what');
           what.append(element('span', '', b.method ? b.method + ' ' + pathLabel(b.path) : t('policy.blocked.connection')), element('span', 'panel-meta', '×' + b.count + ' · ' + formatTime(Math.floor(b.last / 1000))));
-          if (b.reason && b.reason !== 'no_matching_rule') what.append(element('span', 'panel-meta policy-denied-reason', b.reason));
+          if (b.reason && b.reason !== 'no_matching_rule') what.append(element('span', 'panel-meta policy-denied-reason', blockedReason(b.reason)));
           box.append(what);
         }
         if (items.length > 10) box.append(element('p', 'panel-meta', t('policy.more', { count: items.length - 10 })));
@@ -3779,9 +3799,14 @@
     async allowBlocked(items) {
       if (this.mutating || !state.authorized) return;
       const { host, port } = items[0], where = host + ':' + port;
-      const rules = items.filter((b) => b.method).slice(0, 16).map((b) => ({ method: b.method, path: b.path }));
+      let rules = items.filter((b) => b.method).map((b) => ({ method: b.method, path: b.path }));
+      // A rule ends the standard mode's free reading of its host, so it has that too.
+      if (this.snapshot?.network === 'read' && rules.length && !this.snapshot.policy?.rules.some((r) => r.endpoints.some((e) => e.host === host))) {
+        rules = [{ method: 'GET', path: '/**' }, { method: 'HEAD', path: '/**' }, ...rules.filter((r) => r.method !== 'GET' && r.method !== 'HEAD')];
+      }
+      rules = rules.slice(0, 16);
       const edit = await askPolicyAdd(t('policy.blocked.allow.confirm', { where, sandbox: JSON.stringify(this.sandbox.name) }), this.sandbox.name + '\nblocked\n' + where + '\n' + rules.map((r) => r.method + ' ' + r.path).join('\n'), '',
-        { host, ports: [port], rules, scope: rules.length ? 'rules' : port === 443 || port === 80 ? 'read' : 'all' });
+        { host, ports: [port], rules, scope: rules.length ? 'rules' : (port === 443 || port === 80) && !items.some((b) => b.reason === 'not_inspectable') ? 'read' : 'all' });
       if (edit) this.send('add', edit, t('policy.added'));
     }
 

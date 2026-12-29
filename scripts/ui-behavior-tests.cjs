@@ -62,7 +62,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
   const ids = ['terminal-grid', 'notice-title', 'notice-text', 'notice', 'server-label', 'server-state', 'connection-count', 'empty-title', 'empty-text', 'empty-state', 'refresh-button', 'fake-banner', 'sandbox-nav', 'nav-current', 'nav-current-agent', 'nav-current-title', 'nav-current-sandbox', 'nav-waiting', 'menu-button', 'sidebar', 'sidebar-actions', 'app-shell',
     'push-button', 'pair-button', 'login-panel', 'login-form', 'login-input', 'pair-panel', 'pair-url', 'pair-qr', 'pair-copy', 'pair-close',
     'confirm-details', 'create-button', 'create-panel', 'create-form', 'create-name', 'create-submit', 'create-close', 'create-status', 'create-image', 'create-persist-note', 'log-button', 'images-log', 'approve-scope', 'approve-scope-all', 'approve-scope-read', 'approve-scope-rules', 'approve-scope-readwrite', 'approve-scope-full', 'policy-form', 'policy-rule', 'policy-host', 'policy-ports', 'approve-rules', 'approve-add-rule', 'log-close', 'log-panel', 'log-text', 'images-banner', 'images-title', 'images-text', 'images-retry', 'images-recheck', 'images-takeover', 'tailscale-offer', 'tailscale-offer-start', 'tailscale-offer-later', 'server-build', 'menu-build', 'confirm-panel', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'volume-button', 'volume-panel', 'volume-close', 'volume-status', 'volume-list', 'create-volumes',
-    'provider-button', 'provider-panel', 'provider-close', 'provider-status', 'provider-list', 'provider-form', 'provider-profile', 'provider-note', 'provider-hint', 'provider-name', 'provider-url', 'provider-values', 'provider-submit', 'provider-form-status', 'create-providers', 'create-presets', 'create-open-network', 'create-open-network-label', 'create-open-network-note', 'create-gpu', 'create-gpu-label', 'create-recreate-note', 'create-cpus', 'create-cpus-label', 'create-cpus-value', 'create-memory', 'create-memory-label', 'create-memory-value', 'provider-oauth', 'provider-yaml', 'provider-profile-yaml', 'provider-custom-add',
+    'provider-button', 'provider-panel', 'provider-close', 'provider-status', 'provider-list', 'provider-form', 'provider-profile', 'provider-note', 'provider-hint', 'provider-name', 'provider-url', 'provider-values', 'provider-submit', 'provider-form-status', 'create-providers', 'create-presets', 'create-network', 'create-network-note', 'create-gpu', 'create-gpu-label', 'create-recreate-note', 'create-cpus', 'create-cpus-label', 'create-cpus-value', 'create-memory', 'create-memory-label', 'create-memory-value', 'provider-oauth', 'provider-yaml', 'provider-profile-yaml', 'provider-custom-add',
     'settings-button', 'settings-panel', 'settings-body', 'settings-close', 'policy-host-risk', 'update-button', 'res-totals', 'usage-totals', 'menu-usage', 'shortcut-toast'];
   const els = Object.fromEntries(ids.map(id => [id, new Element()]));
   for (const id of ids) { const m = id.match(/^approve-scope-(\w+)$/); if (m) els[id].value = m[1]; }
@@ -4501,24 +4501,24 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('sandboxes polling uses If-None-Match / 304 to skip card updates and resets cache on error, force, or re-auth');
   }
   {
-  // Open network mode: create checkbox sends openNetwork and resets; policy tab shows status, toggles, and renders iwato_open_network cleanly.
+  // The network mode: the create form's choice and the policy tab's.
   const env = await environment({status: 'running'});
-  let openNet = false;
-  const openPosts = [];
+  let mode = '';
+  const posts = [];
   env.setProposalHandler((path, opt) => {
-    if (path.endsWith('/policy/open-network') && opt?.method === 'POST') {
-      const body = JSON.parse(opt.body);
-      openPosts.push(body);
-      openNet = Boolean(body.enabled);
-      return response({ok: true, enabled: openNet, version: 2});
+    if (path.endsWith('/policy/network') && opt?.method === 'POST') {
+      ({mode} = JSON.parse(opt.body));
+      posts.push(mode);
+      return response({ok: true, mode, version: 2});
     }
     return response({
-      available: true, openNetwork: openNet, pending: [], rejected: [], unlinked: [], changes: [],
+      available: true, network: mode, pending: [], rejected: [], unlinked: [], changes: [],
+      blocked: [{host: 'a.example', port: 443, method: 'POST', path: '/', reason: 'only_reads', count: 1, last: 1}],
       policy: {
         version: 2,
-        rules: openNet ? [{
-          name: 'iwato_open_network', source: 'open-network', binaries: ['/**'], presets: [],
-          endpoints: [{host: '', ports: [80, 443], inspect: '', access: '', rules: [], deny: [], allowedIps: ['1.0.0.0/8', '2.0.0.0/7'], denied: []}]
+        rules: mode ? [{
+          name: 'iwato_read_network', source: 'network-mode', binaries: ['/**'], presets: [],
+          endpoints: [{host: '', ports: [80, 443], inspect: 'rest', access: '', rules: [{method: 'GET', path: '/**'}, {method: 'HEAD', path: '/**'}], deny: [], allowedIps: ['1.0.0.0/8', '2.0.0.0/7'], denied: []}]
         }] : []
       }
     });
@@ -4526,32 +4526,34 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   env.els['create-button'].click();
   await flush();
   env.els['create-name'].value = 'open-box';
-  env.els['create-open-network'].checked = true;
+  env.els['create-network'].value = 'open';
   env.els['create-form'].listeners.submit({preventDefault() {}});
   await flush();
   const createReq = env.requests.filter(r => r.path === '/api/sandboxes' && r.method === 'POST').at(-1);
-  assert.equal(JSON.parse(createReq.body).openNetwork, true, 'create form sends openNetwork: true');
-  assert.equal(env.els['create-open-network'].checked, false, 'create form resets openNetwork checkbox');
+  assert.equal(JSON.parse(createReq.body).network, 'open', 'the create form sends the mode');
+  assert.equal(env.els['create-network'].value, 'read', 'the next sandbox starts at the standard mode');
 
-  // Policy tab toggle and iwato_open_network rule rendering.
   const all = (n) => [n, ...(n.children || []).flatMap(all)];
   env.card().children[2].children[0].children[1].click();
   await flush();
-  const policyPanel = env.policy();
-  const openBox = all(policyPanel).find(n => n.className.includes('policy-open-network'));
-  assert(openBox && !openBox.hidden, 'policy tab shows open network mode section');
-  assert.equal(openBox.dataset.enabled, 'false');
+  const box = all(env.policy()).find(n => n.className.includes('policy-network'));
+  const choice = (name) => all(box).find(n => n.dataset?.mode === name && n.tagName === 'button');
+  assert(!box.hidden && choice('strict').disabled && !choice('read').disabled, 'the present mode is shown');
   env.setConfirm(true);
-  all(openBox).find(n => n.tagName === 'button').click();
+  choice('read').click();
   await flush();
-  assert.deepEqual(openPosts, [{enabled: true}], 'enable button posts {enabled: true}');
-  assert.equal(openBox.dataset.enabled, 'true');
-  const ruleRow = all(policyPanel).find(n => n.dataset?.rule === 'iwato_open_network');
-  assert(ruleRow, 'iwato_open_network rule rendered');
-  assert.equal(all(ruleRow).find(n => n.className.includes('policy-addto')), undefined, 'iwato_open_network hides addEndpoint');
-  const ipsLine = all(ruleRow).find(n => n.className.includes('policy-allowed-ips'));
-  assert(ipsLine && !ipsLine.children[0].textContent.includes('1.0.0.0/8'), 'iwato_open_network shows summary instead of raw CIDRs');
-  ok('open network mode: create checkbox, policy tab toggle, and concise rule rendering');
+  assert.deepEqual(posts, ['read']);
+  assert(choice('read').disabled && !choice('strict').disabled);
+  const row = all(env.policy()).find(n => n.dataset?.rule === 'iwato_read_network');
+  assert.equal(all(row).find(n => n.className.includes('policy-addto')), undefined, 'nothing is added to its rule');
+  assert.equal(all(row).find(n => n.className.includes('policy-more')), undefined, 'nor to its methods');
+  assert(!all(row).some(n => n.textContent.includes('1.0.0.0/8')), 'its rule is summed up');
+  assert(all(env.policy()).some(n => n.className.includes('policy-denied-reason') && !n.textContent.includes('only_reads')), 'the reason is in words');
+  all(env.policy()).find(n => n.tagName === 'button' && n.textContent === '許可する…').click();
+  await flush();
+  const added = env.requests.filter(r => r.path.endsWith('/policy/add')).at(-1);
+  assert.deepEqual(JSON.parse(added.body).rules, [{method: 'GET', path: '/**'}, {method: 'HEAD', path: '/**'}, {method: 'POST', path: '/'}], 'allowing what was refused keeps the reads');
+  ok('network mode: the create form, the policy tab and its rule');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

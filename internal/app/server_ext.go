@@ -151,9 +151,9 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 		namePresetRules(v.Policy, sb.Presets)
 		offerBindings(v.Policy, list, attached)
 		if v.Policy != nil {
-			v.OpenNetwork = hasOpenNetworkPolicy(v.Policy)
+			v.Network = networkMode(v.Policy.stored)
 		} else {
-			v.OpenNetwork = sb.OpenNetwork
+			v.Network = sb.Network
 		}
 		for i := range v.Pending {
 			if p := v.Pending[i].plan; p != nil {
@@ -465,8 +465,8 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		s.handlePolicyYAML(w, r, parts)
 		return
 	}
-	if len(parts) == 3 && parts[2] == "open-network" {
-		s.handleOpenNetwork(w, r, parts)
+	if len(parts) == 3 && parts[2] == "network" {
+		s.handleNetworkMode(w, r, parts)
 		return
 	}
 	if len(parts) >= 3 && (parts[2] == "store" || parts[2] == "commits" || parts[2] == "binding") {
@@ -505,8 +505,8 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
 	defer s.lockPolicy(sb.Name)()
-	if edit.Op == "add" && isOpenNetworkRule(edit.Rule) {
-		fail(w, 400, "規則 iwato_open_network は原則許可モードの予約名です")
+	if edit.Op != "remove" && policy.NetworkModeRule(edit.Rule) {
+		fail(w, 400, "規則 "+edit.Rule+" は通信のモードの予約名です")
 		return
 	}
 	// A rule by hand without inspection, to where an attached provider's
@@ -540,8 +540,8 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)
-	if isOpenNetworkRule(edit.Rule) {
-		s.syncSandboxOpenNetwork(ctx, sb)
+	if policy.NetworkModeRule(edit.Rule) {
+		s.syncSandboxNetwork(ctx, sb)
 	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version})
 }

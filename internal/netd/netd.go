@@ -66,6 +66,7 @@ type box struct {
 	Sandbox
 	streams map[*stream]bool
 	lookups chan struct{} // the guard's slots
+	sent    sent
 	// requests is how many are being served: HTTP/2 has many on a connection.
 	requests int
 }
@@ -213,18 +214,8 @@ func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream, p 
 	ctx, cancel := context.WithTimeout(ctx, reachWait)
 	defer cancel()
 	if d.NeedsHostGuardCheck {
-		s.mu.Lock()
-		b := s.boxes[q.Sandbox]
-		s.mu.Unlock()
-		if b == nil {
-			return nil, denied(errRevoked.Error())
-		}
-		why, err := s.guard.check(ctx, b.lookups, d.Host)
-		if err != nil {
-			return nil, unlessRevoked(ctx, fmt.Errorf("checking %s: %w", d.Host, err))
-		}
-		if why != "" {
-			return nil, denied(why)
+		if err := s.checkHost(ctx, q.Sandbox, d.Host); err != nil {
+			return nil, err
 		}
 	}
 	c, revoked, err := s.reach(ctx, p, d.Host, d.Port, d.ExplicitAllowedIPs, func(ip netip.Addr) bool {
@@ -244,6 +235,26 @@ func (s *Server) connect(ctx context.Context, q netproto.Request, st *stream, p 
 		return nil, denied(errRevoked.Error())
 	}
 	return c, err
+}
+
+// checkHost asks the guard about a host that no rule names.
+func (s *Server) checkHost(ctx context.Context, id, host string) error {
+	s.mu.Lock()
+	b := s.boxes[id]
+	s.mu.Unlock()
+	if b == nil {
+		return denied(errRevoked.Error())
+	}
+	wait, cancel := context.WithTimeout(ctx, reachWait)
+	defer cancel()
+	why, err := s.guard.check(wait, b.lookups, host)
+	if err != nil {
+		return unlessRevoked(ctx, fmt.Errorf("checking %s: %w", host, err))
+	}
+	if why != "" {
+		return denied(why)
+	}
+	return nil
 }
 
 // reach looks host up and connects to one of its addresses that the policy
@@ -321,7 +332,7 @@ func (s *Server) begin(id string, st *stream, f *inflight) (d policy.RequestDeci
 	if b == nil || !b.streams[st] {
 		return policy.RequestDecision{Reason: "no_policy"}, func() {}
 	}
-	if d = decideRequest(b.Policy, f.in); d.Allowed {
+	if d = b.Policy.EvaluateRequest(f.in); d.Allowed {
 		st.requests[f] = true
 		f.creds, f.account = b.creds, account(b.creds, d)
 	}
@@ -330,16 +341,6 @@ func (s *Server) begin(id string, st *stream, f *inflight) (d policy.RequestDeci
 		defer s.mu.Unlock()
 		delete(st.requests, f)
 	}
-}
-
-// decideRequest is the policy's answer for one request. The open network has no
-// inspected ones: when a rule goes, Set ends its connection.
-func decideRequest(p *policy.Snapshot, in policy.RequestInput) policy.RequestDecision {
-	d := p.EvaluateRequest(in)
-	if d.Allowed && d.NeedsHostGuardCheck {
-		d.Allowed, d.Reason = false, "no_matching_rule"
-	}
-	return d
 }
 
 // admit decides a connection and registers it, so that a change of the policy

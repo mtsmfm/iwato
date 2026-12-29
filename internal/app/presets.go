@@ -337,6 +337,10 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 			return nil, errCodeEn("preset_rule_name_mismatch", map[string]any{"rule": key},
 				fmt.Sprintf("規則 %s: name は書かないか、キーと同じにしてください", key), fmt.Sprintf("rule %s: leave out name or make it the key", key), nil)
 		}
+		if policy.NetworkModeRule(key) {
+			return nil, errCodeEn("preset_rule_reserved", map[string]any{"rule": key},
+				fmt.Sprintf("規則 %s: 通信のモードの予約名です", key), fmt.Sprintf("rule %s: the name is reserved for the network mode", key), nil)
+		}
 		rule := policy.Rule{Name: key}
 		if len(d.Endpoints) == 0 || len(d.Binaries) == 0 {
 			return nil, errCodeEn("preset_rule_incomplete", map[string]any{"rule": key},

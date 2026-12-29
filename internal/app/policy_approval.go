@@ -281,7 +281,7 @@ func bindingRequired(plan policy.Rule, rules map[string]policy.Rule) error {
 func freeRuleName(rules map[string]policy.Rule, name string) string {
 	out := name
 	for i := 2; ; i++ {
-		if !isOpenNetworkRule(out) {
+		if !policy.NetworkModeRule(out) {
 			if _, ok := rules[out]; !ok {
 				return out
 			}

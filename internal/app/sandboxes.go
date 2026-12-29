@@ -184,8 +184,8 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		Persist []string `json:"persist"`
 		// Presets are network presets (presets.go) the first policy has.
 		Presets []PresetRef `json:"presets"`
-		// OpenNetwork turns on iwato_open_network in the first policy (ADR 0051).
-		OpenNetwork bool `json:"openNetwork"`
+		// Network is the network mode; the page's choice is "read" at first.
+		Network string `json:"network"`
 		// Providers are attached from the first start.
 		Providers []string `json:"providers"`
 		// GPU requests the machine's GPU (resources.gpu).
@@ -286,8 +286,12 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	} else {
 		body.Providers = nil
 	}
-	// The presets (and open network mode) with each other and with the providers.
-	if err := s.presetsAmbiguities(r.Context(), body.Presets, body.OpenNetwork, chosen); err != nil {
+	if body.Network != networkStrict && networkRules[body.Network] == "" {
+		fail(w, 400, "invalid request")
+		return
+	}
+	// The presets and the network mode with each other and with the providers.
+	if err := s.presetsAmbiguities(r.Context(), body.Presets, body.Network, chosen); err != nil {
 		failCheck(w, err)
 		return
 	}
@@ -298,7 +302,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sb := newSandbox(body.Name)
-		sb.Image, sb.Providers, sb.Presets, sb.OpenNetwork, sb.GPU, sb.CPUs, sb.MemoryGiB = body.Image, body.Providers, body.Presets, body.OpenNetwork, body.GPU, body.CPUs, body.MemoryGiB
+		sb.Image, sb.Providers, sb.Presets, sb.Network, sb.GPU, sb.CPUs, sb.MemoryGiB = body.Image, body.Providers, body.Presets, body.Network, body.GPU, body.CPUs, body.MemoryGiB
 		return append(list, sb), nil
 	})
 	if errors.Is(err, errSandboxExists) {

@@ -9,7 +9,17 @@ import (
 	"strings"
 )
 
-const OpenNetworkRuleName = "iwato_open_network"
+// The rules that stand for a sandbox's network mode, for the hosts no rule names:
+// anything to public hosts (ADR 0051), or only reading from them (ADR 0054).
+const (
+	OpenNetworkRuleName = "iwato_open_network"
+	ReadNetworkRuleName = "iwato_read_network"
+)
+
+// NetworkModeRule reports whether name is reserved for a network mode.
+func NetworkModeRule(name string) bool {
+	return name == OpenNetworkRuleName || name == ReadNetworkRuleName
+}
 
 // SnapshotOptions are the instance's constraints on a Snapshot.
 type SnapshotOptions struct {
@@ -21,6 +31,7 @@ type SnapshotOptions struct {
 type Snapshot struct {
 	revision       uint64
 	openNetwork    bool
+	readNetwork    bool
 	forbiddenAddrs []netip.AddrPort
 	endpoints      []compiledEndpoint
 }
@@ -83,6 +94,10 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 		}
 		if name == OpenNetworkRuleName {
 			snap.openNetwork = true
+			continue
+		}
+		if name == ReadNetworkRuleName {
+			snap.readNetwork = true
 			continue
 		}
 		for i, e := range r.Endpoints {

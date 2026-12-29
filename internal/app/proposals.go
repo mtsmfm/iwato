@@ -343,9 +343,8 @@ type ProposalView struct {
 	Error      string             `json:"error,omitempty"`
 	// Policy is the sandbox's effective network policy.
 	Policy *CurrentPolicy `json:"policy,omitempty"`
-	// OpenNetwork is whether open network mode (iwato_open_network, ADR 0051)
-	// is enabled for this sandbox.
-	OpenNetwork bool `json:"openNetwork"`
+	// Network is the sandbox's network mode.
+	Network string `json:"network"`
 	// Changes are what approvals and edits just changed (the server keeps
 	// them).
 	Changes []PolicyChange `json:"changes"`
