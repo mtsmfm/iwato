@@ -71,7 +71,7 @@ Iwato now runs the sandboxes itself. The first start of a version without OpenSh
 
 - Homes, settings, policies and their history stay. Start each sandbox once: it is made again with its home, whose files change their owner to the sandbox's new user (this can take minutes for a large home). What was outside the home is gone, as after **Recreate**
 - Every provider is still listed and attached, but its secret was in OpenShell: under **Providers**, press **Reconnect** or enter the value again. One of a profile of your own has no rule in the policy: once the sandbox has started, detach it and attach it again
-- The list of the providers may have to be read from OpenShell. When that fails, Iwato says so and removes nothing. On Windows this happens when the PC was restarted after the old version last ran: start the old version, close it once it is ready, and start the new one right after
+- The policies (and, from older versions, the list of the providers) are compared with what OpenShell has. When that cannot be read, Iwato says so and removes nothing. On Windows this happens when the PC was restarted after the old version last ran: start the old version, close it once it is ready, and start the new one right after
 - Waiting and rejected proposals are gone
 - Rules for some programs only have no effect: the policy tab lists them, with a button to allow them for every program
 - An older version cannot use the homes any more. To try the new version first, run it with an `iwato.json` in a folder of its own whose `namespace` differs: it makes sandboxes of its own and leaves the others alone
