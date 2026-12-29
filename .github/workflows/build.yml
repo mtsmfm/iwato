@@ -199,6 +199,7 @@ jobs:
           for a in amd64 arm64; do cp dist/windows-$a/iwato.exe iwato-windows-$a.exe; done
           cp dist/darwin-arm64/iwato iwato-darwin-arm64
           for a in amd64 arm64; do cp dist/linux-$a/iwato iwato-linux-$a; done
+          gzip -9nk iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 # what updates download
           if gh api "repos/$GH_REPO/git/refs/tags/edge" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           else
@@ -213,6 +214,6 @@ jobs:
           # GitHub answers an upload with a 500 now and then; --clobber makes
           # it safe to send again.
           upload() { for i in 1 2 3; do gh release upload "$@" --clobber && return; sleep 15; done; return 1; }
-          upload edge iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64
+          upload edge iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 iwato-*.gz
           # Last: until it is replaced, the old metadata's hashes refuse the new binaries.
           upload edge dist/iwato-build.json
