@@ -174,4 +174,10 @@ func TestWorkersRent(t *testing.T) {
 	if len(m.there) != 1 || m.there["mine"].ID == "" {
 		t.Errorf("left at the provider: %v", m.there)
 	}
+	m.there["unclear"] = rent.Machine{ID: "unclear", Tag: k.Prefix + "unclear"}
+	returning, removing := w.reset(t.Context(), func() error { return nil })
+	if k, _ := w.get(); returning != nil || removing != nil || len(m.there) != 1 || len(k.Keys) != 0 {
+		t.Errorf("after a reset: %v, %v, %v at the provider, %d keys", returning, removing, m.there, len(k.Keys))
+	}
+
 }

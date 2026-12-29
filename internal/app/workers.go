@@ -461,9 +461,12 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 func (w *workers) reset(ctx context.Context, remove func() error) (returning, removing error) {
 	k, err := w.get()
 	failed := []error{err}
-	for _, r := range k.Book.Rentals {
-		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
-			failed = append(failed, s.End(ctx, r.Machine))
+	for name, key := range k.Keys {
+		s := w.source(name, key)
+		machines, err := s.List(ctx, k.Prefix) // the book may not know of one yet
+		failed = append(failed, err)
+		for _, m := range machines {
+			failed = append(failed, s.End(ctx, m.ID))
 		}
 	}
 	w.mu.Lock()
