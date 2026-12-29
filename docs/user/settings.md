@@ -30,13 +30,14 @@ Iwato keeps everything of its own in the folder of `iwato.json`: `%LOCALAPPDATA%
 | `presets/*.yaml` | your presets ([network policy](network-policy.md#your-own-presets)) |
 | `profiles/*.yaml` | your provider profiles ([providers](providers.md#custom-providers)) |
 | `ingress-secret.bin`, `ingress/` | the Tailscale secret (encrypted with DPAPI on Windows or a Keychain key on macOS; a 0600 file on Linux) and node states |
+| `native/` | the providers' values and the key of `iwato-netd`'s volume (kept like the Tailscale secret) |
 | certificates, sessions, Web Push keys, app passwords | secrets Iwato made |
 
 Iwato writes `iwato.json` itself; most of it is set from the page. Settings that have no screen yet:
 
 - `"termTrace": true`: record terminal output ([terminals](terminals.md#terminal-recordings))
 - `"wslc"`: the full path of `wslc.exe` when it is not on `PATH`
-- `"docker"`, `"dockerSocket"` (macOS, Linux): the `docker` CLI's path and the engine's API socket ([macOS and Linux](getting-started.md#differences-from-windows))
+- `"docker"` (macOS, Linux): the `docker` CLI's path ([macOS and Linux](getting-started.md#differences-from-windows))
 - per-port publishing settings ([publishing](publishing.md#per-port-settings))
 
 Stop Iwato before editing `iwato.json` by hand.
@@ -48,13 +49,13 @@ Delete everything at the bottom of the settings deletes everything Iwato made an
 Deleted:
 
 - all sandboxes and their volumes (also volumes left from deleted sandboxes)
-- the OpenShell gateway, with the providers' credentials, the policies and the certificates, and its WSLc container, volume and network
-- Iwato's images (the standard image and the gateway image, only those Iwato prepared)
-- the secrets in the config folder: the gateway's and driver's certificates, the Tailscale secret and nodes (logged out first), the Web Push keys and subscriptions, every device's sign-in, the files' app passwords and secret URLs; on macOS also the Keychain key that encrypts these secrets
+- the policies, the providers with their credentials, and `iwato-netd` with its container and volumes
+- Iwato's images (the standard image, only those Iwato prepared)
+- the secrets in the config folder: the Tailscale secret and nodes (logged out first), the Web Push keys and subscriptions, every device's sign-in, the files' app passwords and secret URLs; on macOS also the Keychain key that encrypts these secrets
 - sign-ins to providers in progress (MCP servers, Claude, xAI): canceled first
 
-Kept: `iwato.exe`, the logs, the WSLc session (its VHDX) itself, other images you gave sandboxes, OpenShell's runtime images. Your own presets and provider profiles (`presets/`, `profiles/`) and the settings in `iwato.json` (publishing and so on) are also kept by default; a checkbox in the dialog deletes them too.
+Kept: `iwato.exe`, the logs, the WSLc session (its VHDX) itself, other images you gave sandboxes. Your own presets and provider profiles (`presets/`, `profiles/`) and the settings in `iwato.json` (publishing and so on) are also kept by default; a checkbox in the dialog deletes them too.
 
-The VHDX is the virtual disk WSLc keeps the sandboxes in. It may not shrink after the reset, so data from the deleted volumes kept in it (the gateway's state, and homes made by earlier versions; newer homes are VHDX files of their own, deleted with them) may still be recoverable from it. To be sure, remove the WSLc session (or compact its VHDX) after the reset.
+The VHDX is the virtual disk WSLc keeps the sandboxes in. It may not shrink after the reset, so data from the deleted volumes kept in it (the providers' tokens, and homes made by earlier versions; newer homes are VHDX files of their own, deleted with them) may still be recoverable from it. To be sure, remove the WSLc session (or compact its VHDX) after the reset.
 
-When it ends, every device is signed out. Sign in again with **Open Iwato** in the tray menu (Windows) or the new sign-in URL the console prints; Iwato prepares the gateway and the images again, which takes a few minutes. It cannot run while the images or the gateway are being prepared.
+When it ends, every device is signed out. Sign in again with **Open Iwato** in the tray menu (Windows) or the new sign-in URL the console prints; Iwato prepares the images again, which takes a few minutes. It cannot run while the images are being prepared.

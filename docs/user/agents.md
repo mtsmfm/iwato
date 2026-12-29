@@ -40,7 +40,7 @@ mise installs it from openai/codex's GitHub releases. codex only tells about new
 mise use -g agy
 ```
 
-mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Sign in with `agy` itself: Iwato offers no provider for it (see [providers](providers.md#antigravity-cli)). For its sign-in and API, put the preset Antigravity CLI in (off by default: the create form, or the policy tab's Presets); any program in the sandbox can then use that API. Update with `mise use -g agy@latest`: agy's own updater is not allowed, because it replaces the executable in place and OpenShell then keeps it off the network until the sandbox restarts.
+mise installs it from google-antigravity/antigravity-cli's GitHub releases into `~/.local/share/mise/installs/agy/<version>`. Sign in with `agy` itself: Iwato offers no provider for it (see [providers](providers.md#antigravity-cli)). For its sign-in and API, put the preset Antigravity CLI in (off by default: the create form, or the policy tab's Presets); any program in the sandbox can then use that API. Update with `mise use -g agy@latest`: the preset does not allow agy's own updater.
 
 ## Other agents
 

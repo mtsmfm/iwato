@@ -7,11 +7,11 @@
 > [!WARNING]
 > Iwato is under active development. Expect breaking changes (settings, sandboxes, images and the API may change without a migration path) until the first stable release.
 
-**Iwato** (岩戸) runs AI coding agents (Claude Code, Codex, Grok Build, …) in [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes on your Windows PC, from a single exe, and lets you use them from a browser, including your phone.
+**Iwato** (岩戸) runs AI coding agents (Claude Code, Codex, Grok Build, …) in sandboxes on your Windows PC, from a single exe, and lets you use them from a browser, including your phone.
 
-- **Sandboxes on WSLc**: Iwato runs OpenShell's gateway in WSLc, with its own WSLc compute driver. Nothing else to install: no Docker Desktop, no account
-- **Network by approval**: a sandbox's network is denied by default. Agents propose the rules they need through OpenShell's Policy Advisor, and you approve or reject them in the page, with push notifications
-- **Credentials stay outside**: tokens live in OpenShell providers; the sandbox sees only placeholders, and a token goes only to the destinations in the policy that carry it
+- **Sandboxes on WSLc**: nothing else to install: no Docker Desktop, no account
+- **Network by approval**: a sandbox's network is denied by default. Agents propose the rules they need, and you approve or reject them in the page, with push notifications
+- **Credentials stay outside**: Iwato holds the tokens; the sandbox sees only placeholders, and a token goes only to the destinations in the policy that carry it
 - **Terminals that keep running**: Iwato keeps the screens, and a daemon in the sandbox keeps the processes, so terminals survive closing the browser and restarting Iwato
 - **Your home persists**: `/home/dev` is a volume that survives recreating the sandbox
 - **Files, editor, ports, desktop**: the home as a network drive, an editor tab, dev servers at `http://<port>.<sandbox>.localhost:17600/`, and a desktop in the browser
@@ -29,7 +29,7 @@ Download `iwato-windows-amd64.exe` (or `-arm64`) from [Releases](https://github.
 .\iwato.exe
 ```
 
-Open the printed `http://127.0.0.1:17600/#token=...` (once, within 10 minutes). The first start pulls the images and starts the gateway, which takes a few minutes; if WSLc or the engine cannot be used, the page says why and how to fix it. Then create a sandbox, start it and open its terminal.
+Open the printed `http://127.0.0.1:17600/#token=...` (once, within 10 minutes). The first start pulls the image, which takes a few minutes; if WSLc or the engine cannot be used, the page says why and how to fix it. Then create a sandbox, start it and open its terminal.
 
 On macOS (experimental, not yet tried on a real Mac), download `iwato-darwin-arm64` from [edge](https://github.com/mtsmfm/iwato/releases/tag/edge), save it as `iwato` anywhere, and run it:
 

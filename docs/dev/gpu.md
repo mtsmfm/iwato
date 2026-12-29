@@ -1,8 +1,8 @@
 # GPU and desktop
 
-## GPU (WSLc driver)
+## GPU
 
-OpenShell's API carries a GPU request (`SandboxSpec.resources.gpu`, optionally with a count), and the Docker driver implements it. Iwato's WSLc driver implements it too. The WSLc facts below come from reading microsoft/WSL (master 96a7faa and the 3.0.1 tag) and OpenShell v0.1.2 on 2026-10-08.
+The WSLc facts below come from reading microsoft/WSL (master 96a7faa and the 3.0.1 tag) on 2026-10-08.
 
 ### What WSLc (WSL 3.0.1) does
 
@@ -18,22 +18,12 @@ OpenShell's API carries a GPU request (`SandboxSpec.resources.gpu`, optionally w
 - NVIDIA CUDA gets the same pieces as CUDA on WSL (`/dev/dxg`, `libcuda.so`, the DriverStore). WSL's own tests stop at dxg read/write and ldconfig
 - AMD and Intel get no `/dev/dri`, so only D3D12 / DirectML (`libd3d12`, `libdxcore`) or Mesa's d3d12 work
 
-### What the driver does
+### What Iwato does
 
-- Validation (`driver.go`): no count or 1 is accepted, 2 or more is `FailedPrecondition`, like the Docker driver on WSL (one selectable device "all"; OpenShell `crates/openshell-core/src/gpu.rs:518`). `cdi_devices` stays refused (`mounts.go`)
-- Create: a GPU request adds `--gpus all`
-- Capabilities: `DefaultSelectionSupported: true, CountSelectionSupported: true` (the Docker driver with CDI reports both, `crates/openshell-driver-docker/src/lib.rs:1003-1005`). The gateway only relays them for display
-- Resource claim: `"openshell.gpu":"true"` in the bootstrap's and descriptor's `resource_claims` (`internal/openshell/wslc/boundary.go`; Docker: `crates/openshell-driver-docker/src/isolation.rs:96-97`). With the claim and an existing `/dev/dxg`, the supervisor adds `/usr/lib/wsl` (read) and `/dev/dxg` and `/proc` (read-write) to Landlock (`crates/openshell-sandbox/src/boundary_server.rs:86-115, 2489-2494`). Without the claim the workload cannot open `/dev/dxg`
-- Stop and start: WSLc's inspect shows nothing about GPUs, so creation records a label `iwato.gpu=true`. `rotate` (`session.go`) rewrites only the session fields of the bootstrap and descriptor JSON saved at creation, so `resource_claims` survive (tested). The label is not read today
-- Isolation: seccomp allows by default and does not block ioctl (`seccomp.rs`). Landlock is ABI V3, so the device ioctl restriction (IOCTL_DEV, V5) does not apply. Only opening the path matters, which the claim solves
+- A sandbox with a GPU is created with `--gpus all` on WSLc, and with the CDI device `nvidia.com/gpu=all` on a Docker engine (`internal/native/box.go`)
+- The programs' Landlock rules let them open `/dev/dxg` and `/dev/nvidia*` for writing (`devices` in `internal/sandboxinit/boundary.go`); reading and ioctls are not restricted
 - `/dev/shm`: every sandbox gets `--shm-size 1g` (see the desktop below)
-- UI: **Use the GPU** in the create form, and a GPU mark on the card. On a Docker engine the form offers it, and the create API accepts it (else `gpu_unavailable`), only when OpenShell's Docker driver would: `docker info` has `CDISpecDirs` and a CDI device `nvidia.com/gpu=…` in `DiscoveredDevices` (`Engine.gpuAvailable`, kept for a minute; the list sends `gpu: false` otherwise)
-
-### Tests
-
-- Unit tests (`internal/openshell/wslc/driver_test.go`): count (none and 1 accepted, 2 or more refused), Capabilities, the claim in the bootstrap and descriptor, the claim after a stop → start rotate. `server_ext_test.go` covers `gpu` in the create API
-- `fakewslc`: `--gpus` accepts only `all` (else `Invalid gpus value: '…'. Only 'all' is supported.`, WSL's wording); `FAKE_WSLC_GPU=0` fails with `GPU support not enabled on the session`; the container record keeps the GPU
-- The fake runs as a host process, so there is no `/dev/dxg` and the supervisor adds nothing to Landlock. The e2e can only cover the flag, the claim, the label and the claim after rotate, and refusing a count of 2 or more
+- UI: **Use the GPU** in the create form, and a GPU mark on the card. On a Docker engine the form offers it, and the create API accepts it (else `gpu_unavailable`), only when `docker info` has `CDISpecDirs` and a CDI device `nvidia.com/gpu=…` in `DiscoveredDevices` (`Engine.gpuAvailable`, kept for a minute; the list sends `gpu: false` otherwise)
 
 ### Checking on real hardware (Windows + GPU)
 
@@ -46,13 +36,13 @@ Not yet recorded as checked: opening `/dev/dxg` (including the Landlock grant), 
 
 ## Desktop (Selkies)
 
-The standard image (`sandboximage/Dockerfile`) contains a desktop, run with the `iwato-desktop` command (`start`, `stop`, `status`, `run`). There is no separate desktop image. It has been run on real hardware. Tests cover the script's shell syntax, the GPU / no-GPU branches and link creation, start / stop / status (`desktop_test.go`, `TestDesktopScript*` in `openshell_test.go`, with a fake `selkies-session` and temporary directories), and string checks of the Dockerfile.
+The standard image (`sandboximage/Dockerfile`) contains a desktop, run with the `iwato-desktop` command (`start`, `stop`, `status`, `run`). There is no separate desktop image. It has been run on real hardware. Tests cover the script's shell syntax, the GPU / no-GPU branches and link creation, start / stop / status (`desktop_test.go`, `TestDesktopScript*` in `sandboximage_files_test.go`, with a fake `selkies-session` and temporary directories), and string checks of the Dockerfile.
 
 The desktop layer is part of the standard image, so if it fails to build, the whole standard image fails.
 
 ### Build, and why it runs without root
 
-linuxserver/webtop is not used. OpenShell runs the workload as the image's user `dev`, with all capabilities dropped and no sudo, so webtop's root-based s6 `/init` and its runtime writes to `/etc` and ldconfig do not work.
+linuxserver/webtop is not used. Programs run as the user `dev`, with all capabilities dropped and no sudo, so webtop's root-based s6 `/init` and its runtime writes to `/etc` and ldconfig do not work.
 
 - The standard image's `Dockerfile` installs everything at build time as root (it ends with `USER dev`); at run time everything runs as `dev`. Heavy layers come before frequently changing ones (`COPY etc/` etc.) for caching
   - Xfce (`xfce4`, `xfce4-terminal`), Xvfb, PulseAudio, D-Bus, Japanese and emoji fonts
@@ -66,7 +56,7 @@ linuxserver/webtop is not used. OpenShell runs the workload as the image's user 
 ### GPU environment
 
 - `GALLIUM_DRIVER=d3d12` and `LIBVA_DRIVER_NAME=d3d12` are **not** image ENV: whether they are harmless without `/dev/dxg` is unknown (Mesa does not promise to fall back to llvmpipe when a named d3d12 driver cannot create a screen). `desktop/gpu-env.sh` sets them only when `/dev/dxg` exists
-- Delivery: an image's ENV stays in the main process but is lost in exec (`docs/dev/openshell.md`). Terminal shells get it from `/etc/profile.d/iwato-gpu.sh` (login shells) and one line in `/etc/bash.bashrc` (interactive shells); `iwato-desktop` reads that file. Non-interactive execs such as `bash -c` do not get it
+- Delivery: an image's ENV does not reach everything a terminal runs. Terminal shells get it from `/etc/profile.d/iwato-gpu.sh` (login shells) and one line in `/etc/bash.bashrc` (interactive shells); `iwato-desktop` reads that file. Non-interactive execs such as `bash -c` do not get it
 - NVIDIA: at every start, `iwato-desktop` links `/usr/lib/wsl/drivers/nv_dispi.inf_amd64_*/libcuda.so.1.1` (the last glob match) as `libcuda.so.1` and `libcuda.so`, and `libnvidia-encode.so.1` if present, into `$HOME/.local/lib/wsl-nvidia`, and prepends that to `LD_LIBRARY_PATH`. Reason: `/usr/lib/wsl/lib/libcuda.so.1` lacks the CUDA-EGL interop symbols (`cuGraphicsEGLRegisterImage`), so Selkies (pixelflux) refuses NVENC and falls back to x264. The store's hash changes with driver updates, hence every start. Without a GPU (no `/dev/dxg`), or with a non-NVIDIA GPU (no store), this is skipped
 
 ### GL, Vulkan and WebGPU
@@ -97,7 +87,7 @@ Chromium 160 (Playwright 1.66's `chromium-1259` and `chromium_headless_shell-125
 
 ### /dev/shm
 
-WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Selkies' docs recommend `--shm-size=2g`). Any sandbox can run the desktop, so the driver gives **every** sandbox `--shm-size 1g` (`memoryDeviceFlags`, `TestMemoryDeviceFlags`); `--gpus all` is added only for a GPU request. `--shm-size` only caps the `/dev/shm` tmpfs (`size=`); it allocates nothing, and only written pages use memory (Docker's meaning; counted within `--memory` if set). WSLc accepts it at container create (`container create` in WSL's `ArgumentDefinitions.h`; the fake wslc takes it as a flag with a value). `iwato-desktop run` warns below 512 MB.
+WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Selkies' docs recommend `--shm-size=2g`). Any sandbox can run the desktop, so **every** sandbox gets `--shm-size 1g` (`internal/native/box.go`); `--gpus all` is added only for a GPU request. `--shm-size` only caps the `/dev/shm` tmpfs (`size=`); it allocates nothing, and only written pages use memory (Docker's meaning; counted within `--memory` if set). WSLc accepts it at container create (`container create` in WSL's `ArgumentDefinitions.h`). `iwato-desktop run` warns below 512 MB.
 
 ### Commands
 
@@ -109,10 +99,9 @@ WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Sel
 
 ### What a sandbox stop does
 
-1. Iwato's stop → OpenShell `StopSandbox` → the WSLc driver's `StopSandbox`: the supervisor container first gets `wslc container stop --time 5` (SIGTERM, 5 seconds) and is removed, then the workload container gets `container stop --time 2`. The workload container is **not** removed
-2. On SIGTERM the supervisor SIGKILLs the workload's processes (and as PID 1 may not exit by itself; see `docs/dev/openshell.md`). Nothing passes TERM to the desktop: Xvfb, PulseAudio, D-Bus, Selkies and Firefox are **killed abruptly**. `iwato-desktop run`'s TERM/INT cleanup only works for `iwato-desktop stop` or `kill <pid>`, never on a sandbox stop
-3. The driver puts no tmpfs on the workload container (only the supervisor's `/tmp`, `/run`, `/var/log`). The same container starts again, so `/tmp` (including `/tmp/.X11-unix` and `/tmp/.X*-lock`) and `/sandbox` should survive stop → start (the container's writable layer, as with Docker's `stop` → `start`). Volumes survive. `/dev/shm` is new at every start. All processes are gone and pids start small again
-4. So after a restart there are the killed desktop's stale locks and sockets and a pidfile pointing at a dead pid. The next `iwato-desktop` (`run`) cleans them up
+1. Iwato's stop is `container stop` with 20 seconds. `iwato-init` gets SIGTERM and ends `termd`, which ends the terminals' programs; what is left is killed. The desktop's processes may be **killed abruptly**: do not count on `iwato-desktop run`'s TERM/INT cleanup
+2. The same container starts again, so `/tmp` (including `/tmp/.X11-unix` and `/tmp/.X*-lock`) should survive stop → start (the container's writable layer). Volumes survive. `/dev/shm` is new at every start. All processes are gone and pids start small again
+3. So after a restart there are the killed desktop's stale locks and sockets and a pidfile pointing at a dead pid. The next `iwato-desktop` (`run`) cleans them up
 
 ### Cleanup at the next start (beginning of `iwato-desktop run`)
 
@@ -131,10 +120,10 @@ Only when the owning process is **gone** (live ones are never touched; the proce
 
 Symptom (WSLc, non-root `dev`): `XKB: Failed to compile keymap` → `Failed to activate virtual core keyboard` → `[selkies-session] Xvfb did not come up`. `_XSERVTransmkdir: Owner of /tmp/.X11-unix should be set to root` is an **unrelated warning** (Xvfb created `/tmp/.X11-unix` as `dev`).
 
-Cause (reproduced in an Iwato sandbox under the same OpenShell seccomp filter: `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities):
+Cause, under a seccomp filter that refuses `setuid`/`setgid` (OpenShell's; `iwato-init`'s does not):
 
 - To build a keymap, Xvfb starts xkbcomp with `Popen` (`os/utils.c` in xorg-server 21.1.12). Before exec the child calls `setgid(getgid())` and `setuid(getuid())` and `_exit(127)`s if either fails
-- OpenShell's seccomp makes `setuid`/`setgid` fail with EPERM **even when the id does not change** (Python's `os.setuid(os.getuid())` gets `Operation not permitted`). The child dies before exec, xkbcomp never runs, and the server says it cannot compile the keymap
+- The filter makes `setuid`/`setgid` fail with EPERM **even when the id does not change** (Python's `os.setuid(os.getuid())` gets `Operation not permitted`). The child dies before exec, xkbcomp never runs, and the server says it cannot compile the keymap
 - Not the cause: `/var/lib/xkb` is read-only, but the server writes to `/tmp/` when `access(XKM_OUTPUT_DIR, W_OK|X_OK)` fails; the owner of `/tmp/.X11-unix` is only a warning; `-xkbdir` makes no difference. Xvfb has no verbosity option (`-verbose`/`-logverbose` are Xorg's), and ptrace is blocked by seccomp
 
 Fix: `sandboximage/desktop/iwato-noid.c`, a small LD_PRELOAD library `libiwato-noid.so` whose `setuid`/`setgid` return 0 when the id is already the caller's and otherwise call the real ones. The Dockerfile builds it with the image's toolchain (`/usr/local/lib/iwato/libiwato-noid.so`), and `iwato-desktop run` preloads it for the whole session (selkies-session starts Xvfb, so the environment is the reliable way). A missing file only warns. `TestDesktopScriptPreloadsTheSetuidShim` checks the preload and the warning. If Xvfb still fails, look at `iwato-desktop-doctor` (in the image: `id`, directories, whether `setuid` works, `LD_PRELOAD`, a 5-second Xvfb trial, the log's tail).
@@ -145,17 +134,16 @@ Fix: `sandboximage/desktop/iwato-noid.c`, a small LD_PRELOAD library `libiwato-n
 - Xfce's default is `WebBrowser=debian-sensible-browser` (`/etc/xdg/xfce4/helpers.rc`, xfce4-helpers). `sensible-browser` runs `$BROWSER` first (done unless it exits 126/127), then looks for `/usr/bin/x-www-browser`
 - The terminal shell exports `BROWSER=/usr/local/bin/iwato-browser` (`etc/shell/envs`), which writes OSC 6464 to the controlling terminal `/dev/tty` (or an ancestor's terminal). The desktop session has none of its own, so it failed, and `iwato-desktop`, started from a terminal, passed that `BROWSER` on
 - Fix: `iwato-desktop run` exports `BROWSER=firefox` and `IWATO_DESKTOP_SESSION=1`; `etc/shell/envs` sets `BROWSER=firefox` when `IWATO_DESKTOP_SESSION` is set (the desktop's xfce4-terminal). Iwato's web terminal keeps `iwato-browser` (new tab). The Dockerfile points `x-www-browser` and `gnome-www-browser` at `/usr/bin/firefox`, sets `WebBrowser=firefox` in `/etc/xdg/xfce4/helpers.rc`, and maps http, https, `text/html` and `application/xhtml+xml` to Firefox's desktop file in `/etc/xdg/mimeapps.list` (the build stops if no `/usr/share/applications/firefox*.desktop` exists). A user's `~/.config/xfce4/helpers.rc` or `~/.config/mimeapps.list` wins
-- Firefox under OpenShell: the policy's writable paths include `/dev/shm` (`sandboxPolicy` in `openshell.go`; applies to sandboxes created since). Firefox's own sandbox (user namespaces, seccomp, chroot) cannot be built inside Landlock + seccomp, so `iwato-desktop run` sets `MOZ_DISABLE_CONTENT_SANDBOX`, `MOZ_DISABLE_GMP_SANDBOX`, `MOZ_DISABLE_RDD_SANDBOX`, `MOZ_DISABLE_SOCKET_PROCESS_SANDBOX` and `MOZ_DISABLE_UTILITY_SANDBOX` to 1. The isolation boundary is OpenShell's sandbox
+- Firefox's own sandbox (user namespaces, seccomp, chroot) cannot be built inside Landlock + seccomp, so `iwato-desktop run` sets `MOZ_DISABLE_CONTENT_SANDBOX`, `MOZ_DISABLE_GMP_SANDBOX`, `MOZ_DISABLE_RDD_SANDBOX`, `MOZ_DISABLE_SOCKET_PROCESS_SANDBOX` and `MOZ_DISABLE_UTILITY_SANDBOX` to 1. The isolation boundary is the sandbox
 - `iwato-desktop-doctor` has a "browser" section (`BROWSER`, `helpers.rc`, `mimeapps`, `xdg-mime query default`, `xfce4-mime-helper --query WebBrowser`, `firefox --version`)
 
 ### Open points
 
 Not yet recorded as checked on real hardware:
 
-- Whether `/tmp` and `/sandbox` really survive stop → start on WSLc (if not, the cleanup just finds nothing), and what `wslc container stop` sends to the workload's processes and when it kills them
+- Whether `/tmp` and `/sandbox` really survive stop → start on WSLc (if not, the cleanup just finds nothing)
 - Some cleaned-up names are guesses (PulseAudio's `dbus-socket`, Selkies' `selkies-*`/`pixelflux-*`). Look with `ls -la /tmp ~/.config/pulse $XDG_RUNTIME_DIR` while the desktop runs
 - Whether Firefox starts cleanly after being killed (session restore dialog etc.)
-- Whether reading `/proc` (other processes' `comm` and `cmdline`), `setsid` and `pgrep` work under the supervisor's Landlock. If not, live processes look dead (removing locks is mostly harmless, as Xvfb picks another display), but if `desktop_running` cannot see the desktop, a second start fails binding Selkies' 6080
 - With only `/dev/dxg` and no `/dev/dri`, whether Selkies can use NVENC (its encoder selection is written around DRI render nodes, `DRI_NODE`); otherwise it runs x264 on the CPU
 - GL through Mesa d3d12 (`glxinfo -B` showing `D3D12 (<GPU>)`), VA-API, and whether `libd3d12`/`libdxcore` are found through the ldconfig hook. Xvfb does not use `-glamor` (no `/dev/dri`), so GLX is Xvfb's software; whether apps' GL runs on the GPU and how fast it is through Xvfb
 

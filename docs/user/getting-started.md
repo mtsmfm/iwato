@@ -26,8 +26,8 @@ Iwato then:
 
 1. Creates `iwato.json` if there is none (with no sandboxes)
 2. Runs its startup checks (WSLc and the configuration). When WSLc cannot be used, the page says why and how to fix it, and Iwato goes on by itself once it can (**Check again** checks at once). The settings list all the checks
-3. Pulls the sandbox and gateway images from ghcr.io (nothing is built). This takes a few minutes the first time; the output goes to `image-build.log`. The first sandbox also pulls OpenShell's runtime image from quay.io
-4. Starts the OpenShell gateway in WSLc
+3. Pulls the sandbox image from ghcr.io (nothing is built). This takes a few minutes the first time; the output goes to `image-build.log`
+4. Starts `iwato-netd`, the container all the sandboxes' traffic goes through
 
 On Windows Iwato has no console window: it puts its icon in the notification area (the system tray). Click it to open the page; its menu has **Open Iwato**, **Open the log**, **Start with Windows** and **Quit**. Errors that keep it from starting are shown in a message box.
 
@@ -37,7 +37,7 @@ The first start takes port 17600, or the next free one up to 17669, and keeps it
 
 Starting Iwato again while it runs (a double-click on the exe) opens the running one instead.
 
-The page opens while the images and the gateway are still being prepared and shows the progress. When preparation ends (or fails, with the reason), a console prints the sign-in URL again: the same one if it was not used yet, a new one if it expired, and none if it was already used.
+The page opens while these are still being prepared and shows the progress. When preparation ends (or fails, with the reason), a console prints the sign-in URL again: the same one if it was not used yet, a new one if it expired, and none if it was already used.
 
 Then:
 
@@ -55,7 +55,7 @@ Then:
 
 ## The console and the log
 
-On Windows started by a double-click there is no console: use the log. Otherwise the console shows only the startup lines, the sign-in URL, a one-line notice when a startup check fails (the page has the details), and warnings and errors that need you (a failed preparation, a stopped driver, port problems). Everything else (the gateway and driver output, image builds, requests) goes to `iwato.log` in the config folder (moved to `iwato.log.1` at 10 MB) and to **Show the log** in the settings. `.\iwato.exe serve -verbose` also prints it on the console.
+On Windows started by a double-click there is no console: use the log. Otherwise the console shows only the startup lines, the sign-in URL, a one-line notice when a startup check fails (the page has the details), and warnings and errors that need you (a failed preparation, port problems). Everything else goes to `iwato.log` in the config folder (moved to `iwato.log.1` at 10 MB) and to **Show the log** in the settings. `.\iwato.exe serve -verbose` also prints it on the console.
 
 ## Updating Iwato
 
@@ -71,6 +71,7 @@ Iwato now runs the sandboxes itself. The first start of a version without OpenSh
 
 - Homes, settings, policies and their history stay. Start each sandbox once: it is made again with its home, whose files change their owner to the sandbox's new user (this can take minutes for a large home). What was outside the home is gone, as after **Recreate**
 - Every provider is still listed and attached, but its secret was in OpenShell: under **Providers**, press **Reconnect** or enter the value again. One of a profile of your own has no rule in the policy: once the sandbox has started, detach it and attach it again
+- The policies (and, from older versions, the list of the providers) are compared with what OpenShell has. When that cannot be read, Iwato says so and removes nothing. On Windows this happens when the PC was restarted after the old version last ran: start the old version, close it once it is ready, and start the new one right after
 - Waiting and rejected proposals are gone
 - Rules for some programs only have no effect: the policy tab lists them, with a button to allow them for every program
 - An older version cannot use the homes any more. To try the new version first, run it with an `iwato.json` in a folder of its own whose `namespace` differs: it makes sandboxes of its own and leaves the others alone
@@ -88,7 +89,7 @@ Stop Iwato with **Quit** in its tray menu on Windows, or Ctrl+C in its console. 
 
 ## macOS and Linux (experimental)
 
-On macOS and Linux Iwato runs the sandboxes on a Docker-compatible engine with OpenShell's own Docker compute driver ([ADR 0002](../adr/0002-macos-docker-compatible-runtime.md)). Windows keeps WSLc.
+On macOS and Linux Iwato runs the sandboxes on a Docker-compatible engine ([ADR 0002](../adr/0002-macos-docker-compatible-runtime.md)). Windows keeps WSLc.
 
 This path has not yet been tried on a real Mac: the Linux CI runs it on Docker (`TestDockerE2E` in `.github/workflows/e2e.yml`) and tests the macOS build on a Mac runner (`.github/workflows/macos.yml`). Please report what does not work.
 
@@ -96,7 +97,7 @@ This path has not yet been tried on a real Mac: the Linux CI runs it on Docker (
 
 - macOS: an Apple Silicon Mac (the build is `darwin-arm64`)
 - Linux: an x64 or Arm64 machine (`linux-amd64`, `linux-arm64`)
-- A Docker-compatible engine with Docker Engine 28.0 or later (OpenShell's requirement). On macOS Colima (free, MIT) is recommended; Docker Desktop and OrbStack work too, but may be paid for commercial use. On Linux, [Docker Engine](https://docs.docker.com/engine/install/), rootful or rootless
+- A Docker-compatible engine with Docker Engine 28.0 or later. On macOS Colima (free, MIT) is recommended; Docker Desktop and OrbStack work too, but may be paid for commercial use. The kernel it runs on needs Landlock and Linux 6.2 or later (Debian 12's 6.1 and Ubuntu 22.04's 5.15 are too old). On Linux, [Docker Engine](https://docs.docker.com/engine/install/), rootful or rootless
 
 Iwato runs the `docker` CLI, so `DOCKER_HOST`, `DOCKER_CONTEXT` and `docker context use` choose the engine.
 
@@ -111,7 +112,7 @@ colima start --cpu 4 --memory 8
 
 Sandboxes run in Colima's Linux VM. The CPUs and memory given to the VM stay with it while sandboxes are stopped; to change them, `colima stop`, then `colima start --cpu N --memory GiB`.
 
-Docker Desktop: enable host networking (Settings → Resources → Network → Enable host networking; OpenShell's supervisor uses it) and keep Enhanced Container Isolation off.
+Docker Desktop: if sandboxes do not work with Enhanced Container Isolation, turn it off.
 
 ### Set up Docker Engine (Linux)
 
@@ -129,14 +130,13 @@ xattr -d com.apple.quarantine iwato   # macOS only
 
 `chmod +x` makes the download executable. The binary is not signed, so on macOS `xattr` removes the quarantine that makes Gatekeeper block it.
 
-`./iwato` checks the engine first: whether `docker` is there and the engine runs, its version, the engine's architecture, CPUs and memory, and the Docker Desktop settings above. The results are in the settings' **Startup checks**; when the engine is not running, the page says how to start it and Iwato goes on once it runs. Then it is as on Windows (above): Iwato opens the page in the default browser (`xdg-open` on Linux, `open` on macOS; `-browser=false` only prints the URL), and you create a sandbox and start it.
+`./iwato` checks the engine first: whether `docker` is there and the engine runs, its version, the engine's architecture, CPUs and memory, and Docker Desktop's Enhanced Container Isolation. The results are in the settings' **Startup checks**; when the engine is not running, the page says how to start it and Iwato goes on once it runs. Then it is as on Windows (above): Iwato opens the page in the default browser (`xdg-open` on Linux, `open` on macOS; `-browser=false` only prints the URL), and you create a sandbox and start it.
 
 ### Differences from Windows
 
-- Only images that follow the sandbox convention ([ADR 0005](../adr/0005-sandbox-image-convention.md), such as the standard image) can keep their home: OpenShell's Docker driver refuses a volume on the working directory or its parents, so an image whose `WORKDIR` is the home does not start
 - No GPU on macOS: there is no way to pass the Mac's GPU to a container
-- Secrets (the ingress secret) are encrypted on macOS with a key that the login Keychain keeps (item `iwato` / `secret-file-key`). On Linux they are plain files (mode 0600) in the config folder
-- `iwato.json` has no `wslc`. `docker` sets the CLI's path (default `docker` on `PATH`); `dockerSocket` sets where the engine's API socket is inside the engine (default `/var/run/docker.sock`, which rootful Docker Engine uses, as do Colima, Docker Desktop and OrbStack in their VM; with rootless Docker on Linux, the CLI's `unix://` endpoint)
+- Secrets (the providers' tokens and API keys, the key of `iwato-netd`'s encrypted volume, the ingress secret) are encrypted on macOS with a key that the login Keychain keeps (item `iwato` / `secret-file-key`). On Linux they are plain files (mode 0600) in the config folder: keep it out of backups and syncs that others can read
+- `iwato.json` has no `wslc`. `docker` sets the CLI's path (default `docker` on `PATH`)
 
 ## Next
 

@@ -2,7 +2,7 @@
 # Run inside an Iwato sandbox's terminal (a terminal opened after the
 # provider was attached, or after restarting the sandbox) to check what
 # the providers give it. Never prints a token: only whether a variable
-# holds an OpenShell placeholder.
+# holds a placeholder.
 #
 #   sh providers-check.sh github            # (a) gh api user
 #   sh providers-check.sh git OWNER/REPO    # (b) clone a private repository (push: see providers.md)
@@ -19,7 +19,7 @@ set -u
 placeholder() {
   eval "v=\${$1:-}"
   case $v in
-    "openshell:""resolve:env":*) echo "OK   $1 is an OpenShell placeholder" ;;
+    iwato_cred_v1_*) echo "OK   $1 is a placeholder" ;;
     '') echo "NG   $1 is not set (provider not attached, or this terminal was opened before attaching)"; return 1 ;;
     *) echo "NG   $1 is set but is not a placeholder"; return 1 ;;
   esac
@@ -34,7 +34,7 @@ case ${1:-} in
     repo=${2:?usage: providers-check.sh git OWNER/REPO}
     placeholder GITHUB_TOKEN
     echo "---- git credential (the helper in /etc/gitconfig answers with the placeholder)"
-    printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^username=/username=/p; s/^password=openshell:''resolve:env:.*/password=<placeholder>/p'
+    printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^username=/username=/p; s/^password=iwato_cred_v1_.*/password=<placeholder>/p'
     dir=$(mktemp -d)
     echo "---- git clone https://github.com/$repo.git"
     git clone --depth 1 "https://github.com/$repo.git" "$dir/repo" && git -C "$dir/repo" log -1 --oneline
@@ -53,7 +53,7 @@ case ${1:-} in
     var=MCP_$(printf %s "$name" | tr 'a-z-' 'A-Z_')_TOKEN
     placeholder "$var"
     echo "---- claude mcp get $name (the header must show the literal \${$var})"
-    claude mcp get "$name" 2>&1 | sed 's/openshell:''resolve:env:[^ "]*/<placeholder: registered with double quotes, re-add with single quotes>/'
+    claude mcp get "$name" 2>&1 | sed 's/iwato_cred_v1_[^ "]*/<placeholder: registered with double quotes, re-add with single quotes>/'
     echo "---- claude -p with the $name MCP"
     claude -p --allowedTools "mcp__$name" "Using only the tools of the $name MCP server, call one tool that only reads (for Atlassian: find the signed-in user). Reply with exactly: MCP-OK <one line of what it returned>. If the server is not connected or a tool fails, reply MCP-NG and the error."
     ;;

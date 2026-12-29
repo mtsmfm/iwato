@@ -40,7 +40,7 @@ mise は GitHub の openai/codex のリリースから入れます。codex は�
 mise use -g agy
 ```
 
-mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。ログインは `agy` 自身で行います。Iwato はそのプロバイダーを用意していません ([プロバイダー](providers.md#antigravity-cli))。ログインと API には、プリセット「Antigravity CLI」を入れます (既定では入りません。作成フォームか、「ポリシー」タブの「プリセット」で入れます)。入れると、サンドボックスのどのプログラムもその API を使えます。更新は `mise use -g agy@latest` で行います。agy 自身の更新は実行ファイルをその場で置き換え、OpenShell はサンドボックスを再起動するまでそれを通信させないため、許可していません。
+mise は GitHub の google-antigravity/antigravity-cli のリリースから `~/.local/share/mise/installs/agy/<版>` に入れます。ログインは `agy` 自身で行います。Iwato はそのプロバイダーを用意していません ([プロバイダー](providers.md#antigravity-cli))。ログインと API には、プリセット「Antigravity CLI」を入れます (既定では入りません。作成フォームか、「ポリシー」タブの「プリセット」で入れます)。入れると、サンドボックスのどのプログラムもその API を使えます。更新は `mise use -g agy@latest` で行います。agy 自身の更新の通信は、プリセットでは許可していません。
 
 ## そのほかのエージェント
 

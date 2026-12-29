@@ -26,8 +26,8 @@ Iwato は次を行います。
 
 1. `iwato.json` がなければ作ります (サンドボックス 0 個)
 2. 起動時の確認 (WSLc・設定)。WSLc を使えないときは、画面に理由と直し方を出し、使えるようになると自動で続けます (「再確認」ですぐ確かめます)。確認の一覧は「設定」にあります
-3. サンドボックスとゲートウェイのイメージを ghcr.io から取得します (ビルドはしません)。初回は数分かかります。出力は `image-build.log` です。最初のサンドボックスでは OpenShell の実行用のイメージも quay.io から取得します
-4. OpenShell のゲートウェイを WSLc で起動します
+3. サンドボックスのイメージを ghcr.io から取得します (ビルドはしません)。初回は数分かかります。出力は `image-build.log` です
+4. すべてのサンドボックスの通信が通るコンテナ `iwato-netd` を起動します
 
 Windows では Iwato にコンソールの窓はなく、通知領域 (タスクトレイ) にアイコンを出します。クリックで画面を開きます。メニューには「Iwato を開く」「ログを開く」「Windows の起動時に開始」「終了」があります。起動できないときのエラーはダイアログで出します。
 
@@ -37,7 +37,7 @@ Iwato は既定のブラウザで画面を開きます。アプリ (PWA) をイ�
 
 Iwato が動いている間にもう一度起動すると (exe のダブルクリック)、動いている Iwato の画面を開きます。
 
-イメージとゲートウェイの準備の間も画面は開けます (進み具合を表示)。準備が終わると (失敗したときは理由を添えて)、コンソールがあればログインの URL をもう一度表示します。まだ使われていなければ同じ URL、期限切れなら新しい URL、もう使われていれば何も出しません。
+この準備の間も画面は開けます (進み具合を表示)。準備が終わると (失敗したときは理由を添えて)、コンソールがあればログインの URL をもう一度表示します。まだ使われていなければ同じ URL、期限切れなら新しい URL、もう使われていれば何も出しません。
 
 あとは:
 
@@ -55,7 +55,7 @@ Iwato が動いている間にもう一度起動すると (exe のダブルク�
 
 ## コンソールとログ
 
-Windows でダブルクリックして起動したときはコンソールがないので、ログを見ます。それ以外では、コンソールに出すのは、起動時の表示、ログインの URL、起動時の確認に問題があるときの 1 行の案内 (詳しくは画面)、対応が要る警告とエラー (準備の失敗、ドライバの停止、ポートの問題など) だけです。そのほか (ゲートウェイやドライバの出力、イメージのビルド、リクエスト) は設定フォルダーの `iwato.log` (10 MB で `iwato.log.1` に移す) と「設定」の「ログを見る」に出します。`.\iwato.exe serve -verbose` でコンソールにもすべて出します。
+Windows でダブルクリックして起動したときはコンソールがないので、ログを見ます。それ以外では、コンソールに出すのは、起動時の表示、ログインの URL、起動時の確認に問題があるときの 1 行の案内 (詳しくは画面)、対応が要る警告とエラー (準備の失敗、ポートの問題など) だけです。そのほかは設定フォルダーの `iwato.log` (10 MB で `iwato.log.1` に移す) と「設定」の「ログを見る」に出します。`.\iwato.exe serve -verbose` でコンソールにもすべて出します。
 
 ## Iwato の更新
 
@@ -71,6 +71,7 @@ Iwato はサンドボックスを自分で動かすようになりました。Op
 
 - ホーム、設定、ポリシーとその履歴は残ります。サンドボックスを 1 回ずつ起動してください。ホームはそのままで作り直され、ファイルの所有者がサンドボックスの新しいユーザーに変わります (大きいホームでは数分かかることがあります)。ホームの外にあったものは、「作り直す」と同じく消えます
 - プロバイダーは一覧にも付け先にも残りますが、値は OpenShell が持っていたので引き継げません。「プロバイダー」で「再接続」を押すか、値を入れ直してください。自分で足したプロファイルのものは、規則がポリシーにないので、サンドボックスを 1 回起動したあとで、外してつなぎ直してください
+- ポリシーを OpenShell にあるものと比べ、違えば取り込みます (前の版が古いと、プロバイダーの一覧も読みます)。読めないときは、何も消さずに止まって知らせます。Windows では、前の版を最後に使ったあとに PC を再起動していると起こります。前の版を起動し、準備が終わったら閉じて、すぐに新しい版を起動してください
 - 承認待ちと却下した提案は消えます
 - 一部のプログラムだけの規則は効きません。ポリシーのタブに一覧が出て、ボタンですべてのプログラムへの許可に変えられます
 - 前の版では、もうそのホームを使えません。先に試すには、別のフォルダーに置いた、`namespace` の違う `iwato.json` で新しい版を動かしてください。自分用のサンドボックスを作り、ほかのものには触りません
@@ -88,7 +89,7 @@ Windows ではトレイのメニューの「終了」で、ほかはコンソー
 
 ## macOS と Linux (試験的)
 
-macOS と Linux では、WSLc の代わりに Docker 互換のエンジンでサンドボックスを動かし、コンピュートドライバは OpenShell の Docker ドライバをそのまま使います ([ADR 0002](../../adr/0002-macos-docker-compatible-runtime.md))。Windows は WSLc のままです。
+macOS と Linux では、WSLc の代わりに Docker 互換のエンジンでサンドボックスを動かします ([ADR 0002](../../adr/0002-macos-docker-compatible-runtime.md))。Windows は WSLc のままです。
 
 実機の Mac ではまだ試していません (CI の Linux の Docker で `TestDockerE2E` を、Mac のランナーで macOS 版のテストを流しています)。動かないところがあれば知らせてください。
 
@@ -96,7 +97,7 @@ macOS と Linux では、WSLc の代わりに Docker 互換のエンジンでサ
 
 - macOS: Apple Silicon の Mac (ビルドは `darwin-arm64`)
 - Linux: x64 か Arm64 のマシン (`linux-amd64`、`linux-arm64`)
-- Docker Engine 28.0 以上の Docker 互換のエンジン (OpenShell の前提)。macOS のおすすめは Colima (無料、MIT)。Docker Desktop・OrbStack でも動きますが、商用では有料のことがあります。Linux は [Docker Engine](https://docs.docker.com/engine/install/) (rootful でも rootless でも)
+- Docker Engine 28.0 以上の Docker 互換のエンジン。macOS のおすすめは Colima (無料、MIT)。Docker Desktop・OrbStack でも動きますが、商用では有料のことがあります。エンジンが動くカーネルには Landlock と Linux 6.2 以上が必要です (Debian 12 の 6.1 や Ubuntu 22.04 の 5.15 では動きません)。Linux は [Docker Engine](https://docs.docker.com/engine/install/) (rootful でも rootless でも)
 
 Iwato は `docker` コマンドを実行するので、`DOCKER_HOST`・`DOCKER_CONTEXT`・`docker context use` でエンジンを選べます。
 
@@ -111,7 +112,7 @@ colima start --cpu 4 --memory 8
 
 サンドボックスは Colima の Linux の VM で動きます。VM に割り当てた CPU とメモリは、サンドボックスを止めても戻りません。変えるときは `colima stop` してから `colima start --cpu N --memory GiB`。
 
-Docker Desktop では、ホストネットワークを有効にし (Settings → Resources → Network → Enable host networking。OpenShell の supervisor が使います)、Enhanced Container Isolation は無効のままにします。
+Docker Desktop では、Enhanced Container Isolation でサンドボックスが動かないときは無効にします。
 
 ### Docker Engine を用意する (Linux)
 
@@ -133,10 +134,9 @@ xattr -d com.apple.quarantine iwato   # macOS のみ
 
 ### Windows との違い
 
-- ホームを残せるのは、サンドボックスの決まり ([ADR 0005](../../adr/0005-sandbox-image-convention.md)。標準イメージなど) に沿ったイメージだけです。OpenShell の Docker ドライバは作業ディレクトリやその親にボリュームを置けないので、`WORKDIR` がホームのイメージは起動できません
 - macOS では GPU は使えません (Mac の GPU をコンテナに渡す方法がありません)
-- 秘密 (公開のシークレット) は、macOS ではログインキーチェーンが持つ鍵 (項目 `iwato` / `secret-file-key`) で暗号化して保存します。Linux では設定フォルダーの暗号化しないファイル (権限 0600) です
-- `iwato.json` に `wslc` はありません。`docker` で CLI のパス (既定は `PATH` の `docker`)、`dockerSocket` でエンジンの中の API のソケットの場所 (既定は `/var/run/docker.sock`。rootful の Docker Engine と、Colima・Docker Desktop・OrbStack の VM の中はこれ。Linux の rootless Docker では CLI の `unix://` の接続先) を指定できます
+- 秘密 (プロバイダーのトークンと API キー、`iwato-netd` の暗号化したボリュームの鍵、公開のシークレット) は、macOS ではログインキーチェーンが持つ鍵 (項目 `iwato` / `secret-file-key`) で暗号化して保存します。Linux では設定フォルダーの暗号化しないファイル (権限 0600) です。ほかの人が読めるバックアップや同期に含めないでください
+- `iwato.json` に `wslc` はありません。`docker` で CLI のパス (既定は `PATH` の `docker`) を指定できます
 
 ## 次に
 
