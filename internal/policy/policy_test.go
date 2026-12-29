@@ -173,7 +173,7 @@ func TestNormalizeHostAndPathSecurity(t *testing.T) {
 			t.Errorf("CanonicalizePath(%q) = %q, %q, %v; want %q", raw, p, w, err, want)
 		}
 	}
-	for _, bad := range []string{"", "relative/path", "*", "/../x", "/a%2f..%2fb", "/v1/%5cadmin", "/v1/foo%00bar", "/v1/foo\nbar", "/a%zz", "/é"} {
+	for _, bad := range []string{"", "relative/path", "*", "/../x", "/a%2f..%2fb", "/v1/%5cadmin", "/a%3Bb", "/public/..%3b/secret", "/v1/foo%00bar", "/v1/foo\nbar", "/a%zz", "/é"} {
 		if p, _, err := CanonicalizePath(bad); err == nil {
 			t.Errorf("CanonicalizePath(%q) = %q, want an error", bad, p)
 		}
@@ -752,6 +752,9 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		e.Rules = []L7Rule{{Allow: &L7Allow{Method: "tools/call", Params: map[string]QueryMatcher{"name": {Glob: "get_*"}}}}}
 	})
 	ws := with(rest, func(e *Endpoint) { e.Protocol = "websocket" })
+	gqlDeny := with(gql, func(e *Endpoint) { e.DenyRules = []L7DenyRule{{OperationType: "query"}} })
+	mcpQuery := mcpRules(AccessUnspecified, []L7Rule{{Allow: &L7Allow{Method: "*", Query: map[string]QueryMatcher{"p": {Glob: "dev"}}}}})
+	mcpDenyQuery := mcpRules(AccessFull, nil, L7DenyRule{Method: "*", Query: map[string]QueryMatcher{"p": {Glob: "prod"}}})
 
 	get := func(path, query string) RequestInput {
 		return RequestInput{Method: "GET", RawPath: path, RawQuery: query}
@@ -772,14 +775,25 @@ func TestRulesCannotBeSidestepped(t *testing.T) {
 		{"deny path: encoded", []Endpoint{denySecret}, get("/%73ecret", ""), false},
 		{"deny path: double slash", []Endpoint{denySecret}, get("//secret", ""), false},
 		{"deny path: params", []Endpoint{denySecret}, get("/secret;x", ""), false},
+		{"deny path: a space", []Endpoint{with(rest, func(e *Endpoint) { e.DenyRules = []L7DenyRule{{Method: "*", Path: "/a b/日/**"}} })}, get("/a%20b/%e6%97%a5/x", ""), false},
+		{"deny path: escapes", []Endpoint{with(rest, func(e *Endpoint) {
+			e.DenyRules = []L7DenyRule{{Method: "*", Path: "/%73ecret%2fx"}}
+			e.AllowEncodedSlash = true
+		})}, get("/secret%2Fx", ""), false},
+		{"endpoint path: a space", []Endpoint{with(rest, func(e *Endpoint) { e.Path = "/a b/**" })}, get("/a%20b/x", ""), true},
 		{"allow * is one segment", []Endpoint{oneLevel}, get("/repos/a/b", ""), false},
 		{"REST deny covers GraphQL", []Endpoint{denyAll, gql}, get("/graphql", "query=%7Ba%7D"), false},
 		{"REST deny covers WebSocket", []Endpoint{denyAll, ws}, RequestInput{Method: "GET", RawPath: "/ws", IsWebSocketUpgrade: true}, false},
+		{"GraphQL deny covers a WebSocket's URL", []Endpoint{ws, gqlDeny}, RequestInput{Method: "GET", RawPath: "/graphql", RawQuery: "query=%7Ba%7D", IsWebSocketUpgrade: true}, false},
+		{"GraphQL deny leaves the WebSocket", []Endpoint{ws, gqlDeny}, RequestInput{Method: "GET", RawPath: "/graphql", IsWebSocketUpgrade: true}, true},
 		{"GraphQL query", []Endpoint{gql}, post("/graphql", "", `{"query":"{a}","operationName":null}`), true},
 		{"GraphQL key alias", []Endpoint{gql}, post("/graphql", "", `{"Query":"mutation{a}","query":"{a}"}`), false},
 		{"GraphQL in URL and body", []Endpoint{gql}, post("/graphql", "query=mutation%7Ba%7D", `{"query":"{a}"}`), false},
 		{"GraphQL twice in URL", []Endpoint{gql}, get("/graphql", "query=%7Ba%7D&query=%7Bb%7D"), false},
 		{"MCP tool", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a"}}`), true},
+		{"MCP allow query", []Endpoint{mcpQuery}, post("/mcp", "p=dev", call("tools/call", `{"name":"a"}`)), true},
+		{"MCP allow query: other value", []Endpoint{mcpQuery}, post("/mcp", "p=prod", call("tools/call", `{"name":"a"}`)), false},
+		{"MCP deny query: other value", []Endpoint{mcpDenyQuery}, post("/mcp", "p=dev", call("ping", "{}")), true},
 		{"MCP params alias", []Endpoint{mcp}, post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_a","Name":"delete_a"}}`), false},
 		{"named host on another port, open network", []Endpoint{readOnly}, RequestInput{Method: "GET", RawPath: "/", Port: 80}, false},
 		{"L4 rule adds nothing to an inspected host", []Endpoint{readOnly, l4}, RequestInput{Method: "PUT", RawPath: "/"}, false},
@@ -917,6 +931,15 @@ func TestPrivateDestinations(t *testing.T) {
 	if d := snap.EvaluateRequest(RequestInput{Host: "192.168.1.5", Port: 8080, Method: "GET", RawPath: "/api/x"}); !d.Allowed {
 		t.Errorf("an approval took away the owner's grant: %+v", d)
 	}
+	wide, lan := owner, owner
+	wide.Host, lan.Host, lan.AllowedIPs = "a.example", "*.example", []string{"10.0.0.0/8"}
+	snap, _ = CompileSnapshot(map[string]Rule{"r": {Binaries: anyProgram, Endpoints: []Endpoint{wide, lan}}}, SnapshotOptions{})
+	granted := snap.EvaluateRequest(RequestInput{Host: "a.example", Port: 8080, Method: "GET", RawPath: "/"}).ExplicitAllowedIPs
+	for ip, want := range map[string]bool{"93.184.216.34": true, "10.0.0.1": true, "192.168.0.1": false} {
+		if err := CheckDestinationIP(netip.MustParseAddr(ip), 8080, granted, nil); (err == nil) != want {
+			t.Errorf("a rule with allowed_ips beside one without: %s: %v", ip, err)
+		}
+	}
 	any4 := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	own := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:46464")}
 	if CheckDestinationIP(netip.MustParseAddr("0.0.0.0"), 46464, any4, own) == nil {
@@ -950,6 +973,9 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 		{"deny on a brace host", func(e *Endpoint) { e.Host, e.DenyRules = "{x,y}.example", []L7DenyRule{{Method: "PUT"}} }, true},
 		{"allow on a brace host", func(e *Endpoint) { e.Host, e.Access = "{x,y}.example", AccessFull }, false},
 		{"access beside a rule left out", func(e *Endpoint) { e.Access, e.Rules = AccessFull, []L7Rule{{Allow: &L7Allow{Command: "ls"}}} }, false},
+		{"access without a protocol", func(e *Endpoint) { e.Protocol, e.Access = "", AccessReadOnly }, true},
+		{"rules with tls: skip", func(e *Endpoint) { e.TLS, e.Rules = TLSModeSkip, []L7Rule{get} }, true},
+		{"deny path with parameters", func(e *Endpoint) { e.Access, e.DenyRules = AccessReadOnly, []L7DenyRule{{Method: "*", Path: "/a;b"}} }, true},
 		{"json-rpc", func(e *Endpoint) { e.Protocol, e.Access = "json-rpc", AccessFull }, true},
 		{"hostless", func(e *Endpoint) { e.Host, e.AllowedIPs = "", []string{"10.0.0.0/8"} }, false},
 		{"hostless with a deny", func(e *Endpoint) { e.Host, e.DenyRules = "", []L7DenyRule{{Method: "PUT"}} }, true},

@@ -157,6 +157,9 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 	if ce.path, err = CompileEndpointPath(e.Path); err != nil {
 		return ce, err
 	}
+	if (ce.protocol == ProtoNone || ce.tlsSkip) && (len(e.Rules) > 0 || e.Access != AccessUnspecified && e.Access != AccessFull) {
+		return ce, errors.New("access and rules need a protocol, and no tls: skip")
+	}
 	if ce.protocol != ProtoNone && e.Enforcement != EnforcementEnforce {
 		drop(errors.New("audit mode is not supported: the rules are enforced"))
 	}
@@ -287,7 +290,7 @@ func compileRule(a L7Allow, proto InspectProtocol) (compiledRule, error) {
 	}
 	cr.path = PathMatcher{matchAll: true}
 	if a.Path != "" {
-		if cr.path, err = CompileRuleGlob(a.Path, '/'); err != nil {
+		if cr.path, err = compileRulePath(a.Path); err != nil {
 			return cr, err
 		}
 	}

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -107,7 +108,7 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 				dec.TerminateTLS = true
 			}
 			if !ce.denyOnly {
-				dec.ExplicitAllowedIPs = append(dec.ExplicitAllowedIPs, ce.explicitAllowedIPs...)
+				dec.ExplicitAllowedIPs = append(dec.ExplicitAllowedIPs, ce.grantedIPs()...)
 			}
 		}
 		if isIP {
@@ -266,7 +267,7 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 			reason = why
 			continue
 		}
-		allowedIPs = append(allowedIPs, ce.explicitAllowedIPs...)
+		allowedIPs = append(allowedIPs, ce.grantedIPs()...)
 		switch {
 		case chosen == nil || ce.specificity > chosen.specificity:
 			chosen, conflict = ce, false
@@ -350,6 +351,15 @@ func (s *Snapshot) VerifyDestinationIPs(port uint16, explicitAllowed []netip.Pre
 	return out, nil
 }
 
+// grantedIPs: next to other endpoints' addresses, one without any of its own
+// still takes the public ones (publicIPs).
+func (ce *compiledEndpoint) grantedIPs() []netip.Prefix {
+	if len(ce.explicitAllowedIPs) == 0 {
+		return []netip.Prefix{publicIPs}
+	}
+	return ce.explicitAllowedIPs
+}
+
 // request is a RequestInput as the rules read it.
 type request struct {
 	RequestInput
@@ -366,11 +376,14 @@ func (ce *compiledEndpoint) deniesRequest(req request) string {
 	if ce.blocked {
 		return "unsupported_rule"
 	}
-	if len(ce.denies) == 0 || req.isWS() && ce.inspectsBody() || !req.isWS() && ce.protocol == ProtoWebSocket {
+	if len(ce.denies) == 0 || req.IsWebSocketFrame && ce.inspectsBody() || !req.isWS() && ce.protocol == ProtoWebSocket {
 		return ""
 	}
 	switch {
 	case ce.protocol == ProtoGraphQL && req.Method != "HEAD" && req.Method != "OPTIONS":
+		if req.IsWebSocketUpgrade && req.queryErr == nil && !slices.ContainsFunc(slices.Collect(maps.Keys(req.query)), func(k string) bool { return strings.EqualFold(k, "query") }) {
+			return "" // its operations are in the messages
+		}
 		ops, err := ce.graphQL(req)
 		if err != nil {
 			return err.Error()
@@ -394,7 +407,7 @@ func (ce *compiledEndpoint) deniesRequest(req request) string {
 				continue
 			}
 			// "*" also covers what carries no call: the event stream, a session's end.
-			if r.method == "*" || slices.ContainsFunc(calls, r.matchesCall) {
+			if (r.method == "*" || slices.ContainsFunc(calls, r.matchesCall)) && r.matchesQuery(req, true) {
 				return "explicit_deny"
 			}
 		}
@@ -492,7 +505,7 @@ func (ce *compiledEndpoint) refusesMCP(req request) string {
 		}
 		if !slices.ContainsFunc(ce.allows, func(r compiledRule) bool {
 			// A server's own methods are allowed only by name.
-			return r.path.Match(req.path) && r.matchesCall(c) && (r.method != "*" || core || c.method == mcpToolCall)
+			return r.path.Match(req.path) && r.matchesQuery(req, false) && r.matchesCall(c) && (r.method != "*" || core || c.method == mcpToolCall)
 		}) {
 			return "mcp_call_denied: " + c.method
 		}
@@ -518,16 +531,17 @@ func (r compiledRule) matchesCall(c mcpCall) bool {
 	return (r.method == "*" || r.method == c.method) && (r.tools == nil || matchAny(r.tools, c.tool))
 }
 
-// matchesHTTP: for an allow every value of a query key must match; for a deny
-// one is enough, as is a query that does not parse.
 func (r compiledRule) matchesHTTP(req request, deny bool) bool {
 	// HEAD is GET without the response body, for allows and denies alike.
 	if r.method != "*" && r.method != req.Method && !(req.Method == "HEAD" && r.method == "GET") {
 		return false
 	}
-	if !r.path.Match(req.path) {
-		return false
-	}
+	return r.path.Match(req.path) && r.matchesQuery(req, deny)
+}
+
+// matchesQuery: for an allow every value of a query key must match; for a deny
+// one is enough, as is a query that does not parse.
+func (r compiledRule) matchesQuery(req request, deny bool) bool {
 	if len(r.query) > 0 && req.queryErr != nil {
 		return deny
 	}
