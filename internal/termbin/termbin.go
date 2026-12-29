@@ -1,6 +1,7 @@
 // Package termbin carries iwato-init and iwato-netd (ADR 0052), built for
 // Linux on this exe's architecture. scripts/build-exe.sh puts them in bin/ for
-// the exe's build (go build -overlay), compressed with gzip. Without them (go
+// the exe's build (go build -overlay), compressed with gzip, and iwato-init for
+// amd64 for the rented machines (ADR 0053). Without them (go
 // test, a plain go build) they are nil.
 package termbin
 
@@ -17,6 +18,16 @@ var files embed.FS
 
 func Init() []byte { return binary("iwato-init") }
 func Netd() []byte { return binary("iwato-netd") }
+
+// WorkerInit is iwato-init for the rented machines (amd64), still compressed.
+func WorkerInit() []byte {
+	name := "iwato-init"
+	if runtime.GOARCH != "amd64" {
+		name = "iwato-init-amd64"
+	}
+	z, _ := files.ReadFile("bin/" + name + ".gz")
+	return z
+}
 
 // binary is nil when this build has none for its architecture.
 func binary(name string) []byte {

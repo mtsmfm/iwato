@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,12 +28,14 @@ import (
 // lists.
 type workers struct {
 	path    string // "": only in memory
-	image   string // the workers' image
+	init    []byte // iwato-init for the machines, gzip; nil: nothing is rented
 	runtime workersRuntime
 	source  func(name, key string) rent.Source
+	send    func(ctx context.Context, to netip.AddrPort, init []byte) error
 
 	mu   sync.Mutex
 	last *workersKept
+	sent map[string]bool // the rentals that got iwato-init, or are getting it
 
 	// step's:
 	taken  map[string]bool // the requests at the desk that were taken
@@ -56,7 +59,6 @@ type workersKept struct {
 
 const (
 	workerPort = 7000
-	workerUser = "10001"
 
 	deskEvery    = 3 * time.Second
 	compareEvery = 30 * time.Second
@@ -72,8 +74,8 @@ const (
 	rentTries = 3
 )
 
-func newWorkers(dir string, rt workersRuntime, image string) *workers {
-	w := &workers{runtime: rt, image: image, source: func(name, key string) rent.Source {
+func newWorkers(dir string, rt workersRuntime, init []byte) *workers {
+	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, source: func(name, key string) rent.Source {
 		switch name {
 		case "runpod":
 			return rent.NewRunPod(key)
@@ -165,7 +167,7 @@ func (w *workers) tell(s *netd.SandboxState) error {
 	if !ok && len(rentals) == 0 {
 		return nil
 	}
-	s.WorkerView = &netd.WorkerView{Left: max(k.Book.Left(s.ID), 0).String(), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Workers: []netd.WorkerShown{}}
+	s.WorkerView = &netd.WorkerView{Left: max(k.Book.Left(s.ID), 0).String(), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Images: shownImages(), Workers: []netd.WorkerShown{}}
 	for _, r := range rentals {
 		s.WorkerView.Workers = append(s.WorkerView.Workers, *shown(r))
 		if r.Address.IsValid() && !r.Ending {
@@ -183,7 +185,7 @@ func shown(r rent.Rental) *netd.WorkerShown {
 		state = netd.WorkerReady
 	}
 	o := r.Offer
-	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
+	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, Image: r.Image, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
 		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String()}
 }
 
@@ -402,8 +404,12 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	if err != nil {
 		return rent.Rental{}, err
 	}
-	if len(k.Keys) == 0 || w.image == "" {
+	if len(k.Keys) == 0 || w.init == nil {
 		return rent.Rental{}, &workerRefusal{"no_source", "the owner has not set up a place to rent from in Iwato's settings"}
+	}
+	image, err := imageFor(wish.Image, wish.Need)
+	if err != nil {
+		return rent.Rental{}, err
 	}
 	offers, err := w.offers(ctx, k, wish.Need)
 	if err != nil {
@@ -411,7 +417,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	}
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
 	for _, o := range offers[:min(len(offers), rentTries)] {
-		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Since: time.Now().UTC()}
+		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
 		var config worker.Config
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {
 			return r, err
@@ -422,8 +428,8 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		}); err != nil {
 			return r, err // the next is not cheaper
 		}
-		machine, err := w.source(o.source, k.Keys[o.source]).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: w.image,
-			Args: []string{"worker", "-uid", workerUser, "-gid", workerUser}, Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
+		machine, err := w.source(o.source, k.Keys[o.source]).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
+			Args: worker.Boot(workerPort, w.init), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
 		if errors.As(err, &no) {
 			log.Printf("workers: %s: %v", o.source, err)
@@ -444,6 +450,24 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		})
 	}
 	return rent.Rental{}, refusal
+}
+
+// start gives a rental's machine its iwato-init, unless that is under way. The
+// next comparison tries again.
+func (w *workers) start(ctx context.Context, id string, to netip.AddrPort) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sent[id] {
+		return
+	}
+	w.sent[id] = true
+	go func() {
+		if w.send(ctx, to, w.init) != nil { // most often the machine is still preparing
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			delete(w.sent, id)
+		}
+	}()
 }
 
 // compare brings the book and the providers' lists together: it learns the
@@ -512,6 +536,8 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			}
 			if end {
 				failed = append(failed, s.End(ctx, m.ID))
+			} else if m.Address.IsValid() && !r.Seen {
+				w.start(ctx, id, m.Address)
 			}
 		}
 	}

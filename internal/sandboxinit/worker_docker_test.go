@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestDockerWorker(t *testing.T) {
 		}
 		return out
 	}
-	const image = "python:3.12-slim"
+	const image = "ubuntu:24.04"
 	must("pull", "-q", image)
 	host := must("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
 
@@ -93,6 +94,13 @@ func TestDockerWorker(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	if out, err := exec.Command("gzip", "-n", filepath.Join(dir, "iwato-init")).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	init, err := os.ReadFile(filepath.Join(dir, "iwato-init.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	script, err := os.ReadFile("testdata/escape.py")
 	if err != nil {
 		t.Fatal(err)
@@ -109,8 +117,18 @@ func TestDockerWorker(t *testing.T) {
 		}
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 	})
-	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
+	must(append([]string{"run", "-d", "--name", name, "-e", WorkerConfig + "=" + config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir + ":/w:ro", image}, wk.Boot(7000, init)...)...)
 	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
+
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(time.Second) { // it installs the tools first
+		err := wk.Send(t.Context(), netip.MustParseAddrPort(address+":7000"), init)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
 
 	tunnel := func(o wk.Owner) (*mux.Session, error) {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(address, "7000"), 2*time.Second)

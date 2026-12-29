@@ -41,6 +41,7 @@ type Rental struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
 	Offer  Offer  `json:"offer"`
+	Image  string `json:"image"` // its name for the agents
 	// Machine is the provider's id, "" while it is not known whether the
 	// machine was made.
 	Machine string         `json:"machine,omitempty"`

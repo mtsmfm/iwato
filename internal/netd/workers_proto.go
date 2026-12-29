@@ -22,7 +22,14 @@ type WorkerView struct {
 	Left       string        `json:"budget_left"`
 	MostAtOnce int           `json:"most_workers"`
 	MostHours  float64       `json:"most_hours"`
+	Images     []WorkerImage `json:"images"`
 	Workers    []WorkerShown `json:"workers"`
+}
+
+// WorkerImage is what a worker can start with.
+type WorkerImage struct {
+	Name string `json:"name"`
+	Has  string `json:"has"`
 }
 
 const (
@@ -36,6 +43,7 @@ type WorkerShown struct {
 	Name          string    `json:"name"`
 	Host          string    `json:"host"` // for ssh
 	State         string    `json:"state"`
+	Image         string    `json:"image"`
 	CPUs          int       `json:"cpus,omitempty"`
 	MemoryGiB     int       `json:"memory_gib,omitempty"`
 	DiskGiB       int       `json:"disk_gib,omitempty"`
@@ -56,6 +64,7 @@ const (
 // WorkerWish is what an agent asks to rent.
 type WorkerWish struct {
 	rent.Need
+	Image  string  `json:"image,omitempty"` // a WorkerImage's name
 	Hours  float64 `json:"hours"`
 	Reason string  `json:"reason"`
 }

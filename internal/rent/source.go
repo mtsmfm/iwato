@@ -29,6 +29,11 @@ type Need struct {
 	Interruptible bool `json:"interruptible,omitempty"`
 }
 
+// MinCUDA is what a GPU machine's driver must support: the workers' images have it.
+const MinCUDA = "12.8"
+
+func (n Need) WantsGPU() bool { return n.GPUs > 0 || n.GPUMemory > 0 || n.GPUModel != "" }
+
 // Offer is a machine that can be rented.
 type Offer struct {
 	ID            string `json:"id"`   // the source's
@@ -48,7 +53,7 @@ type Order struct {
 	Tag   string // the rental's id
 	Offer Offer
 	Image string
-	Args  []string // to the image's entrypoint
+	Args  []string // the command: the images have no entrypoint
 	Env   map[string]string
 	Port  uint16    // the TCP port to publish
 	Lease time.Time // when the machine ends unless Keep moves it on, where the source can

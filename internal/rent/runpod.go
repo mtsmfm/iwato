@@ -106,7 +106,7 @@ func (p *RunPod) Rent(ctx context.Context, o Order) (string, error) {
 		q["cpu"] = map[string]any{"id": id, "vcpuCount": o.Offer.CPUs}
 	} else {
 		q["cloud"] = cloud
-		q["gpu"] = map[string]any{"id": id, "count": o.Offer.GPUs, "minRamPerGpu": each(o.Offer.MemoryGiB, o.Offer.GPUs), "minVcpuCountPerGpu": each(o.Offer.CPUs, o.Offer.GPUs)}
+		q["gpu"] = map[string]any{"id": id, "count": o.Offer.GPUs, "minCudaVersion": MinCUDA, "minRamPerGpu": each(o.Offer.MemoryGiB, o.Offer.GPUs), "minVcpuCountPerGpu": each(o.Offer.CPUs, o.Offer.GPUs)}
 	}
 	var pod struct{ ID string }
 	// The same key makes no second pod for a day.

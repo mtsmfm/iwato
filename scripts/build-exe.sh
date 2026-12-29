@@ -78,8 +78,15 @@ build() {
   bin=$PWD/internal/termbin/bin
   mkdir "$tmp/$1" &&
     CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/$1/" ./cmd/iwato-init ./cmd/iwato-netd &&
-    gzip -9n "$tmp/$1/iwato-init" "$tmp/$1/iwato-netd" &&
-    printf '{"Replace":{"%s":"%s","%s":"%s"%s}}\n' "$bin/iwato-init.gz" "$tmp/$1/iwato-init.gz" "$bin/iwato-netd.gz" "$tmp/$1/iwato-netd.gz" "$page" >"$tmp/overlay-$1.json" &&
+    gzip -9n "$tmp/$1/iwato-init" "$tmp/$1/iwato-netd" || return
+  # The rented machines are amd64.
+  worker=""
+  if [ "$a" != amd64 ]; then
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/$1/iwato-init-amd64" ./cmd/iwato-init &&
+      gzip -9n "$tmp/$1/iwato-init-amd64" || return
+    worker=",\"$bin/iwato-init-amd64.gz\":\"$tmp/$1/iwato-init-amd64.gz\""
+  fi
+  printf '{"Replace":{"%s":"%s","%s":"%s"%s%s}}\n' "$bin/iwato-init.gz" "$tmp/$1/iwato-init.gz" "$bin/iwato-netd.gz" "$tmp/$1/iwato-netd.gz" "$worker" "$page" >"$tmp/overlay-$1.json" &&
     CGO_ENABLED=0 GOOS=$os GOARCH=$a go build -overlay "$tmp/overlay-$1.json" -buildvcs=false -trimpath -ldflags="-s -w $gui -X main.buildCommit=$commit -X main.buildTime=$built $release $images" -o "$out" .
 }
 targets="windows-amd64 windows-arm64 darwin-arm64 linux-amd64 linux-arm64"

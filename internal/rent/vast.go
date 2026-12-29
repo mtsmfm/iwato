@@ -2,6 +2,7 @@ package rent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,7 +41,8 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	if n.Interruptible {
 		q["type"] = "bid"
 	}
-	if n.GPUs > 0 || n.GPUMemory > 0 || n.GPUModel != "" {
+	if n.WantsGPU() {
+		q["cuda_max_good"] = is("gte", json.Number(MinCUDA))
 		q["num_gpus"], q["gpu_ram"] = is("eq", max(n.GPUs, 1)), is("gte", n.GPUMemory*1000) // sold as 24 GB: 24564 MB
 	}
 	var l struct {

@@ -31,7 +31,7 @@ func NewNative(e *Engine, configDir string, list func() []Sandbox, forbidden fun
 		e: e, dir: dir, store: &policyStore{dir: filepath.Join(configDir, "policies")}, rec: newRecords(dir), sandboxes: list, forbidden: forbidden,
 		timezone: e.config.Timezone, ready: make(chan struct{}),
 	}
-	n.workers = newWorkers(dir, nativeWorkers{n}, "") // no image yet: nothing is rented
+	n.workers = newWorkers(dir, nativeWorkers{n}, termbin.WorkerInit())
 	return n
 }
 
