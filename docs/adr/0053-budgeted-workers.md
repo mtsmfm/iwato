@@ -34,10 +34,10 @@ The agent, its conversation, the credentials and the home stay in the sandbox. I
 
 ### Network
 
-- The agent's programs run as an ordinary user under a small root program of Iwato's, which holds the limits. The agent cannot become root, so it cannot change them. `iwato-netd` runs beside it when the level allows downloads.
+- The agent's programs run as an ordinary user, with limits that everything they start inherits and nothing takes off. Iwato's own program there runs as another user, without root's rights either: its port is public. `iwato-netd` runs beside it when the level allows downloads.
 - The cheap offers (RunPod's pods, most of Vast.ai's) are containers, connected to the internet from the start and without the rights to make a network namespace. Two kinds of isolation, chosen by what the machine allows, with the same result:
   1. **No network** (`--network none`), where Iwato can start containers: the owner's machines and VMs.
-  2. **Sockets bound to loopback**, inside a rented container: a seccomp filter hands every creation of an IPv4 or IPv6 socket to the root program, which makes a TCP one, binds it to the device `lo` and puts it in the program's place (`SECCOMP_IOCTL_NOTIF_ADDFD`). The kernel refuses to take the binding off without `CAP_NET_RAW`. Only the numbers given to `socket` are looked at, never the program's memory, so there is no race, and connecting, polling and options work as usual. UDP is refused: `IP_PKTINFO` gets around the binding. So are the other families but Unix sockets, io_uring and other ABIs.
+  2. **Sockets bound to loopback**, inside a rented container: a seccomp filter hands every creation of an IPv4 or IPv6 socket to Iwato's program, which makes a TCP one, binds it to the device `lo` and puts it in the program's place (`SECCOMP_IOCTL_NOTIF_ADDFD`). The kernel refuses to take the binding off without `CAP_NET_RAW`. Only the numbers given to `socket` are looked at, never the program's memory, so there is no race, and connecting, polling and options work as usual. UDP is refused: `IP_PKTINFO` gets around the binding. So are the other families but Unix sockets, io_uring and other ABIs.
 - Tried in Docker's default container on Linux 6.8 and 7.0 with a capture outside: no packet of the program's left it, and nothing outside reached its servers. Each rented container is tested the same way before it is used; one that fails is returned, and a weaker way is never taken.
 - Levels:
   1. **None** (default): only the connection to its sandbox.
@@ -49,6 +49,10 @@ The agent, its conversation, the credentials and the home stay in the sandbox. I
 
 - A worker has a name, `worker-1.iwato.internal`. `ssh`, `scp` and `rsync` to it work without a key in the sandbox and without a rule. SSH to the internet stays closed.
 - **`iwato-netd` relays the connection**: the sandbox's `iwato-netd` recognises the name and sends the bytes through an encrypted, mutually authenticated tunnel to Iwato's program on the worker, which hands them to an SSH server that runs as the agent's user (`internal/termd`). Only the sandbox that rented the worker can open it, and the agent does not see the machine's address.
+- The owner's `iwato-netd` opens the tunnel: one TCP connection to the address and port the provider publishes, TLS with a key on each side made for this rental, and every SSH connection inside it (`internal/mux`). Nothing is opened on the owner's side, and a scan of the port meets TLS that wants the owner's key, not SSH. A machine without a public TCP port is not rented.
+- The worker's key goes through the provider's API, so the provider and the operator can read it: they can read the worker anyway, and the key is of no use for another one. The agent's programs do not get it.
+- When the tunnel breaks it is opened again, but its SSH connections end: long work runs under `tmux` or `nohup`.
+- Not chosen: the worker as a node of the owner's tailnet (a rented machine would be in the owner's network).
 - The relay does not depend on `iwato.exe`: connections go on while it is closed. It neither inspects nor records what goes through.
 - Files are copied by the agent, in both directions. This replaces ADR 0052's manifests and quarantined output directories. Results land in the sandbox, which is already the boundary for code that is not trusted.
 - When a spot instance is taken away, Iwato may rent another under the same name within the budget. Its files are gone: saving progress is the agent's work, and the agent is told that the worker is new.
@@ -56,7 +60,7 @@ The agent, its conversation, the credentials and the home stay in the sandbox. I
 ### Return
 
 - A worker is returned when the agent says so, when it is idle, at the end of the rental, or when its sandbox is deleted.
-- The machine also ends without Iwato, at the end of the rental or 30 minutes after it last heard from the owner's `iwato-netd` (not `iwato.exe`; the owner can choose the end of the rental only, for a machine that sleeps), in the way its source has: a stop time at the provider that is moved on (RunPod's `stopAt`), a key that can only delete that machine (Vast.ai's per-instance key, held by the root program), or a shutdown that deletes (EC2). A stopped machine whose disk is still billed is deleted at the next start of Iwato. A source without such a way is not supported.
+- The machine also ends without Iwato, at the end of the rental or 30 minutes after it last heard from the owner's `iwato-netd` (not `iwato.exe`; the owner can choose the end of the rental only, for a machine that sleeps), in the way its source has: a stop time at the provider that is moved on (RunPod's `stopAt`), a key that can only delete that machine (Vast.ai's per-instance key, never given to the agent's programs), or a shutdown that deletes (EC2). A stopped machine whose disk is still billed is deleted at the next start of Iwato. A source without such a way is not supported.
 - At start Iwato compares its records with the provider's list, by tag, and returns what is left over.
 
 ### Order

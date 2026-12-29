@@ -1,0 +1,61 @@
+package worker
+
+import (
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"iwato/internal/mux"
+)
+
+func TestTunnelKnowsItsPeer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	owner, config, err := Pair(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = config.Serve(ln, func(rw io.ReadWriteCloser) {
+			_ = mux.Serve(rw, func(st *mux.Stream) { _, _ = io.Copy(st, st); _ = st.CloseWrite() })
+		})
+	}()
+	echo := func(o Owner) (string, error) {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := o.Client(t.Context(), c)
+		if err != nil {
+			return "", err
+		}
+		defer s.Close()
+		st, err := s.Open()
+		if err != nil {
+			return "", err
+		}
+		_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _ = st.Write([]byte("hi"))
+		_ = st.CloseWrite()
+		b, err := io.ReadAll(st)
+		return string(b), err
+	}
+	if got, err := echo(owner); got != "hi" || err != nil {
+		t.Fatalf("%q %v", got, err)
+	}
+	other, _, err := Pair(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker refuses another rental's owner, and the owner another worker.
+	if got, err := echo(Owner{Key: other.Key, Worker: owner.Worker}); err == nil {
+		t.Errorf("a stranger was served: %q", got)
+	}
+	if got, err := echo(Owner{Key: owner.Key, Worker: other.Worker}); err == nil {
+		t.Errorf("another worker was believed: %q", got)
+	}
+}

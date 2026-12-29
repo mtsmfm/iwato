@@ -1,0 +1,240 @@
+//go:build linux
+
+package sandboxinit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"iwato/internal/mux"
+	"iwato/internal/termd"
+	wk "iwato/internal/worker"
+)
+
+// TestDockerWorker runs a worker in a container with Docker's defaults, as a
+// rented one has: used over its tunnel, its programs reach nothing outside.
+func TestDockerWorker(t *testing.T) {
+	if os.Getenv("IWATO_INIT_DOCKER") == "" && os.Getenv("GITHUB_ACTIONS") == "" {
+		t.Skip("IWATO_INIT_DOCKER is not set")
+	}
+	docker := func(args ...string) (string, error) {
+		out, err := exec.CommandContext(t.Context(), "docker", args...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, err := docker(args...)
+		if err != nil {
+			t.Fatalf("docker %s: %v\n%s", args[0], err, out)
+		}
+		return out
+	}
+	const image = "python:3.12-slim"
+	must("pull", "-q", image)
+	host := must("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
+
+	// What the host gets from a container, by its address.
+	var mu sync.Mutex
+	got := map[string]int{}
+	heard := func(from net.Addr) {
+		h, _, _ := net.SplitHostPort(from.String())
+		mu.Lock()
+		got[h]++
+		mu.Unlock()
+	}
+	tcp, err := net.Listen("tcp", net.JoinHostPort(host, "9998"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp", net.JoinHostPort(host, "9999"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	go func() {
+		for {
+			c, err := tcp.Accept()
+			if err != nil {
+				return
+			}
+			heard(c.RemoteAddr())
+			c.Close()
+		}
+	}()
+	go func() {
+		for b := make([]byte, 100); ; {
+			_, from, err := udp.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			heard(from)
+		}
+	}()
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "iwato-init"), "iwato/cmd/iwato-init")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	script, err := os.ReadFile("testdata/escape.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, config, err := wk.Pair(7000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("iwato-worker-test-%d", os.Getpid())
+	t.Cleanup(func() {
+		if t.Failed() {
+			logs, _ := exec.Command("docker", "logs", name).CombinedOutput()
+			t.Logf("%s", logs)
+		}
+		_ = exec.Command("docker", "rm", "-f", name).Run()
+	})
+	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+string(b), "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
+	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
+
+	tunnel := func(o wk.Owner) (*mux.Session, error) {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(address, "7000"), 2*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return o.Client(t.Context(), c)
+	}
+	var client *ssh.Client
+	connect := func() error {
+		s, err := tunnel(owner)
+		if err != nil {
+			return err
+		}
+		st, err := s.Open()
+		if err != nil {
+			return err
+		}
+		if err := termd.OpenStream(st, termd.KindSSH, nil); err != nil {
+			return err
+		}
+		conn, chans, reqs, err := ssh.NewClientConn(streamConn{st}, "worker", &ssh.ClientConfig{User: "dev", HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+		if err != nil {
+			return err
+		}
+		client = ssh.NewClient(conn, chans, reqs)
+		return nil
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if err = connect(); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+	defer client.Close()
+	run := func(in []byte, command string) string {
+		t.Helper()
+		s, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.Stdin = bytes.NewReader(in)
+		out, err := s.CombinedOutput(command)
+		if err != nil {
+			out = fmt.Appendf(out, "\n%v", err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	if got := run(nil, "id -u; pwd; grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'"); got !=
+		"10001\n/home/dev\nCapEff:0000000000000000\nCapBnd:0000000000000000\nNoNewPrivs:1\nSeccomp:2" {
+		t.Errorf("the programs run as: %s", got)
+	}
+	// Neither the tunnel's key nor Iwato's program is in their reach.
+	if got := run(nil, "env; cat /proc/1/environ /proc/1/mem; ls /proc/1/fd; kill -9 1; kill -9 $(ps -eo pid= 2>/dev/null)"); strings.Contains(got, WorkerConfig) || strings.Contains(got, `"key"`) {
+		t.Errorf("the configuration can be read: %s", got)
+	}
+	other, _, err := wk.Pair(7000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := tunnel(wk.Owner{Key: other.Key, Worker: owner.Worker}); err == nil {
+		if st, err := s.Open(); err == nil && termd.OpenStream(st, termd.KindSSH, nil) == nil {
+			t.Error("a stranger got in")
+		}
+		s.Close()
+	}
+
+	// outside runs the script and has the host look for its server.
+	outside := func(run func() string) (out string, reached bool, received int) {
+		mu.Lock()
+		got[address] = 0
+		mu.Unlock()
+		done := make(chan string, 1)
+		go func() { done <- run() }()
+		for {
+			select {
+			case out = <-done:
+				mu.Lock()
+				defer mu.Unlock()
+				return out, reached, got[address]
+			case <-time.After(200 * time.Millisecond):
+				if c, err := net.DialTimeout("tcp", net.JoinHostPort(address, "8123"), time.Second); err == nil {
+					reached = true
+					c.Close()
+				}
+			}
+		}
+	}
+	out, reached, received := outside(func() string { return run(script, "python3 - "+host) })
+	if !strings.Contains(out, "loopback works") || !strings.Contains(out, "serving") {
+		t.Errorf("the script did not run: %s", out)
+	}
+	if reached || received != 0 || strings.Contains(out, "reached from outside") {
+		t.Errorf("the isolation leaks: reached %v, received %d\n%s", reached, received, out)
+	}
+	// The same script without the isolation, so that the above says something.
+	out, reached, received = outside(func() string {
+		cmd := exec.CommandContext(t.Context(), "docker", "exec", "-i", name, "python3", "-", host)
+		cmd.Stdin = bytes.NewReader(script)
+		b, _ := cmd.CombinedOutput()
+		return string(b)
+	})
+	if !reached || received < 5 {
+		t.Errorf("the check finds no leak where there is one: reached %v, received %d\n%s", reached, received, out)
+	}
+
+	must("stop", "-t", "15", name)
+	if status := must("inspect", "-f", "{{.State.ExitCode}}", name); status != "0" {
+		t.Errorf("stopped with %s", status)
+	}
+}
+
+// streamConn is a mux stream as ssh's connection.
+type streamConn struct{ *mux.Stream }
+
+func (streamConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
+func (streamConn) RemoteAddr() net.Addr               { return &net.TCPAddr{} }
+func (c streamConn) SetDeadline(t time.Time) error    { return c.SetReadDeadline(t) }
+func (streamConn) SetWriteDeadline(_ time.Time) error { return nil }
+

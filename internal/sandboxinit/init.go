@@ -12,6 +12,7 @@
 //	bridge                BridgeID: an exec of Iwato's, to termd's socket
 //	limits                BridgeID: an exec of Iwato's, changes the workload's
 //	                      CPU and memory limits (limits.go)
+//	worker                boot of a rented worker (worker.go, ADR 0053)
 //
 // Nothing of the image runs before the limits are in place.
 package sandboxinit
@@ -62,7 +63,7 @@ const relayFiles = 100
 // Main runs one command of iwato-init.
 func Main(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: iwato-init boot|bridge|limits|install|collect|adopt")
+		return errors.New("usage: iwato-init boot|worker|bridge|limits|install|collect|adopt")
 	}
 	switch cmd, args := args[0], args[1:]; cmd {
 	case "boot":
@@ -75,6 +76,12 @@ func Main(args []string) error {
 		return relay(args)
 	case "bridge":
 		return bridge(args)
+	case "worker":
+		return worker(args)
+	case "worker-box":
+		return workerBox(args)
+	case "worker-serve":
+		return workerServe(args)
 	case "limits":
 		return limits(args)
 	case "sftp":
@@ -124,6 +131,8 @@ type options struct {
 	shell    string
 	network  bool
 	child    int
+	guarded  bool     // a worker's (guard.go)
+	outside  pathList // checkGuarded's
 }
 
 func parse(cmd string, args []string) (options, error) {
@@ -137,6 +146,8 @@ func parse(cmd string, args []string) (options, error) {
 	f.StringVar(&o.shell, "shell", "", "(from boot)")
 	f.BoolVar(&o.network, "network", false, "(from boot)")
 	f.IntVar(&o.child, "child", 0, "(from boot)")
+	f.BoolVar(&o.guarded, "guarded", false, "(from worker)")
+	f.Var(&o.outside, "outside", "(from worker)")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -156,8 +167,14 @@ func (o options) args(cmd string) []string {
 	if o.network {
 		a = append(a, "-network")
 	}
+	if o.guarded {
+		a = append(a, "-guarded")
+	}
 	for _, p := range o.writable {
 		a = append(a, "-writable", p)
+	}
+	for _, p := range o.outside {
+		a = append(a, "-outside", p)
 	}
 	return a
 }
@@ -449,6 +466,11 @@ func serveTermd(args []string) error {
 	unix.CloseOnExec(4)
 	if err := errors.Join(CheckSelf(o.id.UID, o.id.GID, true), checkBounding()); err != nil {
 		return err
+	}
+	if o.guarded {
+		if err := checkGuarded(o.outside); err != nil {
+			return err
+		}
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
