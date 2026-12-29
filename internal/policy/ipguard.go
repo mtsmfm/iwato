@@ -124,6 +124,9 @@ func ParseAllowedPrefixes(cidrs []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// publicIPs stands for every public address in a list of allowed ones.
+var publicIPs = netip.Prefix{}
+
 // CheckDestinationIP enforces Stage 6 (post-DNS IP guard):
 //   - Any IP:port matching forbiddenEndpoints (e.g., Iwato's own admin/ingress
 //     port on loopback, tailnet, or LAN) is unconditionally rejected.
@@ -141,7 +144,7 @@ func CheckDestinationIP(ip netip.Addr, port uint16, explicitAllowed []netip.Pref
 	}
 	if len(explicitAllowed) > 0 {
 		for _, p := range explicitAllowed {
-			if p.Contains(canon) {
+			if p.Contains(canon) || p == publicIPs && IsPublicEgressIP(canon) {
 				return nil
 			}
 		}

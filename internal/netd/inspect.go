@@ -141,7 +141,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ws := httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") && httpguts.HeaderValuesContainsToken(r.Header["Upgrade"], "websocket")
+	ws := httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") && len(r.Header["Upgrade"]) == 1 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Method == http.MethodGet
 	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws}
 	p := i.s.policy(i.box)
 	if p == nil || r.Method == http.MethodConnect {
@@ -258,6 +258,13 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}}
 				return nil
 			}
+			if ws && res.StatusCode < 400 { // the server took it as a plain request
+				in := in
+				in.IsWebSocketUpgrade = false
+				if p := i.s.policy(i.box); p == nil || !p.EvaluateRequest(in).Allowed {
+					return denied("websocket_not_upgraded")
+				}
+			}
 			last(res.Header)
 			return nil
 		},
@@ -310,7 +317,9 @@ func (i *inspection) upstream(p *policy.Snapshot, d policy.RequestDecision) http
 	t := i.upstreams[key]
 	if t == nil {
 		t = &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: i.s.roots}, ForceAttemptHTTP2: true, DisableCompression: true, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: dialWait,
+			TLSClientConfig: &tls.Config{RootCAs: i.s.roots}, ForceAttemptHTTP2: true,
+			HTTP2:              &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second}, // a connection that died unnoticed, as in a sleep
+			DisableCompression: true, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: dialWait,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var to reached
 				var err error
