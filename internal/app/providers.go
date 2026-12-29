@@ -646,8 +646,13 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	attach := parts[2] == "attach"
-	state := s.rt.Status(ctx, sb).State
-	running := state == "running"
+	running := s.rt.Status(ctx, sb).State == "running"
+	// A policy can be there before the sandbox is made, from an earlier version.
+	stored, err := s.hasPolicy(ctx, sb)
+	if err != nil {
+		failErr(w, 500, err)
+		return
+	}
 	var applied bool
 	var receipt string
 	if attach {
@@ -694,7 +699,7 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 		applied, receipt, err = rt.AttachProvider(ctx, sb.Name, body.Provider)
 		// Attached already, it gets its rules again when none is left (a
 		// detach that took them out but failed to detach).
-		if err == nil && applied && len(initial) > 0 {
+		if err == nil && (applied || stored) && len(initial) > 0 {
 			if perr := s.addProviderRules(ctx, sb, body.Provider, initial); perr != nil {
 				// Without its rules the provider would be attached but
 				// reach nothing: taken off again (unless it was before).
@@ -718,7 +723,7 @@ func (s *Server) handleSandboxProviders(w http.ResponseWriter, r *http.Request, 
 		}
 	} else {
 		// OpenShell refuses detaching a provider the policy binds.
-		if state != "not-created" {
+		if stored {
 			if perr := s.removeProviderRules(ctx, sb, body.Provider); perr != nil {
 				s.failGateway(ctx, w, sb, perr)
 				return
@@ -1020,6 +1025,16 @@ func (s *Server) addProviderRules(ctx context.Context, sb Sandbox, provider stri
 	}
 	s.recordPolicyChange(sb.Name, change)
 	return nil
+}
+
+// hasPolicy: without one, the sandbox's first start makes it.
+func (s *Server) hasPolicy(ctx context.Context, sb Sandbox) (bool, error) {
+	rt, ok := s.rt.(policyRulesRuntime)
+	if !ok {
+		return false, nil
+	}
+	rules, err := rt.PolicyRules(ctx, sb)
+	return rules != nil, err
 }
 
 // removeProviderRules commits and applies the policy without the

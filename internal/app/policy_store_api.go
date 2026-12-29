@@ -166,12 +166,8 @@ func (s *Server) bindingRefusal(ctx context.Context, sb Sandbox, provider string
 	if err != nil {
 		return errCode("provider_unverifiable", map[string]any{"detail": safeCLIError(err)}, "プロバイダーを確かめられません: "+safeCLIError(err))
 	}
-	i := slices.IndexFunc(list, func(p ProviderInfo) bool { return p.Name == provider })
-	if !slices.Contains(attached[sb.Name], provider) || i < 0 {
+	if !slices.Contains(attached[sb.Name], provider) || !slices.ContainsFunc(list, func(p ProviderInfo) bool { return p.Name == provider }) {
 		return errCode("binding_not_attached", map[string]any{"provider": provider}, provider+" はこのサンドボックスに付いていません")
-	}
-	if _, ok := builtinProfile(list[i].Profile); !ok {
-		return errCode("binding_profile_endpoints", map[string]any{"provider": provider}, provider+" のプロファイルは宛先を持つので、OpenShell が自分で認証情報を付けます")
 	}
 	return nil
 }

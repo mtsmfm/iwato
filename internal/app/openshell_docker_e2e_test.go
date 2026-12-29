@@ -14,6 +14,7 @@ import (
 	"iwato/internal/native"
 	"iwato/internal/openshell/client"
 	"iwato/internal/openshell/gateway"
+	"iwato/internal/policy"
 )
 
 // TestDockerE2E runs Iwato on a Docker engine as on macOS (docs/adr/0002):
@@ -121,6 +122,11 @@ func TestDockerE2E(t *testing.T) {
 	if err := o.CreateProvider(ctx, "gh", githubProfileID, map[string]string{"GITHUB_TOKEN": "e2e-SECRET"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Rules changed without Iwato are only in OpenShell.
+	if out, err := exec.CommandContext(ctx, e.exe, "container", "exec", c.prefix()+"-gateway", "openshell", "policy", "update", w.Name,
+		"--add-endpoint", "kept.example:443:read-only:rest:enforce", "--rule-name", "kept", "--binary", "/usr/bin/curl").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	// The version before did not write the list of the providers, and its gateway
 	// is stopped.
 	if err := os.Remove(filepath.Join(dir, providerListFile)); err != nil {
@@ -137,10 +143,12 @@ func TestDockerE2E(t *testing.T) {
 func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir string, w Sandbox) {
 	real := newSandbox("real")
 	real.Providers = []string{"gh"}
+	own := newSandbox("own") // its image has a home with files
+	own.Image = w.Image
 	if err := e.EnsureImage(ctx, dir, func(ImageState) {}); err != nil {
 		t.Fatal(err)
 	}
-	n := NewNative(e, dir, func() []Sandbox { return []Sandbox{w, real} }, nil)
+	n := NewNative(e, dir, func() []Sandbox { return []Sandbox{w, real, own} }, nil)
 	bin := t.TempDir()
 	build := exec.CommandContext(ctx, "go", "build", "-o", bin+"/", "iwato/cmd/iwato-init", "iwato/cmd/iwato-netd")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -167,7 +175,7 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 				t.Logf("%s:\n%s", id, out)
 			}
 		}
-		for _, warning := range n.Reset(ctx, []Sandbox{w, real}, func(string, map[string]any, string) {}) {
+		for _, warning := range n.Reset(ctx, []Sandbox{w, real, own}, func(string, map[string]any, string) {}) {
 			t.Error("reset:", warning)
 		}
 	})
@@ -193,12 +201,17 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 			t.Errorf("%q: %q, want %q (exit %d, %v)", args, got, want, status, err)
 		}
 	}
-	for _, sb := range []Sandbox{w, real} {
+	if rules, err := n.PolicyRules(ctx, w); err != nil || len(rules["kept"].Endpoints) != 1 || rules["kept"].Endpoints[0].Access != policy.AccessReadOnly {
+		t.Errorf("the policy: %+v %v", rules, err)
+	}
+	for _, sb := range []Sandbox{w, real, own} {
 		if err := n.Start(ctx, sb); err != nil {
 			t.Fatal(sb.Name, err)
 		}
 	}
 	run(w, "dev kept dev", "/bin/sh", "-c", `echo $(id -un) $(cat "$HOME/kept") $(stat -c %U "$HOME/kept"); [ "$(id -u)" -gt 10000 ]`)
+
+	run(own, "dev dev", "/bin/sh", "-c", `echo $(stat -c %U "$HOME" "$HOME/.bashrc")`)
 
 	fetch := []string{"/usr/bin/curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "https://example.com/"}
 	run(real, "ready", "/bin/sh", "-c", `test -r /etc/iwato/agents/network.md && touch ~/x /tmp/x && ! touch /etc/x 2>/dev/null && echo ready`)

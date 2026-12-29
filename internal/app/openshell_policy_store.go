@@ -641,8 +641,8 @@ func shadowedSource(e v1.PolicyNetworkEndpoint, rules map[string]v1.NetworkPolic
 // (shadowedSource) that can match requests on its path, and that
 // endpoint's credential binding as the default (attach false drops it),
 // or the binding of a bound endpoint as specific as it (equalBinding).
-// An uninspected or audited source let every request through, so the
-// endpoint allows every method on its path. An MCP source gives another
+// An uninspected source let every request through, so the endpoint allows
+// every method on its path. An MCP source gives another
 // protocol's endpoint nothing: its rules name MCP methods, and its
 // credential is for MCP.
 func inheritShadowed(plan v1.NetworkPolicyRule, rules map[string]v1.NetworkPolicyRule, attach *bool) v1.NetworkPolicyRule {
@@ -660,7 +660,7 @@ func inheritShadowed(plan v1.NetworkPolicyRule, rules map[string]v1.NetworkPolic
 			continue
 		}
 		switch {
-		case src.Protocol == "" || src.Enforcement != v1.NetworkEnforcementModeEnforce:
+		case src.Protocol == "":
 			e.Rules = appendUniqueAllow(e.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: "*", Path: e.Path}})
 		default:
 			for _, m := range accessMethods[accessNames[src.Access]] {

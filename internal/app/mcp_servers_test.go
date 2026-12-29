@@ -224,6 +224,21 @@ func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
 	}
 }
 
+// netd enforces the rules of an audit endpoint: an approval on its host adds what
+// was approved only.
+func TestApprovalBesideAuditEndpoint(t *testing.T) {
+	audit := v1.PolicyNetworkEndpoint{Host: "x.example", Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeAudit, Access: v1.NetworkAccessPresetReadOnly}
+	put := v1.PolicyNetworkEndpoint{Host: "x.example", Port: 443, Path: "/a", Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce,
+		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "PUT", Path: "/a"}}}}
+	plan := inheritShadowed(approvedRule("a", v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{put}}),
+		map[string]v1.NetworkPolicyRule{"x": {Endpoints: []v1.PolicyNetworkEndpoint{audit}}}, nil)
+	for _, r := range plan.Endpoints[0].Rules {
+		if r.Allow.Method == "*" || r.Allow.Method == "DELETE" {
+			t.Errorf("%+v", r.Allow)
+		}
+	}
+}
+
 // Two servers on one host with paths of their own fit in one sandbox.
 func TestTwoMCPServersOnOneHost(t *testing.T) {
 	rules := map[string]v1.NetworkPolicyRule{}

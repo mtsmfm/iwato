@@ -424,7 +424,14 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 	if err := n.Sync(ctx, true); err != nil {
 		return err
 	}
-	return n.rt.CreateBox(ctx, b)
+	if err := n.rt.CreateBox(ctx, b); err != nil {
+		return err
+	}
+	// The engine gave a new home what the image has there, of the image's user.
+	if err := n.adopt(ctx, w); err != nil {
+		return errors.Join(err, n.rt.RemoveBox(context.WithoutCancel(ctx), w.Name)) // the next start does it again
+	}
+	return nil
 }
 
 func (n *Native) Status(ctx context.Context, w Sandbox) Status {
@@ -536,7 +543,10 @@ func (n *Native) Reset(ctx context.Context, sandboxes []Sandbox, step func(code 
 		warnings = append(warnings, failedTo(code, params, what, err)...)
 	}
 	if _, err := os.Stat(n.openShellDir()); err == nil { // its containers use the volumes
-		err := n.removeOpenShell(ctx)
+		err := os.WriteFile(filepath.Join(n.openShellDir(), takenOverFile), nil, 0o600) // for the next start, when some of it fails
+		if err == nil {
+			err = n.removeOpenShell(ctx)
+		}
 		if err == nil {
 			err = os.RemoveAll(n.openShellDir())
 		}

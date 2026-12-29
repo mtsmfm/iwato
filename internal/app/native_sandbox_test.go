@@ -270,7 +270,7 @@ func TestNativeSandbox(t *testing.T) {
 	if s := n.Status(ctx, w); s.State != "running" || !s.ImageOutdated {
 		t.Errorf("%+v", s)
 	}
-	if b := l.box; b.UID != firstUID || l.adopted != 0 || b.Home != homeDir || b.CPUs != 3 || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
+	if b := l.box; b.UID != firstUID || l.adopted != firstUID || b.Home != homeDir || b.CPUs != 3 || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
 		t.Errorf("%+v %v", b, volumes)
 	}
 	if id, _ := n.rec.of("dev"); l.config != (sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA}) || len(id.Attached) != 1 {

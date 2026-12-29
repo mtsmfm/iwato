@@ -485,7 +485,7 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	}
 	ctx, cancel := timeout(s.ctx, 60*time.Second)
 	defer cancel()
-	_, inOpenShell, err := rt.ListProviders(ctx)
+	_, attached, err := s.providerState(ctx, rt)
 	if err != nil {
 		fail(w, 409, safeCLIError(err))
 		return
@@ -497,10 +497,17 @@ func (s *Server) setMCPTools(w http.ResponseWriter, r *http.Request, name string
 	}
 	applied, failed, detail := []string{}, []string{}, ""
 	for _, sb := range s.sandboxList() {
-		if !slices.Contains(inOpenShell[sb.Name], name) {
+		if !slices.Contains(attached[sb.Name], name) {
 			continue
 		}
-		if err := s.setProviderEndpoints(ctx, sb, name, initial); err != nil {
+		stored, err := s.hasPolicy(ctx, sb)
+		if err == nil && !stored {
+			continue // its first start takes the tools as they are then
+		}
+		if err == nil {
+			err = s.setProviderEndpoints(ctx, sb, name, initial)
+		}
+		if err != nil {
 			log.Printf("provider %s: the tools for sandbox %s: %v", name, sb.Name, safeText(english(err)))
 			failed, detail = append(failed, sb.Name), safeCLIError(err)
 			continue
