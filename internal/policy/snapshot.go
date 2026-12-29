@@ -98,14 +98,19 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 				ce.binaries, ce.anyBinary, err = compileBinaries(r.Binaries)
 			}
 			if err != nil {
+				path, perr := CompileEndpointPath(e.Path)
+				if perr != nil && len(e.DenyRules) == 0 {
+					drop(false, err) // it matches no request
+					continue
+				}
 				drop(true, err)
 				host := e.Host
 				if checkHost(host) != nil {
 					host = "**" // which hosts it meant is not known
 				}
 				ce = compiledEndpoint{blocked: true, anyBinary: true, host: CompileHostGlob(host), ports: EffectivePorts(e), path: PathMatcher{matchAll: true}}
-				if p, perr := CompileEndpointPath(e.Path); perr == nil {
-					ce.path = p
+				if perr == nil {
+					ce.path = path
 				}
 			}
 			ce.ruleName = name
