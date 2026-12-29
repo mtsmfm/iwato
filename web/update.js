@@ -12,8 +12,7 @@
     commit: /^[0-9a-f]{7,40}(-dirty)?$/.test(b.commit) ? b.commit : '',
     built: text(b.built, 40),
     pr: Number.isInteger(b.pr) && b.pr > 0 ? b.pr : 0,
-    title: text(b.title, 300),
-    gateway: b.gateway === true
+    title: text(b.title, 300)
   } : null;
   // label: "v0.1.0 · abc1234", "PR #12 · v0.1.0 · abc1234".
   // label: 「v0.1.0 · 0ecdb57 (11/29 13:05)」, the date when it was built.
@@ -22,7 +21,6 @@
     const built = Number.isFinite(Date.parse(b.built)) ? window.IwatoI18n.date(b.built, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
     return [b.pr && 'PR #' + b.pr, b.version && 'v' + b.version, b.commit.slice(0, 7)].filter(Boolean).join(' · ') + (built ? ' (' + built + ')' : '');
   };
-  const names = (list) => (Array.isArray(list) ? list : []).filter((n) => typeof n === 'string' && /^[a-z0-9-]{1,63}$/.test(n)).slice(0, 100);
   const phases = new Set(['downloading', 'restarting', 'failed']);
   const params = (p) => {
     const out = {};
@@ -39,9 +37,6 @@
       switch: d?.switch === true,
       gone: d?.gone === true,
       supported: d?.supported === true,
-      gateway: d?.gateway === true,
-      restart: names(d?.restart),
-      recreate: d?.recreate === true,
       checked: text(d?.checked, 40),
       checkFailed: text(d?.checkFailed, 500),
       phase: phases.has(d?.phase) ? d.phase : '',
@@ -67,8 +62,8 @@
         this.root.append(this.body);
       }
 
-      // target: another release's build to switch to ({tag, build,
-      // restart}: edge, or pr-N from the list); none: this channel's update.
+      // target: another release's build to switch to ({tag,
+      // build}: edge, or pr-N from the list); none: this channel's update.
       async open(target) {
         if (this.busy) return;
         try {
@@ -94,9 +89,6 @@
       render() {
         const d = this.data, target = this.target;
         const to = target ? target.build : d.latest;
-        const restart = target ? names(target.restart) : d.restart;
-        const gateway = target ? to.gateway : d.gateway;
-        const restarts = gateway && restart.length > 0;
         const pr = target && target.tag !== 'edge';
         const title = pr ? t('update.pr.dialogTitle', { pr: to.pr }) : target ? t('update.edge.dialogTitle') : t('update.dialog.title');
         const nodes = [element('strong', '', title),
@@ -107,17 +99,11 @@
           nodes.push(element('p', 'panel-meta update-commit', t('update.pr.head', { commit: to.commit })));
           for (const key of ['update.pr.unmerged', 'update.pr.remote']) nodes.push(element('p', 'update-warning', t(key)));
         }
-        if (restarts) {
-          nodes.push(element('p', 'update-warning', t('update.pr.restarts') + ' ' + t('update.dialog.gateway')));
-          const ul = element('ul', 'reset-list update-restart');
-          for (const name of restart) ul.append(element('li', '', name));
-          nodes.push(ul);
-        } else nodes.push(element('p', 'panel-meta', t('update.dialog.keep')));
-        if (gateway && (target ? target.recreate === true : d.recreate)) nodes.push(element('p', 'update-warning update-recreate', t('update.dialog.recreate')));
+        nodes.push(element('p', 'panel-meta', t('update.dialog.keep')));
         this.status = element('p', 'panel-meta');
         this.status.setAttribute('role', 'status');
         const ok = pr ? t('update.pr.install') : target ? t('update.edge.back') : t('update.apply');
-        this.ok = button(restarts || pr ? 'button-disconnect' : 'button-primary', ok, () => this.run());
+        this.ok = button(pr ? 'button-disconnect' : 'button-primary', ok, () => this.run());
         this.cancel = button('button-subtle', t('common.cancel'), () => this.close());
         const row = element('div', 'login-form');
         row.append(this.ok, this.cancel);
@@ -210,7 +196,7 @@
           if (d.supported) row.append(button('button-primary', t('update.apply'), () => this.dialog.open()));
           else nodes.push(element('p', 'panel-meta', t('update.unsupported')));
         } else if (!d.gone) nodes.push(element('p', 'panel-meta', t('update.upToDate')));
-        if (pr && d.edge && d.supported) row.append(button('button-subtle', t('update.edge.back'), () => this.dialog.open({ tag: 'edge', build: d.edge, restart: d.restart, recreate: d.recreate })));
+        if (pr && d.edge && d.supported) row.append(button('button-subtle', t('update.edge.back'), () => this.dialog.open({ tag: 'edge', build: d.edge })));
         const when = Number.isFinite(Date.parse(d.checked)) ? window.IwatoI18n.date(d.checked, { dateStyle: 'short', timeStyle: 'short' }) : '';
         nodes.push(element('p', 'panel-meta', d.checkFailed ? t('update.checkFailed', { message: d.checkFailed }) : when ? t('update.checked', { time: when }) : ''));
         this.checkButton = button('button-subtle', t('update.check'), () => this.check());
@@ -247,7 +233,6 @@
           return;
         }
         const builds = (Array.isArray(list?.builds) ? list.builds : []).map(build).filter((b) => b && b.pr && /^[0-9a-f]{40}$/.test(b.commit)).slice(0, 20);
-        const restart = names(list?.restart), recreate = list?.recreate === true;
         if (!builds.length) {
           box.replaceChildren(element('p', 'panel-meta', t('update.pr.none')));
           return;
@@ -260,7 +245,7 @@
           const when = Number.isFinite(Date.parse(b.built)) ? window.IwatoI18n.date(b.built, { dateStyle: 'short', timeStyle: 'short' }) : '';
           text.append(element('span', 'panel-meta', [b.commit.slice(0, 7), when && t('update.pr.built', { time: when })].filter(Boolean).join(' · ')));
           const running = this.data.current.commit && b.commit.startsWith(this.data.current.commit);
-          const install = button('button-subtle', running ? t('update.pr.running') : t('update.pr.install'), () => this.dialog.open({ tag: 'pr-' + b.pr, build: b, restart, recreate }));
+          const install = button('button-subtle', running ? t('update.pr.running') : t('update.pr.install'), () => this.dialog.open({ tag: 'pr-' + b.pr, build: b }));
           install.disabled = !!running;
           li.append(text, install);
           ul.append(li);

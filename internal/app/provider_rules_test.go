@@ -1,9 +1,8 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // aliasProviderRules gives a test copy of a built-in profile (another id)
@@ -23,11 +22,11 @@ func TestCredentialHostPattern(t *testing.T) {
 		"input-plane.*.modal.com": true, "input-plane.a.b.modal.com": false, "input-plane.modal.com": false,
 		"evil.modal.com": false, "input-plane.us-east.modal.com.evil.example": false,
 	} {
-		if got := credentialHost(prof, v1.PolicyNetworkEndpoint{Host: host, Port: 443}); got != want {
+		if got := credentialHost(prof, policy.Endpoint{Host: host, Port: 443}); got != want {
 			t.Errorf("%s: %v", host, got)
 		}
 	}
-	if credentialHost(prof, v1.PolicyNetworkEndpoint{Host: "input-plane.us-east.modal.com", Port: 8443}) {
+	if credentialHost(prof, policy.Endpoint{Host: "input-plane.us-east.modal.com", Port: 8443}) {
 		t.Error("another port")
 	}
 }

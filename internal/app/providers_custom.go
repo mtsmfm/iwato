@@ -227,23 +227,6 @@ func (s *Server) handleCustomProfile(w http.ResponseWriter, r *http.Request, res
 		failErr(w, 400, err)
 		return
 	}
-	// A profile of the id the gateway has and Iwato did not add (one
-	// imported with OpenShell's CLI, which providers may use) is not
-	// overwritten.
-	if p, ok := profileByID(m.Id); !ok || !p.Custom {
-		var existing *pb.ProviderProfile
-		if reader, ok := s.rt.(providerProfileReader); ok {
-			existing, err = reader.ProviderProfile(ctx, m.Id)
-		}
-		if err != nil {
-			failCode(w, 409, "profile_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ゲートウェイのプロファイルを確かめられません: "+safeCLIError(err))
-			return
-		}
-		if existing != nil {
-			failCode(w, 409, "profile_id_taken", map[string]any{"id": m.Id}, "ゲートウェイにはもう id "+m.Id+" のプロファイルがあります (OpenShell の CLI で取り込んだものなど)。上書きしないので、別の id にしてください")
-			return
-		}
-	}
 	// An updated profile changes where its providers' credentials go: the
 	// policies of the sandboxes they are attached to are not to change
 	// meanwhile (policy_lock.go; providerMu is held already).

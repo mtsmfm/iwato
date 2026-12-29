@@ -1,38 +1,28 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
+	"iwato/internal/policy"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
-
-func (f *fakePolicy) List(_, _ string, _ ...v1.ListPolicyOption) (*v1.Pager[v1.SandboxPolicyRevision], error) {
-	return v1.NewPager("", func(context.Context, string) (*v1.Page[v1.SandboxPolicyRevision], error) {
-		return &v1.Page[v1.SandboxPolicyRevision]{Items: f.revisions}, nil
-	}), nil
-}
 
 // testRules: git (two binaries, inspected), api (any binary, read-only on
 // two ports) and raw (not inspected).
-func testRules() map[string]v1.NetworkPolicyRule {
-	allow := func(m, p string) v1.L7Rule { return v1.L7Rule{Allow: &v1.L7Allow{Method: m, Path: p}} }
-	return map[string]v1.NetworkPolicyRule{
-		"git": {Name: "git", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/git"}, {Path: "/usr/bin/ssh"}}, Endpoints: []v1.PolicyNetworkEndpoint{
-			{Host: "github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce, Rules: []v1.L7Rule{allow("GET", "/a/**"), allow("POST", "/a/x")}, DenyRules: []v1.L7DenyRule{{Method: "DELETE", Path: "/**"}}},
-			{Host: "gitlab.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce, Rules: []v1.L7Rule{allow("GET", "/b/**")}},
+func testRules() map[string]policy.Rule {
+	allow := func(m, p string) policy.L7Rule { return policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: p}} }
+	return map[string]policy.Rule{
+		"git": {Name: "git", Binaries: []policy.Binary{{Path: "/usr/bin/git"}, {Path: "/usr/bin/ssh"}}, Endpoints: []policy.Endpoint{
+			{Host: "github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Rules: []policy.L7Rule{allow("GET", "/a/**"), allow("POST", "/a/x")}, DenyRules: []policy.L7DenyRule{{Method: "DELETE", Path: "/**"}}},
+			{Host: "gitlab.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Rules: []policy.L7Rule{allow("GET", "/b/**")}},
 		}},
-		"api": {Name: "api", Endpoints: []v1.PolicyNetworkEndpoint{{Host: "api.example.com", Port: 443, Ports: []uint32{443, 8443}, Protocol: "rest", Access: v1.NetworkAccessPresetReadOnly}}},
-		"raw": {Name: "raw", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/nc"}}, Endpoints: []v1.PolicyNetworkEndpoint{{Host: "10.0.0.1", Port: 22}}},
+		"api": {Name: "api", Endpoints: []policy.Endpoint{{Host: "api.example.com", Port: 443, Ports: []uint32{443, 8443}, Protocol: "rest", Access: policy.AccessReadOnly}}},
+		"raw": {Name: "raw", Binaries: []policy.Binary{{Path: "/usr/bin/nc"}}, Endpoints: []policy.Endpoint{{Host: "10.0.0.1", Port: 22}}},
 	}
 }
 
-func opsString(ops []v1.PolicyMergeOperation) string {
+func opsString(ops []policy.MergeOperation) string {
 	var out []string
 	for _, op := range ops {
 		switch {
@@ -158,51 +148,13 @@ func TestPolicyEditValidation(t *testing.T) {
 	}
 }
 
-func TestEditPolicyUpdatesTheLatestRevision(t *testing.T) {
-	var updates []*v1.ConfigUpdate
-	f := &fakePolicy{status: &v1.PolicyStatusResult{ActiveVersion: 4, Revision: v1.SandboxPolicyRevision{Version: 4, Status: v1.PolicyLoadStatusLoaded, Policy: &v1.SandboxPolicy{NetworkPolicies: testRules()}}},
-		revisions: []v1.SandboxPolicyRevision{{Version: 3, Status: v1.PolicyLoadStatusSuperseded, CreatedAt: time.Unix(100, 0), LoadedAt: time.Unix(110, 0)}, {Version: 4, Status: v1.PolicyLoadStatusLoaded, CreatedAt: time.Unix(200, 0)}, {Version: 5, Status: v1.PolicyLoadStatusFailed, LoadError: "bad", CreatedAt: time.Unix(300, 0)}}}
-	o := &OpenShell{pol: f, sandboxConfig: f.sandboxConfig, logs: noLogs, updateConfig: func(_ context.Context, u *v1.ConfigUpdate) (*v1.ConfigUpdateResult, error) {
-		updates = append(updates, u)
-		return &v1.ConfigUpdateResult{Version: 5}, nil
-	}}
-	w, ctx := newSandbox("dev"), context.Background()
-	if _, err := o.EditPolicy(ctx, w, PolicyEdit{Op: "remove", Rule: "nope"}); err == nil || len(updates) != 0 {
-		t.Fatal("removed a rule that is not there", err)
-	}
-	change, err := o.EditPolicy(ctx, w, PolicyEdit{Op: "remove", Rule: "git"})
-	// The whole policy without the rule, with the commit that holds it.
-	if err != nil || len(updates) != 1 || updates[0].Name != "dev" || updates[0].Policy == nil || len(updates[0].MergeOperations) > 0 || updates[0].Annotations[provenanceCommit] == "" {
-		t.Fatal(err, updates)
-	}
-	if rules := updates[0].Policy.NetworkPolicies; len(rules) != len(testRules())-1 || rules["git"].Name != "" {
-		t.Fatal(rules)
-	}
-	// The revision the update made, to show until the sandbox loads it.
-	if change.Version != 5 || change.Kind != "edit" || change.Rule != "git" {
-		t.Fatalf("%+v", change)
-	}
-	list, err := o.PolicyHistory(ctx, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(list)
-	if string(b) != `[{"version":5,"status":"failed","active":false,"createdAt":300,"loadError":"bad"},{"version":4,"status":"loaded","active":true,"createdAt":200},{"version":3,"status":"superseded","active":false,"createdAt":100,"loadedAt":110}]` {
-		t.Fatal(string(b))
-	}
-	p, err := o.PolicyAt(ctx, w, 4)
-	if err != nil || len(p.Rules) != 3 || p.Rules[1].Name != "git" || len(p.Rules[1].Endpoints[0].Deny) != 1 || p.Rules[0].Endpoints[0].Access != "read-only" {
-		t.Fatalf("%v %+v", err, p)
-	}
-}
-
 // Taking an endpoint out and putting it back (enforce, remove-allow) keeps
 // its allowed_ips; the policy view shows them.
 func TestPolicyEditsKeepAllowedIPs(t *testing.T) {
-	allow := func(m, p string) v1.L7Rule { return v1.L7Rule{Allow: &v1.L7Allow{Method: m, Path: p}} }
-	rules := func() map[string]v1.NetworkPolicyRule {
-		return map[string]v1.NetworkPolicyRule{"ci": {Name: "ci", Binaries: []v1.PolicyNetworkBinary{{Path: "/usr/bin/curl"}}, Endpoints: []v1.PolicyNetworkEndpoint{
-			{Host: "ci.tailnet.example", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeAudit, Rules: []v1.L7Rule{allow("GET", "/"), allow("GET", "/a")}, AllowedIPs: []string{"100.64.0.0/10"}},
+	allow := func(m, p string) policy.L7Rule { return policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: p}} }
+	rules := func() map[string]policy.Rule {
+		return map[string]policy.Rule{"ci": {Name: "ci", Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{
+			{Host: "ci.tailnet.example", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementAudit, Rules: []policy.L7Rule{allow("GET", "/"), allow("GET", "/a")}, AllowedIPs: []string{"100.64.0.0/10"}},
 		}}}
 	}
 	for _, edit := range []PolicyEdit{
@@ -221,7 +173,7 @@ func TestPolicyEditsKeepAllowedIPs(t *testing.T) {
 			t.Errorf("%s dropped allowed_ips: %+v", edit.Op, add)
 		}
 	}
-	p := policyView(&v1.PolicyStatusResult{}, rules())
+	p := policyView(&policy.Status{}, rules())
 	if got := p.Rules[0].Endpoints[0].AllowedIPs; strings.Join(got, ",") != "100.64.0.0/10" {
 		t.Fatal("the view lacks allowed_ips:", got)
 	}

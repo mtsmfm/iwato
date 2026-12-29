@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"log"
 	"net/http"
 	"regexp"
@@ -11,9 +12,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 )
 
 // Providers are OpenShell's: a named credential of a profile (provider
@@ -944,13 +942,6 @@ type providerObserver interface {
 	ObserveProvider(ctx context.Context, sandbox, provider string) (string, error)
 }
 
-// providerProfileReader reads a profile the gateway holds (in Iwato's
-// workspace, or the platform's). OpenShell and Fake implement it; nil
-// when there is none of that ID.
-type providerProfileReader interface {
-	ProviderProfile(ctx context.Context, id string) (*pb.ProviderProfile, error)
-}
-
 var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // handleProviderProfile serves GET /api/provider-profiles/ID: the profile
@@ -990,31 +981,11 @@ func (s *Server) handleProviderProfile(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, 200, map[string]any{"id": id, "yaml": string(p.yaml), "source": "custom", "file": s.customProfileFile(id)})
 		return
 	}
-	ctx, cancel := timeout(r.Context(), 20*time.Second)
-	defer cancel()
-	var m *pb.ProviderProfile
-	var err error
-	if reader, ok := s.rt.(providerProfileReader); ok {
-		m, err = reader.ProviderProfile(ctx, id)
-	}
-	if err != nil {
-		fail(w, 502, safeCLIError(err))
-		return
-	}
-	if m == nil {
-		failCode(w, 404, "profile_missing", map[string]any{"id": id}, "ゲートウェイにプロファイル "+id+" がありません")
-		return
-	}
-	y, err := profileYAML(m)
-	if err != nil {
-		failErr(w, 500, err)
-		return
-	}
-	jsonResponse(w, 200, map[string]string{"id": id, "source": "gateway", "scope": m.GetScope(), "yaml": y})
+	failCode(w, 404, "profile_missing", map[string]any{"id": id}, "プロファイル "+id+" がありません")
 }
 
 // addProviderRules commits and applies a provider's initial rules.
-func (s *Server) addProviderRules(ctx context.Context, sb Sandbox, provider string, rules map[string]v1.NetworkPolicyRule) error {
+func (s *Server) addProviderRules(ctx context.Context, sb Sandbox, provider string, rules map[string]policy.Rule) error {
 	rt, ok := s.rt.(providerPolicyRuntime)
 	if !ok {
 		return nil

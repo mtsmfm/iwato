@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -32,119 +31,12 @@ func providerServerCookie(t *testing.T) (*Server, *Fake, func(method, path, body
 	return s, d, do, cookie
 }
 
-// readinessRuntime answers ProviderReadiness as the test says.
-type readinessRuntime struct {
-	*Fake
-	mu    sync.Mutex
-	state map[string][2]string // by receipt; missing: the Fake's answer
-	asked int
-}
-
-// Attach and detach answer at once; the list follows the receipt (反映待ち)
-// until the running sandbox applied the change, and keeps a failure with
-// its reason until the sandbox restarts.
-func TestProviderChangeIsAppliedInTheBackground(t *testing.T) {
-	old := fakeApplyDelay
-	fakeApplyDelay = time.Hour
-	defer func() { fakeApplyDelay = old }()
-	d := NewFake()
-	d.seedProviders()
-	rt := &readinessRuntime{Fake: d, state: map[string][2]string{}}
-	s := newServer(testConfig(), rt, true, "127.0.0.1:29999")
-	cookie, csrf := reviewLogin(t, s)
-	do := func(method, path, body string) (int, string) {
-		w := reviewRequest(s, method, path, body, s.origin, "same-origin", s.host, cookie, csrf)
-		return w.Code, w.Body.String()
-	}
-	if code, body := do("POST", "/api/sandboxes/dev/start", `{}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	applying := func(name string) []ApplyView {
-		t.Helper()
-		p, ok := provider(listProviders(t, do), name)
-		if !ok {
-			t.Fatal("no provider", name)
-		}
-		return p.Applying
-	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/fix", `{"provider":"claude"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	started := time.Now()
-	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"claude"}`); code != 200 || !strings.Contains(body, `"restart":true`) {
-		t.Fatal(code, body)
-	}
-	if time.Since(started) > time.Second {
-		t.Fatal("attach waited for the sandbox")
-	}
-	if got := applying("claude"); !slices.Equal(got, []ApplyView{{Sandbox: "dev", Attach: true, State: "pending"}}) {
-		t.Fatalf("%+v", got)
-	}
-	// Kept in the configuration (a restarted Iwato follows it on).
-	sb, _ := s.lookupSandbox("dev")
-	if len(sb.ProviderApplying) != 1 || sb.ProviderApplying[0].Receipt == "" || sb.ProviderApplying[0].Provider != "claude" {
-		t.Fatalf("%+v", sb.ProviderApplying)
-	}
-	if err := s.config.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	// Applied: the mark goes; 再起動待ち stays (processes from before).
-	fakeApplyDelay = 0
-	if got := applying("claude"); len(got) != 0 {
-		t.Fatalf("%+v", got)
-	}
-	if sb, _ := s.lookupSandbox("dev"); sb.ProviderApplying != nil || sb.ProvidersChangedAt.IsZero() {
-		t.Fatalf("%+v", sb)
-	}
-	// A detach the sandbox could not apply: the reason stays, unasked.
-	fakeApplyDelay = time.Hour
-	if code, body := do("POST", "/api/sandboxes/dev/providers/detach", `{"provider":"claude"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	sb, _ = s.lookupSandbox("dev")
-	rt.state[sb.ProviderApplying[0].Receipt] = [2]string{"failed", "supervisor_rejected"}
-	want := []ApplyView{{Sandbox: "dev", Attach: false, State: "failed", Reason: "supervisor_rejected"}}
-	if got := applying("claude"); !slices.Equal(got, want) {
-		t.Fatalf("%+v", got)
-	}
-	asked := rt.asked
-	if got := applying("claude"); !slices.Equal(got, want) || rt.asked != asked {
-		t.Fatalf("a failure is asked again: %+v", got)
-	}
-	// A new change of the same provider replaces the old one.
-	if code, body := do("POST", "/api/sandboxes/dev/providers/attach", `{"provider":"claude"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	if got := applying("claude"); len(got) != 1 || got[0].State != "pending" || !got[0].Attach {
-		t.Fatalf("%+v", got)
-	}
-	// Restarting gives the sandbox everything: nothing is followed.
-	for _, op := range []string{"stop", "start"} {
-		if code, body := do("POST", "/api/sandboxes/dev/"+op, `{}`); code != 200 {
-			t.Fatal(code, body)
-		}
-	}
-	if sb, _ := s.lookupSandbox("dev"); sb.ProviderApplying != nil {
-		t.Fatalf("%+v", sb.ProviderApplying)
-	}
-	// A stopped sandbox gets no receipt to follow.
-	if code, body := do("POST", "/api/sandboxes/dev/stop", `{}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	if code, body := do("POST", "/api/sandboxes/dev/providers/detach", `{"provider":"claude"}`); code != 200 {
-		t.Fatal(code, body)
-	}
-	if got := applying("claude"); len(got) != 0 {
-		t.Fatalf("%+v", got)
-	}
-}
-
 // Creating checks the name, the profile and the values; the list never
 // carries values; changing needs CSRF.
 func TestProviderAPIValidation(t *testing.T) {
 	s, _, do, cookie := providerServerCookie(t)
 	l := listProviders(t, do)
-	if len(l.Profiles) != len(providerProfiles)+1 || l.Profiles[0].ID != claudeSubscriptionProfileID || !l.Profiles[0].OAuth || !l.Profiles[1].OAuth || !l.Profiles[2].OAuth || !l.Profiles[4].OAuth || l.Profiles[4].ID != mcpTypeID || l.Profiles[5].ID != "iwato-github" || l.Profiles[6].Group != groupModels || len(l.Providers) != 11 {
+	if len(l.Profiles) != len(providerProfiles)+1 || l.Profiles[0].ID != claudeSubscriptionProfileID || !l.Profiles[0].OAuth || !l.Profiles[1].OAuth || !l.Profiles[2].OAuth || !l.Profiles[4].OAuth || l.Profiles[4].ID != mcpTypeID || l.Profiles[5].ID != "iwato-github" || l.Profiles[6].Group != groupModels || len(l.Providers) != 9 {
 		t.Fatalf("%+v", l)
 	}
 	for _, c := range []struct{ body, want string }{
@@ -245,7 +137,7 @@ func TestProviderAttachRules(t *testing.T) {
 	if code, body := do("POST", "/api/sandboxes/two/start", `{}`); code != 200 {
 		t.Fatal(code, body)
 	}
-	if _, attached, _ := d.ListProviders(context.Background()); !slices.Equal(attached["two"], []string{"github-work", "claude"}) {
+	if _, attached, _ := d.ListProviders(context.Background()); !slices.Equal(attached["two"], []string{"claude", "github-work"}) {
 		t.Fatal(attached)
 	}
 	if code, body := do("POST", "/api/sandboxes/two/providers/detach", `{"provider":"github-work"}`); code != 200 || !strings.Contains(body, `"restart":true`) {
@@ -341,17 +233,6 @@ func TestProviderChangeAsksForRestart(t *testing.T) {
 	}
 }
 
-func (r *readinessRuntime) ProviderReadiness(ctx context.Context, sandbox, provider, receipt string) (string, string, error) {
-	r.mu.Lock()
-	r.asked++
-	st, ok := r.state[receipt]
-	r.mu.Unlock()
-	if ok {
-		return st[0], st[1], nil
-	}
-	return r.Fake.ProviderReadiness(ctx, sandbox, provider, receipt)
-}
-
 // A restart Iwato's handlers did not see (OpenShell's, the VM's) renews
 // main: the badge goes and the stored change is forgotten.
 func TestRestartPendingEndsWithAnUnseenRestart(t *testing.T) {
@@ -394,23 +275,6 @@ func TestRestartPendingEndsWithAnUnseenRestart(t *testing.T) {
 	}
 }
 
-// A provider with its own profile made before ADR 0022, of a type Iwato
-// no longer ships, is listed as such, attached, detached and deleted.
-func TestRetiredProvider(t *testing.T) {
-	_, _, do := providerServer(t)
-	if p, ok := provider(listProviders(t, do), "claude-token"); !ok || p.Legacy != "iwato-claude" || len(p.Keys) != 1 {
-		t.Fatalf("%+v", p)
-	}
-	for _, op := range []string{"attach", "detach"} {
-		if code, body := do("POST", "/api/sandboxes/dev/providers/"+op, `{"provider":"claude-token"}`); code != 200 {
-			t.Fatal(op, code, body)
-		}
-	}
-	if code, body := do("POST", "/api/providers/claude-token/delete", `{}`); code != 200 {
-		t.Fatal(code, body)
-	}
-}
-
 // profileDeletes records the profiles the server deletes from the gateway.
 type profileDeletes struct {
 	*Fake
@@ -429,7 +293,10 @@ func TestRetiredProviders(t *testing.T) {
 	d := NewFake()
 	d.seedProviders()
 	for _, name := range []string{"antigravity-subscription", "antigravity-subscription-2"} {
-		if err := d.CreateProvider(context.Background(), name, "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}, nil); err != nil {
+		if err := d.native.rec.change(func(k *kept) error { // taken over from OpenShell
+			k.Providers[name] = keptProvider{Profile: "iwato-antigravity-subscription"}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

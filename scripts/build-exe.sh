@@ -5,12 +5,12 @@
 # (/?font=fallback) for investigating a problem. Neither has the fake
 # backend of the browser checks (serve -fake, build tag uitest).
 # Images: the exes only pull them (docs/adr/0024). By default they pull the
-# images main last published, ghcr.io/mtsmfm/iwato-{gateway,sandbox}:edge
+# images main last published, ghcr.io/mtsmfm/iwato-sandbox:edge
 # (.github/workflows/image.yml), when they have none (a newer sandbox image
 # only on request). --images REGISTRY makes them pull from REGISTRY, tagged
 # with the version or --image-tag TAG (pr-N: a pull request's images); with
-# --image-digests iwato-gateway=sha256:...,iwato-sandbox=sha256:... they pull
-# them as tag@digest (release.yml, and build.yml's edge exes).
+# --image-digests iwato-sandbox=sha256:... they pull
+# it as tag@digest (release.yml, and build.yml's edge exes).
 # --channel edge|release|pr-N --repo OWNER/REPO: the published exes, which
 # offer updates from that repository's releases (update.go; pr-N: pull
 # request N's pre-release).
@@ -38,11 +38,9 @@ fi
 if [ -n "$digests" ]; then
   [ -n "$registry" ] || { echo "--image-digests needs --images" >&2; exit 2; }
   for d in $(echo "$digests" | tr ',' ' '); do
-    echo "$d" | grep -Eqx 'iwato-(gateway|sandbox)=sha256:[0-9a-f]{64}' || { echo "bad image digest: $d" >&2; exit 2; }
+    echo "$d" | grep -Eqx 'iwato-sandbox=sha256:[0-9a-f]{64}' || { echo "bad image digest: $d" >&2; exit 2; }
   done
-  for n in iwato-gateway iwato-sandbox; do
-    echo ",$digests" | grep -q ",$n=" || { echo "--image-digests has no $n" >&2; exit 2; }
-  done
+  echo ",$digests" | grep -q ",iwato-sandbox=" || { echo "--image-digests has no iwato-sandbox" >&2; exit 2; }
   images="$images -X main.imageDigests=$digests"
 fi
 if [ -n "$channel$repo" ]; then

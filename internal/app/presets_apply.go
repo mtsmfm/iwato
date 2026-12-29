@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iwato/internal/policy"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Presets on an existing sandbox (the policy tab): GET
@@ -28,20 +27,7 @@ type presetRuntime interface {
 	policyLayersRuntime
 	Exists(context.Context, Sandbox) (bool, error)
 	// ApplyPolicyChange makes one policy update and says its version.
-	ApplyPolicyChange(context.Context, Sandbox, []v1.PolicyMergeOperation) (uint32, error)
-}
-
-// ApplyPolicyChange makes one policy update of merge operations.
-func (o *OpenShell) ApplyPolicyChange(ctx context.Context, w Sandbox, ops []v1.PolicyMergeOperation) (uint32, error) {
-	res, err := o.applyOps(ctx, w, ops)
-	if err != nil {
-		return 0, err
-	}
-	c := PolicyChange{}
-	if res != nil {
-		c.Version = res.Version
-	}
-	return o.withVersion(ctx, w, c).Version, nil
+	ApplyPolicyChange(context.Context, Sandbox, []policy.MergeOperation) (uint32, error)
 }
 
 // sandboxPresetView is one of a sandbox's presets.
@@ -158,9 +144,9 @@ func (s *Server) applyPreset(ctx context.Context, w http.ResponseWriter, rt pres
 		failCheck(w, conflictRefusal(cs))
 		return
 	}
-	var ops []v1.PolicyMergeOperation
+	var ops []policy.MergeOperation
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
-		ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: rules[name]}})
+		ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: rules[name]}})
 	}
 	if err := s.checkOps(ctx, sb, ops, "ambiguous_preset", map[string]any{"preset": ref.label()}, ref.label()+" は OpenShell に拒否されます"); err != nil {
 		failCheck(w, err)
@@ -290,7 +276,7 @@ func (s *Server) removePreset(ctx context.Context, w http.ResponseWriter, rt pre
 // base, the latest revision; all are the rules of every preset the sandbox
 // has, rest those of the others. A rule that is not as all make it stays
 // (kept).
-func presetRemoval(base, mine, all, rest map[string]v1.NetworkPolicyRule) (ops []v1.PolicyMergeOperation, kept []string) {
+func presetRemoval(base, mine, all, rest map[string]policy.Rule) (ops []policy.MergeOperation, kept []string) {
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
 		cur, ok := base[name]
 		if !ok {
@@ -305,9 +291,9 @@ func presetRemoval(base, mine, all, rest map[string]v1.NetworkPolicyRule) (ops [
 			kept = append(kept, name)
 			continue
 		}
-		ops = append(ops, v1.PolicyMergeOperation{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}})
+		ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: name}})
 		if other, ok := rest[name]; ok {
-			ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: other}})
+			ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: other}})
 		}
 	}
 	return ops, kept
@@ -315,7 +301,7 @@ func presetRemoval(base, mine, all, rest map[string]v1.NetworkPolicyRule) (ops [
 
 // foldedPresetRules are the preset's rules that rules lacks under their
 // own names, each with the rules that have its endpoints.
-func foldedPresetRules(rules, mine map[string]v1.NetworkPolicyRule) []string {
+func foldedPresetRules(rules, mine map[string]policy.Rule) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
 		if _, ok := rules[name]; ok {
@@ -332,7 +318,7 @@ func foldedPresetRules(rules, mine map[string]v1.NetworkPolicyRule) []string {
 
 // rulesWithEndpoints names the rules (not the providers') with an endpoint
 // of rule (the same host, path and a shared port: where OpenShell folds).
-func rulesWithEndpoints(rules map[string]v1.NetworkPolicyRule, rule v1.NetworkPolicyRule) []string {
+func rulesWithEndpoints(rules map[string]policy.Rule, rule policy.Rule) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		if !isProviderRule(name) && rulesShareEndpoint(rules[name], rule) {
@@ -344,8 +330,8 @@ func rulesWithEndpoints(rules map[string]v1.NetworkPolicyRule, rule v1.NetworkPo
 
 // rollbackOps put after back to before, rule by rule (rules added are
 // taken out, rules changed are replaced by their old selves).
-func rollbackOps(before, after map[string]v1.NetworkPolicyRule) []v1.PolicyMergeOperation {
-	var ops []v1.PolicyMergeOperation
+func rollbackOps(before, after map[string]policy.Rule) []policy.MergeOperation {
+	var ops []policy.MergeOperation
 	for _, name := range slices.Sorted(maps.Keys(after)) {
 		if isProviderRule(name) {
 			continue
@@ -354,11 +340,11 @@ func rollbackOps(before, after map[string]v1.NetworkPolicyRule) []v1.PolicyMerge
 		if existed && sameRule(old, after[name]) {
 			continue
 		}
-		ops = append(ops, v1.PolicyMergeOperation{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}})
+		ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: name}})
 		if existed {
 			old = cloneRule(old)
 			old.Name = name
-			ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: old}})
+			ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: old}})
 		}
 	}
 	return ops
@@ -367,12 +353,12 @@ func rollbackOps(before, after map[string]v1.NetworkPolicyRule) []v1.PolicyMerge
 // samePresetRule compares a rule of the policy with a preset's, as sets:
 // the order of programs, endpoints and requests, the port fields and the
 // gateway's provenance do not matter.
-func samePresetRule(a, b v1.NetworkPolicyRule) bool {
-	canon := func(r v1.NetworkPolicyRule) any {
+func samePresetRule(a, b policy.Rule) bool {
+	canon := func(r policy.Rule) any {
 		r = cloneRule(r)
 		r.Name = ""
-		slices.SortFunc(r.Binaries, func(x, y v1.PolicyNetworkBinary) int { return strings.Compare(x.Path, y.Path) })
-		r.Binaries = slices.CompactFunc(r.Binaries, func(x, y v1.PolicyNetworkBinary) bool { return x.Path == y.Path })
+		slices.SortFunc(r.Binaries, func(x, y policy.Binary) int { return strings.Compare(x.Path, y.Path) })
+		r.Binaries = slices.CompactFunc(r.Binaries, func(x, y policy.Binary) bool { return x.Path == y.Path })
 		for i := range r.Endpoints {
 			e := &r.Endpoints[i]
 			e.Ports = effectivePorts(*e)
@@ -412,7 +398,7 @@ func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openN
 	rules := presetRules(refs)
 	if openNetwork {
 		if rules == nil {
-			rules = map[string]v1.NetworkPolicyRule{}
+			rules = map[string]policy.Rule{}
 		}
 		rules[openNetworkRuleName] = openNetworkRule()
 	}

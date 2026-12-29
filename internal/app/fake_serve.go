@@ -38,7 +38,6 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 	engineDown := f.Bool("fake-engine-down", false, "with -fake: the engine check fails until the page checks again")
 	latency := f.Duration("fake-latency", 0, "with -fake: added to the terminals' round trip")
 	policy := f.String("fake-policy", "", "with -fake: a YAML file with network_policies, dev's current rules")
-	gatewayLatency := f.Duration("fake-gateway-latency", 0, "with -fake: added to each gateway call")
 	demo := f.Bool("fake-demo", false, "with -fake: for demo videos, without the fake's banner and greeting, proposals, update, outdated sandbox or Tailscale offer")
 	agents := f.Bool("fake-agents", false, "with -fake: several sandboxes whose terminals run made-up agents (fake_agents.go)")
 	return func() (*fakeRun, error) {
@@ -60,7 +59,6 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		c.MCPServers = fakeMCPServers(fakeMCPURL)
 		d := NewFake()
 		d.latency = *latency
-		d.gatewayLatency = *gatewayLatency
 		if *policy != "" {
 			b, err := os.ReadFile(*policy)
 			if err != nil {
@@ -82,8 +80,11 @@ func fakeFlags(f *flag.FlagSet) func() (*fakeRun, error) {
 		}
 		d.seedVolumes(c)
 		d.seedProviders()
-		// A provider of a profile Iwato no longer offers (retiredProfiles).
-		_ = d.CreateProvider(context.Background(), "antigravity-subscription", "iwato-antigravity-subscription", map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}, nil)
+		// A provider of a profile Iwato no longer offers (retiredProfiles), kept from before.
+		_ = d.native.rec.change(func(k *kept) error {
+			k.Providers["antigravity-subscription"] = keptProvider{Profile: "iwato-antigravity-subscription", Values: map[string]string{"ANTIGRAVITY_OAUTH_TOKEN": "x"}}
+			return nil
+		})
 		if *agents {
 			d.startAgents()
 		}

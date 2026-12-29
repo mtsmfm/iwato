@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -37,7 +38,7 @@ func (r *slowRuntime) Start(ctx context.Context, w Sandbox) error {
 		r.mu.Lock()
 		r.canceled = true
 		r.mu.Unlock()
-		return startCanceled(ctx)
+		return errors.New("起動を待つのをやめました")
 	}
 }
 func (r *slowRuntime) Attach(context.Context, Sandbox, TermRef, int, int) (Terminal, error) {

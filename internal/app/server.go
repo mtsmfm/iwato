@@ -28,7 +28,6 @@ import (
 	"github.com/coder/websocket"
 
 	"iwato/internal/dav"
-	"iwato/internal/openshell/client"
 	"iwato/internal/termsync"
 	"iwato/web"
 )
@@ -926,15 +925,10 @@ func (s *Server) serveTerm(conn *websocket.Conn, rawConn net.Conn, name string, 
 		return
 	}
 	// ended closes the page's connection: normally when the process ended,
-	// with the reason (as a failed attach) when the session broke, and as
-	// one to retry when only the connection to the sandbox ended (the page
-	// attaches again, which reconnects the main process).
+	// with the reason (as a failed attach) when the session broke.
 	ended := func(t Terminal) {
 		if p, ok := t.(interface{ Err() error }); ok {
-			if e := p.Err(); errors.Is(e, client.ErrRelayLost) {
-				closeWith(websocket.StatusTryAgainLater, "connection to the sandbox lost")
-				return
-			} else if e != nil && !errors.Is(e, io.EOF) {
+			if e := p.Err(); e != nil && !errors.Is(e, io.EOF) {
 				log.Printf("terminal %s: %v", name, english(e))
 				closeWith(4500, closeReason(e))
 				return

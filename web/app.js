@@ -3897,9 +3897,8 @@
       const provider = rule.source === 'provider';
       box.append(element('p', 'panel-meta', t('policy.denied')));
       const reasonLabel = (reason) => {
-        if (/ blocked by deny rule$/.test(reason)) return t('policy.denied.denyRule');
-        if (/ not permitted by policy$/.test(reason)) return t('policy.denied.notAllowed');
-        if (reason === 'no L7 endpoint path matched request') return t('policy.denied.outsidePath');
+        if (reason === 'explicit_deny') return t('policy.denied.denyRule');
+        if (reason === 'path_not_permitted' || reason === 'method_not_allowed') return t('policy.denied.notAllowed');
         return reason;
       };
       const picks = [];
@@ -3916,7 +3915,7 @@
         }
         const check = document.createElement('input');
         check.type = 'checkbox';
-        const blocked = / blocked by deny rule$/.test(x.reason);
+        const blocked = x.reason === 'explicit_deny';
         check.disabled = off || blocked;
         what.append(element('span', '', x.method + ' ' + pathLabel(x.path)), element('span', 'panel-meta', '×' + x.count + (x.binary ? ' · ' + x.binary : '') + ' · ' + formatTime(Math.floor(x.last / 1000))));
         if (x.reason) what.append(element('span', 'panel-meta policy-denied-reason', reasonLabel(x.reason)));

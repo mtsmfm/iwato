@@ -1,6 +1,6 @@
 #!/bin/sh
-# Prints the digests of the images of HEAD's sources, as build-exe.sh's
-# --image-digests takes them, once image.yml has published them (docs/adr/0044).
+# Prints the digest of the image of HEAD's sources, as build-exe.sh's
+# --image-digests takes them, once image.yml has published it (docs/adr/0044).
 # main takes only the images main built (main-src-HASH); any also a pull
 # request's (src-HASH), when main has none. Looks TRIES times, a minute apart.
 # Usage: REGISTRY=ghcr.io/OWNER scripts/image-digests.sh main|any TRIES
@@ -17,16 +17,13 @@ find_digest() {
   done
   return 1
 }
-digests=""
-for name in iwato-gateway iwato-sandbox; do
-  hash=$("$(dirname "$0")/image-sources.sh" "${name#iwato-}")
-  i=1
-  until d=$(find_digest "$name" "$hash"); do
-    [ "$i" -lt "$2" ] || { echo "$name of sources $hash is not published (image.yml)" >&2; exit 1; }
-    echo "waiting for $name of sources $hash (image.yml)" >&2
-    i=$((i + 1))
-    sleep 60
-  done
-  digests="$digests${digests:+,}$name=$d"
+name=iwato-sandbox
+hash=$("$(dirname "$0")/image-sources.sh" sandbox)
+i=1
+until d=$(find_digest "$name" "$hash"); do
+  [ "$i" -lt "$2" ] || { echo "$name of sources $hash is not published (image.yml)" >&2; exit 1; }
+  echo "waiting for $name of sources $hash (image.yml)" >&2
+  i=$((i + 1))
+  sleep 60
 done
-echo "$digests"
+echo "$name=$d"

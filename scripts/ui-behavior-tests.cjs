@@ -621,12 +621,12 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   // by hand for the same host instead.
   const denied = {...proposalItem, policy: {version: 4, loaded: true, active: 4, rules: [
     {name: 'ci', source: 'hand', binaries: ['/usr/bin/curl'], endpoints: [{host: 'ci.example', ports: [443], inspect: 'rest', enforcement: 'enforce', access: 'read-only', rules: [], denied: [
-      {method: 'POST', path: '/api/builds', binary: '/usr/bin/curl', count: 3, last: 1700000000000, reason: 'POST /api/builds not permitted by policy'},
-      {method: 'DELETE', path: '/api/x', count: 1, last: 1700000000000, reason: 'DELETE /api/x blocked by deny rule'},
+      {method: 'POST', path: '/api/builds', binary: '/usr/bin/curl', count: 3, last: 1700000000000, reason: 'method_not_allowed'},
+      {method: 'DELETE', path: '/api/x', count: 1, last: 1700000000000, reason: 'explicit_deny'},
       {kind: 'binary', method: '', path: '', binary: '/usr/bin/wget', count: 2, last: 1700000000000, reason: "binary '/usr/bin/wget' not allowed in policy 'ci'"},
       {method: 'GET', path: 7}, 'bad']}]},
     {name: '_provider_github', source: 'provider', binaries: ['/usr/bin/gh', '/usr/bin/git'], endpoints: [{host: 'api.github.com', ports: [443], inspect: 'rest', enforcement: 'enforce', access: 'read-only', rules: [], denied: [
-      {method: 'POST', path: '/repos/o/r/releases', binary: '/usr/bin/gh', count: 1, last: 1700000000000, reason: 'POST /repos/o/r/releases not permitted by policy'}]}]}]}};
+      {method: 'POST', path: '/repos/o/r/releases', binary: '/usr/bin/gh', count: 1, last: 1700000000000, reason: 'path_not_permitted'}]}]}]}};
   const den = await environment({fake: false, status: 'running'});
   den.setProposalHandler((path) => /\/policy\/[a-z-]+$/.test(path) ? response({ok: true}) : response(denied));
   await readPolicy(den);
@@ -4046,8 +4046,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('すべて消す: the typed word, what stays, the request with CSRF, the end of the login');
   }
   {
-  // Updating Iwato: the sidebar's button, the dialog naming the sandboxes a
-  // gateway change restarts, the request with CSRF, then the wait for the
+  // Updating Iwato: the sidebar's button, the dialog, the request with CSRF, then the wait for the
   // new server and a reload.
   const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); n.children.forEach((c) => walk(c, pred, out)); return out; };
   const up = await environment({status: 'running'});
@@ -4060,15 +4059,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   up.setUpdateHandler((path, opt) => {
     if (path === '/api/update/apply') { applied.push({body: JSON.parse(opt.body), csrf: opt.headers['X-CSRF-Token']}); phase = 'downloading'; return response({enabled: true, current, latest: next, supported: true, phase}); }
     if (down) throw new TypeError('Failed to fetch');
-    return response({enabled: true, current, latest: next, supported: true, gateway: true, restart: ['api', '<b>'], phase});
+    return response({enabled: true, current, latest: next, supported: true, phase});
   });
   up.document.body = new Element();
   up.els['update-button'].click(); await flush();
   const dialog = walk(up.document.body, (n) => n.className.includes('update-dialog'))[0];
   assert(dialog && !dialog.hidden, 'the dialog opens');
   const all = walk(dialog, () => true).map((n) => n.textContent || '').join('\n');
-  assert(/v0\.3\.0 · 98cb328 → v0\.3\.0 · abcdef1 \(11\/\d\d \d\d:\d\d\)/.test(all) && /再起動します/.test(all) && /ファイルは残ります/.test(all), 'versions and the restart warning');
-  assert.deepEqual(walk(dialog, (n) => n.tagName === 'li').map((n) => n.textContent), ['api'], 'the running sandboxes, valid names only');
+  assert(/v0\.3\.0 · 98cb328 → v0\.3\.0 · abcdef1 \(11\/\d\d \d\d:\d\d\)/.test(all) && /そのまま動き続けます/.test(all), 'versions and what keeps running');
   let reloaded = 0; up.location.reload = () => { reloaded++; };
   const sleeps = () => [...up.timeouts.entries()].filter(([, timer]) => timer.ms === 1500);
   const tick = async () => { const entry = sleeps()[0]; assert(entry, 'a poll is waiting'); up.timeouts.delete(entry[0]); entry[1].fn(); await flush(); };
@@ -4081,14 +4079,14 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(reloaded, 0);
   down = false; current = {version: '0.3.0', commit: 'abcdef1'}; await tick();
   assert.equal(reloaded, 1, 'the new server answers: the page reloads');
-  ok('update: the button, the gateway dialog with the sandboxes that restart, CSRF, the wait and the reload');
+  ok('update: the button, the dialog, CSRF, the wait and the reload');
   // An update already running answers busy: the dialog follows it instead of failing.
   const busy = await environment({status: 'running'});
   busy.setSandboxHandler(() => response({fake: true, sandboxes: [{...busy.sandbox}], server: {version: '0.3.0', commit: '98cb328'}, update: next}));
   await busy.tickPoll();
   busy.setUpdateHandler((path) => path === '/api/update/apply'
     ? response({error: '更新しています', code: 'update_busy'}, 409)
-    : response({enabled: true, current: {version: '0.3.0', commit: '98cb328'}, latest: next, supported: true, gateway: true, restart: [], phase: 'downloading'}));
+    : response({enabled: true, current: {version: '0.3.0', commit: '98cb328'}, latest: next, supported: true, phase: 'downloading'}));
   busy.document.body = new Element();
   busy.els['update-button'].click(); await flush();
   const busyDialog = walk(busy.document.body, (n) => n.className.includes('update-dialog'))[0];

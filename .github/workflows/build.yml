@@ -33,8 +33,8 @@ jobs:
             [ "$got" = "$want" ] || { echo "web/vendor/$f built from the lock file is $got, web/vendor/manifest.json says $want" >&2; exit 1; }
           done
           git diff --exit-code -- web/vendor/
-  # The pinned digests and SHA-256 match their sources (OpenShell's images
-  # and release, Selkies' release); ubuntu:24.04's is only reported.
+  # The pinned digests and SHA-256 match their sources (Selkies'
+  # release); ubuntu:24.04's is only reported.
   pins:
     runs-on: ubuntu-24.04
     steps:

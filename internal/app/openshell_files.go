@@ -2,79 +2,16 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"maps"
 	"path"
 	"slices"
 	"strings"
-
-	"iwato/internal/dav"
-	"iwato/internal/openshell/client"
-	"iwato/internal/termd"
 )
-
-// The pool takes OpenShell's packet size from the transport.
-var _ dav.ClientOptioner = client.SFTP{}
-
-// DialFiles opens the sandbox's files: the daemon's SFTP server when its
-// daemon has one (the image convention), rooted at / (at the home for an
-// older daemon); otherwise OpenShell's, rooted at the workspace, through
-// the sandbox's SSH connection (the same relay as the main terminal),
-// which tells no root: the drive works there, the editor and paste do
-// not (recreating with the standard image gives /). A sandbox that does
-// not run is dav.ErrStopped.
-func (o *OpenShell) DialFiles(ctx context.Context, w Sandbox) (dav.Transport, error) {
-	if o.Status(ctx, w).State != "running" {
-		return nil, dav.ErrStopped
-	}
-	sdk, conn, err := o.clients(ctx)
-	if err != nil {
-		return nil, err
-	}
-	d, err := o.daemon(ctx, w)
-	if err != nil {
-		return nil, err
-	}
-	if d.has(termd.CapSFTPWhole) {
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: "/", Show: filesShown(w)}, "/"), nil
-	}
-	if d.has(termd.CapSFTP) {
-		return dav.WithRoot(&client.DaemonSFTP{Conn: conn, Workspace: openshellWorkspace, Sandbox: w.Name, Bin: d.bin, Root: homeDir}, homeDir), nil
-	}
-	// The relay lives as long as the transport (the pool closes it), not
-	// the request that opened it.
-	c, err := client.DialSSH(context.WithoutCancel(ctx), sdk, openshellWorkspace, w.Name)
-	if err != nil {
-		if o.Status(ctx, w).State != "running" {
-			return nil, dav.ErrStopped
-		}
-		return nil, err
-	}
-	return client.SFTP{Client: c}, nil
-}
 
 // conventionWorkspace is the workspace of the standard image (ADR 0005),
 // whose daemon serves /.
 const conventionWorkspace = "/sandbox"
-
-// filesShown are the paths the policy lets the sandbox user read
-// (sandboxPolicy) and the workspace, for the daemon's SFTP server to list
-// the folders on the way that it may not read (/home on the way to the
-// home). /proc, /sys and /dev are left out, as the server leaves them out
-// of /.
-func filesShown(w Sandbox) []string {
-	f := sandboxPolicy(w).Filesystem
-	var out []string
-	for _, p := range append(append(slices.Clone(f.ReadOnly), f.ReadWrite...), conventionWorkspace) {
-		if p == "" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(h string) bool { return p == h || strings.HasPrefix(p, h+"/") }) || strings.ContainsRune(p, ':') || slices.Contains(out, p) {
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
-}
 
 // rgFilesScript lists the files under $1 (absolute; nothing when it is not
 // there) as VS Code's quick open does: rg --files, hidden files too,
@@ -121,10 +58,6 @@ func indexPrunes() []string {
 	return append(args, "-path", "*/go/pkg")
 }
 
-func (o *OpenShell) IndexFiles(ctx context.Context, w Sandbox, root string, limit int) ([]indexEntry, bool, error) {
-	return indexFiles(root, limit, func(argv []string) ([]byte, bool, int, error) { return o.runIndex(ctx, w, argv) })
-}
-
 // indexFiles lists at most limit entries under root (absolute) as the
 // sandbox user: rg's files and the folders on their way, else find's
 // entries (errNoFind without either). run runs a program there and returns
@@ -158,38 +91,6 @@ func indexFiles(root string, limit int, run func(argv []string) ([]byte, bool, i
 		return nil, false, fmt.Errorf("find exited %d", code)
 	}
 	return parseIndex(out, truncated, limit)
-}
-
-// runIndex runs one listing exec and reads at most maxIndexBytes of it
-// (truncated: cut there, and the exec stopped; code is then 0).
-func (o *OpenShell) runIndex(ctx context.Context, w Sandbox, argv []string) ([]byte, bool, int, error) {
-	_, conn, err := o.clients(ctx)
-	if err != nil {
-		return nil, false, 0, err
-	}
-	if conn == nil { // a test's fake sandbox API
-		return nil, false, 0, errNoFind
-	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, argv, client.Options{})
-	if err != nil {
-		return nil, false, 0, err
-	}
-	defer p.Close()
-	p.CloseWrite()
-	out, err := io.ReadAll(io.LimitReader(p, maxIndexBytes))
-	if err != nil && ctx.Err() != nil {
-		return nil, false, 0, ctx.Err()
-	}
-	if len(out) >= maxIndexBytes {
-		// The last name may be cut: drop it, and stop the listing.
-		if i := bytes.LastIndexByte(out, 0); i >= 0 {
-			out = out[:i+1]
-		}
-		p.Close()
-		return out, true, 0, nil
-	}
-	code, err := p.Wait()
-	return out, false, code, err
 }
 
 // filesAndFolders turns rg's files under root into entries, with the

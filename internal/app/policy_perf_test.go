@@ -2,18 +2,17 @@ package app
 
 import (
 	"fmt"
+	"iwato/internal/policy"
 	"math/rand/v2"
 	"os"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // syntheticPolicy is a large hand-grown policy: rules of one to three
 // inspected endpoints (some read-only, the rest with method and path
 // rules), hosts shared between rules, a few host globs and paths, ports
 // 443 and 80, and programs (globs too) from a small set.
-func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
+func syntheticPolicy(seed uint64, rules int) map[string]policy.Rule {
 	rnd := rand.New(rand.NewPCG(seed, 1))
 	binaries := []string{"/usr/bin/curl", "/usr/bin/wget", "/usr/bin/tool-a*", "/usr/bin/tool-b.*", "/opt/tool-c/bin/c", "/usr/bin/git",
 		"/opt/runtimes/lang-a/*/bin/a", "/opt/runtimes/lang-b/*/bin/b", "/opt/agents/agent-a/versions/*",
@@ -26,10 +25,10 @@ func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
 		}
 		return fmt.Sprintf("svc%d.example.test", n)
 	}
-	out := map[string]v1.NetworkPolicyRule{}
+	out := map[string]policy.Rule{}
 	for i := range rules {
 		name := fmt.Sprintf("rule_%03d", i)
-		r := v1.NetworkPolicyRule{Name: name}
+		r := policy.Rule{Name: name}
 		n := 1
 		if i%3 == 0 {
 			n = 2
@@ -38,7 +37,7 @@ func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
 			n = 3
 		}
 		for range n {
-			e := v1.PolicyNetworkEndpoint{Host: host(), Port: 443, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeEnforce}
+			e := policy.Endpoint{Host: host(), Port: 443, Protocol: "rest", Enforcement: policy.EnforcementEnforce}
 			if rnd.IntN(20) == 0 {
 				e.Port = 80
 			}
@@ -46,11 +45,11 @@ func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
 				e.Path = fmt.Sprintf("/v%d/**", rnd.IntN(3))
 			}
 			if rnd.IntN(4) == 0 {
-				e.Access = v1.NetworkAccessPresetReadOnly
+				e.Access = policy.AccessReadOnly
 			} else {
 				for k := range []int{1, 2, 3, 3, 3, 3, 3, 3, 3, 4, 5, 6, 6, 6, 9, 9, 9, 12, 15, 24}[rnd.IntN(20)] {
 					m := []string{"GET", "HEAD", "POST", "PUT"}[rnd.IntN(4)]
-					e.Rules = append(e.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: m, Path: fmt.Sprintf("/api/v%d/items/%d/**", k%3, k)}})
+					e.Rules = append(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: fmt.Sprintf("/api/v%d/items/%d/**", k%3, k)}})
 				}
 			}
 			r.Endpoints = append(r.Endpoints, e)
@@ -58,7 +57,7 @@ func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
 		for range 1 + rnd.IntN(rnd.IntN(2)+1) {
 			b := binaries[rnd.IntN(len(binaries))]
 			if !containsBinary(r.Binaries, b) {
-				r.Binaries = append(r.Binaries, v1.PolicyNetworkBinary{Path: b})
+				r.Binaries = append(r.Binaries, policy.Binary{Path: b})
 			}
 		}
 		out[name] = r
@@ -66,7 +65,7 @@ func syntheticPolicy(seed uint64, rules int) map[string]v1.NetworkPolicyRule {
 	return out
 }
 
-func containsBinary(list []v1.PolicyNetworkBinary, path string) bool {
+func containsBinary(list []policy.Binary, path string) bool {
 	for _, b := range list {
 		if b.Path == path {
 			return true
@@ -78,7 +77,7 @@ func containsBinary(list []v1.PolicyNetworkBinary, path string) bool {
 // benchPolicy is the synthetic policy of the owner's size, or the policy
 // in the YAML file IWATO_BENCH_POLICY names (to compare with a real one,
 // kept outside the repository).
-func benchPolicy(tb testing.TB) map[string]v1.NetworkPolicyRule {
+func benchPolicy(tb testing.TB) map[string]policy.Rule {
 	if path := os.Getenv("IWATO_BENCH_POLICY"); path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {

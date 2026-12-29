@@ -22,7 +22,6 @@ import (
 	"iwato/internal/ingress"
 	"iwato/internal/ingress/local"
 	"iwato/internal/ingress/tailscale"
-	"iwato/internal/openshell/client"
 	"iwato/internal/protect"
 )
 
@@ -70,14 +69,14 @@ type ingressManager struct {
 	provider    ingress.Provider
 	providerKey string
 	// local publishes *.localhost next to Tailscale (syncLocal).
-	local ingress.Provider
-	running     map[string]bool
-	lastSync    string
-	syncErr     string
-	kickCh      chan struct{}
-	ownerCache  []string
-	ownerAt     time.Time
-	listeners   map[string]*listenRead // by sandbox
+	local      ingress.Provider
+	running    map[string]bool
+	lastSync   string
+	syncErr    string
+	kickCh     chan struct{}
+	ownerCache []string
+	ownerAt    time.Time
+	listeners  map[string]*listenRead // by sandbox
 	// urls is the /AGENTS.md section last written per running sandbox
 	// (agent_urls.go); writeURLs is nil when the runtime cannot.
 	urls      map[string]string
@@ -113,8 +112,7 @@ func newIngressManager(s *Server, dir string) *ingressManager {
 			}
 			return m.rt.DialPort(ctx, sandbox, host, port)
 		},
-		Classify: classifyForward,
-		Running:  m.isRunning,
+		Running: m.isRunning,
 	}
 	m.core = &ingress.Server{
 		Routes:    ingressRoutes{m},
@@ -166,21 +164,6 @@ func (m *ingressManager) take(c net.Conn, r *http.Request) bool {
 	}
 	t, ok := p.(hostTaker)
 	return ok && t.Take(c, r)
-}
-
-// classifyForward maps the ForwardTcp errors to the ingress's.
-func classifyForward(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, client.ErrConnRefused):
-		return fmt.Errorf("%w: %v", ingress.ErrRefused, err)
-	case errors.Is(err, client.ErrNotReady):
-		return fmt.Errorf("%w: %v", ingress.ErrStopped, err)
-	case errors.Is(err, client.ErrSandboxBusy):
-		return fmt.Errorf("%w: %v", ingress.ErrBusy, err)
-	}
-	return err
 }
 
 func (m *ingressManager) config() *IngressConfig {

@@ -9,7 +9,7 @@
 // 「最新のイメージを取得してから作り直す」 and CPU limit; the settings' language
 // (English without a reload, remembered by the browser, back to automatic);
 // the settings' startup checks and time zone; Iwato's update (the settings, the sidebar's
-// 「更新」, the dialog naming the sandboxes that restart, the reload on the
+// 「更新」, its dialog, the reload on the
 // new build); then the settings' 「すべて消す」
 // (everything goes, the login ends, the console's new URL logs in again);
 // last, `serve -fake -fake-engine-down`: the banner of the failed engine
@@ -109,12 +109,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // The startup checks: each with its state, detail and fix.
     const checks = settings.locator('.check-settings');
     await checks.locator('.check-row').first().waitFor();
-    check(await checks.locator('h4').innerText() === '起動時の確認' && await checks.locator('.check-row').count() === 5, 'the startup checks are listed');
+    check(await checks.locator('h4').innerText() === '起動時の確認' && await checks.locator('.check-row').count() === 4, 'the startup checks are listed');
     const warn = await checks.locator('.check-row[data-level=warn]').innerText();
     check(warn.includes('ホストネットワークが有効か確かめてください') && warn.includes('Enable host networking'), 'a warning shows its detail and its fix');
     await checks.getByRole('button', { name: '再確認' }).click();
     await checks.locator('button:enabled', { hasText: '再確認' }).waitFor({ timeout: 10000 });
-    check(await checks.locator('.check-row').count() === 5, 'the checks can run again');
+    check(await checks.locator('.check-row').count() === 4, 'the checks can run again');
     // The logins: this browser, with its sign-out.
     const logins = settings.locator('.session-settings');
     await logins.locator('.files-key').first().waitFor();
@@ -145,7 +145,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await autostartBox.check();
     await page.waitForFunction(() => fetch('/api/autostart').then((r) => r.json()).then((d) => d.enabled === true));
     check(await autostartBox.isChecked(), 'starting at sign-in is turned on');
-    // Iwato's update: the fake's next edge build changes the gateway.
+    // Iwato's update: the fake's next edge build.
     const update = settings.locator('.update-settings');
     await update.getByText(/^新しい版: v[\d.]+ · 2222222 \(\d+\/\d+ \d\d:\d\d\)$/).waitFor();
     check((await update.innerText()).includes('この版: v') && (await update.innerText()).includes('1111111'), 'the settings show this build and the new one');
@@ -153,8 +153,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await update.getByRole('button', { name: '更新', exact: true }).click();
     const updateDialog = page.locator('.update-dialog');
     await updateDialog.waitFor();
-    check((await updateDialog.innerText()).includes('ファイルは残ります') && (await updateDialog.locator('li').allInnerTexts()).join(',') === 'dev', 'a gateway change names the running sandboxes that restart');
-    check(await updateDialog.locator('.update-recreate').isVisible(), 'a gateway change says sandboxes keep their supervisor until recreated');
+    check((await updateDialog.innerText()).includes('サンドボックスとターミナルはそのまま動き続けます'), 'the update says what keeps running');
     check(await noSideScroll(updateDialog.locator('.update-body')), 'the update dialog does not scroll sideways');
     await shot('update-dialog.png');
     await updateDialog.getByRole('button', { name: 'キャンセル' }).click();
@@ -270,7 +269,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     {
       const card = again.locator('.terminal-card.selected');
       const tabs = await card.locator('.card-tab:not([hidden])').evaluateAll((list) => list.map((b) => b.firstChild.nodeValue));
-      check(tabs.join(',') === 'Terminal,Policy,Editor,Ports', 'the card\'s tabs are English: ' + tabs.join(','));
+      check(tabs.join(',') === 'Terminal,Policy,Files,Ports', 'the card\'s tabs are English: ' + tabs.join(','));
       check(await again.locator('#create-button').evaluate((b) => b.textContent) === 'Create a sandbox' && await again.locator('#server-label').innerText() !== '' && !/[\u3040-\u30ff]/.test(await again.locator('#server-label').innerText()), 'the sidebar is English');
       const badge = await card.locator('.badge').first().innerText();
       check(['Running', 'Stopped', 'Not created'].includes(badge), 'the state badge is English: ' + badge);
@@ -331,7 +330,6 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await updateDialog.waitFor();
     const prText = await updateDialog.innerText();
     check(prText.includes('PR #12 のビルドを入れる') && prText.includes('4'.repeat(40)) && prText.includes('マージされていない') && prText.includes('PC での操作'), 'the confirmation shows the head commit and the warnings');
-    check(await updateDialog.locator('.update-recreate').count() === 0, 'a build that keeps the gateway says nothing about recreating');
     check(await noSideScroll(updateDialog.locator('.update-body')), 'the pull request dialog does not scroll sideways');
     await shot('update-pr-dialog.png');
     await page.keyboard.press('Escape');

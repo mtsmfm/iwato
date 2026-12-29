@@ -3,14 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
-	"io"
 	"log"
 	"strings"
 	"time"
 
 	"iwato/internal/agentsmd"
 	"iwato/internal/ingress"
-	"iwato/internal/openshell/client"
 )
 
 // The standard image's /AGENTS.md links to a file in the home
@@ -126,25 +124,3 @@ if [ -f "$f" ] && [ ! -L "$f" ] && cmp -s "$t" "$f" 2>/dev/null; then rm -f "$t"
 [ -L "$f" ] && rm -f "$f"
 mv -f "$t" "$f"
 `
-
-func (o *OpenShell) WriteURLs(ctx context.Context, name, section string) error {
-	_, conn, err := o.clients(ctx)
-	if err != nil {
-		return err
-	}
-	if conn == nil { // a test's fake sandbox API
-		return nil
-	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, name, []string{"/bin/sh", "-c", urlsScript, "iwato-agents-md", section}, client.Options{Env: termEnv})
-	if err != nil {
-		return err
-	}
-	defer p.Close()
-	p.CloseWrite()
-	out, _ := io.ReadAll(p)
-	code, err := p.Wait()
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, strings.TrimSpace(string(out)))
-	}
-	return err
-}

@@ -24,15 +24,14 @@ func init() {
 // failStartBuild (-ldflags -X) makes serve fail before listening.
 var failStartBuild string
 
-// newFakeUpdate is the fake's update: an edge build whose next commit
-// changes the gateway, and two pull requests' builds (pr-12 keeps the
-// gateway). Applying one takes a few seconds and then reports it as the
+// newFakeUpdate is the fake's update: an edge build with
+// a next commit, and two pull requests' builds. Applying one takes a few seconds and then reports it as the
 // running build, as a restarted server would.
 func newFakeUpdate() *selfUpdate {
 	built := func(h time.Duration) string { return time.Now().UTC().Add(-h).Format(time.RFC3339) }
-	meta := func(channel, commit, gateway string, pr int, title, when string) buildMeta {
+	meta := func(channel, commit string, pr int, title, when string) buildMeta {
 		m := buildMeta{Version: version, Commit: strings.Repeat(commit, 40), Built: when, Channel: channel, PR: pr, Title: title,
-			Images: map[string]string{"iwato-gateway": "sha256:" + strings.Repeat(gateway, 64), "iwato-sandbox": "sha256:" + strings.Repeat("3", 64)},
+			Images: map[string]string{"iwato-sandbox": "sha256:" + strings.Repeat("3", 64)},
 			Assets: map[string]string{}}
 		for _, a := range updateAssets {
 			m.Assets[a] = strings.Repeat("a", 64)
@@ -40,9 +39,9 @@ func newFakeUpdate() *selfUpdate {
 		return m
 	}
 	releases := map[string]buildMeta{
-		"edge":  meta("edge", "2", "2", 0, "", built(time.Hour)),
-		"pr-12": meta("pr", "4", "1", 12, "Terminal: faster scrolling", built(2*time.Hour)),
-		"pr-9":  meta("pr", "5", "2", 9, "Gateway: a newer OpenShell", built(30*time.Hour)),
+		"edge":  meta("edge", "2", 0, "", built(time.Hour)),
+		"pr-12": meta("pr", "4", 12, "Terminal: faster scrolling", built(2*time.Hour)),
+		"pr-9":  meta("pr", "5", 9, "Files: copy a folder", built(30*time.Hour)),
 	}
 	u := &selfUpdate{channel: "edge", current: BuildInfo{Version: version, Commit: "1111111", Built: built(50 * time.Hour)}}
 	u.fetch = func(_ context.Context, tag string) (buildMeta, error) {
@@ -76,9 +75,4 @@ func newFakeUpdate() *selfUpdate {
 		})
 	}
 	return u
-}
-
-// GatewayImage: the fake's gateway runs another digest than the update's.
-func (d *Fake) GatewayImage(context.Context) string {
-	return "ghcr.io/mtsmfm/iwato-gateway:edge@sha256:" + strings.Repeat("1", 64)
 }

@@ -104,7 +104,9 @@ func (e *Engine) args(a []string) []string {
 	return append(append([]string(nil), e.global...), a...)
 }
 
-func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) { return e.cliWith(ctx, nil, 2<<20, a...) }
+func (e *Engine) cli(ctx context.Context, a ...string) ([]byte, error) {
+	return e.cliWith(ctx, nil, 2<<20, a...)
+}
 
 // command is one of the CLI's, to be started.
 func (e *Engine) command(a ...string) *exec.Cmd {

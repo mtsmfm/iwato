@@ -3,23 +3,23 @@ package app
 import (
 	"context"
 	"fmt"
+	"iwato/internal/policy"
 	"maps"
 	"math/rand"
 	"reflect"
 	"slices"
 	"testing"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // refFindAmbiguities is the plain all-pairs check, the reference for the
 // indexed one.
-func refFindAmbiguities(rules map[string]v1.NetworkPolicyRule) []EndpointAmbiguity {
+func refFindAmbiguities(rules map[string]policy.Rule) []EndpointAmbiguity {
 	type ref struct {
 		rule  string
 		index int
-		e     v1.PolicyNetworkEndpoint
+		e     policy.Endpoint
 	}
 	var eps []ref
 	for _, key := range slices.Sorted(maps.Keys(rules)) {
@@ -51,7 +51,7 @@ func refFindAmbiguities(rules map[string]v1.NetworkPolicyRule) []EndpointAmbigui
 	return out
 }
 
-func refNewAmbiguities(before, after map[string]v1.NetworkPolicyRule) []EndpointAmbiguity {
+func refNewAmbiguities(before, after map[string]policy.Rule) []EndpointAmbiguity {
 	old := map[string]bool{}
 	for _, a := range refFindAmbiguities(before) {
 		old[a.key()] = true
@@ -65,9 +65,9 @@ func refNewAmbiguities(before, after map[string]v1.NetworkPolicyRule) []Endpoint
 	return out
 }
 
-func randomEndpoint(rnd *rand.Rand) v1.PolicyNetworkEndpoint {
+func randomEndpoint(rnd *rand.Rand) policy.Endpoint {
 	pick := func(xs ...string) string { return xs[rnd.Intn(len(xs))] }
-	e := v1.PolicyNetworkEndpoint{
+	e := policy.Endpoint{
 		Host:     pick("", "api.example.com", "API.example.com", "*.example.com", "**.example.com", "api.*.com", "a.b.example.com", "other.org", "x.other.org"),
 		Port:     []uint32{0, 443, 80, 8443}[rnd.Intn(4)],
 		Protocol: pick("", "", "rest", "tcp", "websocket", "graphql", "mcp", "json-rpc"),
@@ -76,8 +76,8 @@ func randomEndpoint(rnd *rand.Rand) v1.PolicyNetworkEndpoint {
 	if rnd.Intn(3) == 0 {
 		e.Ports = []uint32{443, 8443}
 	}
-	e.TLS = []v1.NetworkTLSMode{v1.NetworkTLSModeUnspecified, v1.NetworkTLSModeSkip}[rnd.Intn(2)]
-	e.Enforcement = []v1.NetworkEnforcementMode{v1.NetworkEnforcementModeUnspecified, v1.NetworkEnforcementModeAudit, v1.NetworkEnforcementModeEnforce}[rnd.Intn(3)]
+	e.TLS = []policy.TLSMode{policy.TLSModeUnspecified, policy.TLSModeSkip}[rnd.Intn(2)]
+	e.Enforcement = []policy.EnforcementMode{policy.EnforcementUnspecified, policy.EnforcementAudit, policy.EnforcementEnforce}[rnd.Intn(3)]
 	if rnd.Intn(5) == 0 {
 		e.AllowedIPs = []string{pick("10.0.0.0/8", "192.168.0.0/16")}
 	}
@@ -85,15 +85,15 @@ func randomEndpoint(rnd *rand.Rand) v1.PolicyNetworkEndpoint {
 		e.CredentialBinding = &types.NetworkCredentialBinding{Provider: pick("github", "gitlab")}
 	}
 	if rnd.Intn(4) == 0 {
-		e.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{Method: pick("GET", "POST"), Path: pick("/**", "/v1/x")}}}
+		e.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: pick("GET", "POST"), Path: pick("/**", "/v1/x")}}}
 	}
 	e.AllowEncodedSlash = rnd.Intn(5) == 0
 	e.JSONRPCMaxBodyBytes = []uint32{0, 65536, 1024}[rnd.Intn(3)]
 	return e
 }
 
-func randomRule(rnd *rand.Rand, name string) v1.NetworkPolicyRule {
-	r := v1.NetworkPolicyRule{Binaries: policyBinaries("/usr/bin/curl")}
+func randomRule(rnd *rand.Rand, name string) policy.Rule {
+	r := policy.Rule{Binaries: policyBinaries("/usr/bin/curl")}
 	if rnd.Intn(4) != 0 {
 		r.Name = name
 	}
@@ -103,8 +103,8 @@ func randomRule(rnd *rand.Rand, name string) v1.NetworkPolicyRule {
 	return r
 }
 
-func randomPolicy(rnd *rand.Rand) map[string]v1.NetworkPolicyRule {
-	rules := map[string]v1.NetworkPolicyRule{}
+func randomPolicy(rnd *rand.Rand) map[string]policy.Rule {
+	rules := map[string]policy.Rule{}
 	for i := range rnd.Intn(12) {
 		name := fmt.Sprintf("rule%d", i)
 		if rnd.Intn(4) == 0 {

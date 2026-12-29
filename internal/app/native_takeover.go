@@ -18,6 +18,10 @@ import (
 	"iwato/internal/policy"
 )
 
+// providerListFile, beside iwato.json, has the providers without their secrets,
+// written by the last version with OpenShell.
+const providerListFile = "providers.json"
+
 func (n *Native) openShellDir() string { return filepath.Join(filepath.Dir(n.dir), "openshell") }
 
 // takenOverFile, in OpenShell's folder, says that the owner agreed and nothing more

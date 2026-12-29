@@ -1,7 +1,7 @@
-# Iwato's gateway and sandbox images for amd64 and arm64 (the sandbox image
-# carries Iwato's daemon cmd/iwato-entrypoint of the same commit). Each image
-# is tagged with the hash of its sources (scripts/image-sources.sh NAME) and
-# built only when that tag is not in ghcr.io yet (a run by hand builds both).
+# Iwato's sandbox image for amd64 and arm64, which
+# carries Iwato's daemon cmd/iwato-entrypoint of the same commit. It
+# is tagged with the hash of its sources (scripts/image-sources.sh sandbox) and
+# built only when that tag is not in ghcr.io yet (a run by hand builds it).
 # A push to main tags it `main-src-<hash>` and points `edge` and
 # `sha-<commit>` at it; the edge exes wait for and pin these (build.yml).
 # A pull request from a branch of this repository publishes its head's
@@ -44,7 +44,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      iwato-gateway: ${{ steps.hash.outputs.iwato-gateway }}
       iwato-sandbox: ${{ steps.hash.outputs.iwato-sandbox }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,10 +52,8 @@ jobs:
           persist-credentials: false
       - id: hash
         run: |
-          for name in iwato-gateway iwato-sandbox; do
-            hash=$(scripts/image-sources.sh "${name#iwato-}")
-            echo "$name=$hash" >> "$GITHUB_OUTPUT"
-          done
+          hash=$(scripts/image-sources.sh sandbox)
+          echo "iwato-sandbox=$hash" >> "$GITHUB_OUTPUT"
   # Which images to build, each image's source tag, and the digest of those
   # not built.
   plan:
@@ -67,9 +64,7 @@ jobs:
       packages: read
     outputs:
       build: ${{ steps.plan.outputs.build }}
-      iwato-gateway-tag: ${{ steps.plan.outputs.iwato-gateway-tag }}
       iwato-sandbox-tag: ${{ steps.plan.outputs.iwato-sandbox-tag }}
-      iwato-gateway-digest: ${{ steps.plan.outputs.iwato-gateway-digest }}
       iwato-sandbox-digest: ${{ steps.plan.outputs.iwato-sandbox-digest }}
     steps:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -84,13 +79,11 @@ jobs:
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' }}
           MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          GATEWAY: ${{ needs.sources.outputs.iwato-gateway }}
           SANDBOX: ${{ needs.sources.outputs.iwato-sandbox }}
         run: |
           build=""
-          for name in iwato-gateway iwato-sandbox; do
-            hash=$GATEWAY
-            [ "$name" = iwato-gateway ] || hash=$SANDBOX
+          for name in iwato-sandbox; do
+            hash=$SANDBOX
             [[ $hash =~ ^[0-9a-f]{16}$ ]] || { echo "bad source hash for $name" >&2; exit 1; }
             if [ "$MAIN" = true ]; then tags="main-src-$hash"; else tags="main-src-$hash src-$hash"; fi
             digest=""
@@ -148,7 +141,7 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
-      CONTEXT: ${{ matrix.name == 'iwato-gateway' && 'internal/openshell/gateway' || 'sandboximage' }}
+      CONTEXT: sandboximage
       MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
       # This job's token writes packages: it runs nothing from the checkout.
@@ -163,10 +156,7 @@ jobs:
           [ "$(git cat-file -t "HEAD:$CONTEXT")" = tree ] || { echo "$CONTEXT is not a folder" >&2; exit 1; }
           links=$(git ls-tree -r HEAD -- "$CONTEXT" | grep -v '^100' || true)
           [ -z "$links" ] || { echo "not a regular file: $links" >&2; exit 1; }
-      - id: openshell
-        run: echo "version=$(sed -n 's/^\s*OpenShellVersion\s*= "\(.*\)"$/\1/p' internal/openshell/wslc/driver.go)" >> "$GITHUB_OUTPUT"
-      - if: matrix.name == 'iwato-sandbox'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: daemon
           path: sandboximage/_entrypoint
@@ -181,8 +171,6 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ env.CONTEXT }}
-          target: ${{ matrix.name == 'iwato-gateway' && 'gateway' || '' }}
-          build-args: OPENSHELL_TAG=v${{ steps.openshell.outputs.version }}
           platforms: linux/${{ matrix.arch }}
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: |
@@ -208,7 +196,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.images.result == 'success' || needs.images.result == 'skipped') && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
     strategy:
       matrix:
-        name: [iwato-gateway, iwato-sandbox]
+        name: [iwato-sandbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

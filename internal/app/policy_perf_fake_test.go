@@ -10,11 +10,9 @@ import (
 	"time"
 )
 
-// policyEditStep is one request the policy tab makes, and the gateway calls
-// it may make at most.
+// policyEditStep is one request the policy tab makes.
 type policyEditStep struct {
 	name, method, path, body string
-	calls                    int
 }
 
 // policyEditCycle are the policy tab's edits, each undone by a later one,
@@ -22,24 +20,24 @@ type policyEditStep struct {
 func policyEditCycle() []policyEditStep {
 	p := "/api/sandboxes/dev/policy/"
 	steps := []policyEditStep{
-		{"add (inspected)", "POST", p + "add", `{"rule":"bench_a","host":"a.example.test","ports":[443],"binaries":["/usr/bin/curl","/usr/bin/wget"],"rules":[{"method":"GET","path":"/a/**"}]}`, 5},
-		{"add-allow", "POST", p + "add-allow", `{"rule":"bench_a","host":"a.example.test","ports":[443],"rules":[{"method":"POST","path":"/a/b"}]}`, 5},
-		{"remove-allow", "POST", p + "remove-allow", `{"rule":"bench_a","host":"a.example.test","ports":[443],"rules":[{"method":"POST","path":"/a/b"}]}`, 3},
-		{"add (to a rule)", "POST", p + "add", `{"rule":"bench_a","host":"a2.example.test","ports":[443],"access":"read-only"}`, 5},
-		{"remove-endpoint", "POST", p + "remove-endpoint", `{"rule":"bench_a","host":"a2.example.test","ports":[443]}`, 2},
-		{"remove-binary", "POST", p + "remove-binary", `{"rule":"bench_a","binary":"/usr/bin/wget"}`, 2},
-		{"add (audit)", "POST", p + "add", `{"rule":"bench_b","host":"b.example.test","ports":[443],"binaries":["/usr/bin/curl"],"access":"read-only","audit":true}`, 5},
-		{"enforce", "POST", p + "enforce", `{"rule":"bench_b","host":"b.example.test","ports":[443],"keep":true}`, 3},
-		{"add (uninspected)", "POST", p + "add", `{"host":"c.example.test","ports":[443],"binaries":["/usr/bin/curl"]}`, 5},
-		{"remove", "POST", p + "remove", `{"rule":"allow_c_example_test_443"}`, 2},
-		{"remove", "POST", p + "remove", `{"rule":"bench_b"}`, 2},
-		{"remove", "POST", p + "remove", `{"rule":"bench_a"}`, 2},
-		{"yaml (read)", "GET", p + "yaml", "", 1},
-		{"yaml (check)", "POST", p + "yaml", "", 4},
-		{"yaml (apply)", "POST", p + "yaml", "", 7},
-		{"preset apply", "POST", "/api/sandboxes/dev/presets/apply", `{"id":"user:mirror","params":{"repo":"o/bench"}}`, 7},
-		{"preset remove", "POST", "/api/sandboxes/dev/presets/remove", `{"id":"user:mirror","params":{"repo":"o/bench"}}`, 5},
-		{"proposals", "GET", "/api/sandboxes/dev/proposals", "", 6},
+		{"add (inspected)", "POST", p + "add", `{"rule":"bench_a","host":"a.example.test","ports":[443],"binaries":["/usr/bin/curl","/usr/bin/wget"],"rules":[{"method":"GET","path":"/a/**"}]}`},
+		{"add-allow", "POST", p + "add-allow", `{"rule":"bench_a","host":"a.example.test","ports":[443],"rules":[{"method":"POST","path":"/a/b"}]}`},
+		{"remove-allow", "POST", p + "remove-allow", `{"rule":"bench_a","host":"a.example.test","ports":[443],"rules":[{"method":"POST","path":"/a/b"}]}`},
+		{"add (to a rule)", "POST", p + "add", `{"rule":"bench_a","host":"a2.example.test","ports":[443],"access":"read-only"}`},
+		{"remove-endpoint", "POST", p + "remove-endpoint", `{"rule":"bench_a","host":"a2.example.test","ports":[443]}`},
+		{"remove-binary", "POST", p + "remove-binary", `{"rule":"bench_a","binary":"/usr/bin/wget"}`},
+		{"add (audit)", "POST", p + "add", `{"rule":"bench_b","host":"b.example.test","ports":[443],"binaries":["/usr/bin/curl"],"access":"read-only","audit":true}`},
+		{"enforce", "POST", p + "enforce", `{"rule":"bench_b","host":"b.example.test","ports":[443],"keep":true}`},
+		{"add (uninspected)", "POST", p + "add", `{"host":"c.example.test","ports":[443],"binaries":["/usr/bin/curl"]}`},
+		{"remove", "POST", p + "remove", `{"rule":"allow_c_example_test_443"}`},
+		{"remove", "POST", p + "remove", `{"rule":"bench_b"}`},
+		{"remove", "POST", p + "remove", `{"rule":"bench_a"}`},
+		{"yaml (read)", "GET", p + "yaml", ""},
+		{"yaml (check)", "POST", p + "yaml", ""},
+		{"yaml (apply)", "POST", p + "yaml", ""},
+		{"preset apply", "POST", "/api/sandboxes/dev/presets/apply", `{"id":"user:mirror","params":{"repo":"o/bench"}}`},
+		{"preset remove", "POST", "/api/sandboxes/dev/presets/remove", `{"id":"user:mirror","params":{"repo":"o/bench"}}`},
+		{"proposals", "GET", "/api/sandboxes/dev/proposals", ""},
 	}
 	return steps
 }
@@ -77,10 +75,9 @@ func newBenchServer(tb testing.TB) benchServer {
 	return benchServer{s, d, do}
 }
 
-// run makes the cycle's requests: each one's time and gateway calls.
-func (b benchServer) run(tb testing.TB) ([]time.Duration, []map[string]int) {
+// run makes the cycle's requests: each one's time.
+func (b benchServer) run(tb testing.TB) []time.Duration {
 	var times []time.Duration
-	var calls []map[string]int
 	var version uint32
 	var doc string
 	for _, s := range policyEditCycle() {
@@ -90,11 +87,9 @@ func (b benchServer) run(tb testing.TB) ([]time.Duration, []map[string]int) {
 			j, _ := json.Marshal(map[string]any{"version": version, "yaml": y, "apply": s.name == "yaml (apply)"})
 			body = string(j)
 		}
-		b.d.gatewayCalls()
 		start := time.Now()
 		code, out := b.do(s.method, s.path, body)
 		times = append(times, time.Since(start))
-		calls = append(calls, b.d.gatewayCalls())
 		if code != 200 {
 			tb.Fatal(s.name, code, out)
 		}
@@ -111,23 +106,7 @@ func (b benchServer) run(tb testing.TB) ([]time.Duration, []map[string]int) {
 	if code, out := b.do("POST", "/api/sandboxes/dev/policy/remove", `{"rule":"bench_y"}`); code != 200 {
 		tb.Fatal(code, out)
 	}
-	return times, calls
-}
-
-func TestPolicyEditGatewayCalls(t *testing.T) {
-	withUserPresets(t, map[string]string{"mirror.yaml": mirrorPreset})
-	b := newBenchServer(t)
-	times, calls := b.run(t)
-	for i, s := range policyEditCycle() {
-		n := 0
-		for _, c := range calls[i] {
-			n += c
-		}
-		t.Logf("%-18s %8s %2d %v", s.name, times[i].Round(10*time.Microsecond), n, calls[i])
-		if n > s.calls {
-			t.Errorf("%s: %d gateway calls, want at most %d: %v", s.name, n, s.calls, calls[i])
-		}
-	}
+	return times
 }
 
 func BenchmarkPolicyEditCycle(b *testing.B) {
@@ -137,7 +116,7 @@ func BenchmarkPolicyEditCycle(b *testing.B) {
 	total := make([]time.Duration, len(steps))
 	n := 0
 	for b.Loop() {
-		times, _ := s.run(b)
+		times := s.run(b)
 		for i, t := range times {
 			total[i] += t
 		}

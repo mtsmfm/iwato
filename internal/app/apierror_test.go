@@ -54,7 +54,6 @@ func TestErrorCodesHaveStrings(t *testing.T) {
 		{"internal/app/*.go", regexp.MustCompile(`"(ambiguous_[a-z0-9_]+)"`), "error."},
 		{"internal/app/*.go", regexp.MustCompile(`(?:resetWarning|failedTo|warnTo)\("([^"]*)"`), "reset.warning."},
 		{"internal/app/*.go", regexp.MustCompile(`(?:prepState\("[a-z]*", "[a-z]*", |prepFailed\("[a-z]*", |report\()"([^"]*)"`), "images.state."},
-		{"internal/openshell/gateway/*.go", regexp.MustCompile(`report\("([^"]*)"`), "images.state."},
 		{"internal/ingress/*/*.go", regexp.MustCompile(`Code: "([^"]*)"`), "ingress.status."},
 		{"internal/ingress/*/*.go", regexp.MustCompile(`fail\("([^"]*)"`), "ingress.status."},
 	}

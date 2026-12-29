@@ -2,19 +2,15 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
+	"iwato/internal/policy"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // initialEndpoints are the endpoints of the profile's initial rule
 // (presets/providers), each bound to the provider.
-func initialEndpoints(t *testing.T, id string) []v1.PolicyNetworkEndpoint {
+func initialEndpoints(t *testing.T, id string) []policy.Endpoint {
 	t.Helper()
 	rules, err := providerInitialRules(id, "p")
 	if err != nil || len(rules) != 1 {
@@ -43,24 +39,8 @@ func mustProfile(t *testing.T, id string) providerProfile {
 	return p
 }
 
-// The supervisor offers HTTP/2 to exactly iwato-modal's endpoints.
-func TestHTTP2EndpointsAreModals(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join(repoRoot(), "internal/openshell/gateway/Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := regexp.MustCompile(`OPENSHELL_HTTP2_ENDPOINTS=(\S+)`).FindAllSubmatch(b, -1)
-	var want []string
-	for _, e := range initialEndpoints(t, "iwato-modal") {
-		want = append(want, fmt.Sprintf("%s:%d", e.Host, e.Port))
-	}
-	if len(got) != 1 || string(got[0][1]) != strings.Join(want, ",") {
-		t.Errorf("OPENSHELL_HTTP2_ENDPOINTS in the Dockerfile: %q, want %q", got, strings.Join(want, ","))
-	}
-}
-
 // The page's metadata agrees with the YAML: the note names every variable
-// the sandbox gets, the groups come in profileGroups' order, and every
+// the sandbox gets, the groups come in the page's order, and every
 // endpoint of the initial rules is inspected (OpenShell binds no other,
 // and Iwato never sets allow_uninspected_credentials) and on one of the
 // credential's hosts.
@@ -76,7 +56,7 @@ func TestProfileMetadata(t *testing.T) {
 	}
 	last := 0
 	for _, p := range providerProfiles {
-		g := slices.Index(profileGroups, p.Group)
+		g := slices.Index([]string{groupAgent, groupSource, groupModels, groupCloud, groupHosting, groupStorage}, p.Group)
 		if g < 0 || g < last {
 			t.Errorf("%s: group %q out of order", p.ID, p.Group)
 		}
@@ -100,7 +80,7 @@ func TestProfileMetadata(t *testing.T) {
 			if !bindable(e) {
 				t.Errorf("%s: %s%s is not inspected", p.ID, e.Host, e.Path)
 			}
-			if e.Enforcement != v1.NetworkEnforcementModeEnforce {
+			if e.Enforcement != policy.EnforcementEnforce {
 				t.Errorf("%s: %s%s is not enforced", p.ID, e.Host, e.Path)
 			}
 			if e.Path == "" {
@@ -198,18 +178,18 @@ func TestServiceProfiles(t *testing.T) {
 				t.Error("rest.fal.ai allows", allowed)
 			}
 		case "api.fal.ai":
-			if e.Access != v1.NetworkAccessPresetReadOnly {
+			if e.Access != policy.AccessReadOnly {
 				t.Error("api.fal.ai", e.Access)
 			}
 		default:
-			if e.Access != v1.NetworkAccessPresetReadWrite || strings.HasSuffix(e.Host, "fal.media") {
+			if e.Access != policy.AccessReadWrite || strings.HasSuffix(e.Host, "fal.media") {
 				t.Error("fal", e.Host, e.Access)
 			}
 		}
 	}
 	// Civitai: read-only (generation spends Buzz).
 	for _, e := range initialEndpoints(t, "iwato-civitai") {
-		if e.Access != v1.NetworkAccessPresetReadOnly {
+		if e.Access != policy.AccessReadOnly {
 			t.Error("civitai", e.Host, e.Access)
 		}
 	}
@@ -223,13 +203,13 @@ func TestServiceProfiles(t *testing.T) {
 	// RunPod: reads only (GraphQL queries, REST GET); pods and serverless
 	// runs take a proposal.
 	for _, e := range initialEndpoints(t, "iwato-runpod") {
-		if e.Access != v1.NetworkAccessPresetReadOnly || len(e.Rules) > 0 || (e.Protocol == "graphql") != (e.Path == "/graphql") {
+		if e.Access != policy.AccessReadOnly || len(e.Rules) > 0 || (e.Protocol == "graphql") != (e.Path == "/graphql") {
 			t.Error("runpod", e.Host+e.Path, e.Protocol, e.Access)
 		}
 	}
 	// Cloudflare: reads and GraphQL queries; deploys take a proposal.
 	for _, e := range initialEndpoints(t, "iwato-cloudflare") {
-		if e.Access != v1.NetworkAccessPresetReadOnly || len(e.Rules) > 0 || (e.Protocol == "graphql") != strings.HasSuffix(e.Path, "/graphql") {
+		if e.Access != policy.AccessReadOnly || len(e.Rules) > 0 || (e.Protocol == "graphql") != strings.HasSuffix(e.Path, "/graphql") {
 			t.Error("cloudflare", e.Host+e.Path, e.Protocol, e.Access)
 		}
 	}
@@ -275,7 +255,7 @@ func TestServiceProfiles(t *testing.T) {
 	var b2Hosts, b2Allowed []string
 	for _, e := range initialEndpoints(t, "iwato-backblaze") {
 		b2Hosts = append(b2Hosts, e.Host+e.Path)
-		if e.Protocol != "rest" || e.Port != 443 || e.Access != v1.NetworkAccessPresetUnspecified || e.CredentialSigning != "" || e.RequestBodyCredentialRewrite {
+		if e.Protocol != "rest" || e.Port != 443 || e.Access != policy.AccessUnspecified || e.CredentialSigning != "" || e.RequestBodyCredentialRewrite {
 			t.Error("backblaze", e.Host, e.Protocol, e.Access)
 		}
 		for _, r := range e.Rules {
@@ -286,7 +266,7 @@ func TestServiceProfiles(t *testing.T) {
 		t.Error("backblaze", b2Hosts, b2Allowed)
 	}
 	// OpenRouter: inference is POST.
-	if e := initialEndpoints(t, "iwato-openrouter"); e[0].Access != v1.NetworkAccessPresetReadWrite || !mustProfile(t, "iwato-openrouter").proto().InferenceCapable {
+	if e := initialEndpoints(t, "iwato-openrouter"); e[0].Access != policy.AccessReadWrite || !mustProfile(t, "iwato-openrouter").proto().InferenceCapable {
 		t.Error("openrouter", e[0].Access)
 	}
 }

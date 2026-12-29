@@ -1,8 +1,6 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
@@ -32,10 +30,6 @@ import (
 
 var profileFiles = profiles.Files
 
-// profileHashKey is the annotation that records which version of Iwato's
-// profile the gateway holds.
-const profileHashKey = "iwato/profile-hash"
-
 // credentialHostsKey is the annotation of Iwato's profiles that lists the
 // hosts their credential is meant for, as host:port separated by commas.
 // The profiles have no endpoints: the sandbox's policy binds the
@@ -47,7 +41,7 @@ type providerProfile struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	// Group is the id of the heading the page's type selector puts it
-	// under (profileGroups); the profiles of a group are next to each other.
+	// under; the profiles of a group are next to each other.
 	Group       string              `json:"group"`
 	Note        string              `json:"note"`
 	Credentials []profileCredential `json:"credentials"`
@@ -114,16 +108,6 @@ type profileCredential struct {
 	Env   []string `json:"env"`
 }
 
-// profileWithTokenURL is an OAuth profile under another ID with another
-// token URL.
-func profileWithTokenURL(base, id, tokenURL string) *pb.ProviderProfile {
-	p, _ := profileByID(base)
-	m := p.proto()
-	m.Id = id
-	m.Credentials[0].Refresh.TokenUrl = tokenURL
-	return m
-}
-
 // Grok Build with the owner's xAI account (SuperGrok, X Premium). Iwato
 // signs in at auth.x.ai with Grok Build's own public client (device code,
 // xai.go) and gives the gateway the refresh token; the sandbox gets a
@@ -177,10 +161,8 @@ const (
 	groupStorage = "storage"
 )
 
-var profileGroups = []string{groupAgent, groupSource, groupModels, groupCloud, groupHosting, groupStorage}
-
 // providerProfiles are Iwato's profiles, in the page's order (by
-// profileGroups: TestProfileMetadata).
+// group: TestProfileMetadata).
 var providerProfiles = []providerProfile{
 	{
 		ID: claudeSubscriptionProfileID, Label: "Claude Code", Group: groupAgent,
@@ -330,28 +312,4 @@ func builtinProfile(id string) (providerProfile, bool) {
 		}
 	}
 	return providerProfile{}, false
-}
-
-// profileHash identifies a profile's content: the proto lowered from the
-// YAML, not the file's bytes, so that comments and layout do not rewrite
-// the gateway's copy.
-func profileHash(p *pb.ProviderProfile) string {
-	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
-	if err != nil {
-		panic(err)
-	}
-	h := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(h[:])
-}
-
-// importedProfile is the profile as Iwato imports it: with its hash among
-// its annotations.
-func importedProfile(p providerProfile) *pb.ProviderProfile {
-	m := p.proto()
-	h := profileHash(m)
-	if m.Annotations == nil {
-		m.Annotations = map[string]string{}
-	}
-	m.Annotations[profileHashKey] = h
-	return m
 }

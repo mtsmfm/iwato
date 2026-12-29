@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"maps"
 	"net/http"
 	"regexp"
@@ -11,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	sbv1 "github.com/ai-openshell/sdk-go/proto/sandboxv1"
@@ -29,10 +29,10 @@ import (
 
 // profileRule is the rule OpenShell composes for a provider of profile m
 // under key (openshell-providers profiles.rs network_policy_rule).
-func profileRule(m *pb.ProviderProfile, key string) v1.NetworkPolicyRule {
-	rule := v1.NetworkPolicyRule{Name: key}
+func profileRule(m *pb.ProviderProfile, key string) policy.Rule {
+	rule := policy.Rule{Name: key}
 	for _, b := range m.GetBinaries() {
-		rule.Binaries = append(rule.Binaries, v1.PolicyNetworkBinary{Path: b.GetPath()})
+		rule.Binaries = append(rule.Binaries, policy.Binary{Path: b.GetPath()})
 	}
 	for _, e := range m.GetEndpoints() {
 		rule.Endpoints = append(rule.Endpoints, profileEndpoint(e))
@@ -40,25 +40,25 @@ func profileRule(m *pb.ProviderProfile, key string) v1.NetworkPolicyRule {
 	return rule
 }
 
-func profileEndpoint(e *sbv1.NetworkEndpoint) v1.PolicyNetworkEndpoint {
-	x := v1.PolicyNetworkEndpoint{Host: e.GetHost(), Port: e.GetPort(), Ports: slices.Clone(e.GetPorts()), Path: e.GetPath(), Protocol: e.GetProtocol(),
-		TLS: v1.NetworkTLSMode(e.GetTls()), Enforcement: v1.NetworkEnforcementMode(e.GetEnforcement()), Access: v1.NetworkAccessPreset(e.GetAccess()),
+func profileEndpoint(e *sbv1.NetworkEndpoint) policy.Endpoint {
+	x := policy.Endpoint{Host: e.GetHost(), Port: e.GetPort(), Ports: slices.Clone(e.GetPorts()), Path: e.GetPath(), Protocol: e.GetProtocol(),
+		TLS: policy.TLSMode(e.GetTls()), Enforcement: policy.EnforcementMode(e.GetEnforcement()), Access: policy.AccessPreset(e.GetAccess()),
 		AllowedIPs: slices.Clone(e.GetAllowedIps()), AllowEncodedSlash: e.GetAllowEncodedSlash(), PersistedQueries: e.GetPersistedQueries(),
 		GraphqlMaxBodyBytes: e.GetGraphqlMaxBodyBytes(), WebsocketCredentialRewrite: e.GetWebsocketCredentialRewrite(),
 		RequestBodyCredentialRewrite: e.GetRequestBodyCredentialRewrite(), AllowUninspectedCredentials: e.GetAllowUninspectedCredentials(),
 		CredentialSigning: e.GetCredentialSigning(), SigningService: e.GetSigningService(), SigningRegion: e.GetSigningRegion(), JSONRPCMaxBodyBytes: e.GetJsonRpcMaxBodyBytes()}
 	for _, r := range e.GetRules() {
 		if a := r.GetAllow(); a != nil {
-			x.Rules = append(x.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: a.GetMethod(), Path: a.GetPath(), Query: queryMatchers(a.GetQuery()), OperationType: a.GetOperationType(), OperationName: a.GetOperationName(), Fields: slices.Clone(a.GetFields()), Params: queryMatchers(a.GetParams())}})
+			x.Rules = append(x.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: a.GetMethod(), Path: a.GetPath(), Query: queryMatchers(a.GetQuery()), OperationType: a.GetOperationType(), OperationName: a.GetOperationName(), Fields: slices.Clone(a.GetFields()), Params: queryMatchers(a.GetParams())}})
 		}
 	}
 	for _, d := range e.GetDenyRules() {
-		x.DenyRules = append(x.DenyRules, v1.L7DenyRule{Method: d.GetMethod(), Path: d.GetPath(), Query: queryMatchers(d.GetQuery()), OperationType: d.GetOperationType(), OperationName: d.GetOperationName(), Fields: slices.Clone(d.GetFields())})
+		x.DenyRules = append(x.DenyRules, policy.L7DenyRule{Method: d.GetMethod(), Path: d.GetPath(), Query: queryMatchers(d.GetQuery()), OperationType: d.GetOperationType(), OperationName: d.GetOperationName(), Fields: slices.Clone(d.GetFields())})
 	}
 	if len(e.GetGraphqlPersistedQueries()) > 0 {
-		x.GraphqlPersistedQueries = map[string]v1.GraphqlOperation{}
+		x.GraphqlPersistedQueries = map[string]policy.GraphQLOperation{}
 		for k, op := range e.GetGraphqlPersistedQueries() {
-			x.GraphqlPersistedQueries[k] = v1.GraphqlOperation{OperationType: op.GetOperationType(), OperationName: op.GetOperationName()}
+			x.GraphqlPersistedQueries[k] = policy.GraphQLOperation{OperationType: op.GetOperationType(), OperationName: op.GetOperationName()}
 		}
 	}
 	if m := e.GetMcp(); m != nil {
@@ -70,13 +70,13 @@ func profileEndpoint(e *sbv1.NetworkEndpoint) v1.PolicyNetworkEndpoint {
 	return x
 }
 
-func queryMatchers(in map[string]*sbv1.L7QueryMatcher) map[string]v1.L7QueryMatcher {
+func queryMatchers(in map[string]*sbv1.L7QueryMatcher) map[string]policy.QueryMatcher {
 	if len(in) == 0 {
 		return nil
 	}
-	out := map[string]v1.L7QueryMatcher{}
+	out := map[string]policy.QueryMatcher{}
 	for k, m := range in {
-		out[k] = v1.L7QueryMatcher{Glob: m.GetGlob(), Any: slices.Clone(m.GetAny())}
+		out[k] = policy.QueryMatcher{Glob: m.GetGlob(), Any: slices.Clone(m.GetAny())}
 	}
 	return out
 }
@@ -85,7 +85,7 @@ func queryMatchers(in map[string]*sbv1.L7QueryMatcher) map[string]v1.L7QueryMatc
 // (compose.rs: _provider_NAME, then _2, _3 when taken) and returns its key.
 // A profile without endpoints (Iwato's: ADR 0022) gets a rule without
 // endpoints too, its programs only.
-func composeProviderRule(rules map[string]v1.NetworkPolicyRule, provider string, m *pb.ProviderProfile) string {
+func composeProviderRule(rules map[string]policy.Rule, provider string, m *pb.ProviderProfile) string {
 	if p, _ := profileByID(m.GetId()); p.Custom {
 		return "" // its rule is in the policy (providerInitialRules)
 	}
@@ -100,7 +100,7 @@ func composeProviderRule(rules map[string]v1.NetworkPolicyRule, provider string,
 	return key
 }
 
-func cloneRule(r v1.NetworkPolicyRule) v1.NetworkPolicyRule {
+func cloneRule(r policy.Rule) policy.Rule {
 	r.Binaries = slices.Clone(r.Binaries)
 	r.Endpoints = slices.Clone(r.Endpoints)
 	for i := range r.Endpoints {
@@ -121,8 +121,8 @@ func cloneRule(r v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 // it did not declare (ensure_authorization_inheritance_is_declared), else
 // it keeps the rule under its own name; Iwato folds only rules for the
 // same programs.
-func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOperation) (map[string]v1.NetworkPolicyRule, error) {
-	rules := map[string]v1.NetworkPolicyRule{}
+func simulateMerge(base map[string]policy.Rule, ops []policy.MergeOperation) (map[string]policy.Rule, error) {
+	rules := map[string]policy.Rule{}
 	for k, r := range base {
 		rules[k] = cloneRule(r)
 	}
@@ -136,7 +136,7 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 			target, exists := name, false
 			if _, ok := rules[name]; ok {
 				exists = true
-			} else if !slices.ContainsFunc(in.Endpoints, func(e v1.PolicyNetworkEndpoint) bool { return e.AdvisorProposed }) {
+			} else if !slices.ContainsFunc(in.Endpoints, func(e policy.Endpoint) bool { return e.AdvisorProposed }) {
 				for _, k := range slices.Sorted(maps.Keys(rules)) {
 					if !isProviderRule(k) && rulesShareEndpoint(rules[k], in) && sameBinaries(rules[k], in) {
 						target, exists = k, true
@@ -161,7 +161,7 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 				return nil, fmt.Errorf("cannot remove binary '%s' from rule '%s': the rule allows any binary", x.BinaryPath, x.RuleName)
 			}
 			before := len(r.Binaries)
-			r.Binaries = slices.DeleteFunc(r.Binaries, func(b v1.PolicyNetworkBinary) bool { return b.Path == x.BinaryPath })
+			r.Binaries = slices.DeleteFunc(r.Binaries, func(b policy.Binary) bool { return b.Path == x.BinaryPath })
 			if before != len(r.Binaries) && len(r.Binaries) == 0 {
 				delete(rules, x.RuleName)
 				continue
@@ -173,7 +173,7 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 			if !ok {
 				continue
 			}
-			var kept []v1.PolicyNetworkEndpoint
+			var kept []policy.Endpoint
 			for _, e := range r.Endpoints {
 				if strings.EqualFold(e.Host, x.Host) && slices.Contains(effectivePorts(e), x.Port) {
 					ports := slices.DeleteFunc(effectivePorts(e), func(p uint32) bool { return p == x.Port })
@@ -193,7 +193,7 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 		case op.AddAllowRules != nil:
 			t := op.AddAllowRules.Target
 			r, ok := rules[t.RuleName]
-			i := slices.IndexFunc(r.Endpoints, func(e v1.PolicyNetworkEndpoint) bool {
+			i := slices.IndexFunc(r.Endpoints, func(e policy.Endpoint) bool {
 				return strings.EqualFold(e.Host, t.Host) && slices.Equal(effectivePorts(e), slices.Sorted(slices.Values(t.Ports)))
 			})
 			if !ok || i < 0 {
@@ -204,9 +204,9 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 			e := &r.Endpoints[i]
 			if name := accessNames[e.Access]; name != "" {
 				for _, m := range accessMethods[name] {
-					e.Rules = appendUniqueAllow(e.Rules, v1.L7Rule{Allow: &v1.L7Allow{Method: m, Path: "**"}})
+					e.Rules = appendUniqueAllow(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: "**"}})
 				}
-				e.Access = v1.NetworkAccessPresetUnspecified
+				e.Access = policy.AccessUnspecified
 			}
 			for _, x := range op.AddAllowRules.Rules {
 				e.Rules = appendUniqueAllow(e.Rules, x)
@@ -219,8 +219,8 @@ func simulateMerge(base map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOpe
 
 // appendUniqueAllow adds an allow rule unless the same method and path is
 // there (merge.rs append_unique_l7_rules).
-func appendUniqueAllow(rules []v1.L7Rule, x v1.L7Rule) []v1.L7Rule {
-	if x.Allow != nil && slices.ContainsFunc(rules, func(r v1.L7Rule) bool {
+func appendUniqueAllow(rules []policy.L7Rule, x policy.L7Rule) []policy.L7Rule {
+	if x.Allow != nil && slices.ContainsFunc(rules, func(r policy.L7Rule) bool {
 		return r.Allow != nil && r.Allow.Method == x.Allow.Method && r.Allow.Path == x.Allow.Path
 	}) {
 		return rules
@@ -228,11 +228,11 @@ func appendUniqueAllow(rules []v1.L7Rule, x v1.L7Rule) []v1.L7Rule {
 	return append(rules, x)
 }
 
-func endpointsOverlapForMerge(a, b v1.PolicyNetworkEndpoint) bool {
+func endpointsOverlapForMerge(a, b policy.Endpoint) bool {
 	return strings.EqualFold(a.Host, b.Host) && a.Path == b.Path && len(overlappingPorts(a, b)) > 0
 }
 
-func rulesShareEndpoint(existing, in v1.NetworkPolicyRule) bool {
+func rulesShareEndpoint(existing, in policy.Rule) bool {
 	for _, x := range in.Endpoints {
 		for _, e := range existing.Endpoints {
 			if endpointsOverlapForMerge(e, x) {
@@ -243,9 +243,9 @@ func rulesShareEndpoint(existing, in v1.NetworkPolicyRule) bool {
 	return false
 }
 
-func mergeRule(r, in v1.NetworkPolicyRule) v1.NetworkPolicyRule {
+func mergeRule(r, in policy.Rule) policy.Rule {
 	for _, x := range in.Endpoints {
-		i := slices.IndexFunc(r.Endpoints, func(e v1.PolicyNetworkEndpoint) bool { return endpointsOverlapForMerge(e, x) })
+		i := slices.IndexFunc(r.Endpoints, func(e policy.Endpoint) bool { return endpointsOverlapForMerge(e, x) })
 		if i < 0 {
 			r.Endpoints = append(r.Endpoints, x)
 			continue
@@ -268,7 +268,7 @@ func mergeRule(r, in v1.NetworkPolicyRule) v1.NetworkPolicyRule {
 
 // mergeEndpoint is merge_endpoint: the existing endpoint's settings stay,
 // unset ones are taken; ports, rules and allowed_ips join; flags or.
-func mergeEndpoint(e, x v1.PolicyNetworkEndpoint) v1.PolicyNetworkEndpoint {
+func mergeEndpoint(e, x policy.Endpoint) policy.Endpoint {
 	if e.Host == "" {
 		e.Host = x.Host
 	}
@@ -288,15 +288,15 @@ func mergeEndpoint(e, x v1.PolicyNetworkEndpoint) v1.PolicyNetworkEndpoint {
 	if e.Protocol == "" {
 		e.Protocol = x.Protocol
 	}
-	if e.Enforcement == v1.NetworkEnforcementModeUnspecified {
+	if e.Enforcement == policy.EnforcementUnspecified {
 		e.Enforcement = x.Enforcement
 	}
-	if e.TLS == v1.NetworkTLSModeUnspecified {
+	if e.TLS == policy.TLSModeUnspecified {
 		e.TLS = x.TLS
 	}
 	if len(x.Rules) > 0 {
 		e.Rules = append(e.Rules, x.Rules...)
-	} else if x.Access != v1.NetworkAccessPresetUnspecified && len(e.Rules) == 0 && e.Access == v1.NetworkAccessPresetUnspecified {
+	} else if x.Access != policy.AccessUnspecified && len(e.Rules) == 0 && e.Access == policy.AccessUnspecified {
 		e.Access = x.Access
 	}
 	e.DenyRules = append(e.DenyRules, x.DenyRules...)
@@ -315,10 +315,10 @@ func mergeEndpoint(e, x v1.PolicyNetworkEndpoint) v1.PolicyNetworkEndpoint {
 
 // withProviderRules is a revision's rules with the providers' rules of the
 // effective policy (the _provider_* ones), as the gateway composes them.
-func withProviderRules(base, effective map[string]v1.NetworkPolicyRule) map[string]v1.NetworkPolicyRule {
+func withProviderRules(base, effective map[string]policy.Rule) map[string]policy.Rule {
 	out := maps.Clone(base)
 	if out == nil {
-		out = map[string]v1.NetworkPolicyRule{}
+		out = map[string]policy.Rule{}
 	}
 	for k, r := range effective {
 		if isProviderRule(k) {
@@ -329,7 +329,7 @@ func withProviderRules(base, effective map[string]v1.NetworkPolicyRule) map[stri
 }
 
 // newAmbiguities are after's ambiguities that before does not have.
-func newAmbiguities(before, after map[string]v1.NetworkPolicyRule) []EndpointAmbiguity {
+func newAmbiguities(before, after map[string]policy.Rule) []EndpointAmbiguity {
 	x, _ := indexAmbiguities(context.Background(), before)
 	out, _ := x.newIn(context.Background(), after)
 	return out
@@ -338,7 +338,7 @@ func newAmbiguities(before, after map[string]v1.NetworkPolicyRule) []EndpointAmb
 // predictAmbiguities: the ambiguities that ops would bring into the
 // effective policy (base: the latest revision; effective: with the
 // providers' rules).
-func predictAmbiguities(base, effective map[string]v1.NetworkPolicyRule, ops []v1.PolicyMergeOperation) ([]EndpointAmbiguity, error) {
+func predictAmbiguities(base, effective map[string]policy.Rule, ops []policy.MergeOperation) ([]EndpointAmbiguity, error) {
 	merged, err := simulateMerge(base, ops)
 	if err != nil {
 		return nil, err
@@ -346,22 +346,11 @@ func predictAmbiguities(base, effective map[string]v1.NetworkPolicyRule, ops []v
 	return newAmbiguities(withProviderRules(base, effective), withProviderRules(merged, effective)), nil
 }
 
-// approvalOps are the operations an approval makes: the chunk's rule added
-// under its name, its endpoints the advisor's (OpenShell marks them so).
-func approvalOps(name string, rule v1.NetworkPolicyRule) []v1.PolicyMergeOperation {
-	rule = cloneRule(rule)
-	rule.Name = name
-	for i := range rule.Endpoints {
-		rule.Endpoints[i].AdvisorProposed = true
-	}
-	return []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: rule}}}
-}
-
 // approvalPlanOps add the rule an approval writes (approvedRule,
 // inheritShadowed) under a free name.
-func approvalPlanOps(base, effective map[string]v1.NetworkPolicyRule, name string, rule v1.NetworkPolicyRule, attach *bool) []v1.PolicyMergeOperation {
+func approvalPlanOps(base, effective map[string]policy.Rule, name string, rule policy.Rule, attach *bool) []policy.MergeOperation {
 	plan := inheritShadowed(approvedRule(freeRuleName(base, name), rule), withProviderRules(base, effective), attach)
-	return []v1.PolicyMergeOperation{{AddRule: &v1.AddNetworkRule{RuleName: plan.Name, Rule: plan}}}
+	return []policy.MergeOperation{{AddRule: &policy.AddRule{RuleName: plan.Name, Rule: plan}}}
 }
 
 // AmbiguityView is an ambiguity for the owner: the endpoint already in the
@@ -411,7 +400,7 @@ func (d AmbiguityDiff) detail(rule, with string) string {
 
 // ambiguityViews turn ambiguities into views: changed names the rules the
 // change touched (the With side), providers the providers' rules.
-func ambiguityViews(list []EndpointAmbiguity, changed []string, rules map[string]v1.NetworkPolicyRule, providers map[string]RuleProvider) []AmbiguityView {
+func ambiguityViews(list []EndpointAmbiguity, changed []string, rules map[string]policy.Rule, providers map[string]RuleProvider) []AmbiguityView {
 	out := []AmbiguityView{}
 	for _, a := range list {
 		rule, ep, sel := a.LeftRule, a.left, a.LeftSelector
@@ -431,8 +420,8 @@ func ambiguityViews(list []EndpointAmbiguity, changed []string, rules map[string
 			v.Binaries = append(v.Binaries, b.Path)
 		}
 		v.Access = accessNames[ep.Access]
-		v.Allows = proposalRules(v1.PolicyChunk{ProposedRule: &v1.NetworkPolicyRule{Endpoints: []v1.PolicyNetworkEndpoint{ep}}})
-		v.Audited = ep.Protocol != "" && normalizedEnforcement(ep.Enforcement) == int32(v1.NetworkEnforcementModeAudit)
+		v.Allows = proposalRules(policy.Chunk{ProposedRule: &policy.Rule{Endpoints: []policy.Endpoint{ep}}})
+		v.Audited = ep.Protocol != "" && normalizedEnforcement(ep.Enforcement) == int32(policy.EnforcementAudit)
 		// Audit → enforce is safe (it only stops more) and enough when
 		// the other side enforces and nothing else differs.
 		if slices.Equal(v.Fields, []string{"enforcement"}) && v.Audited && !isProviderRule(rule) {
@@ -472,17 +461,17 @@ func fieldLabel(f string) string {
 // allowed_ips the addresses, transparent_tcp_eligible tcp, and
 // credential_binding.provider the provider; "" is none (or, for other
 // fields, a value not shown).
-func fieldValue(f string, e v1.PolicyNetworkEndpoint) string {
+func fieldValue(f string, e policy.Endpoint) string {
 	switch f {
 	case "enforcement":
-		if normalizedEnforcement(e.Enforcement) == int32(v1.NetworkEnforcementModeEnforce) {
+		if normalizedEnforcement(e.Enforcement) == int32(policy.EnforcementEnforce) {
 			return "enforce"
 		}
 		return "audit"
 	case "protocol":
 		return normalizedRequestProtocol(e.Protocol)
 	case "tls":
-		if e.TLS == v1.NetworkTLSModeSkip {
+		if e.TLS == policy.TLSModeSkip {
 			return "skip"
 		}
 		return "default"
@@ -665,37 +654,13 @@ func gatewayValue(field, v string) string {
 // effective rules (with the providers'; nil when the gateway cannot
 // compose them). OpenShell and Fake implement it.
 type policyLayersRuntime interface {
-	PolicyLayers(context.Context, Sandbox) (base, effective map[string]v1.NetworkPolicyRule, err error)
+	PolicyLayers(context.Context, Sandbox) (base, effective map[string]policy.Rule, err error)
 }
 
-// PolicyLayers reads the latest revision (none when OpenShell has no such
-// sandbox) and the effective policy.
-func (o *OpenShell) PolicyLayers(ctx context.Context, w Sandbox) (base, effective map[string]v1.NetworkPolicyRule, err error) {
-	st, err := o.latestPolicy(ctx, w)
-	if notFound(err) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	if st.Revision.Policy != nil {
-		base = st.Revision.Policy.NetworkPolicies
-	}
-	if cfg, err := o.effectivePolicy(ctx, w); err == nil && cfg.Policy != nil {
-		effective = cfg.Policy.NetworkPolicies
-	}
-	return base, effective, nil
-}
-
-// providerProfile is the profile of a provider: Iwato's, or the gateway's.
+// providerProfile is the profile of a provider, nil for one Iwato does not have.
 func (s *Server) providerProfile(ctx context.Context, p ProviderInfo) *pb.ProviderProfile {
 	if prof, ok := profileByID(p.Profile); ok {
 		return prof.proto()
-	}
-	if r, ok := s.rt.(providerProfileReader); ok {
-		if m, err := r.ProviderProfile(ctx, p.Profile); err == nil {
-			return m
-		}
 	}
 	return nil
 }
@@ -704,7 +669,7 @@ func (s *Server) providerProfile(ctx context.Context, p ProviderInfo) *pb.Provid
 // gateway cannot compose the latter, Iwato composes the attached
 // providers' rules from their profiles. ok is false without a policy
 // runtime.
-func (s *Server) policyLayers(ctx context.Context, sb Sandbox) (base, effective map[string]v1.NetworkPolicyRule, ok bool, err error) {
+func (s *Server) policyLayers(ctx context.Context, sb Sandbox) (base, effective map[string]policy.Rule, ok bool, err error) {
 	rt, ok := s.rt.(policyLayersRuntime)
 	if !ok {
 		return nil, nil, false, nil
@@ -716,7 +681,7 @@ func (s *Server) policyLayers(ctx context.Context, sb Sandbox) (base, effective 
 	if effective == nil {
 		effective = maps.Clone(base)
 		if effective == nil {
-			effective = map[string]v1.NetworkPolicyRule{}
+			effective = map[string]policy.Rule{}
 		}
 		if prt, ok := s.rt.(providerRuntime); ok {
 			list, attached, err := s.providerState(ctx, prt)
@@ -812,7 +777,7 @@ func (e *errAmbiguity) raw() string {
 // checkOps refuses merge operations that OpenShell would refuse as
 // ambiguous: with what conflicts, and what to do. code (ambiguous_*) and
 // params say what is refused; lead says it in Japanese.
-func (s *Server) checkOps(ctx context.Context, sb Sandbox, ops []v1.PolicyMergeOperation, code string, params map[string]any, lead string) error {
+func (s *Server) checkOps(ctx context.Context, sb Sandbox, ops []policy.MergeOperation, code string, params map[string]any, lead string) error {
 	base, effective, ok, err := s.policyLayers(ctx, sb)
 	if !ok {
 		return nil
@@ -880,7 +845,7 @@ func (s *Server) failGateway(ctx context.Context, w http.ResponseWriter, sb Sand
 // checkApproval refuses an approval (the proposed rule, narrowed by scope)
 // that OpenShell would refuse as ambiguous, against over when given (the
 // sandbox's policy otherwise).
-func (s *Server) checkApproval(ctx context.Context, sb Sandbox, name string, rule v1.NetworkPolicyRule, scope *ProposalScope, over map[string]v1.NetworkPolicyRule) error {
+func (s *Server) checkApproval(ctx context.Context, sb Sandbox, name string, rule policy.Rule, scope *ProposalScope, over map[string]policy.Rule) error {
 	base, effective, ok, err := s.policyLayers(ctx, sb)
 	if !ok {
 		return nil
@@ -952,7 +917,7 @@ func (s *Server) attachAmbiguities(ctx context.Context, sb Sandbox, p ProviderIn
 	providers := s.ruleProviders(ctx, sb)
 	candidate := maps.Clone(effective)
 	if candidate == nil {
-		candidate = map[string]v1.NetworkPolicyRule{}
+		candidate = map[string]policy.Rule{}
 	}
 	var keys []string
 	if m := s.providerProfile(ctx, p); m != nil {
@@ -983,7 +948,7 @@ func (s *Server) attachAmbiguities(ctx context.Context, sb Sandbox, p ProviderIn
 // providersAmbiguities are the ambiguities among providers chosen
 // together (a new sandbox's).
 func (s *Server) providersAmbiguities(ctx context.Context, list []ProviderInfo) []AmbiguityView {
-	rules := map[string]v1.NetworkPolicyRule{}
+	rules := map[string]policy.Rule{}
 	providers := map[string]RuleProvider{}
 	for _, p := range list {
 		if m := s.providerProfile(ctx, p); m != nil {
@@ -1026,8 +991,8 @@ func attachRefusal(provider string, cs []CredentialConflict, vs []AmbiguityView)
 
 // sameBinaries: the two rules are for the same programs (any, or the same
 // set).
-func sameBinaries(a, b v1.NetworkPolicyRule) bool {
-	set := func(r v1.NetworkPolicyRule) []string {
+func sameBinaries(a, b policy.Rule) bool {
+	set := func(r policy.Rule) []string {
 		var out []string
 		for _, x := range r.Binaries {
 			if !slices.Contains(out, x.Path) {

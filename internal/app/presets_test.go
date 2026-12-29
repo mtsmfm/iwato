@@ -2,14 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"iwato/internal/policy"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // allBuiltinPresets are Iwato's presets.
@@ -98,7 +97,7 @@ func TestBuiltinPresetsFitTheProviders(t *testing.T) {
 	rules := presetRules(refs)
 	for name, rule := range rules {
 		for _, e := range rule.Endpoints {
-			if e.Protocol != "rest" || e.Enforcement != v1.NetworkEnforcementModeEnforce || e.TLS != v1.NetworkTLSModeUnspecified || len(e.AllowedIPs) > 0 ||
+			if e.Protocol != "rest" || e.Enforcement != policy.EnforcementEnforce || e.TLS != policy.TLSModeUnspecified || len(e.AllowedIPs) > 0 ||
 				e.Host == "api.anthropic.com" || e.Host == "api.x.ai" {
 				t.Fatalf("%s: %+v", name, e)
 			}
@@ -110,7 +109,7 @@ func TestBuiltinPresetsFitTheProviders(t *testing.T) {
 	if a := findEndpointAmbiguities(rules); len(a) > 0 {
 		t.Fatalf("the presets disagree: %v", a)
 	}
-	providersOnly := map[string]v1.NetworkPolicyRule{}
+	providersOnly := map[string]policy.Rule{}
 	var scopes []credScope
 	for _, p := range providerProfiles {
 		initial, err := providerInitialRules(p.ID, "p")
@@ -133,7 +132,7 @@ func TestBuiltinPresetsFitTheProviders(t *testing.T) {
 	if cs := credentialConflicts(rules, scopes); len(cs) > 0 {
 		t.Fatalf("uninspected credentials: %+v", cs)
 	}
-	if got := sandboxPolicy(newSandbox("dev")).NetworkPolicies; len(got) != 0 {
+	if got := initialNetworkPolicies(newSandbox("dev")); len(got) != 0 {
 		t.Fatalf("a sandbox without presets allows network: %v", got)
 	}
 }
@@ -171,9 +170,9 @@ func TestBuiltinPresetCombinations(t *testing.T) {
 		for _, r := range refs {
 			mine, _ := presetRefRules(r)
 			if i := slices.IndexFunc(chosen, r.same); i < 0 {
-				var ops []v1.PolicyMergeOperation
+				var ops []policy.MergeOperation
 				for _, name := range slices.Sorted(maps.Keys(mine)) {
-					ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: mine[name]}})
+					ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: mine[name]}})
 				}
 				merged, err := simulateMerge(rules, ops)
 				if err != nil {
@@ -362,7 +361,7 @@ func TestPresetRemoval(t *testing.T) {
 	withUserPresets(t, map[string]string{"shared.yaml": sharedPreset})
 	mise, shared := PresetRef{ID: "agents"}, PresetRef{ID: "user:shared"}
 	all := presetRules([]PresetRef{mise, shared})
-	base := map[string]v1.NetworkPolicyRule{}
+	base := map[string]policy.Rule{}
 	for name, r := range all {
 		r = cloneRule(r)
 		// As the gateway stores them: the order and the port fields differ.
@@ -371,7 +370,7 @@ func TestPresetRemoval(t *testing.T) {
 		base[name] = r
 	}
 	changed := cloneRule(base["allow_claude_ai_443"])
-	changed.Binaries = append(changed.Binaries, v1.PolicyNetworkBinary{Path: "/usr/bin/wget"})
+	changed.Binaries = append(changed.Binaries, policy.Binary{Path: "/usr/bin/wget"})
 	base["allow_claude_ai_443"] = changed
 	mine, _ := presetRefRules(shared)
 	ops, kept := presetRemoval(base, mine, all, presetRules([]PresetRef{mise}))
@@ -396,8 +395,8 @@ func TestPresetRemoval(t *testing.T) {
 		t.Fatalf("%v", kept)
 	}
 	// Putting a fold back: the changed rule as it was, the new one out.
-	before := map[string]v1.NetworkPolicyRule{"hand": base["preset_agents_downloads_claude_ai"]}
-	after := map[string]v1.NetworkPolicyRule{"hand": all["preset_agents_downloads_claude_ai"], "new": folded, "_provider_x": folded}
+	before := map[string]policy.Rule{"hand": base["preset_agents_downloads_claude_ai"]}
+	after := map[string]policy.Rule{"hand": all["preset_agents_downloads_claude_ai"], "new": folded, "_provider_x": folded}
 	got = nil
 	for _, op := range rollbackOps(before, after) {
 		switch {

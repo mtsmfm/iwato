@@ -1,24 +1,24 @@
 package app
 
 import (
+	"iwato/internal/policy"
 	"strings"
 	"testing"
 
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // The cases of OpenShell v0.1.13's crates/openshell-policy/src/ambiguity.rs
 // tests, with the same names.
 
-func ambEndpoint(host string, port uint32) v1.PolicyNetworkEndpoint {
-	return v1.PolicyNetworkEndpoint{Host: host, Port: port}
+func ambEndpoint(host string, port uint32) policy.Endpoint {
+	return policy.Endpoint{Host: host, Port: port}
 }
 
-func ambPolicy(left, right v1.PolicyNetworkEndpoint) map[string]v1.NetworkPolicyRule {
-	return map[string]v1.NetworkPolicyRule{
-		"left":  {Name: "left", Endpoints: []v1.PolicyNetworkEndpoint{left}, Binaries: policyBinaries("/usr/bin/curl")},
-		"right": {Name: "right", Endpoints: []v1.PolicyNetworkEndpoint{right}, Binaries: policyBinaries("/usr/bin/bash")},
+func ambPolicy(left, right policy.Endpoint) map[string]policy.Rule {
+	return map[string]policy.Rule{
+		"left":  {Name: "left", Endpoints: []policy.Endpoint{left}, Binaries: policyBinaries("/usr/bin/curl")},
+		"right": {Name: "right", Endpoints: []policy.Endpoint{right}, Binaries: policyBinaries("/usr/bin/bash")},
 	}
 }
 
@@ -51,7 +51,7 @@ func TestAmbiguityIntersectingWildcardsAreDetected(t *testing.T) {
 
 func TestAmbiguityDisjointPortsDoNotOverlap(t *testing.T) {
 	left := ambEndpoint("api.example.com", 443)
-	left.TLS = v1.NetworkTLSModeSkip
+	left.TLS = policy.TLSModeSkip
 	if a := findEndpointAmbiguities(ambPolicy(left, ambEndpoint("api.example.com", 8443))); len(a) != 0 {
 		t.Fatal(a)
 	}
@@ -59,9 +59,9 @@ func TestAmbiguityDisjointPortsDoNotOverlap(t *testing.T) {
 
 func TestAmbiguityCompatibleRequestRulesMayOverlap(t *testing.T) {
 	left := ambEndpoint("api.example.com", 443)
-	left.Protocol, left.TLS = "rest", v1.NetworkTLSModeSkip
+	left.Protocol, left.TLS = "rest", policy.TLSModeSkip
 	right := left
-	left.Access, right.Access = v1.NetworkAccessPresetReadOnly, v1.NetworkAccessPresetReadWrite
+	left.Access, right.Access = policy.AccessReadOnly, policy.AccessReadWrite
 	if a := findEndpointAmbiguities(ambPolicy(left, right)); len(a) != 0 {
 		t.Fatal(a)
 	}
@@ -78,7 +78,7 @@ func TestAmbiguityAdvisorProvenanceDoesNotMakeEndpointsAmbiguous(t *testing.T) {
 
 func TestAmbiguityPlainL4EndpointDoesNotCompeteWithL7(t *testing.T) {
 	right := ambEndpoint("api.example.com", 443)
-	right.Protocol, right.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+	right.Protocol, right.Enforcement = "rest", policy.EnforcementEnforce
 	if a := findEndpointAmbiguities(ambPolicy(ambEndpoint("api.example.com", 443), right)); len(a) != 0 {
 		t.Fatal(a)
 	}
@@ -127,9 +127,9 @@ func TestAmbiguityNegatedCharacterClassPaths(t *testing.T) {
 
 func TestAmbiguityMoreSpecificPathMaySelectAnotherHTTPL7ProtocolButNotDropInspection(t *testing.T) {
 	rest := ambEndpoint("api.example.com", 443)
-	rest.Protocol, rest.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+	rest.Protocol, rest.Enforcement = "rest", policy.EnforcementEnforce
 	graphql := ambEndpoint("api.example.com", 443)
-	graphql.Path, graphql.Protocol, graphql.Enforcement = "/graphql", "graphql", v1.NetworkEnforcementModeEnforce
+	graphql.Path, graphql.Protocol, graphql.Enforcement = "/graphql", "graphql", policy.EnforcementEnforce
 	if a := findEndpointAmbiguities(ambPolicy(rest, graphql)); len(a) != 0 {
 		t.Fatal(a)
 	}
@@ -138,15 +138,15 @@ func TestAmbiguityMoreSpecificPathMaySelectAnotherHTTPL7ProtocolButNotDropInspec
 	assertLooser(t, sql, rest, "protocol")
 }
 
-func ambHostless(port uint32, ips ...string) v1.PolicyNetworkEndpoint {
-	return v1.PolicyNetworkEndpoint{Port: port, AllowedIPs: ips}
+func ambHostless(port uint32, ips ...string) policy.Endpoint {
+	return policy.Endpoint{Port: port, AllowedIPs: ips}
 }
 
 // assertLooser: the pair, in either order, is refused only because the
 // more selective endpoint loosens field.
-func assertLooser(t *testing.T, narrower, broader v1.PolicyNetworkEndpoint, field string) {
+func assertLooser(t *testing.T, narrower, broader policy.Endpoint, field string) {
 	t.Helper()
-	for _, p := range []map[string]v1.NetworkPolicyRule{ambPolicy(narrower, broader), ambPolicy(broader, narrower)} {
+	for _, p := range []map[string]policy.Rule{ambPolicy(narrower, broader), ambPolicy(broader, narrower)} {
 		a := findEndpointAmbiguities(p)
 		if len(a) != 1 || !strings.HasPrefix(a[0].Conflicts[0], field+"=") || !strings.Contains(a[0].Conflicts[0], "less restrictive") {
 			t.Fatalf("%s: %v", field, a)
@@ -167,14 +167,14 @@ func TestAmbiguityHostedEndpointTakesPrecedenceOverHostlessConnectionMetadata(t 
 
 func TestAmbiguityHostedEndpointMustNotBeLooserThanHostless(t *testing.T) {
 	inspecting := ambHostless(443, "8.0.0.0/8")
-	inspecting.Protocol, inspecting.Enforcement = "rest", v1.NetworkEnforcementModeEnforce
+	inspecting.Protocol, inspecting.Enforcement = "rest", policy.EnforcementEnforce
 	github := ambEndpoint("github.com", 443)
 	assertLooser(t, github, inspecting, "protocol")
 	audit := ambEndpoint("example.com", 443)
-	audit.Protocol, audit.Enforcement = "rest", v1.NetworkEnforcementModeAudit
+	audit.Protocol, audit.Enforcement = "rest", policy.EnforcementAudit
 	assertLooser(t, audit, inspecting, "enforcement")
 	skip := ambEndpoint("*.example.com", 443)
-	skip.TLS = v1.NetworkTLSModeSkip
+	skip.TLS = policy.TLSModeSkip
 	assertLooser(t, skip, ambHostless(443, "8.0.0.0/8"), "tls")
 }
 
@@ -192,14 +192,14 @@ func TestAmbiguityMoreSelectiveEndpointsCannotChangeCredentialTransformations(t 
 
 func TestAmbiguityMoreSelectiveEndpointsMayStrengthenButNotRelaxRestrictions(t *testing.T) {
 	broader := ambEndpoint("api.example.com", 443)
-	broader.Protocol, broader.Enforcement, broader.AllowEncodedSlash = "mcp", v1.NetworkEnforcementModeAudit, true
+	broader.Protocol, broader.Enforcement, broader.AllowEncodedSlash = "mcp", policy.EnforcementAudit, true
 	narrower := broader
-	narrower.Path, narrower.Enforcement, narrower.AllowEncodedSlash, narrower.JSONRPCMaxBodyBytes = "/v1/**", v1.NetworkEnforcementModeEnforce, false, 1024
+	narrower.Path, narrower.Enforcement, narrower.AllowEncodedSlash, narrower.JSONRPCMaxBodyBytes = "/v1/**", policy.EnforcementEnforce, false, 1024
 	if a := findEndpointAmbiguities(ambPolicy(broader, narrower)); len(a) != 0 {
 		t.Fatal(a)
 	}
-	broader.Enforcement, broader.AllowEncodedSlash = v1.NetworkEnforcementModeEnforce, false
-	narrower.Enforcement = v1.NetworkEnforcementModeAudit
+	broader.Enforcement, broader.AllowEncodedSlash = policy.EnforcementEnforce, false
+	narrower.Enforcement = policy.EnforcementAudit
 	assertLooser(t, narrower, broader, "enforcement")
 }
 
@@ -219,7 +219,7 @@ func TestAmbiguityIdenticalRoutesMustAgreeOnNewFields(t *testing.T) {
 
 func TestAmbiguityExactWildcardTLSConflictIsRejected(t *testing.T) {
 	left := ambEndpoint("*.example.com", 443)
-	left.TLS = v1.NetworkTLSModeSkip
+	left.TLS = policy.TLSModeSkip
 	a := findEndpointAmbiguities(ambPolicy(left, ambEndpoint("api.example.com", 443)))
 	if len(a) != 1 || !strings.Contains(a[0].Conflicts[0], "tls") || !strings.Contains(a[0].String(), "left") || !strings.Contains(a[0].String(), "right") {
 		t.Fatal(a)
@@ -281,17 +281,17 @@ func TestAmbiguityJSONRPCBodyLimitWithinTheSameProtocol(t *testing.T) {
 func TestAmbiguityWebsocketGraphQLClassification(t *testing.T) {
 	graphql := ambEndpoint("api.example.com", 443)
 	graphql.Protocol = "websocket"
-	graphql.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{OperationType: "subscription"}}}
+	graphql.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{OperationType: "subscription"}}}
 	transport := ambEndpoint("api.example.com", 443)
 	transport.Protocol = "websocket"
-	transport.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{Method: "WEBSOCKET_TEXT"}}}
+	transport.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "WEBSOCKET_TEXT"}}}
 	if a := findEndpointAmbiguities(ambPolicy(graphql, transport)); len(a) != 1 || !hasConflict(a, "websocket_graphql_policy") {
 		t.Fatal(a)
 	}
 	left := ambEndpoint("api.example.com", 443)
 	left.Protocol, left.PersistedQueries = "websocket", "allow_registered"
 	right := left
-	right.Rules = []v1.L7Rule{{Allow: &v1.L7Allow{OperationName: "Events"}}}
+	right.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{OperationName: "Events"}}}
 	if a := findEndpointAmbiguities(ambPolicy(left, right)); len(a) != 0 {
 		t.Fatal("matching classification", a)
 	}
@@ -299,7 +299,7 @@ func TestAmbiguityWebsocketGraphQLClassification(t *testing.T) {
 
 func TestAmbiguityDifferentBinaryListsDoNotHideIt(t *testing.T) {
 	left := ambEndpoint("api.example.com", 443)
-	left.TLS = v1.NetworkTLSModeSkip
+	left.TLS = policy.TLSModeSkip
 	if a := findEndpointAmbiguities(ambPolicy(left, ambEndpoint("api.example.com", 443))); len(a) != 1 {
 		t.Fatal(a)
 	}
@@ -307,9 +307,9 @@ func TestAmbiguityDifferentBinaryListsDoNotHideIt(t *testing.T) {
 
 func TestAmbiguityExplicitTCPAndOmittedProtocol(t *testing.T) {
 	tcp := ambEndpoint("api.example.com", 443)
-	tcp.Protocol, tcp.TLS = "tcp", v1.NetworkTLSModeSkip
+	tcp.Protocol, tcp.TLS = "tcp", policy.TLSModeSkip
 	omitted := ambEndpoint("api.example.com", 443)
-	omitted.TLS = v1.NetworkTLSModeSkip
+	omitted.TLS = policy.TLSModeSkip
 	if a := findEndpointAmbiguities(ambPolicy(tcp, omitted)); len(a) != 1 || !hasConflict(a, "transparent_tcp_eligible") {
 		t.Fatal(a)
 	}
@@ -319,14 +319,14 @@ func TestAmbiguityExplicitTCPAndOmittedProtocol(t *testing.T) {
 // api.github.com, an approval audits it. The message is OpenShell's,
 // word for word (but for the rules' order, which is the map's there).
 func TestAmbiguityGitHubProviderAndAudit(t *testing.T) {
-	provider := v1.PolicyNetworkEndpoint{Host: "api.github.com", Port: 443, Protocol: "rest", Access: v1.NetworkAccessPresetReadOnly, Enforcement: v1.NetworkEnforcementModeEnforce}
+	provider := policy.Endpoint{Host: "api.github.com", Port: 443, Protocol: "rest", Access: policy.AccessReadOnly, Enforcement: policy.EnforcementEnforce}
 	graphql := provider
 	graphql.Path, graphql.Protocol = "/graphql", "graphql"
-	audited := v1.PolicyNetworkEndpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: v1.NetworkEnforcementModeAudit,
-		Rules: []v1.L7Rule{{Allow: &v1.L7Allow{Method: "GET", Path: "/"}}}}
-	rules := map[string]v1.NetworkPolicyRule{
-		"_provider_github":         {Name: "_provider_github", Endpoints: []v1.PolicyNetworkEndpoint{provider, graphql}},
-		"allow_api_github_com_443": {Name: "allow_api_github_com_443", Endpoints: []v1.PolicyNetworkEndpoint{audited}},
+	audited := policy.Endpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementAudit,
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}}
+	rules := map[string]policy.Rule{
+		"_provider_github":         {Name: "_provider_github", Endpoints: []policy.Endpoint{provider, graphql}},
+		"allow_api_github_com_443": {Name: "allow_api_github_com_443", Endpoints: []policy.Endpoint{audited}},
 	}
 	a := findEndpointAmbiguities(rules)
 	want := "network policies '_provider_github' endpoint[0] (api.github.com:443) and 'allow_api_github_com_443' endpoint[0] (api.github.com:443) overlap on port(s) 443 with conflicting metadata: enforcement=1 vs 2"
@@ -334,8 +334,8 @@ func TestAmbiguityGitHubProviderAndAudit(t *testing.T) {
 		t.Fatal(a)
 	}
 	// Enforced, it agrees (the rules may differ).
-	audited.Enforcement = v1.NetworkEnforcementModeEnforce
-	rules["allow_api_github_com_443"] = v1.NetworkPolicyRule{Name: "allow_api_github_com_443", Endpoints: []v1.PolicyNetworkEndpoint{audited}}
+	audited.Enforcement = policy.EnforcementEnforce
+	rules["allow_api_github_com_443"] = policy.Rule{Name: "allow_api_github_com_443", Endpoints: []policy.Endpoint{audited}}
 	if a := findEndpointAmbiguities(rules); len(a) != 0 {
 		t.Fatal(a)
 	}

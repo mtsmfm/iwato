@@ -8,15 +8,15 @@ func TestImageRef(t *testing.T) {
 		t.Fatal("the default pulls edge:", got)
 	}
 	imageTag = ""
-	if got := imageRef("iwato-gateway"); got != "ghcr.io/mtsmfm/iwato-gateway:"+version || imageMoves() {
+	if got := imageRef("iwato-sandbox"); got != "ghcr.io/mtsmfm/iwato-sandbox:"+version || imageMoves() {
 		t.Fatal(got)
 	}
-	imageDigests = "iwato-gateway=sha256:aa,iwato-sandbox=sha256:bb"
+	imageDigests = "iwato-sandbox=sha256:bb"
 	if got := imageRef("iwato-sandbox"); got != "ghcr.io/mtsmfm/iwato-sandbox:"+version+"@sha256:bb" {
 		t.Fatal(got)
 	}
 	imageTag = "edge"
-	if got := imageRef("iwato-gateway"); got != "ghcr.io/mtsmfm/iwato-gateway:edge@sha256:aa" || imageMoves() {
+	if got := imageRef("iwato-sandbox"); got != "ghcr.io/mtsmfm/iwato-sandbox:edge@sha256:bb" || imageMoves() {
 		t.Fatal(got)
 	}
 }
@@ -33,7 +33,7 @@ func TestSetBuildVarsUpdatesSandboxImage(t *testing.T) {
 		Commit: "abc1234", Time: "2026-12-27T00:00:00Z", Release: "1",
 		Channel: "edge", Repo: "mtsmfm/iwato",
 		ImageRegistry: "ghcr.io/mtsmfm", ImageTag: "edge",
-		ImageDigests: "iwato-gateway=sha256:aa,iwato-sandbox=sha256:bb",
+		ImageDigests: "iwato-sandbox=sha256:bb",
 	})
 	if got := sandboxImage(); got != "ghcr.io/mtsmfm/iwato-sandbox:edge@sha256:bb" {
 		t.Fatalf("sandboxImage() = %q", got)

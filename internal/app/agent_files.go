@@ -1,15 +1,5 @@
 package app
 
-import (
-	"context"
-	"io"
-	"log"
-	"strings"
-	"time"
-
-	"iwato/internal/openshell/client"
-)
-
 // agentFilesScript places the agents' global instruction files in the
 // sandbox user's home so that they read /AGENTS.md ($1), which no agent
 // reads by itself: ~/.claude/CLAUDE.md importing it, and ~/.codex/AGENTS.md
@@ -43,30 +33,3 @@ if own .gemini && absent "$h/.gemini/AGENTS.md"; then
 fi
 exit 0
 `
-
-// placeAgentFiles runs agentFilesScript in a started sandbox. It only logs
-// what goes wrong: a sandbox without a shell or a home still starts.
-func (o *OpenShell) placeAgentFiles(ctx context.Context, w Sandbox) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	_, conn, err := o.clients(ctx)
-	if err != nil {
-		log.Printf("agent files %s: %v", w.Name, english(err))
-		return
-	}
-	if conn == nil { // a test's fake sandbox API
-		return
-	}
-	p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, []string{"/bin/sh", "-c", agentFilesScript, "iwato-agent-files", "/AGENTS.md"}, client.Options{Env: termEnv})
-	if err != nil {
-		log.Printf("agent files %s: %v", w.Name, english(err))
-		return
-	}
-	defer p.Close()
-	p.CloseWrite()
-	out, _ := io.ReadAll(p)
-	code, err := p.Wait()
-	if s := strings.TrimSpace(string(out)); s != "" || code != 0 || err != nil {
-		log.Printf("agent files %s: exit %d %v %s", w.Name, code, english(err), s)
-	}
-}

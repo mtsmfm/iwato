@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iwato/internal/policy"
 	"log"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 // Recreating a sandbox (作り直す) deletes it in OpenShell and creates it
@@ -56,8 +55,8 @@ type CarriedPolicy struct {
 // presets' rules the old policy lacks are to be removed. (A preset rule
 // that a newer Iwato added to a preset is among them: the recreated sandbox
 // keeps the old one's access.)
-func newCarriedPolicy(rules map[string]v1.NetworkPolicyRule, presets []PresetRef) (*CarriedPolicy, error) {
-	keep := map[string]v1.NetworkPolicyRule{}
+func newCarriedPolicy(rules map[string]policy.Rule, presets []PresetRef) (*CarriedPolicy, error) {
+	keep := map[string]policy.Rule{}
 	for name, r := range rules {
 		if isProviderRule(name) {
 			continue
@@ -82,8 +81,8 @@ func newCarriedPolicy(rules map[string]v1.NetworkPolicyRule, presets []PresetRef
 	return &CarriedPolicy{Rules: b, Remove: remove, At: time.Now().UTC()}, nil
 }
 
-func (c *CarriedPolicy) rules() (map[string]v1.NetworkPolicyRule, error) {
-	out := map[string]v1.NetworkPolicyRule{}
+func (c *CarriedPolicy) rules() (map[string]policy.Rule, error) {
+	out := map[string]policy.Rule{}
 	if err := json.Unmarshal(c.Rules, &out); err != nil {
 		return nil, err
 	}
@@ -94,7 +93,7 @@ func (c *CarriedPolicy) rules() (map[string]v1.NetworkPolicyRule, error) {
 // that make one rule of the new sandbox the old one's.
 type carryStep struct {
 	Rule string
-	Ops  []v1.PolicyMergeOperation
+	Ops  []policy.MergeOperation
 }
 
 // carrySteps puts carried into current, one rule per update so that a
@@ -107,12 +106,12 @@ type carryStep struct {
 // Otherwise (a carry-over resumed: the sandbox may have rules approved or
 // edited since) only the carried rules it lacks are added; nothing is
 // removed or changed.
-func carrySteps(current, carried map[string]v1.NetworkPolicyRule, remove []string, fresh bool) []carryStep {
+func carrySteps(current, carried map[string]policy.Rule, remove []string, fresh bool) []carryStep {
 	var steps []carryStep
 	if fresh {
 		for _, name := range remove {
 			if _, ok := current[name]; ok && !isProviderRule(name) {
-				steps = append(steps, carryStep{Rule: name, Ops: []v1.PolicyMergeOperation{{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}}}})
+				steps = append(steps, carryStep{Rule: name, Ops: []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: name}}}})
 			}
 		}
 	}
@@ -122,14 +121,14 @@ func carrySteps(current, carried map[string]v1.NetworkPolicyRule, remove []strin
 		}
 		rule := cloneRule(carried[name])
 		rule.Name = name
-		var ops []v1.PolicyMergeOperation
+		var ops []policy.MergeOperation
 		if cur, ok := current[name]; ok {
 			if !fresh || sameRule(cur, rule) {
 				continue
 			}
-			ops = append(ops, v1.PolicyMergeOperation{RemoveRule: &v1.RemoveNetworkRule{RuleName: name}})
+			ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: name}})
 		}
-		ops = append(ops, v1.PolicyMergeOperation{AddRule: &v1.AddNetworkRule{RuleName: name, Rule: rule}})
+		ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: name, Rule: rule}})
 		steps = append(steps, carryStep{Rule: name, Ops: ops})
 	}
 	return steps
@@ -137,7 +136,7 @@ func carrySteps(current, carried map[string]v1.NetworkPolicyRule, remove []strin
 
 // sameRule compares two rules as the gateway stores them: an empty list,
 // a zero and an absent value are the same (proto3), and so is the name.
-func sameRule(a, b v1.NetworkPolicyRule) bool {
+func sameRule(a, b policy.Rule) bool {
 	a.Name, b.Name = "", ""
 	return reflect.DeepEqual(prunedJSON(a), prunedJSON(b))
 }
@@ -213,7 +212,7 @@ type recreateRuntime interface {
 	// Exists says whether OpenShell has the sandbox.
 	Exists(context.Context, Sandbox) (bool, error)
 	// ApplyPolicyOps makes one policy update of merge operations.
-	ApplyPolicyOps(context.Context, Sandbox, []v1.PolicyMergeOperation) error
+	ApplyPolicyOps(context.Context, Sandbox, []policy.MergeOperation) error
 }
 
 // recreateSandbox recreates the sandbox and starts it: see the top of this

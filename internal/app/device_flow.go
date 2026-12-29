@@ -64,13 +64,13 @@ type deviceService struct {
 	fake         func(s *Server, origin string) deviceBackend
 	// notMine refuses a reconnect of another kind of provider; the codes
 	// below are the service's own words for the flow's ends (error.CODE).
-	notMine                      func(name string) (code, text string)
-	startFailed                  string
-	startText                    string
-	expired, denied, codeExpired string
-	noRefresh                    flowText
-	refreshCode, refreshHint     string
-	failed                       func(err error) (flowText, bool)
+	notMine                  func(name string) (code, text string)
+	startFailed              string
+	startText                string
+	expired, denied          string
+	noRefresh                flowText
+	refreshCode, refreshHint string
+	failed                   func(err error) (flowText, bool)
 	// accept checks the tokens and gives the provider's credentials other
 	// than key and its config (nil: none), or refuses them.
 	accept func(oauthTokens) (creds, config map[string]string, refused *flowText)

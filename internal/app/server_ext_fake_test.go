@@ -286,7 +286,7 @@ func TestPolicyRoutesEditTheFakePolicy(t *testing.T) {
 	}
 	var h struct{ Revisions []PolicyRevision }
 	w := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/history", "", "", "", s.host, cookie, "")
-	if json.Unmarshal(w.Body.Bytes(), &h) != nil || len(h.Revisions) != int(after.Version) || h.Revisions[0].Version != after.Version || h.Revisions[0].Status != "pending" {
+	if json.Unmarshal(w.Body.Bytes(), &h) != nil || len(h.Revisions) != int(after.Version) || h.Revisions[0].Version != after.Version || h.Revisions[0].Status != "loaded" {
 		t.Fatal(w.Body.String())
 	}
 	var first CurrentPolicy
@@ -340,11 +340,11 @@ func TestListCarriesPendingProposals(t *testing.T) {
 		}
 		return out
 	}
-	if got := ids(pending()); len(got) != 3 {
-		t.Fatal("the agent's proposals only:", got)
+	if got := ids(pending()); len(got) != 6 {
+		t.Fatal("the proposals:", got)
 	}
 	d.fakePropose(sb.Name, "new.example")
-	if got := ids(pending()); len(got) != 4 {
+	if got := ids(pending()); len(got) != 7 {
 		t.Fatal("a new proposal:", got)
 	}
 	if err := d.Stop(context.Background(), sb); err != nil {

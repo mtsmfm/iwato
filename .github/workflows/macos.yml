@@ -8,7 +8,6 @@ on:
       - "**_darwin_test.go"
       - "internal/protect/**"
       - "internal/dockercli/**"
-      - "internal/openshell/gateway/**"
       - "internal/app/engine*.go"
       - "internal/app/checks*.go"
       - "internal/app/config.go"

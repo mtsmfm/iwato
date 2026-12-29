@@ -2,8 +2,7 @@ package app
 
 import (
 	"context"
-	"errors"
-	"io"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,17 +12,13 @@ import (
 	"time"
 
 	"iwato/internal/native"
-	"iwato/internal/openshell/client"
-	"iwato/internal/openshell/gateway"
-	"iwato/internal/policy"
 )
 
-// TestDockerE2E runs Iwato on a Docker engine as on macOS (docs/adr/0002):
-// the gateway container with upstream's Docker driver, a sandbox whose home
-// is a labelled volume with a 1 GiB /dev/shm, and the home outliving a stop
-// and a delete. It needs a Docker engine (.github/workflows/e2e.yml) and
-// is skipped unless IWATO_E2E_DOCKER=1. It uses the gateway's port and
-// removes the gateway it made.
+// TestDockerE2E runs Iwato on a Docker engine as on macOS (docs/adr/0052): it takes
+// over what OpenShell left (a sandbox's home of another user, a provider, labelled
+// containers), and runs a sandbox of a small image and one of the real image. It
+// needs a Docker engine (.github/workflows/e2e.yml) and is skipped unless
+// IWATO_E2E_DOCKER=1.
 func TestDockerE2E(t *testing.T) {
 	if os.Getenv("IWATO_E2E_DOCKER") == "" {
 		t.Skip("set IWATO_E2E_DOCKER=1 with a Docker engine")
@@ -52,100 +47,13 @@ func TestDockerE2E(t *testing.T) {
 		t.Fatalf("build %s: %v\n%s", image, err, out)
 	}
 
-	o := NewOpenShell(e, dir)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if t.Failed() {
-			out, _ := exec.CommandContext(ctx, e.exe, "container", "logs", "--tail", "200", c.prefix()+"-gateway").CombinedOutput()
-			t.Logf("gateway output:\n%s", out)
-		}
-		removed, err := gateway.Remove(ctx, o.gatewayCLI(), o.gatewayOptions(ctx))
-		t.Log("removed", removed, err)
-	})
-	o.Prepare(ctx)
-	if o.err != nil {
-		log, _ := os.ReadFile(o.logPath())
-		t.Fatalf("prepare: %v\n%s", o.err, tail(string(log), 4000))
-	}
 	w := newSandbox("e2e")
 	w.Image = image
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		t.Log("delete:", o.Delete(ctx, w, true))
-	})
-	run := func(script string) string {
-		t.Helper()
-		_, conn, err := o.clients(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := client.Start(ctx, conn, openshellWorkspace, w.Name, []string{"/bin/sh", "-c", script}, client.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer p.Close()
-		p.CloseWrite()
-		out, _ := io.ReadAll(p)
-		if code, err := p.Wait(); code != 0 || err != nil {
-			t.Fatalf("%s: exit %d %v\n%s", script, code, err, out)
-		}
-		return string(out)
-	}
-	start := func() {
-		t.Helper()
-		if err := o.Start(ctx, w); err != nil {
-			t.Fatal("start:", err, o.Status(ctx, w))
-		}
-	}
-
-	start()
-	out := run(`id -un; echo kept >"$HOME/kept"; df -k /dev/shm | tail -1`)
-	if !strings.HasPrefix(out, "dev\n") || !strings.Contains(out, "1048576") {
-		t.Fatalf("user and /dev/shm:\n%s", out)
-	}
-	if err := o.Stop(ctx, w); err != nil {
-		t.Fatal("stop:", err)
-	}
-	start()
-	if out := run(`cat "$HOME/kept"`); out != "kept\n" {
-		t.Fatalf("after a restart: %q", out)
-	}
-	// A recreate keeps the home's volume.
-	if err := o.Delete(ctx, w, false); err != nil {
-		t.Fatal("delete:", err)
-	}
-	start()
-	if out := run(`cat "$HOME/kept"`); out != "kept\n" {
-		t.Fatalf("after a delete: %q", out)
-	}
-	if err := o.CreateProvider(ctx, "gh", githubProfileID, map[string]string{"GITHUB_TOKEN": "e2e-SECRET"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Rules changed without Iwato are only in OpenShell.
-	if out, err := exec.CommandContext(ctx, e.exe, "container", "exec", c.prefix()+"-gateway", "openshell", "policy", "update", w.Name,
-		"--add-endpoint", "kept.example:443:read-only:rest:enforce", "--rule-name", "kept", "--binary", "/usr/bin/curl").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	// The version before did not write the list of the providers, and its gateway
-	// is stopped.
-	if err := os.Remove(filepath.Join(dir, providerListFile)); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.CommandContext(ctx, e.exe, "container", "stop", c.prefix()+"-gateway").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	nativeAfterOpenShell(ctx, t, e, dir, w)
-}
-
-// nativeAfterOpenShell has the native runtime (ADR 0052) replace OpenShell with
-// its sandbox running, and runs a sandbox of the real image too.
-func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir string, w Sandbox) {
+	leaveOpenShell(ctx, t, e, dir, w)
 	real := newSandbox("real")
 	real.Providers = []string{"gh"}
 	own := newSandbox("own") // its image has a home with files
-	own.Image = w.Image
+	own.Image = image
 	if err := e.EnsureImage(ctx, dir, func(ImageState) {}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,15 +89,6 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 		}
 	})
 	n.Prepare(ctx)
-	if err := n.prepared(ctx); !errors.Is(err, errTakeOver) {
-		t.Fatal("not asked:", err)
-	}
-	if out, err := exec.CommandContext(ctx, e.exe, "container", "ls", "--all", "--quiet", "--filter", "label=openshell.ai/managed-by").Output(); err != nil || len(out) == 0 {
-		t.Errorf("OpenShell's containers went before the owner agreed: %s %v", out, err)
-	}
-	if !n.ConfirmTakeOver(ctx) {
-		t.Fatal("not confirmed")
-	}
 	if err := n.prepared(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +109,6 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 		if got := strings.TrimSpace(string(out)); got != want || err != nil {
 			t.Errorf("%q: %q, want %q (exit %d, %v)", args, got, want, status, err)
 		}
-	}
-	if rules, err := n.PolicyRules(ctx, w); err != nil || len(rules["kept"].Endpoints) != 1 || rules["kept"].Endpoints[0].Access != policy.AccessReadOnly {
-		t.Errorf("the policy: %+v %v", rules, err)
 	}
 	for _, sb := range []Sandbox{w, real, own} {
 		if err := n.Start(ctx, sb); err != nil {
@@ -239,4 +135,29 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 	run(real, "up", "/bin/bash", "-lc", `iwato-desktop >/tmp/desktop.log 2>&1; for i in $(seq 30); do curl -s -o /dev/null http://127.0.0.1:6080/ && echo up && exit; sleep 1; done; cat /tmp/desktop.log ~/.cache/iwato-desktop.log`)
 }
 
-func tail(s string, n int) string { return s[max(0, len(s)-n):] }
+// leaveOpenShell makes what a version of Iwato with OpenShell leaves.
+func leaveOpenShell(ctx context.Context, t *testing.T, e *Engine, dir string, w Sandbox) {
+	home := persistVolume(e.config, w, homeDir)
+	if err := e.volume(ctx, home, map[string]string{sandboxKey: w.Name, pathKey: homeDir}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"container", "run", "--label", "openshell.ai/managed-by=openshell", "--label", "openshell.ai/sandbox-namespace=" + e.config.Namespace}
+	for _, a := range [][]string{
+		{"--rm", "--volume", home + ":" + homeDir, w.Image, "/bin/sh", "-c", `echo kept >"$HOME/kept"`},
+		{"--detach", "--name", "openshell-e2e", "--volume", home + ":" + homeDir, w.Image, "sleep", "infinity"},
+	} {
+		if out, err := exec.CommandContext(ctx, e.exe, append(slices.Clone(args), a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	list, err := json.Marshal([]ProviderInfo{{Name: "gh", Profile: githubProfileID, Keys: []string{"GITHUB_TOKEN"}, CreatedAt: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, providerListFile), list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "openshell"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}

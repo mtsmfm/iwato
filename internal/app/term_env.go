@@ -1,16 +1,8 @@
 package app
 
 import (
-	"context"
-	"io"
-	"log"
 	"slices"
 	"strings"
-	"time"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-
-	"iwato/internal/openshell/client"
 )
 
 // The terminals' environment beyond what the sandbox was created with.
@@ -112,61 +104,3 @@ set -C
 printf '%s' "$1" >"$t" || exit 1
 if [ -f "$f" ] && [ ! -L "$f" ] && cmp -s "$t" "$f" 2>/dev/null; then rm -f "$t"; else mv -f "$t" "$f"; fi
 `
-
-// writeTermEnv writes the file in a started sandbox for its providers. It
-// only logs what goes wrong: a sandbox without a shell or a home still
-// starts.
-func (o *OpenShell) writeTermEnv(ctx context.Context, name string) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	_, conn, err := o.clients(ctx)
-	if err != nil {
-		log.Printf("terminal env %s: %v", name, english(err))
-		return
-	}
-	if conn == nil { // a test's fake sandbox API
-		return
-	}
-	// Without the list the file still gets the lines that need no kind.
-	list, attached, err := o.ListProviders(ctx)
-	if err != nil {
-		log.Printf("terminal env %s: %v", name, english(err))
-	}
-	o.tzMu.Lock()
-	tz := o.timezone
-	o.tzMu.Unlock()
-	content := termEnvContent(hasClaudeSignIn(list, attached[name]), codexAccountOf(list, attached[name]), sandboxTimezone(tz))
-	p, err := client.Start(ctx, conn, openshellWorkspace, name, []string{"/bin/sh", "-c", termEnvScript, "iwato-term-env", content}, client.Options{Env: termEnv})
-	if err != nil {
-		log.Printf("terminal env %s: %v", name, english(err))
-		return
-	}
-	defer p.Close()
-	p.CloseWrite()
-	out, _ := io.ReadAll(p)
-	code, err := p.Wait()
-	if s := strings.TrimSpace(string(out)); s != "" || code != 0 || err != nil {
-		log.Printf("terminal env %s: exit %d %v %s", name, code, english(err), s)
-	}
-}
-
-// SetTimezone changes the sandboxes' time zone setting (Config.Timezone).
-func (o *OpenShell) SetTimezone(setting string) {
-	o.tzMu.Lock()
-	o.timezone = setting
-	o.tzMu.Unlock()
-}
-
-// RewriteTermEnv writes the file again in those of names that run.
-func (o *OpenShell) RewriteTermEnv(ctx context.Context, names []string) {
-	api, err := o.sandboxes(ctx)
-	if err != nil {
-		log.Printf("terminal env: %v", english(err))
-		return
-	}
-	for _, name := range names {
-		if sb, err := api.Get(ctx, openshellWorkspace, name); err == nil && sb.Status.Phase == v1.SandboxReady {
-			o.writeTermEnv(ctx, name)
-		}
-	}
-}

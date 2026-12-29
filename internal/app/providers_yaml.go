@@ -431,17 +431,6 @@ func matchersProto(in map[string]matcherDoc) map[string]*sb.L7QueryMatcher {
 	return out
 }
 
-func matchersDoc(in map[string]*sb.L7QueryMatcher) map[string]matcherDoc {
-	if len(in) == 0 {
-		return nil
-	}
-	out := map[string]matcherDoc{}
-	for k, v := range in {
-		out[k] = matcherDoc{Glob: v.GetGlob(), Any: v.GetAny()}
-	}
-	return out
-}
-
 // profileDuration is a protobuf duration ("300s", "0.500s") or the legacy
 // whole seconds; absent stays absent (the gateway's default).
 func profileDuration(field, s string, seconds int64) (*durationpb.Duration, error) {
@@ -477,29 +466,6 @@ func profileDuration(field, s string, seconds int64) (*durationpb.Duration, erro
 		sec, nanos = -sec, -nanos
 	}
 	return &durationpb.Duration{Seconds: sec, Nanos: int32(nanos)}, nil
-}
-
-// durationText writes a duration as OpenShell does ("300s", "0.500s").
-func durationText(d *durationpb.Duration) string {
-	if d == nil {
-		return ""
-	}
-	sec, nanos := d.GetSeconds(), int64(d.GetNanos())
-	sign := ""
-	if sec < 0 || nanos < 0 {
-		sign, sec, nanos = "-", -sec, -nanos
-	}
-	if nanos == 0 {
-		return sign + strconv.FormatInt(sec, 10) + "s"
-	}
-	frac := fmt.Sprintf("%09d", nanos)
-	switch {
-	case strings.HasSuffix(frac, "000000"):
-		frac = frac[:3]
-	case strings.HasSuffix(frac, "000"):
-		frac = frac[:6]
-	}
-	return sign + strconv.FormatInt(sec, 10) + "." + frac + "s"
 }
 
 // yamlEnum normalizes an enum as OpenShell reads categories, strategies
@@ -561,113 +527,4 @@ func enumName[T comparable](names map[string]T, v T, num int32) string {
 		}
 	}
 	return fmt.Sprintf("unknown(%d)", num)
-}
-
-// profileYAML renders a profile the gateway holds in OpenShell's format
-// (as `openshell profile export -o yaml`, leaving out empty fields).
-// Annotations, resource_version, source and scope are the gateway's
-// bookkeeping and are left out too.
-func profileYAML(p *pb.ProviderProfile) (string, error) {
-	d := profileDoc{ID: p.GetId(), DisplayName: p.GetDisplayName(), Description: p.GetDescription(), InferenceCapable: p.GetInferenceCapable()}
-	// Annotations other than Iwato's hash (the gateway's bookkeeping).
-	for k, v := range p.GetAnnotations() {
-		if k != profileHashKey {
-			if d.Annotations == nil {
-				d.Annotations = map[string]string{}
-			}
-			d.Annotations[k] = v
-		}
-	}
-	d.Category = enumName(profileCategories, p.GetCategory(), int32(p.GetCategory()))
-	if p.GetCategory() == pb.ProviderProfileCategory_PROVIDER_PROFILE_CATEGORY_UNSPECIFIED {
-		d.Category = "other"
-	}
-	for _, c := range p.GetCredentials() {
-		cd := credentialDoc{Name: c.GetName(), Description: c.GetDescription(), EnvVars: c.GetEnvVars(), Required: c.GetRequired(), AuthStyle: c.GetAuthStyle(),
-			HeaderName: c.GetHeaderName(), QueryParam: c.GetQueryParam(), PathTemplate: c.GetPathTemplate()}
-		if r := c.GetRefresh(); r != nil {
-			rd := &refreshDoc{Strategy: enumName(refreshStrategies, r.GetStrategy(), int32(r.GetStrategy())), TokenURL: r.GetTokenUrl(), Scopes: r.GetScopes(),
-				RefreshBefore: durationText(r.GetRefreshBefore()), MaxLifetime: durationText(r.GetMaxLifetime())}
-			if r.GetStrategy() == pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_UNSPECIFIED {
-				rd.Strategy = ""
-			}
-			for _, m := range r.GetMaterial() {
-				rd.Material = append(rd.Material, materialDoc{Name: m.GetName(), Description: m.GetDescription(), Required: m.GetRequired(), Secret: m.GetSecret()})
-			}
-			for _, o := range r.GetAdditionalOutputs() {
-				rd.AdditionalOutputs = append(rd.AdditionalOutputs, outputDoc{Output: o.GetOutput(), Credential: o.GetCredential()})
-			}
-			cd.Refresh = rd
-		}
-		if g := c.GetTokenGrant(); g != nil {
-			gd := &tokenGrantDoc{TokenEndpoint: g.GetTokenEndpoint(), Audience: g.GetAudience(), JwtSvidAudience: g.GetJwtSvidAudience(),
-				ClientAssertionType: g.GetClientAssertionType(), Scopes: g.GetScopes(), CacheTTL: durationText(g.GetCacheTtl()), RequestedTokenType: g.GetRequestedTokenType()}
-			if g.GetGrantType() == pb.ProviderCredentialTokenGrantType_PROVIDER_CREDENTIAL_TOKEN_GRANT_TYPE_TOKEN_EXCHANGE {
-				gd.GrantType = "token_exchange"
-			}
-			for _, o := range g.GetAudienceOverrides() {
-				gd.AudienceOverrides = append(gd.AudienceOverrides, audienceOverrideDoc{Host: o.GetHost(), Port: o.GetPort(), Path: o.GetPath(), Audience: o.GetAudience(), Scopes: o.GetScopes()})
-			}
-			if s := g.GetSubjectToken(); s != nil {
-				gd.SubjectToken = &subjectTokenDoc{Source: s.GetSource(), Credential: s.GetCredential(), SubjectTokenType: s.GetSubjectTokenType()}
-			}
-			cd.TokenGrant = gd
-		}
-		d.Credentials = append(d.Credentials, cd)
-	}
-	for _, e := range p.GetEndpoints() {
-		ed := endpointDoc{Host: e.GetHost(), Port: e.GetPort(), Ports: e.GetPorts(), Path: e.GetPath(), Protocol: e.GetProtocol(),
-			TLS: enumName(tlsModes, e.GetTls(), int32(e.GetTls())), Access: enumName(accessPresets, e.GetAccess(), int32(e.GetAccess())),
-			Enforcement: enumName(enforcementModes, e.GetEnforcement(), int32(e.GetEnforcement())), AllowedIPs: e.GetAllowedIps(),
-			AllowEncodedSlash: e.GetAllowEncodedSlash(), WebsocketCredentialRewrite: e.GetWebsocketCredentialRewrite(),
-			RequestBodyCredentialRewrite: e.GetRequestBodyCredentialRewrite(), AllowUninspectedCredentials: e.GetAllowUninspectedCredentials(),
-			PersistedQueries: e.GetPersistedQueries(), GraphqlMaxBodyBytes: e.GetGraphqlMaxBodyBytes(), JSONRPCMaxBodyBytes: e.GetJsonRpcMaxBodyBytes(),
-			CredentialSigning: e.GetCredentialSigning(), SigningService: e.GetSigningService(), SigningRegion: e.GetSigningRegion()}
-		if len(e.GetRules()) > 0 {
-			rules := []ruleDoc{}
-			for _, r := range e.GetRules() {
-				rd := ruleDoc{}
-				if a := r.GetAllow(); a != nil {
-					rd.Allow = &matchDoc{Method: a.GetMethod(), Path: a.GetPath(), Command: a.GetCommand(), Query: matchersDoc(a.GetQuery()),
-						OperationType: a.GetOperationType(), OperationName: a.GetOperationName(), Fields: a.GetFields(), Params: matchersDoc(a.GetParams())}
-				}
-				rules = append(rules, rd)
-			}
-			ed.Rules = &rules
-		}
-		if len(e.GetDenyRules()) > 0 {
-			deny := []matchDoc{}
-			for _, a := range e.GetDenyRules() {
-				deny = append(deny, matchDoc{Method: a.GetMethod(), Path: a.GetPath(), Command: a.GetCommand(), Query: matchersDoc(a.GetQuery()),
-					OperationType: a.GetOperationType(), OperationName: a.GetOperationName(), Fields: a.GetFields(), Params: matchersDoc(a.GetParams())})
-			}
-			ed.DenyRules = &deny
-		}
-		if len(e.GetGraphqlPersistedQueries()) > 0 {
-			ed.GraphqlPersistedQueries = map[string]graphqlOpDoc{}
-			for k, op := range e.GetGraphqlPersistedQueries() {
-				ed.GraphqlPersistedQueries[k] = graphqlOpDoc{OperationType: op.GetOperationType(), OperationName: op.GetOperationName(), Fields: op.GetFields()}
-			}
-		}
-		if m := e.GetMcp(); m != nil {
-			ed.MCP = &mcpDoc{Versions: m.GetVersions(), StrictToolNames: m.StrictToolNames, AllowAllKnownMCPMethods: m.AllowAllKnownMcpMethods}
-		}
-		d.Endpoints = append(d.Endpoints, ed)
-	}
-	for _, b := range p.GetBinaries() {
-		d.Binaries = append(d.Binaries, binaryDoc{Path: b.GetPath()})
-	}
-	if creds := p.GetDiscovery().GetCredentials(); len(creds) > 0 {
-		d.Discovery = &discoveryDoc{Credentials: creds}
-	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(d); err != nil {
-		return "", err
-	}
-	if err := enc.Close(); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
 }
