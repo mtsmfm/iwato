@@ -30,7 +30,7 @@ type ConnectDecision struct {
 	Port                uint16
 	HostOwned           bool // true when >=1 explicit host-naming rule covers (host, port)
 	TerminateTLS        bool // true when L7 inspection applies
-	NeedsHostGuardCheck bool // true when admitted solely via unowned OpenNetwork fallback
+	NeedsHostGuardCheck bool // true when admitted solely by the network mode
 	CredentialMode      CredentialMode
 	ExplicitAllowedIPs  []netip.Prefix
 	MatchedRules        []string
@@ -50,6 +50,7 @@ type RequestInput struct {
 	Body               []byte      // request body when GraphQL / MCP / body-rewrite applies
 	IsWebSocketUpgrade bool        // true for HTTP GET carrying Upgrade: websocket
 	IsWebSocketFrame   bool        // true for post-upgrade client->server WS frames
+	HasBody            bool        // the request has a body, empty or not known to be
 }
 
 // RequestDecision is the outcome of the pure-Go L7 policy evaluation pipeline.
@@ -62,6 +63,7 @@ type RequestDecision struct {
 	WirePath                     string // the canonical path to forward upstream, never RawPath
 	HostOwned                    bool
 	NeedsHostGuardCheck          bool
+	ReadOnly                     bool // allowed only as a read of a host no rule names (ADR 0054)
 	Protocol                     InspectProtocol
 	CredentialMode               CredentialMode
 	BoundProvider                string // non-empty only when CredentialMode == CredentialModeExplicit and an allowing endpoint binds a provider
@@ -134,6 +136,17 @@ func (s *Snapshot) EvaluateConnect(in ConnectInput) ConnectDecision {
 			NeedsHostGuardCheck: true,
 			CredentialMode:      CredentialModeForbidden,
 			MatchedRules:        []string{OpenNetworkRuleName},
+		}
+	}
+	if s.readNetwork && !named && (in.Port == 80 || in.Port == 443) {
+		return ConnectDecision{
+			Allowed:             true,
+			Host:                host,
+			Port:                in.Port,
+			TerminateTLS:        true,
+			NeedsHostGuardCheck: true,
+			CredentialMode:      CredentialModeForbidden,
+			MatchedRules:        []string{ReadNetworkRuleName},
 		}
 	}
 
@@ -218,6 +231,18 @@ func (s *Snapshot) EvaluateRequest(in RequestInput) RequestDecision {
 			}
 			base.CredentialMode = CredentialModeForbidden
 			base.MatchedRule = OpenNetworkRuleName
+			return base
+		}
+		if s.readNetwork && !named && (in.Port == 80 || in.Port == 443) {
+			base.Protocol, base.CredentialMode, base.MatchedRule = ProtoREST, CredentialModeForbidden, ReadNetworkRuleName
+			switch {
+			case method != http.MethodGet && method != http.MethodHead || isWS || in.HasBody:
+				base.Reason = "only_reads"
+			case in.Headers.Get("Authorization") != "":
+				base.Reason = "only_anonymous_reads"
+			default:
+				base.Allowed, base.NeedsHostGuardCheck, base.ReadOnly = true, true, true
+			}
 			return base
 		}
 		base.Reason = "no_matching_rule"

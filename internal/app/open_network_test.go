@@ -1,10 +1,15 @@
 package app
 
 import (
-	"iwato/internal/policy"
+	"encoding/json"
+	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"iwato/internal/policy"
 )
 
 func TestOpenNetworkAllowedIPsPublicOnly(t *testing.T) {
@@ -72,83 +77,60 @@ func TestOpenNetworkAllowedIPsPublicOnly(t *testing.T) {
 	}
 }
 
-func TestOpenNetworkFitsPresetsAndProviders(t *testing.T) {
-	rules := presetRules(allBuiltinPresets())
-	rules[openNetworkRuleName] = openNetworkRule()
-	var scopes []credScope
-	for _, p := range providerProfiles {
-		initial, err := providerInitialRules(p.ID, "p")
+// The modes' rules go with every preset and provider, and stay what they are
+// through the YAML editor, which takes no other content under their names.
+func TestNetworkModeRules(t *testing.T) {
+	for mode, name := range networkRules {
+		rule := networkModeRule(name)
+		rules := presetRules(allBuiltinPresets())
+		var scopes []credScope
+		for _, p := range providerProfiles {
+			initial, err := providerInitialRules(p.ID, "p")
+			if err != nil {
+				t.Fatalf("%s: %v", p.ID, err)
+			}
+			maps.Copy(rules, initial)
+			scopes = append(scopes, boundScopes(initial, []ProviderInfo{{Name: "p", Profile: p.ID}})...)
+		}
+		rules = withNetworkMode(rules, mode)
+		if a := findEndpointAmbiguities(rules); len(a) > 0 {
+			t.Errorf("%s: %v", name, a)
+		}
+		if cs := credentialConflicts(rules, scopes); len(cs) > 0 {
+			t.Errorf("%s: %v", name, cs)
+		}
+		doc, err := policyRulesYAML(map[string]policy.Rule{name: rule})
 		if err != nil {
-			t.Fatalf("%s: %v", p.ID, err)
+			t.Fatal(err)
 		}
-		for k, r := range initial {
-			rules[k] = r
+		parsed, err := parsePolicyYAML([]byte(doc))
+		if err != nil {
+			t.Fatal(err)
 		}
-		scopes = append(scopes, boundScopes(initial, []ProviderInfo{{Name: "p", Profile: p.ID}})...)
-	}
-	if a := findEndpointAmbiguities(rules); len(a) > 0 {
-		t.Fatalf("openNetworkRule conflicts with presets/providers: %v", a)
-	}
-	if cs := credentialConflicts(rules, scopes); len(cs) > 0 {
-		t.Fatalf("openNetworkRule triggered credentialConflicts: %v", cs)
+		if err := checkPolicyYAMLRule(name, parsed[name]); err != nil || networkMode(parsed) != mode {
+			t.Errorf("%s: %v, %q\n%s", name, err, networkMode(parsed), doc)
+		}
+		changed := cloneRule(rule)
+		changed.Endpoints[0].AllowedIPs = []string{"10.0.0.0/8"}
+		if checkPolicyYAMLRule(name, changed) == nil {
+			t.Error(name, "is taken with another content")
+		}
+		if checkPolicyYAMLRule("other", rule) == nil || freeRuleName(nil, name) == name {
+			t.Error(name, "is not reserved")
+		}
 	}
 }
 
-func TestOpenNetworkCanonicalAndReservedName(t *testing.T) {
-	canon := openNetworkRule()
-	if !isCanonicalOpenNetworkRule(openNetworkRuleName, canon) {
-		t.Fatal("openNetworkRule() must satisfy isCanonicalOpenNetworkRule")
-	}
-	if isCanonicalOpenNetworkRule("other", canon) {
-		t.Fatal("non-reserved rule name must not be canonical")
-	}
-	modified := cloneRule(canon)
-	modified.Endpoints[0].AllowedIPs = []string{"10.0.0.0/8"}
-	if isCanonicalOpenNetworkRule(openNetworkRuleName, modified) {
-		t.Fatal("modified allowed_ips must not be canonical")
-	}
-	if err := checkPolicyYAMLRule(openNetworkRuleName, modified); err == nil {
-		t.Fatal("checkPolicyYAMLRule must reject modified iwato_open_network")
-	}
-	arbitraryHostless := policy.Rule{
-		Name:      "custom_hostless",
-		Endpoints: []policy.Endpoint{{Port: 443, Ports: []uint32{443}, AllowedIPs: []string{"10.0.0.0/8"}}},
-		Binaries:  policyBinaries("/**"),
-	}
-	if err := checkPolicyYAMLRule("custom_hostless", arbitraryHostless); err == nil {
-		t.Fatal("checkPolicyYAMLRule must reject arbitrary hostless rules")
-	}
-	if got := freeRuleName(map[string]policy.Rule{}, openNetworkRuleName); got == openNetworkRuleName {
-		t.Fatalf("freeRuleName must never assign reserved name %s", openNetworkRuleName)
-	}
-}
-
-func TestOpenNetworkPolicyYAMLRoundTrip(t *testing.T) {
-	in := map[string]policy.Rule{openNetworkRuleName: openNetworkRule()}
-	doc, err := policyRulesYAML(in)
-	if err != nil {
+func TestLegacyOpenNetwork(t *testing.T) {
+	c := testConfig()
+	c.Sandboxes = []Sandbox{{Name: "a", LegacyOpenNetwork: true}, {Name: "b"}}
+	b, _ := json.Marshal(c)
+	path := filepath.Join(t.TempDir(), "iwato.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := parsePolicyYAML([]byte(doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, ok := parsed[openNetworkRuleName]
-	if !ok {
-		t.Fatalf("parsed YAML missing %s: %v", openNetworkRuleName, parsed)
-	}
-	if err := checkPolicyYAMLRule(openNetworkRuleName, r); err != nil {
-		t.Fatalf("checkPolicyYAMLRule rejected openNetworkRule: %v", err)
-	}
-}
-
-func TestInitialNetworkPoliciesOpenNetwork(t *testing.T) {
-	off := initialNetworkPolicies(Sandbox{Name: "a"})
-	if hasOpenNetworkRule(off) {
-		t.Fatalf("expected no %s when OpenNetwork is false", openNetworkRuleName)
-	}
-	on := initialNetworkPolicies(Sandbox{Name: "b", OpenNetwork: true})
-	if !hasOpenNetworkRule(on) {
-		t.Fatalf("expected %s when OpenNetwork is true", openNetworkRuleName)
+	c, err := readConfig(path)
+	if err != nil || c.Sandboxes[0].Network != networkOpen || c.Sandboxes[0].LegacyOpenNetwork || c.Sandboxes[1].Network != networkStrict {
+		t.Error(err, c.Sandboxes)
 	}
 }

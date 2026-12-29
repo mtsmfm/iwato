@@ -70,7 +70,7 @@ func account(creds *policy.CredentialTable, d policy.RequestDecision) string {
 }
 
 func (f *inflight) allowed(b Sandbox) bool {
-	d := decideRequest(b.Policy, f.in)
+	d := b.Policy.EvaluateRequest(f.in)
 	if !d.Allowed || f.account != "" && f.account != account(b.creds, d) {
 		return false
 	}
@@ -142,7 +142,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ws := httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") && len(r.Header["Upgrade"]) == 1 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Method == http.MethodGet
-	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws}
+	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws, HasBody: r.ContentLength != 0}
 	p := i.s.policy(i.box)
 	if p == nil || r.Method == http.MethodConnect {
 		refuseRequest(w, r, http.StatusForbidden, "method_not_allowed")
@@ -193,6 +193,27 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r, err = substitute(r, f.creds, d, to); err != nil {
 		refuseRequest(w, r, http.StatusForbidden, err.Error())
 		return
+	}
+	if d.ReadOnly {
+		r.Header, r.Host = readHeaders(r.Header), d.Host // its case could carry something
+		if !i.s.spend(i.box, d.Host, d.WirePath, to.RawQuery, r.Header) {
+			i.block(r, "read_limit")
+			refuseRequest(w, r, http.StatusForbidden, "read_limit")
+			return
+		}
+	}
+	if d.NeedsHostGuardCheck {
+		// After the limit: a lookup tells the host's name to its owner.
+		if err := i.s.checkHost(ctx, i.box, d.Host); err != nil {
+			var refused *netproto.Reply
+			if errors.As(err, &refused) {
+				i.block(r, refused.Message)
+				refuseRequest(w, r, http.StatusForbidden, refused.Message)
+			} else {
+				refuseRequest(w, r, http.StatusBadGateway, "unreachable: "+err.Error())
+			}
+			return
+		}
 	}
 	// Not the ones net/http adds when the server sent none.
 	w.Header()["Content-Type"], w.Header()["Date"] = nil, nil

@@ -2,7 +2,7 @@
 
 [日本語](ja/network-policy.md)
 
-A sandbox's network is **denied by default** ([ADR 0008](../adr/0008-default-deny-network-with-policy-advisor.md)). A new sandbox can reach only what its presets allow. Everything else is refused until you approve a rule.
+A sandbox's network is **denied by default** ([ADR 0008](../adr/0008-default-deny-network-with-policy-advisor.md)). A new sandbox can reach what its presets allow, and read public sites ([network modes](#network-modes)). Everything else is refused until you approve a rule.
 
 ## How rules get proposed
 
@@ -13,7 +13,7 @@ When an agent needs a connection, it proposes the narrowest rule it needs (the s
 The switch at the top of the tab, which stays in place while you scroll, chooses between the lists (**List**) and the policy as YAML (**YAML**); the browser remembers the choice. Iwato keeps each sandbox's policy, with its history ([ADR 0022](../adr/0022-iwato-owns-the-sandbox-policy.md)). A change applies at once, to new connections and requests. The lists:
 
 - **Waiting for approval**: the agent's proposals, with one opened beside them (below them on a phone; see [Approving](#approving)). **Reject all** rejects every one after a question.
-- **Blocked traffic**: connections and requests to hosts no rule names, each with a button to allow it. Blocking makes no proposal by itself
+- **Blocked traffic**: connections and requests to hosts no rule names, with the reason, each with a button to allow it. Blocking makes no proposal by itself
 - **Unused rules and settings**: what the policy says but Iwato does not support, and what comes of it: a rule for some programs only allows nothing, some settings are ignored while the rest of their rule works, and some (a deny rule Iwato cannot read) block all traffic to their host
 - **Approved list**: the sandbox's policy. Rules from approved proposals can be undone (**Undo**). A rule whose destinations carry a provider's credential is marked **Credential: NAME**, and a rule a preset put in **Preset: NAME**. The box at the top of the tab narrows them to those that contain every word typed (in their name, hosts, paths, preset and the like). Under an inspected endpoint are the requests it blocked, to pick from and allow
 - **Rejected proposals**
@@ -91,14 +91,26 @@ network_policies:
     binaries: ["/**"]
 ```
 
-When you save, Iwato checks that the preset does not conflict with the providers' rules. A custom preset that allows every host cannot be made: use **Open network mode** below instead.
+When you save, Iwato checks that the preset does not conflict with the providers' rules. A custom preset that allows every host cannot be made: choose the **Open** [network mode](#network-modes) instead.
 
-## Open network mode
+## Network modes
 
-Instead of default-deny, a sandbox can use **Open network mode** ([ADR 0051](../adr/0051-open-network-mode-with-host-guard.md)) — chosen when creating the sandbox or toggled anytime in its **Policy** tab.
+The mode decides what a sandbox may do with public sites that no rule names ([ADR 0054](../adr/0054-reading-without-approval.md), [ADR 0051](../adr/0051-open-network-mode-with-host-guard.md)). Choose it when creating the sandbox, or later at the top of its **Policy** tab. A change applies at once.
 
-- **Public TCP 80/443 allowed**: connections to public domains on ports 80 and 443 (`tls: skip`) go through without per-host approval (backed by the reserved `iwato_open_network` policy rule)
-- **Credentials stay bound**: provider tokens are still sent only to endpoints explicitly bound to a provider, and attached providers' L7 rules keep precedence over `iwato_open_network`
-- **Malware and newly registered domains blocked**: before resolving or connecting on `iwato_open_network`, Iwato checks the registrable domain (and full hostname for subdomains) against Cloudflare's filtering resolver (`1.1.1.2`) and the registrable domain's RDAP registration date, refusing malware/phishing domains and domains registered less than 30 days ago. Direct IP literals (including non-canonical IPv4 forms), private/loopback/CGNAT/link-local/metadata/6to4/Teredo addresses, and internal names (`.local`, `.internal`, etc.) remain blocked
-- **Known limits**: TLDs without a public RDAP server (such as `.jp` and `.de`) skip the age check while still checked by `1.1.1.2`; temporary `1.1.1.2`/RDAP lookup outages fail open with a short retry window (60 seconds); global-unicast IPv6 hosts on a local LAN cannot be distinguished by CIDR alone; and because `iwato_open_network` does not terminate TLS, this mode is a safety guardrail rather than a hard boundary against adversarial CDN domain fronting
-- **Explicit overrides**: approving or adding a host-naming rule for a domain overrides the open-network guard for that domain and port
+| Mode | Reading (`GET`, `HEAD`) | Sending (`POST` and the like) |
+|---|---|---|
+| **Strict** | needs approval | needs approval |
+| **Standard** (new sandboxes) | allowed, up to a daily amount | needs approval |
+| **Open** | allowed | allowed |
+
+Sandboxes made before the modes stay **Strict**, or **Open** if you had turned that on.
+
+In every mode:
+
+- A destination with a rule follows only its rules. In the standard mode, a rule that allows one `POST` therefore also has to allow the reads you want
+- Provider tokens go only to the destinations they are attached to
+- Without a rule, only ports 80 and 443 of public domains are reached. Refused are domains that Cloudflare's filtering resolver (1.1.1.2) flags as malware or phishing, domains registered under 30 days ago, IP addresses, and internal names and addresses. Domains without public registration data (`.jp`, `.de`) are not checked for their age, and when a check cannot be made, the domain passes
+
+**What the standard mode protects.** It stops your files from leaving in bulk: a sandbox can send at most 256 KiB in 24 hours in the URLs and headers of such reads, and cookies and other headers are left out. It does not stop a malicious program from putting something small, such as a key it can read, into a URL. Choose **Strict** where that matters. What is refused shows under **Blocked traffic** with the reason.
+
+**What the open mode protects.** Only the checks above: a program can send anything to a public site.

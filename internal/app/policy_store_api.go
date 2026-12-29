@@ -84,7 +84,7 @@ func (s *Server) handlePolicyStore(w http.ResponseWriter, r *http.Request, parts
 			return
 		}
 		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", At: time.Now().Unix()})
-		s.syncSandboxOpenNetwork(ctx, sb)
+		s.syncSandboxNetwork(ctx, sb)
 		jsonResponse(w, 200, map[string]any{"ok": true, "version": version})
 	}
 }

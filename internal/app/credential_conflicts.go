@@ -91,7 +91,7 @@ func credentialConflicts(rules map[string]policy.Rule, scopes []credScope) []Cre
 			default:
 				continue
 			}
-			if e.AllowUninspectedCredentials || isCanonicalOpenNetworkRule(name, rule) {
+			if e.AllowUninspectedCredentials || isCanonicalNetworkRule(name, rule) {
 				continue
 			}
 			ports := endpointPorts(e)

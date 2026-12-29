@@ -95,8 +95,11 @@ func inspectedBy(t *testing.T, h2, serverH2 bool, handler http.HandlerFunc, eps 
 	set(eps...)
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM([]byte(ca))
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: h2, DialContext: func(context.Context, string, string) (net.Conn, error) {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: h2, DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
 		q := request("a.example")
+		if host, _, _ := net.SplitHostPort(addr); host != "" {
+			q.Host = host
+		}
 		q.Port = 443
 		c, err := ask(q)
 		if err != nil {

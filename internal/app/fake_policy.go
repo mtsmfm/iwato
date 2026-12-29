@@ -228,9 +228,7 @@ func (d *Fake) policies(w Sandbox) *Native {
 	if second, err = withProviderInitialRules(second, list, w.Providers); err != nil {
 		panic(err)
 	}
-	if w.OpenNetwork {
-		second[openNetworkRuleName] = openNetworkRule()
-	}
+	second = withNetworkMode(second, w.Network)
 	for _, rules := range []map[string]policy.Rule{first, second} {
 		if _, err := d.native.changePolicy(ctx, w, PolicyNote{Kind: "create", Message: "The sandbox's first policy"}, func(*storedPolicy) (map[string]policy.Rule, error) { return rules, nil }); err != nil {
 			panic(err)

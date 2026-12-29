@@ -1,26 +1,35 @@
 package app
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"iwato/internal/policy"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
+
+	"iwato/internal/policy"
 )
 
-// Open network mode (ADR 0051): a per-sandbox option backed by a standard
-// hostless policy rule (iwato_open_network) allowing public TCP
-// traffic on ports 80 and 443 (tls: skip, no credential_binding) while
-// netd blocks direct IP literals, domains blocked by
-// Cloudflare 1.1.1.2, and domains registered less than 30 days ago (RDAP).
-// Host-naming rules (attached providers, presets, explicit approvals) shadow
-// it cleanly with zero endpoint ambiguity.
+// A sandbox's network mode is what it may do with public hosts that no rule
+// names, on ports 80 and 443: nothing, reading (ADR 0054), or anything (ADR
+// 0051). A mode is a rule of the policy with a reserved name and a fixed content,
+// for netd to know it by its name: hosts that are known to be bad, too new or
+// addresses are refused in both, and credentials never go there.
+const (
+	networkStrict = ""
+	networkRead   = "read"
+	networkOpen   = "open"
 
-const openNetworkRuleName = "iwato_open_network"
+	openNetworkRuleName = policy.OpenNetworkRuleName
+	readNetworkRuleName = policy.ReadNetworkRuleName
+)
+
+var networkRules = map[string]string{networkRead: readNetworkRuleName, networkOpen: openNetworkRuleName}
 
 // openNetworkAllowedIPs covers all globally routable public IPv4 addresses
 // (excluding 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
@@ -192,105 +201,102 @@ var openNetworkAllowedIPs = []string{
 	"3fff:8000::/17",
 }
 
-func isOpenNetworkRule(name string) bool { return name == openNetworkRuleName }
-
-func openNetworkRule() policy.Rule {
-	return policy.Rule{
-		Name: openNetworkRuleName,
-		Endpoints: []policy.Endpoint{{
-			Port:       80,
-			Ports:      []uint32{80, 443},
-			TLS:        policy.TLSModeSkip,
-			AllowedIPs: slices.Clone(openNetworkAllowedIPs),
-		}},
-		Binaries: policyBinaries("/**"),
+func networkModeRule(name string) policy.Rule {
+	e := policy.Endpoint{Port: 80, Ports: []uint32{80, 443}, AllowedIPs: slices.Clone(openNetworkAllowedIPs)}
+	if name == openNetworkRuleName {
+		e.TLS = policy.TLSModeSkip
+	} else {
+		e.Protocol, e.Enforcement = "rest", policy.EnforcementEnforce
+		for _, m := range []string{"GET", "HEAD"} {
+			e.Rules = append(e.Rules, policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: "/**"}})
+		}
 	}
+	return policy.Rule{Name: name, Endpoints: []policy.Endpoint{e}, Binaries: policyBinaries("/**")}
 }
 
-// isCanonicalOpenNetworkRule verifies that name and rule match Iwato's
-// canonical open-network rule shape (exact public allowed_ips, ports 80/443,
-// tls: skip, no credential binding, all binaries).
-func isCanonicalOpenNetworkRule(name string, r policy.Rule) bool {
-	if !isOpenNetworkRule(name) || len(r.Endpoints) != 1 || len(r.Binaries) != 1 || r.Binaries[0].Path != "/**" {
+// isCanonicalNetworkRule reports whether the rule is a network mode's, unchanged.
+func isCanonicalNetworkRule(name string, r policy.Rule) bool {
+	if !policy.NetworkModeRule(name) {
 		return false
 	}
-	e := r.Endpoints[0]
-	if e.Host != "" || e.Path != "" || strings.TrimSpace(e.Protocol) != "" || e.TLS != policy.TLSModeSkip ||
-		e.CredentialBinding != nil || e.AllowUninspectedCredentials || len(e.Rules) != 0 || len(e.DenyRules) != 0 {
-		return false
+	r.Name = name
+	if len(r.Endpoints) == 1 {
+		r.Endpoints = slices.Clone(r.Endpoints)
+		r.Endpoints[0].Port, r.Endpoints[0].Ports = 80, effectivePorts(r.Endpoints[0])
 	}
-	if !slices.Equal(effectivePorts(e), []uint32{80, 443}) {
-		return false
-	}
-	return slices.Equal(e.AllowedIPs, openNetworkAllowedIPs)
+	got, err := json.Marshal(r)
+	want, werr := json.Marshal(networkModeRule(name))
+	return err == nil && werr == nil && bytes.Equal(got, want)
 }
 
-func hasOpenNetworkRule(rules map[string]policy.Rule) bool {
-	r, ok := rules[openNetworkRuleName]
-	return ok && isCanonicalOpenNetworkRule(openNetworkRuleName, r)
-}
-
-func hasOpenNetworkPolicy(p *CurrentPolicy) bool {
-	if p == nil {
-		return false
+// networkMode is the mode the rules have, by name as netd takes it.
+func networkMode(rules map[string]policy.Rule) string {
+	for _, mode := range []string{networkOpen, networkRead} {
+		if _, ok := rules[networkRules[mode]]; ok {
+			return mode
+		}
 	}
-	return slices.ContainsFunc(p.Rules, func(r PolicyRuleView) bool { return r.Source == "open-network" })
+	return networkStrict
 }
 
 // initialNetworkPolicies are the network rules a newly created sandbox starts
-// with: its chosen presets plus iwato_open_network when OpenNetwork is on.
+// with: its chosen presets and its network mode.
 func initialNetworkPolicies(w Sandbox) map[string]policy.Rule {
-	rules := presetRules(w.Presets)
-	if w.OpenNetwork {
+	return withNetworkMode(presetRules(w.Presets), w.Network)
+}
+
+// withNetworkMode adds the mode's rule.
+func withNetworkMode(rules map[string]policy.Rule, mode string) map[string]policy.Rule {
+	if name := networkRules[mode]; name != "" {
 		if rules == nil {
 			rules = map[string]policy.Rule{}
 		}
-		rules[openNetworkRuleName] = openNetworkRule()
+		rules[name] = networkModeRule(name)
 	}
 	return rules
 }
 
-func (s *Server) setSandboxOpenNetwork(name string, enabled bool) error {
+func (s *Server) setSandboxNetwork(name, mode string) error {
 	return s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
-		for i := range list {
-			if list[i].Name == name {
-				list[i].OpenNetwork = enabled
-				if !enabled && list[i].Carry != nil && len(list[i].Carry.Rules) > 0 {
-					var carried map[string]policy.Rule
-					if json.Unmarshal(list[i].Carry.Rules, &carried) == nil {
-						if _, ok := carried[openNetworkRuleName]; ok {
-							delete(carried, openNetworkRuleName)
-							if raw, err := json.Marshal(carried); err == nil {
-								list[i].Carry.Rules = raw
-							}
-						}
-					}
-				}
-				return list, nil
-			}
+		i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == name })
+		if i < 0 {
+			return nil, errors.New("unknown sandbox")
 		}
-		return nil, errors.New("unknown sandbox")
+		list[i].Network = mode
+		if c := list[i].Carry; c != nil && len(c.Rules) > 0 {
+			var carried map[string]policy.Rule
+			if err := json.Unmarshal(c.Rules, &carried); err != nil {
+				return nil, err
+			}
+			maps.DeleteFunc(carried, func(rule string, _ policy.Rule) bool { return policy.NetworkModeRule(rule) })
+			raw, err := json.Marshal(withNetworkMode(carried, mode))
+			if err != nil {
+				return nil, err
+			}
+			c.Rules = raw
+		}
+		return list, nil
 	})
 }
 
-func (s *Server) syncSandboxOpenNetwork(ctx context.Context, sb Sandbox) {
+// syncSandboxNetwork saves the mode that the policy has after an edit.
+func (s *Server) syncSandboxNetwork(ctx context.Context, sb Sandbox) {
 	rt, ok := s.rt.(presetRuntime)
 	if !ok {
 		return
 	}
-	base, err := rt.PolicyRules(ctx, sb)
-	if err != nil {
-		log.Printf("sandbox %s: read policy for open network sync: %v", sb.Name, err)
-		return
+	rules, err := rt.PolicyRules(ctx, sb)
+	if err == nil {
+		err = s.setSandboxNetwork(sb.Name, networkMode(rules))
 	}
-	if err := s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(base)); err != nil {
-		log.Printf("sandbox %s: save open network config: %v", sb.Name, err)
+	if err != nil {
+		log.Printf("sandbox %s: save its network mode: %v", sb.Name, err)
 	}
 }
 
-// handleOpenNetwork turns open network mode on or off for a sandbox:
-// POST /api/sandboxes/NAME/policy/open-network {"enabled": true|false}.
-func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts []string) {
+// handleNetworkMode sets a sandbox's network mode:
+// POST /api/sandboxes/NAME/policy/network {"mode": ""|"read"|"open"}.
+func (s *Server) handleNetworkMode(w http.ResponseWriter, r *http.Request, parts []string) {
 	if r.Method != http.MethodPost {
 		fail(w, 405, "method not allowed")
 		return
@@ -300,9 +306,9 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		return
 	}
 	var body struct {
-		Enabled bool `json:"enabled"`
+		Mode string `json:"mode"`
 	}
-	if decode(w, r, &body) != nil {
+	if decode(w, r, &body) != nil || body.Mode != networkStrict && networkRules[body.Mode] == "" {
 		fail(w, 400, "invalid request")
 		return
 	}
@@ -319,68 +325,41 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		fail(w, 409, safeCLIError(err))
 		return
 	}
+	answer := map[string]any{"ok": true, "mode": body.Mode}
 	if !exists {
-		if err := s.setSandboxOpenNetwork(sb.Name, body.Enabled); err != nil {
-			failErr(w, 409, err)
+		answer["onCreate"] = true
+	} else {
+		before, err := rt.PolicyRules(ctx, sb)
+		if err != nil {
+			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 			return
 		}
-		jsonResponse(w, 200, map[string]any{"ok": true, "enabled": body.Enabled, "onCreate": true})
-		return
-	}
-	before, err := rt.PolicyRules(ctx, sb)
-	if err != nil {
-		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
-		return
-	}
-	if body.Enabled {
-		if hasOpenNetworkRule(before) {
-			if err := s.setSandboxOpenNetwork(sb.Name, true); err != nil {
-				failErr(w, 409, err)
+		want := networkRules[body.Mode]
+		add := want != ""
+		var ops []policy.MergeOperation // the removals first: a rule is added to one with the same endpoint
+		for _, name := range []string{openNetworkRuleName, readNetworkRuleName} {
+			if r, has := before[name]; has && name == want && isCanonicalNetworkRule(name, r) {
+				add = false
+			} else if has {
+				ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: name}})
+			}
+		}
+		if add {
+			ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: want, Rule: networkModeRule(want)}})
+		}
+		if len(ops) > 0 {
+			version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "network-mode", "Set the network mode: "+orDefault(body.Mode, "strict")), sb, ops)
+			if err != nil {
+				failPolicy(w, err)
 				return
 			}
-			jsonResponse(w, 200, map[string]any{"ok": true, "enabled": true})
-			return
+			answer["version"] = version
+			s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: cmp.Or(want, networkRules[networkMode(before)]), At: time.Now().Unix()})
 		}
-		var ops []policy.MergeOperation
-		if _, exists := before[openNetworkRuleName]; exists {
-			ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: openNetworkRuleName}})
-		}
-		ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: openNetworkRuleName, Rule: openNetworkRule()}})
-		if err := s.checkOps(ctx, sb, ops, "ambiguous_open_network", nil, "原則許可モードは今のポリシーと競合するため有効にできません"); err != nil {
-			failCheck(w, err)
-			return
-		}
-		version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "open-network", "Enable open network mode"), sb, ops)
-		if err != nil {
-			failPolicy(w, err)
-			return
-		}
-		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: openNetworkRuleName, At: time.Now().Unix()})
-		if err := s.setSandboxOpenNetwork(sb.Name, true); err != nil {
-			failErr(w, 409, err)
-			return
-		}
-		jsonResponse(w, 200, map[string]any{"ok": true, "enabled": true, "version": version})
-		return
 	}
-	if _, exists := before[openNetworkRuleName]; !exists {
-		if err := s.setSandboxOpenNetwork(sb.Name, false); err != nil {
-			failErr(w, 409, err)
-			return
-		}
-		jsonResponse(w, 200, map[string]any{"ok": true, "enabled": false})
-		return
-	}
-	ops := []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: openNetworkRuleName}}}
-	version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "open-network", "Disable open network mode"), sb, ops)
-	if err != nil {
-		failPolicy(w, err)
-		return
-	}
-	s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: openNetworkRuleName, At: time.Now().Unix()})
-	if err := s.setSandboxOpenNetwork(sb.Name, false); err != nil {
+	if err := s.setSandboxNetwork(sb.Name, body.Mode); err != nil {
 		failErr(w, 409, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"ok": true, "enabled": false, "version": version})
+	jsonResponse(w, 200, answer)
 }

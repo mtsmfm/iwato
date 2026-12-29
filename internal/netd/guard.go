@@ -51,7 +51,7 @@ func newGuard(look lookups) *guard {
 func (g *guard) check(ctx context.Context, slots chan struct{}, host string) (string, error) {
 	domain, public := hostcheck.RegisteredDomain(host)
 	if domain == "" || !public {
-		return "the open network has only hosts of public domains; propose a rule for " + host, nil
+		return "without a rule only hosts of public domains are reached; propose one for " + host, nil
 	}
 	reason, err := g.ask(ctx, slots, domain, true)
 	if err == nil && reason == "" && host != domain {
