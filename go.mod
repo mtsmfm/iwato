@@ -17,7 +17,7 @@ require (
 	golang.org/x/term v0.49.0
 	google.golang.org/grpc v1.86.0
 	rsc.io/qr v0.2.0
-	tailscale.com v1.106.7
+	tailscale.com v1.106.8
 )
 
 require (
