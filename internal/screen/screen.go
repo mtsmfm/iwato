@@ -690,6 +690,7 @@ func (t *Term) dropHistoryEnd(n int) {
 }
 
 func (t *Term) clearHistory() {
+	t.undo = nil // its rows are cleared too
 	t.histFirst += uint64(len(t.hist))
 	t.hist, t.histBytes = nil, 0
 }

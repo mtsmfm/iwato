@@ -296,6 +296,17 @@ func TestResizeBackInSteps(t *testing.T) {
 			}
 		}
 	}
+	// Rows cleared with the history in between do not come back.
+	for _, rows := range []int{5, 6} {
+		tm := New(10, 6)
+		draw(tm, 1)
+		tm.Resize(10, 2)
+		tm.Write([]byte("\x1b[H\x1b[2J\x1b[3J$"))
+		tm.Resize(10, rows)
+		if rowText(tm, 0) != "$" || rowText(tm, 1) != "" {
+			t.Fatalf("cleared, then %d rows: %q, %q", rows, rowText(tm, 0), rowText(tm, 1))
+		}
+	}
 	// The alternate screen's rows came off its bottom.
 	tm := New(10, 4)
 	tm.Write([]byte("\x1b[?1049ha\r\nb\r\nc\r\nd\x1b[1;1H"))
