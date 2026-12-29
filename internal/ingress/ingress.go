@@ -5,7 +5,7 @@
 //  1. Route: (sandbox, port) and its overrides from the configuration
 //     (Routes). Routes are computed, never listed.
 //  2. Backend dialer: a net.Conn to the sandbox's port (Dialer, Backend),
-//     through OpenShell's ForwardTcp, with a per-sandbox cap.
+//     through the sandbox's init, with a per-sandbox cap.
 //  3. Auth policy: who may connect (Authorizer), per connection and per
 //     HTTP request.
 //  4. Exposure provider ("class"): claims names, listens, accepts and hands
@@ -153,7 +153,7 @@ type Core interface {
 type SandboxState struct {
 	Name    string
 	Running bool
-	// Unknown: the state could not be read (OpenShell not ready, a failed
+	// Unknown: the state could not be read (the runtime not ready, a failed
 	// read, a sandbox in error): a node that is up stays.
 	Unknown bool
 	// Exposed: the sandbox is to be reachable (not disabled in its

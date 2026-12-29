@@ -20,22 +20,8 @@ type ListenPort struct {
 }
 
 // ListenScript (sh -c, in the sandbox) prints /proc/net/tcp and
-// /proc/net/tcp6, after making OpenShell sweep stale listeners.
-//
-// OpenShell's network broker (the supervisor, PID 1) keeps its own copy of
-// the sockets it creates for the workload (NVIDIA/OpenShell#4331): a
-// listening socket stays in LISTEN, and accepts, after its process exited.
-// v0.1.4 fixed it (NVIDIA/OpenShell#4444), but a sandbox created before
-// keeps its v0.1.2 runtime, and the sweep costs v0.1.4 one failed bind.
-// The broker closes the copies no workload process holds (it reads every
-// /proc/PID/fd itself) when a workload bind fails with EADDRINUSE, so the
-// script first binds to the supervisor's DNS relay, 127.0.0.53:53, which
-// is always taken and never one of the user's servers. Iwato's exec cannot
-// do the holder check itself: it cannot read the /proc/PID/fd of
-// processes started from other sessions (the terminal). Without python3
-// there is no sweep and stale listeners count too.
-const ListenScript = `command -v python3 >/dev/null 2>&1 && python3 -I -c 'import socket; socket.socket().bind(("127.0.0.53", 53))' >/dev/null 2>&1
-cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
+// /proc/net/tcp6.
+const ListenScript = `cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
 exit 0
 `
 

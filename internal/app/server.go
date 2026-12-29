@@ -73,7 +73,7 @@ type Server struct {
 	mu                                  sync.Mutex
 	sessions                            map[string]authSession
 	ops                                 map[string]*sandboxOp     // start, stop or delete in progress, by sandbox
-	policyChanges                       map[string][]PolicyChange // revisions made in Iwato, until a while after loaded
+	policyChanges                       map[string][]PolicyChange // for a while after each
 	connections                         map[string]int
 	ctx                                 context.Context
 	sessionTTL                          time.Duration
@@ -575,13 +575,7 @@ func (s *Server) pendingInList(ctx context.Context, sb Sandbox, state string) *[
 	if err != nil {
 		return nil
 	}
-	agent := []PendingProposal{}
-	for _, p := range all {
-		if p.Source == "agent" {
-			agent = append(agent, p)
-		}
-	}
-	return &agent
+	return &all
 }
 
 // sandboxOp is a start, stop or delete in progress on one sandbox. Its
@@ -644,9 +638,8 @@ func (s *Server) opKind(name string) string {
 
 // beginOp claims the sandbox for kind. A start finds a start in progress
 // as joined (the caller waits for its result). A stop or delete cancels a
-// start in progress first, so the owner need not wait it out, and reports
-// interrupted. busy is set when another operation holds the sandbox.
-func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, interrupted bool, busy string) {
+// start in progress first, so the owner need not wait it out. busy is set when another operation holds the sandbox.
+func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, busy string) {
 	for {
 		s.mu.Lock()
 		cur := s.ops[name]
@@ -657,23 +650,22 @@ func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, interrupted 
 			s.mu.Unlock()
 			// A check armed before this operation does not apply after it.
 			s.autoStop.cancel(name)
-			return op, nil, interrupted, ""
+			return op, nil, ""
 		}
 		if kind == "start" && cur.kind == "start" {
 			cur.joined++
 			s.mu.Unlock()
-			return nil, cur, false, ""
+			return nil, cur, ""
 		}
 		s.mu.Unlock()
 		if kind == "start" || kind == "restart" || cur.kind != "start" {
-			return nil, nil, false, opBusy[cur.kind]
+			return nil, nil, opBusy[cur.kind]
 		}
 		cur.cancel()
-		interrupted = true
 		select {
 		case <-cur.done:
 		case <-time.After(30 * time.Second):
-			return nil, nil, true, opStuck
+			return nil, nil, opStuck
 		}
 	}
 }
@@ -712,7 +704,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "unknown sandbox")
 		return
 	}
-	op, joined, _, busy := s.beginOp(name, "start")
+	op, joined, busy := s.beginOp(name, "start")
 	if busy != "" {
 		failBusy(w, busy)
 		return
@@ -871,7 +863,7 @@ func (s *Server) restartTerminal(ctx context.Context, sb Sandbox, ref TermRef, c
 	if !ok {
 		return nil, errors.New("multiple terminals unavailable")
 	}
-	op, _, _, busy := s.beginOp(sb.Name, "restart")
+	op, _, busy := s.beginOp(sb.Name, "restart")
 	if busy != "" {
 		return nil, errCode(busyCode(busy), nil, busy)
 	}
@@ -1135,8 +1127,7 @@ func closeReason(e error) string {
 
 // defaultPort is where Iwato serves its page unless -listen says otherwise;
 // when it is in use, the next free one up to portTries on. 17600-17669 is
-// unassigned at IANA and stays below OpenShell's gateway (17670) and the
-// WSLc driver (17671).
+// unassigned at IANA.
 const (
 	defaultPort = 17600
 	portTries   = 70

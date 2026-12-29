@@ -7,15 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"iwato/internal/policy"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
-// requestID maps an OpenShell proposal (chunk) ID to the 32 hex digits the
+// requestID maps a proposal's ID to the 32 hex digits the
 // UI and the notifier use for pending requests.
 func requestID(chunkID string) string {
 	h := sha256.Sum256([]byte(chunkID))
@@ -52,7 +50,7 @@ func chunkSummary(c policy.Chunk) string {
 				dest += " (すべて)"
 			}
 			for _, rule := range e.Rules {
-				if a := rule.Allow; a != nil && !placeholderRoot(c) {
+				if a := rule.Allow; a != nil {
 					dest += " " + strings.TrimSpace(a.Method+" "+a.Path)
 				}
 			}
@@ -66,19 +64,13 @@ func chunkSummary(c policy.Chunk) string {
 	if s == "" {
 		s = c.RuleName
 	}
-	if c.Binary != "" {
-		s = c.Binary + " → " + s
-	}
 	if c.Rationale != "" {
 		s += ": " + c.Rationale
-	}
-	if c.SecurityNotes != "" {
-		s += " [注意: " + c.SecurityNotes + "]"
 	}
 	return s
 }
 
-// allowedIPsLabel says what an endpoint's allowed_ips let through. OpenShell
+// allowedIPsLabel says what an endpoint's allowed_ips let through. netd
 // refuses internal addresses (private, CGNAT 100.64.0.0/10, ULA fc00::/7) by
 // default; with allowed_ips the host's resolved addresses must be in the list
 // instead, internal ones included. A host-less endpoint matches any host on
@@ -126,11 +118,6 @@ func approvalMessage(changes ...PolicyChange) string {
 // maxApprovals is the most one batch approves: as many as the page lists.
 const maxApprovals = 50
 
-// supersededRejection starts OpenShell's reason when a newer submission for
-// the same host, port and program replaced a pending proposal; the chunk id
-// follows.
-const supersededRejection = "superseded by chunk "
-
 // ProposalApproval is one proposal of a batch, as DecideProposal takes it.
 type ProposalApproval struct {
 	ID     string         `json:"id"`
@@ -159,7 +146,7 @@ func proposalSkip(id string, err error) ProposalSkip {
 		return ProposalSkip{ID: id, Code: c.code, Params: c.params, Error: c.msg}
 	}
 	detail := safeCLIError(err)
-	return ProposalSkip{ID: id, Code: "approve_many_refused", Params: map[string]any{"detail": detail}, Error: "OpenShell が承認しませんでした: " + detail}
+	return ProposalSkip{ID: id, Code: "approve_many_refused", Params: map[string]any{"detail": detail}, Error: "承認できませんでした: " + detail}
 }
 
 // ApprovalBatch is what approving several proposals did: one change per
@@ -215,7 +202,7 @@ type ApprovalPreview struct {
 	Offer  []ApprovalAttach `json:"offer"`
 }
 
-// ProposalScope narrows a proposal before it is approved: OpenShell then
+// ProposalScope narrows a proposal before it is approved: netd then
 // inspects the HTTP requests (protocol rest, enforced) and lets only the
 // listed methods and paths through.
 //
@@ -250,7 +237,7 @@ type ProposalRule struct {
 
 var scopeMethods = map[string]bool{"*": true, "GET": true, "HEAD": true, "OPTIONS": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
 
-// readMethods are OpenShell's read-only preset.
+// readMethods are the read-only preset.
 var readMethods = []string{"GET", "HEAD", "OPTIONS"}
 
 // Validate checks the uninspected indexes and the rules (validateRules).
@@ -262,9 +249,8 @@ func (s ProposalScope) Validate() error {
 }
 
 // validateRules accepts up to 16 rules with a known method and an absolute
-// path (or OpenShell's "**") without spaces or control characters. The 16 is
-// Iwato's own limit: OpenShell 0.1.6 sets none per endpoint (only the policy's
-// size, 256 KiB).
+// path (or "**") without spaces or control characters. The 16 is
+// Iwato's own limit.
 func validateRules(rules []ProposalRule) error {
 	if len(rules) > 16 {
 		return errCode("scope_rules_too_many", nil, "メソッドとパスは 16 個までです")
@@ -323,8 +309,8 @@ func (s ProposalScope) apply(rule policy.Rule) policy.Rule {
 			continue
 		}
 		e.Protocol, e.Enforcement = "rest", policy.EnforcementEnforce
-		// Inspected: not tls: skip (OpenShell would refuse a provider's
-		// credentials on it).
+		// Inspected: not tls: skip (a provider's credentials cannot go
+		// there).
 		if e.TLS == policy.TLSModeSkip {
 			e.TLS = policy.TLSModeUnspecified
 		}
@@ -347,7 +333,7 @@ func (s ProposalScope) apply(rule policy.Rule) policy.Rule {
 // ProposalView is a sandbox's network policy as the policy tab shows it:
 // the proposals waiting for the owner, the policy (each rule with where it
 // came from), the approved proposals whose rule is gone, and the rejected
-// ones. Iwato keeps none of it: it is all OpenShell's.
+// ones.
 type ProposalView struct {
 	Available  bool               `json:"available"`
 	NotCreated bool               `json:"notCreated,omitempty"`
@@ -360,8 +346,8 @@ type ProposalView struct {
 	// OpenNetwork is whether open network mode (iwato_open_network, ADR 0051)
 	// is enabled for this sandbox.
 	OpenNetwork bool `json:"openNetwork"`
-	// Changes are the revisions approvals and edits in Iwato made, until
-	// a while after the sandbox loaded them (the server keeps them).
+	// Changes are what approvals and edits just changed (the server keeps
+	// them).
 	Changes []PolicyChange `json:"changes"`
 	// Limits are the most the approve dialog shows of a proposal
 	// (proposal_guard.go); HostGateways the names and addresses that reach
@@ -377,32 +363,19 @@ type ProposalView struct {
 	Dropped []DroppedPart `json:"dropped,omitempty"`
 }
 
-// PendingProposal is a proposal (OpenShell's draft chunk) as the policy tab
+// PendingProposal is a proposal as the policy tab
 // shows it; the rejected and unlinked lists show theirs the same way.
 type PendingProposal struct {
 	ID        string `json:"id"`
 	Summary   string `json:"summary"`
 	State     string `json:"state"`
 	CreatedAt int64  `json:"createdAt"`
-	// Source is "agent" (the agent proposed it through policy.local, with
-	// its intent) or "auto" (OpenShell drafted it from blocked
-	// connections, one per host, port and program).
-	Source string `json:"source"`
-	Intent string `json:"intent,omitempty"`
-	// Notes are OpenShell's security notes.
-	Notes string `json:"notes,omitempty"`
+	Intent    string `json:"intent,omitempty"`
 	// Rule is the rule the proposal joins (or makes) when approved.
 	Rule string `json:"rule,omitempty"`
-	// Hits, FirstSeen and LastSeen are OpenShell's count and times.
-	Hits      int32 `json:"hits"`
-	FirstSeen int64 `json:"firstSeen,omitempty"`
-	LastSeen  int64 `json:"lastSeen,omitempty"`
 	// Rules are the methods and paths the proposal allows when it inspects
-	// requests (a refined proposal lists those OpenShell saw).
+	// requests.
 	Rules []ProposalRule `json:"rules,omitempty"`
-	// Placeholder: the proposal's only rule is a GET / nobody saw
-	// (placeholderRoot), left out of Rules.
-	Placeholder bool `json:"placeholder,omitempty"`
 	// AllowedIPs are the endpoints that carry allowed_ips.
 	AllowedIPs []AllowedIPs `json:"allowedIps,omitempty"`
 	// Binaries are the programs the rule names, the one that asked first.
@@ -426,11 +399,6 @@ type PendingProposal struct {
 	rule  *policy.Rule
 }
 
-// mechanisticRationale is how OpenShell's own proposals explain themselves
-// (openshell-supervisor mechanistic_mapper.rs); the chunk does not keep
-// who proposed it.
-var mechanisticRationale = regexp.MustCompile(`^Allow .+ to connect to \S+:\d+`)
-
 func unixOrZero(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
@@ -438,56 +406,21 @@ func unixOrZero(t time.Time) int64 {
 	return t.Unix()
 }
 
-// placeholderRoot says whether the chunk's only rule, GET /, is no request
-// anyone saw. OpenShell's own proposals (mechanistic_mapper.rs) carry the
-// methods and paths the denials sampled, and say so in their rationale
-// ("... with L7 inspection. Allowed paths: GET /x."); without samples they
-// propose an endpoint without inspection. A REST one with a lone GET / and
-// no samples got it elsewhere. The gateway gives a proposal for a known
-// host and port the existing endpoint's whole contract (grpc/policy.rs
-// canonicalize_advisor_add_rule). An endpoint Iwato audits allows GET /
-// only to be valid (ProposalScope.apply). Read-only on exactly / would
-// deny every real request. An agent's proposal that asks
-// for / keeps it.
-func placeholderRoot(c policy.Chunk) bool {
-	if !mechanisticRationale.MatchString(c.Rationale) || strings.Contains(c.Rationale, "with L7 inspection") {
-		return false
-	}
-	rules := proposalRules(c)
-	return len(rules) == 1 && rules[0].Method == "GET" && rules[0].Path == "/"
-}
-
 // pendingProposal is the chunk as the policy tab shows it.
 func pendingProposal(id string, c policy.Chunk) PendingProposal {
-	p := PendingProposal{ID: id, Summary: chunkSummary(c), State: "pending-approval", CreatedAt: c.CreatedAt.Unix(), Source: "agent", Intent: c.Rationale, Notes: c.SecurityNotes,
-		Rule: c.RuleName, Hits: c.HitCount, FirstSeen: unixOrZero(c.FirstSeen), LastSeen: unixOrZero(c.LastSeen),
+	p := PendingProposal{ID: id, Summary: chunkSummary(c), State: "pending-approval", CreatedAt: c.CreatedAt.Unix(), Intent: c.Rationale,
+		Rule:  c.RuleName,
 		Rules: proposalRules(c), AllowedIPs: proposalAllowedIPs(c), Binaries: proposalBinaries(c), Endpoints: proposalEndpoints(c), Digest: proposalDigest(c)}
 	if c.ProposedRule != nil {
 		p.Unshown = proposalUnshown(*c.ProposedRule)
-	}
-	if mechanisticRationale.MatchString(c.Rationale) {
-		p.Source, p.Intent = "auto", ""
-	}
-	if placeholderRoot(c) {
-		p.Rules, p.Placeholder = nil, true
 	}
 	p.rule = c.ProposedRule
 	return p
 }
 
-// RejectedProposal is a rejected proposal. OpenShell keeps counting it
-// after: HitsAfter is how many times since (-1 when unknown), SeenAfter
-// whether it came again at all. Auto names OpenShell's own rejections:
-// "superseded" (a newer proposal for the same host, port and program) or
-// "covered" (an approved proposal already covers it). Lost: superseded with
-// nothing left in its place (lostProposals).
 type RejectedProposal struct {
 	PendingProposal
-	DecidedAt int64  `json:"decidedAt"`
-	HitsAfter int32  `json:"hitsAfter"`
-	SeenAfter bool   `json:"seenAfter"`
-	Auto      string `json:"auto,omitempty"`
-	Lost      bool   `json:"lost,omitempty"`
+	DecidedAt int64 `json:"decidedAt"`
 }
 
 type rejectNoteKey struct{}
@@ -517,45 +450,25 @@ func tooManyReason(unshown []string) string {
 	return fmt.Sprintf("too many items for Iwato to show (%s); propose again with fewer, e.g. combine paths with * or **, or split it into several proposals", strings.Join(over, ", "))
 }
 
-var rejectedHits = regexp.MustCompile(`\(hits: (\d+)\)$`)
-
-// seenSlack is how much later than the decision OpenShell's last-seen may
-// be without a hit since: a status change stamps it too.
-const seenSlack = 2 * time.Second
-
 func rejectedProposal(c policy.Chunk) RejectedProposal {
-	r := RejectedProposal{PendingProposal: pendingProposal(requestID(c.ID), c), DecidedAt: unixOrZero(c.DecidedAt), HitsAfter: -1}
+	r := RejectedProposal{PendingProposal: pendingProposal(requestID(c.ID), c), DecidedAt: unixOrZero(c.DecidedAt)}
 	r.State = "rejected"
-	switch {
-	case strings.HasPrefix(c.RejectionReason, supersededRejection):
-		r.Auto = "superseded"
-	case strings.HasPrefix(c.RejectionReason, "already covered by approved chunk "):
-		r.Auto = "covered"
-	}
-	if m := rejectedHits.FindStringSubmatch(c.RejectionReason); m != nil {
-		if n, err := strconv.ParseInt(m[1], 10, 32); err == nil && c.HitCount >= int32(n) {
-			r.HitsAfter = c.HitCount - int32(n)
-		}
-	}
-	r.SeenAfter = r.HitsAfter > 0 || r.HitsAfter < 0 && !c.DecidedAt.IsZero() && c.LastSeen.After(c.DecidedAt.Add(seenSlack))
 	return r
 }
 
 // UnlinkedProposal is an approved proposal whose rule is gone (taken out by
-// hand): OpenShell keeps it approved, so the same request is not proposed
-// again. RuleExists says a rule of its name is there, without its program.
+// hand). The same request is not proposed again.
 type UnlinkedProposal struct {
 	PendingProposal
-	DecidedAt  int64 `json:"decidedAt"`
-	RuleExists bool  `json:"ruleExists"`
+	DecidedAt int64 `json:"decidedAt"`
 }
 
 // ProposalEndpoint is a proposed endpoint: host, ports and the protocol
-// OpenShell inspects ("rest", or empty for none), with what widens it
+// it is inspected as ("rest", or empty for none), with what widens it
 // beyond its rules, so the page can tell what approving as proposed
 // allows: the access preset ("read-only", "read-write", "full", or
-// "unknown") and, when inspected, the enforcement ("enforce", or "audit",
-// OpenShell's default, which lets every request through).
+// "unknown") and, when inspected, the enforcement ("enforce" or "audit";
+// an audited one is approved enforced).
 //
 // The rest is the endpoint's other settings, for the dialog to show all of
 // the rule: tls ("skip": not inspected), the path it is scoped to, its
@@ -589,12 +502,8 @@ func methodOrAny(m string) string {
 	return m
 }
 
-// proposalBinaries are the chunk's program first, then the rule's others.
 func proposalBinaries(c policy.Chunk) []string {
 	var out []string
-	if c.Binary != "" {
-		out = append(out, c.Binary)
-	}
 	if c.ProposedRule != nil {
 		for _, b := range c.ProposedRule.Binaries {
 			if b.Path != "" && !slices.Contains(out, b.Path) {

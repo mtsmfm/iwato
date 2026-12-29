@@ -27,7 +27,7 @@ type mcpTool struct {
 	ReadOnly bool
 }
 
-// mcpToolName is OpenShell's tool name check (strict_tool_names): a rule
+// mcpToolName is the policy's tool name check (strict_tool_names): a rule
 // can name only such tools.
 var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 

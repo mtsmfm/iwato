@@ -75,7 +75,7 @@ func TestPolicyEditsBecomeMergeOperations(t *testing.T) {
 		{PolicyEdit{Op: "remove-allow", Rule: "git", Host: "github.com", Ports: []uint32{443}, Rules: r("GET", "/zzz")}, "error: このメソッドとパスは宛先にありません"},
 		{PolicyEdit{Op: "remove-allow", Rule: "git", Host: "gitlab.com", Ports: []uint32{443}, Rules: r("GET", "/b/**")}, "error: 宛先に残る最後の許可です。宛先ごと外してください"},
 		// A new rule is named as the CLI names it; an existing one keeps its binaries.
-		{PolicyEdit{Op: "add", Binaries: []string{"/usr/bin/curl"}, Host: "files.example-cdn.com", Ports: []uint32{443}, Access: "read-write", Audit: true}, "add allow_files_example_cdn_com_443 [/usr/bin/curl] files.example-cdn.com [443] rest 2 2 [] deny=0"},
+		{PolicyEdit{Op: "add", Binaries: []string{"/usr/bin/curl"}, Host: "files.example-cdn.com", Ports: []uint32{443}, Access: "read-write"}, "add allow_files_example_cdn_com_443 [/usr/bin/curl] files.example-cdn.com [443] rest 1 2 [] deny=0"},
 		{PolicyEdit{Op: "add", Rule: "git", Host: "bitbucket.org", Ports: []uint32{443}, Rules: r("GET", "/**")}, "add git [/usr/bin/git /usr/bin/ssh] bitbucket.org [443] rest 1 0 [GET /**] deny=0"},
 		{PolicyEdit{Op: "add", Rule: "new", AnyBinary: true, Host: "example.com", Ports: []uint32{80}}, "add new [] example.com [80]  0 0 [] deny=0"},
 		{PolicyEdit{Op: "add", Rule: "new", Host: "example.com", Ports: []uint32{80}}, "error: プログラムを指定してください"},
@@ -85,7 +85,7 @@ func TestPolicyEditsBecomeMergeOperations(t *testing.T) {
 			continue
 		}
 		rules := testRules()
-		ops, err := c.edit.operations(rules, nil)
+		ops, err := c.edit.operations(rules)
 		got := opsString(ops)
 		if err != nil {
 			got = "error: " + err.Error()
@@ -125,13 +125,11 @@ func TestPolicyEditValidation(t *testing.T) {
 		ep(PolicyEdit{Op: "add-allow", Rule: "x", Rules: []ProposalRule{{Method: "GET", Path: "a"}}}),
 		ep(PolicyEdit{Op: "remove-allow", Rule: "x"}),
 		ep(PolicyEdit{Op: "add", Rule: "a b", AnyBinary: true}),
-		ep(PolicyEdit{Op: "add", Rule: "_provider_x", AnyBinary: true}),
 		ep(PolicyEdit{Op: "add", AnyBinary: true, Binaries: []string{"/bin/sh"}}),
 		ep(PolicyEdit{Op: "add", Binaries: []string{"sh"}}),
 		ep(PolicyEdit{Op: "add", Binaries: []string{"/bin/sh", "/bin/sh"}}),
 		ep(PolicyEdit{Op: "add", AnyBinary: true, Access: "write"}),
 		ep(PolicyEdit{Op: "add", AnyBinary: true, Access: "read-only", Rules: []ProposalRule{{Method: "GET", Path: "/"}}}),
-		ep(PolicyEdit{Op: "add", AnyBinary: true, Audit: true}),
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("accepted %+v", bad)
@@ -139,7 +137,7 @@ func TestPolicyEditValidation(t *testing.T) {
 	}
 	for _, good := range []PolicyEdit{
 		ep(PolicyEdit{Op: "add", Binaries: []string{"/usr/bin/curl"}, Host: "*.example.com", Ports: []uint32{443, 8443}}),
-		ep(PolicyEdit{Op: "add", Rule: "my-rule.1", Binaries: []string{"/usr/bin/curl"}, Access: "full", Audit: true}),
+		ep(PolicyEdit{Op: "add", Rule: "my-rule.1", Binaries: []string{"/usr/bin/curl"}, Access: "full"}),
 		ep(PolicyEdit{Op: "remove-allow", Rule: "x", Rules: []ProposalRule{{Method: "*", Path: "**"}}}),
 	} {
 		if err := good.Validate(); err != nil {
@@ -148,23 +146,22 @@ func TestPolicyEditValidation(t *testing.T) {
 	}
 }
 
-// Taking an endpoint out and putting it back (enforce, remove-allow) keeps
+// Taking an endpoint out and putting it back (remove-allow) keeps
 // its allowed_ips; the policy view shows them.
 func TestPolicyEditsKeepAllowedIPs(t *testing.T) {
 	allow := func(m, p string) policy.L7Rule { return policy.L7Rule{Allow: &policy.L7Allow{Method: m, Path: p}} }
 	rules := func() map[string]policy.Rule {
 		return map[string]policy.Rule{"ci": {Name: "ci", Binaries: []policy.Binary{{Path: "/usr/bin/curl"}}, Endpoints: []policy.Endpoint{
-			{Host: "ci.tailnet.example", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementAudit, Rules: []policy.L7Rule{allow("GET", "/"), allow("GET", "/a")}, AllowedIPs: []string{"100.64.0.0/10"}},
+			{Host: "ci.tailnet.example", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementEnforce, Rules: []policy.L7Rule{allow("GET", "/"), allow("GET", "/a")}, AllowedIPs: []string{"100.64.0.0/10"}},
 		}}}
 	}
 	for _, edit := range []PolicyEdit{
-		{Op: "enforce", Rule: "ci", Host: "ci.tailnet.example", Ports: []uint32{443}, Rules: []ProposalRule{{Method: "GET", Path: "/a"}}},
 		{Op: "remove-allow", Rule: "ci", Host: "ci.tailnet.example", Ports: []uint32{443}, Rules: []ProposalRule{{Method: "GET", Path: "/"}}},
 	} {
 		if err := edit.Validate(); err != nil {
 			t.Fatal(err)
 		}
-		ops, err := edit.operations(rules(), nil)
+		ops, err := edit.operations(rules())
 		if err != nil {
 			t.Fatal(edit.Op, err)
 		}
@@ -173,7 +170,7 @@ func TestPolicyEditsKeepAllowedIPs(t *testing.T) {
 			t.Errorf("%s dropped allowed_ips: %+v", edit.Op, add)
 		}
 	}
-	p := policyView(&policy.Status{}, rules())
+	p := policyView(1, rules())
 	if got := p.Rules[0].Endpoints[0].AllowedIPs; strings.Join(got, ",") != "100.64.0.0/10" {
 		t.Fatal("the view lacks allowed_ips:", got)
 	}

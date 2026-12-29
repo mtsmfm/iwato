@@ -63,9 +63,6 @@ type Fake struct {
 	seedPolicy map[string]policy.Rule
 	// noGPU: the engine offers no GPU.
 	noGPU bool
-	// oldRuntime: sandboxes created with older runtime images, until
-	// deleted (RecreateToUpdate).
-	oldRuntime map[string]bool
 	// oldImage: sandboxes made from an older sandbox image, until deleted
 	// (ImageOutdated).
 	oldImage map[string]bool
@@ -88,7 +85,7 @@ func (d *Fake) Status(_ context.Context, w Sandbox) Status {
 	} else if d.stopped[w.Name] {
 		s = "stopped"
 	}
-	return Status{Name: w.Name, State: s, RecreateToUpdate: s != "not-created" && d.oldRuntime[w.Name], ImageOutdated: s != "not-created" && d.oldImage[w.Name]}
+	return Status{Name: w.Name, State: s, ImageOutdated: s != "not-created" && d.oldImage[w.Name]}
 }
 
 func (d *Fake) Start(_ context.Context, w Sandbox) error {
@@ -502,8 +499,6 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 				}
 				t.d.dirs[t.key] = path.Clean(dir)
 				t.d.mu.Unlock()
-				// A policy change made outside Iwato (openshell policy set):
-				// a rule added, or the rules named removed.
 			case strings.HasPrefix(line, "proposews "):
 				response = t.d.fakeProposeWS(t.sandbox, strings.TrimSpace(strings.TrimPrefix(line, "proposews ")))
 			case strings.HasPrefix(line, "block "):
@@ -587,7 +582,7 @@ func (d *Fake) Terminals(_ context.Context, w Sandbox) ([]string, []string, bool
 		at, ok := d.termStarted[w.Name+"/"+name]
 		return at, ok
 	})
-	// Main alone when none runs (attaching starts it), as OpenShell's daemon.
+	// Main alone when none runs (attaching starts it).
 	if len(names) == 0 {
 		names = []string{mainTerm}
 	}
@@ -660,7 +655,6 @@ func (d *Fake) Delete(_ context.Context, w Sandbox, purge bool) error {
 	delete(d.started, w.Name)
 	delete(d.stopped, w.Name)
 	delete(d.files, w.Name)
-	delete(d.oldRuntime, w.Name)
 	delete(d.oldImage, w.Name)
 	if purge {
 		delete(d.history, w.Name)

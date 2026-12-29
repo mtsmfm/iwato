@@ -4,8 +4,6 @@ import (
 	"iwato/internal/policy"
 	"strings"
 	"testing"
-
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // The cases of OpenShell v0.1.13's crates/openshell-policy/src/ambiguity.rs
@@ -170,9 +168,6 @@ func TestAmbiguityHostedEndpointMustNotBeLooserThanHostless(t *testing.T) {
 	inspecting.Protocol, inspecting.Enforcement = "rest", policy.EnforcementEnforce
 	github := ambEndpoint("github.com", 443)
 	assertLooser(t, github, inspecting, "protocol")
-	audit := ambEndpoint("example.com", 443)
-	audit.Protocol, audit.Enforcement = "rest", policy.EnforcementAudit
-	assertLooser(t, audit, inspecting, "enforcement")
 	skip := ambEndpoint("*.example.com", 443)
 	skip.TLS = policy.TLSModeSkip
 	assertLooser(t, skip, ambHostless(443, "8.0.0.0/8"), "tls")
@@ -192,25 +187,24 @@ func TestAmbiguityMoreSelectiveEndpointsCannotChangeCredentialTransformations(t 
 
 func TestAmbiguityMoreSelectiveEndpointsMayStrengthenButNotRelaxRestrictions(t *testing.T) {
 	broader := ambEndpoint("api.example.com", 443)
-	broader.Protocol, broader.Enforcement, broader.AllowEncodedSlash = "mcp", policy.EnforcementAudit, true
+	broader.Protocol, broader.Enforcement, broader.AllowEncodedSlash = "mcp", policy.EnforcementEnforce, true
 	narrower := broader
 	narrower.Path, narrower.Enforcement, narrower.AllowEncodedSlash, narrower.JSONRPCMaxBodyBytes = "/v1/**", policy.EnforcementEnforce, false, 1024
 	if a := findEndpointAmbiguities(ambPolicy(broader, narrower)); len(a) != 0 {
 		t.Fatal(a)
 	}
-	broader.Enforcement, broader.AllowEncodedSlash = policy.EnforcementEnforce, false
-	narrower.Enforcement = policy.EnforcementAudit
-	assertLooser(t, narrower, broader, "enforcement")
+	broader.AllowEncodedSlash, narrower.AllowEncodedSlash = false, true
+	assertLooser(t, narrower, broader, "allow_encoded_slash")
 }
 
 func TestAmbiguityIdenticalRoutesMustAgreeOnNewFields(t *testing.T) {
 	left := ambEndpoint("api.example.com", 443)
 	left.Protocol = "mcp"
 	right := left
-	right.ForwardRequestID, right.AllowUninspectedCredentials = true, true
-	right.Mcp = &types.McpOptions{Versions: []string{"2025-03-26"}}
+	right.AllowUninspectedCredentials = true
+	right.Mcp = &policy.MCPOptions{Versions: []string{"2025-03-26"}}
 	a := findEndpointAmbiguities(ambPolicy(left, right))
-	for _, f := range []string{"forward_request_id", "allow_uninspected_credentials", "mcp.versions"} {
+	for _, f := range []string{"allow_uninspected_credentials", "mcp.versions"} {
 		if !hasConflict(a, f) {
 			t.Fatal(f, a)
 		}
@@ -254,9 +248,9 @@ func TestAmbiguityCredentialAndParserConflictsOnSamePath(t *testing.T) {
 
 func TestAmbiguityCredentialBindingConflicts(t *testing.T) {
 	left := ambEndpoint("api.example.com", 443)
-	left.CredentialBinding = &types.NetworkCredentialBinding{Provider: "provider-a"}
+	left.CredentialBinding = &policy.CredentialBinding{Provider: "provider-a"}
 	right := ambEndpoint("api.example.com", 443)
-	right.CredentialBinding = &types.NetworkCredentialBinding{Provider: "provider-b"}
+	right.CredentialBinding = &policy.CredentialBinding{Provider: "provider-b"}
 	if a := findEndpointAmbiguities(ambPolicy(left, right)); len(a) != 1 || !hasConflict(a, "credential_binding.provider") {
 		t.Fatal(a)
 	}
@@ -311,32 +305,6 @@ func TestAmbiguityExplicitTCPAndOmittedProtocol(t *testing.T) {
 	omitted := ambEndpoint("api.example.com", 443)
 	omitted.TLS = policy.TLSModeSkip
 	if a := findEndpointAmbiguities(ambPolicy(tcp, omitted)); len(a) != 1 || !hasConflict(a, "transparent_tcp_eligible") {
-		t.Fatal(a)
-	}
-}
-
-// The refusal seen on a real gateway: the GitHub provider's rule enforces
-// api.github.com, an approval audits it. The message is OpenShell's,
-// word for word (but for the rules' order, which is the map's there).
-func TestAmbiguityGitHubProviderAndAudit(t *testing.T) {
-	provider := policy.Endpoint{Host: "api.github.com", Port: 443, Protocol: "rest", Access: policy.AccessReadOnly, Enforcement: policy.EnforcementEnforce}
-	graphql := provider
-	graphql.Path, graphql.Protocol = "/graphql", "graphql"
-	audited := policy.Endpoint{Host: "api.github.com", Port: 443, Ports: []uint32{443}, Protocol: "rest", Enforcement: policy.EnforcementAudit,
-		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}}
-	rules := map[string]policy.Rule{
-		"_provider_github":         {Name: "_provider_github", Endpoints: []policy.Endpoint{provider, graphql}},
-		"allow_api_github_com_443": {Name: "allow_api_github_com_443", Endpoints: []policy.Endpoint{audited}},
-	}
-	a := findEndpointAmbiguities(rules)
-	want := "network policies '_provider_github' endpoint[0] (api.github.com:443) and 'allow_api_github_com_443' endpoint[0] (api.github.com:443) overlap on port(s) 443 with conflicting metadata: enforcement=1 vs 2"
-	if len(a) != 1 || a[0].String() != want {
-		t.Fatal(a)
-	}
-	// Enforced, it agrees (the rules may differ).
-	audited.Enforcement = policy.EnforcementEnforce
-	rules["allow_api_github_com_443"] = policy.Rule{Name: "allow_api_github_com_443", Endpoints: []policy.Endpoint{audited}}
-	if a := findEndpointAmbiguities(rules); len(a) != 0 {
 		t.Fatal(a)
 	}
 }

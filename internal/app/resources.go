@@ -17,9 +17,8 @@ import (
 )
 
 // The sandboxes' CPU, memory, GPU and home size (docs/adr/0020). Iwato reads
-// them from outside OpenShell's sandbox: an engine exec into the workload
-// container as the container's user (root), which OpenShell's Landlock does
-// not confine. Only while a page asks (GET /api/resources).
+// them with an engine exec into the sandbox's
+// container as root. Only while a page asks (GET /api/resources).
 const (
 	resourceFocusEvery = 4 * time.Second  // the sandbox the page shows
 	resourceOtherEvery = 14 * time.Second // the others (the sidebar)
@@ -360,8 +359,7 @@ func (d *diskCache) get(name string) *DiskUsage {
 }
 
 // resourceRuntime reads a running sandbox's statistics (statsScript's
-// output) and its home's folders (duScript's). OpenShell and Fake
-// implement it.
+// output) and its home's folders (duScript's).
 type resourceRuntime interface {
 	ResourceStats(ctx context.Context, sb Sandbox) (string, error)
 	HomeUsage(ctx context.Context, sb Sandbox) (string, error)

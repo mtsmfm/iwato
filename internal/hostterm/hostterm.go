@@ -1,5 +1,5 @@
 // Package hostterm keeps terminal sessions in iwato itself: a session owns
-// a terminal process elsewhere (a PTY in an OpenShell sandbox) and its
+// a terminal process elsewhere (a PTY in a sandbox) and its
 // screen (a termsync hub over internal/screen), so browsers can come and go.
 // Each attachment is a termsync client of the hub: it gets the current
 // screen, then the changes, and fetches the history it shows.

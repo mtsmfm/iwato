@@ -22,7 +22,7 @@ func TestRecreateFake(t *testing.T) {
 	d.seedProviders()
 	cookie, csrf := login(t, s)
 	ctx := context.Background()
-	if res, b := request(t, s, "/api/sandboxes/dev/recreate", "POST", `{"confirm":"dev"}`, cookie, csrf); res.StatusCode != 500 || !strings.Contains(string(b), "まだ OpenShell にありません") {
+	if res, b := request(t, s, "/api/sandboxes/dev/recreate", "POST", `{"confirm":"dev"}`, cookie, csrf); res.StatusCode != 500 || !strings.Contains(string(b), "まだありません") {
 		t.Fatalf("recreate before a start: %d %s", res.StatusCode, b)
 	}
 	if res, b := request(t, s, "/api/sandboxes/dev/start", "POST", `{}`, cookie, csrf); res.StatusCode != 200 {
@@ -35,7 +35,7 @@ func TestRecreateFake(t *testing.T) {
 	if _, err := d.EditPolicy(ctx, sb, PolicyEdit{Op: "add", Rule: "hand_rule", Binaries: []string{"/usr/bin/curl"}, Host: "hand.example", Ports: []uint32{443}}); err != nil {
 		t.Fatal(err)
 	}
-	before, _, _ := d.PolicyLayers(ctx, sb)
+	before, _ := d.PolicyRules(ctx, sb)
 	if res, b := request(t, s, "/api/sandboxes/dev/recreate", "POST", `{"confirm":"de"}`, cookie, csrf); res.StatusCode != 400 {
 		t.Fatalf("recreate without the name: %d %s", res.StatusCode, b)
 	}
@@ -50,7 +50,7 @@ func TestRecreateFake(t *testing.T) {
 	if !slices.Equal(attached["dev"], []string{"github-personal"}) {
 		t.Fatalf("providers after recreate: %v", attached["dev"])
 	}
-	after, _, _ := d.PolicyLayers(ctx, sb)
+	after, _ := d.PolicyRules(ctx, sb)
 	if len(after) != len(before) {
 		t.Fatalf("rules after recreate: %d, before %d", len(after), len(before))
 	}
@@ -88,7 +88,7 @@ func TestRecreateFake(t *testing.T) {
 		!strings.Contains(out.Failed[0].Error, "provider_github_personal") || out.Failed[0].Code != "ambiguous_carry" || len(out.Failed[0].Ambiguities) != 1 {
 		t.Fatalf("recreate with a refused rule: %d %s", res.StatusCode, b)
 	}
-	after, _, _ = d.PolicyLayers(ctx, sb)
+	after, _ = d.PolicyRules(ctx, sb)
 	if _, ok := after["kept"]; !ok {
 		t.Fatalf("the other rule did not go in: %v", after)
 	}
@@ -107,7 +107,7 @@ func TestRecreateFake(t *testing.T) {
 	if _, err := d.EditPolicy(ctx, sb, PolicyEdit{Op: "add", Rule: "approved_later", Binaries: []string{"/usr/bin/curl"}, Host: "later.example", Ports: []uint32{443}}); err != nil {
 		t.Fatal(err)
 	}
-	before, _, _ = d.PolicyLayers(ctx, sb)
+	before, _ = d.PolicyRules(ctx, sb)
 	if err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) { list[0].Carry = carry; return list, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestRecreateFake(t *testing.T) {
 	if res, b := request(t, s, "/api/sandboxes/dev/start", "POST", `{}`, cookie, csrf); res.StatusCode != 200 || !strings.Contains(string(b), "audit_github") {
 		t.Fatalf("start resuming the carry-over: %d %s", res.StatusCode, b)
 	}
-	after, _, _ = d.PolicyLayers(ctx, sb)
+	after, _ = d.PolicyRules(ctx, sb)
 	for name := range before {
 		if _, ok := after[name]; !ok {
 			t.Errorf("rule %s was removed by the resumed carry-over", name)

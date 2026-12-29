@@ -32,10 +32,10 @@ func TestUndoRoutes(t *testing.T) {
 	}
 	sb, _ := s.lookupSandbox("dev")
 	v, _ := d.Proposals(context.Background(), sb)
-	if len(v.Pending) != 8 || len(v.Unlinked) != 1 || v.Unlinked[0].ID != requestID("fake-git-api") {
+	if len(v.Pending) != 8 || len(v.Unlinked) != 0 {
 		t.Fatalf("%d pending, %d unlinked", len(v.Pending), len(v.Unlinked))
 	}
-	if cs := s.policyChangesFor("dev", nil); len(cs) != 2 || cs[0].Rule != fakeGHERule {
+	if cs := s.policyChangesFor("dev"); len(cs) != 2 || cs[0].Rule != fakeGHERule {
 		t.Fatalf("changes: %+v", cs)
 	}
 }

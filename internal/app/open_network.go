@@ -13,9 +13,9 @@ import (
 )
 
 // Open network mode (ADR 0051): a per-sandbox option backed by a standard
-// hostless OpenShell policy rule (iwato_open_network) allowing public TCP
-// traffic on ports 80 and 443 (tls: skip, no credential_binding) while the
-// patched openshell-supervisor blocks direct IP literals, domains blocked by
+// hostless policy rule (iwato_open_network) allowing public TCP
+// traffic on ports 80 and 443 (tls: skip, no credential_binding) while
+// netd blocks direct IP literals, domains blocked by
 // Cloudflare 1.1.1.2, and domains registered less than 30 days ago (RDAP).
 // Host-naming rules (attached providers, presets, explicit approvals) shadow
 // it cleanly with zero endpoint ambiguity.
@@ -273,16 +273,12 @@ func (s *Server) setSandboxOpenNetwork(name string, enabled bool) error {
 	})
 }
 
-type supervisorOutdatedRuntime interface {
-	SupervisorOutdated(context.Context, Sandbox) bool
-}
-
 func (s *Server) syncSandboxOpenNetwork(ctx context.Context, sb Sandbox) {
 	rt, ok := s.rt.(presetRuntime)
 	if !ok {
 		return
 	}
-	base, _, err := rt.PolicyLayers(ctx, sb)
+	base, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		log.Printf("sandbox %s: read policy for open network sync: %v", sb.Name, err)
 		return
@@ -317,7 +313,6 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 	}
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = refuseDrift(withGatewayReads(ctx))
 	defer s.lockPolicy(sb.Name)()
 	exists, err := rt.Exists(ctx, sb)
 	if err != nil {
@@ -332,16 +327,12 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		jsonResponse(w, 200, map[string]any{"ok": true, "enabled": body.Enabled, "onCreate": true})
 		return
 	}
-	before, _, err := rt.PolicyLayers(ctx, sb)
+	before, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
 		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 		return
 	}
 	if body.Enabled {
-		if srt, ok := s.rt.(supervisorOutdatedRuntime); ok && srt.SupervisorOutdated(ctx, sb) {
-			failCode(w, 409, "open_network_needs_recreate", nil, "このサンドボックスは古いスーパーバイザーで動いているため、原則許可モードを有効にできません。先に「作り直す」で更新してください（ホームは残ります）")
-			return
-		}
 		if hasOpenNetworkRule(before) {
 			if err := s.setSandboxOpenNetwork(sb.Name, true); err != nil {
 				failErr(w, 409, err)
@@ -361,7 +352,7 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 		}
 		version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "open-network", "Enable open network mode"), sb, ops)
 		if err != nil {
-			s.failGateway(ctx, w, sb, err)
+			failPolicy(w, err)
 			return
 		}
 		s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: openNetworkRuleName, At: time.Now().Unix()})
@@ -383,7 +374,7 @@ func (s *Server) handleOpenNetwork(w http.ResponseWriter, r *http.Request, parts
 	ops := []policy.MergeOperation{{RemoveRule: &policy.RemoveRule{RuleName: openNetworkRuleName}}}
 	version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "open-network", "Disable open network mode"), sb, ops)
 	if err != nil {
-		s.failGateway(ctx, w, sb, err)
+		failPolicy(w, err)
 		return
 	}
 	s.recordPolicyChange(sb.Name, PolicyChange{Version: version, Kind: "edit", Rule: openNetworkRuleName, At: time.Now().Unix()})

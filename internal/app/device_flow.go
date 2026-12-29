@@ -23,7 +23,7 @@ import (
 //     POST /api/oauth/ID/flows/FLOW/cancel).
 //  3. Iwato receives the tokens, creates the provider (named by the owner,
 //     or after the profile, -2, …) or, to reconnect, replaces its
-//     credential, hands the refresh token to the gateway and forgets it
+//     credential, hands the refresh token to the runtime and forgets it
 //     (oauth_grant.go), then rotates once.
 //
 // No token or device code is logged or returned to the page (the user
@@ -257,7 +257,7 @@ func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request, svc *device
 	case body.Reconnect && i < 0:
 		failCode(w, 404, "provider_missing", map[string]any{"name": body.Name}, "プロバイダー "+body.Name+" がありません")
 		return
-	case body.Reconnect && providerBase(list[i]) != s.deviceProfile(svc):
+	case body.Reconnect && list[i].Profile != s.deviceProfile(svc):
 		code, text := svc.notMine(body.Name)
 		failCode(w, 409, code, map[string]any{"name": body.Name}, text)
 		return

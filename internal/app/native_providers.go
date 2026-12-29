@@ -226,9 +226,8 @@ func (n *Native) dropGrants(ctx context.Context) {
 	n.forgetGrants(ctx, slices.Collect(maps.Keys(a.Grants)))
 }
 
-// AttachProvider and DetachProvider are in effect when they return, so they have
-// no receipt. false: the sandbox has not been made yet.
-func (n *Native) AttachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+// AttachProvider and DetachProvider are in effect when they return. false: the sandbox has not been made yet.
+func (n *Native) AttachProvider(ctx context.Context, sandbox, provider string) (bool, error) {
 	return n.changeAttached(ctx, sandbox, func(k *kept, attached map[string]string) error {
 		p, err := k.provider(provider)
 		if err != nil {
@@ -244,7 +243,7 @@ func (n *Native) AttachProvider(ctx context.Context, sandbox, provider string) (
 	})
 }
 
-func (n *Native) DetachProvider(ctx context.Context, sandbox, provider string) (bool, string, error) {
+func (n *Native) DetachProvider(ctx context.Context, sandbox, provider string) (bool, error) {
 	return n.changeAttached(ctx, sandbox, func(_ *kept, attached map[string]string) error {
 		delete(attached, provider)
 		return nil
@@ -253,7 +252,7 @@ func (n *Native) DetachProvider(ctx context.Context, sandbox, provider string) (
 
 var errNotMade = errors.New("the sandbox has not been made yet")
 
-func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kept, map[string]string) error) (bool, string, error) {
+func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kept, map[string]string) error) (bool, error) {
 	err := n.changeKept(ctx, func(k *kept) error {
 		id := k.Sandboxes[sandbox]
 		if id.Attached == nil {
@@ -264,13 +263,13 @@ func (n *Native) changeAttached(ctx context.Context, sandbox string, f func(*kep
 		return f(k, id.Attached)
 	})
 	if errors.Is(err, errNotMade) {
-		return false, "", nil
+		return false, nil
 	}
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
 	n.giveEnv(ctx, sandbox)
-	return true, "", nil
+	return true, nil
 }
 
 // giveEnv gives a running sandbox's next programs its variables, or leaves it to
@@ -306,10 +305,6 @@ func (n *Native) giveEnv(ctx context.Context, sandbox string) {
 		stale(true)
 		log.Printf("sandbox %s: its providers' variables: %v", sandbox, english(err))
 	}
-}
-
-func (n *Native) ProviderReadiness(context.Context, string, string, string) (string, string, error) {
-	return "ready", "", nil
 }
 
 // ConfigureRefresh hands a grant to netd. Its handles are new ones: it can be of

@@ -2,15 +2,12 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"iwato/internal/policy"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -18,23 +15,10 @@ import (
 
 // Iwato is the source of truth for each sandbox's network policy (ADR
 // 0022): every change Iwato makes is a commit in the sandbox's repository
-// (policy_store.go) and is applied to OpenShell as a whole policy
-// (UpdateConfig with policy), with the commit and the change's kind as the
-// revision's provenance. The sections other than network_policies are sent
-// as the latest revision has them (OpenShell refuses changing them on a
-// live sandbox) and recorded in the commit too. The providers' rules
-// (_provider_*) are no revision's: the gateway composes them on read, so a
-// whole policy without them keeps them.
-//
-// OpenShell's policy is read to import it (a sandbox without a repository)
-// and to see changes made outside Iwato (drift). The policy screen shows a
-// drift for the owner to import or overwrite, and its writes are refused
-// until then (refuseDrift); writes made elsewhere (attaching a provider, a
-// recreate) import it as its own commit first, since the owner cannot act
-// on it from there.
+// (policy_store.go), and netd is sent the whole policy.
 
 // PolicyNote says why a change is made: its kind (approve, edit, yaml,
-// preset, undo, revert, import, overwrite, recreate) and its reason, the
+// preset, undo, revert, recreate) and its reason, the
 // commit message.
 type PolicyNote struct {
 	Kind    string
@@ -57,57 +41,6 @@ func noteOf(ctx context.Context, fallback string) PolicyNote {
 		n.Message = fallback
 	}
 	return n
-}
-
-// PolicyStoreState compares the repository with OpenShell: "synced", "none"
-// (no repository yet), or "drift" (OpenShell's latest revision was made
-// outside Iwato and differs).
-type PolicyStoreState struct {
-	State   string        `json:"state"`
-	Head    *PolicyCommit `json:"head,omitempty"`
-	Version uint32        `json:"version"`
-	// Commit is the latest revision's provenance (empty: not Iwato's).
-	Commit string `json:"commit,omitempty"`
-	// Drift is what a drift is made of (driftOf).
-	Drift *PolicyDrift `json:"drift,omitempty"`
-}
-
-// PolicyDrift is what a drift is made of: the rules only OpenShell's
-// latest revision has (Import keeps them, Overwrite removes them), those
-// only the head has (Import removes them, Overwrite puts them back), those
-// both have with different contents, and OpenShell's revisions since
-// Iwato's last one (back to the one with the head's rules), newest first,
-// which tell who changed what and when.
-type PolicyDrift struct {
-	OpenShellOnly []string        `json:"openshellOnly"`
-	IwatoOnly     []string        `json:"iwatoOnly"`
-	Changed       []string        `json:"changed"`
-	Revisions     []DriftRevision `json:"revisions"`
-}
-
-// DriftRevision is one of OpenShell's revisions: when it was made, the
-// commit and kind of change of Iwato's that made it (none: not Iwato's),
-// whether its rules are the head's (Base: Iwato made or imported it), and
-// the rules it added, removed and changed from the one before it (Unknown:
-// that one is missing or could not be read).
-type DriftRevision struct {
-	Version uint32    `json:"version"`
-	At      time.Time `json:"at"`
-	Commit  string    `json:"commit,omitempty"`
-	Change  string    `json:"change,omitempty"`
-	Base    bool      `json:"base,omitempty"`
-	Unknown bool      `json:"unknown,omitempty"`
-	Added   []string  `json:"added"`
-	Removed []string  `json:"removed"`
-	Changed []string  `json:"changed"`
-}
-
-type refuseDriftKey struct{}
-
-// refuseDrift makes the writes made with ctx refuse a drift (the policy
-// screen's).
-func refuseDrift(ctx context.Context) context.Context {
-	return context.WithValue(ctx, refuseDriftKey{}, true)
 }
 
 // opsMessage describes merge operations for a commit message.
@@ -139,9 +72,7 @@ func opsMessage(ops []policy.MergeOperation) string {
 // explicit methods and paths, one endpoint per distinct path with that
 // path set, so that the rule reaches only what was approved. An endpoint
 // of another inspected protocol (a websocket, approved as proposed) is
-// enforced: audit, OpenShell's default, would let through every message,
-// beyond the access the approve dialog shows. Its endpoints stay the
-// advisor's, as OpenShell marks them.
+// enforced as the approve dialog shows it.
 func approvedRule(name string, in policy.Rule) policy.Rule {
 	out := policy.Rule{Name: name, Binaries: []policy.Binary{{Path: "/**"}}}
 	for _, e := range cloneRule(in).Endpoints {
@@ -158,7 +89,7 @@ func approvedRule(name string, in policy.Rule) policy.Rule {
 
 // splitByPath makes an endpoint with REST allow rules one endpoint per
 // distinct path. Each also keeps the rules of paths no more specific that
-// can match requests on its own: OpenShell routes a request to the most specific endpoint only, so
+// can match requests on its own: a request goes to the most specific endpoint only, so
 // GET /api/** must be on /api/upload's endpoint too. An endpoint with a
 // path already, an access preset, audit, or a rule for any path stays as it
 // is.
@@ -196,8 +127,7 @@ func splitByPath(e policy.Endpoint) []policy.Endpoint {
 // shadowedSource is the endpoint a path-specific endpoint e takes requests
 // from at runtime: of the other endpoints on its host and a shared port
 // whose path can match the same requests with a lower specificity, the most
-// specific (OpenShell routes a request to the most specific matching
-// endpoint). ok is false when there is none.
+// specific (which handles a request). ok is false when there is none.
 func shadowedSource(e policy.Endpoint, rules map[string]policy.Rule) (src policy.Endpoint, ok bool) {
 	best := -1
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
@@ -286,9 +216,9 @@ func wholePathEndpoint(e policy.Endpoint, rules map[string]policy.Rule) bool {
 }
 
 // equalBinding is the binding of a bound endpoint that overlaps e with the
-// same path specificity: OpenShell refuses the two unless they bind the
+// same path specificity: the two disagree unless they bind the
 // same provider, so e carries it by default too.
-func equalBinding(e policy.Endpoint, rules map[string]policy.Rule) *types.NetworkCredentialBinding {
+func equalBinding(e policy.Endpoint, rules map[string]policy.Rule) *policy.CredentialBinding {
 	if !bindable(e) {
 		return nil
 	}
@@ -331,8 +261,8 @@ func approvalAttach(plan policy.Rule, rules map[string]policy.Rule) []ApprovalAt
 }
 
 // bindingRequired refuses an approved endpoint left without the credential
-// of a bound endpoint as specific as it (equalBinding): OpenShell refuses
-// the two unless they bind the same provider, and only a narrower path
+// of a bound endpoint as specific as it (equalBinding): the two
+// disagree unless they bind the same provider, and only a narrower path
 // avoids it.
 func bindingRequired(plan policy.Rule, rules map[string]policy.Rule) error {
 	for _, e := range plan.Endpoints {
@@ -360,17 +290,13 @@ func freeRuleName(rules map[string]policy.Rule, name string) string {
 	}
 }
 
-// ambiguityError is OpenShell's refusal of ambiguous endpoints, in its
-// words (failGateway reads it).
-func ambiguityError(list []EndpointAmbiguity) error {
+// ambiguityError refuses a provider's change that brings ambiguous endpoints.
+func ambiguityError(list []EndpointAmbiguity, rules map[string]policy.Rule) error {
 	if len(list) == 0 {
 		return nil
 	}
-	var lines []string
-	for _, a := range list {
-		lines = append(lines, a.String())
-	}
-	return errors.New("network endpoint ambiguity validation failed:\n" + strings.Join(lines, "\n"))
+	views := ambiguityViews(list, nil, rules, nil)
+	return errRefused("ambiguous_edit", nil, ambiguityMessage("この変更はできません", views, ""), views, nil)
 }
 
 func policyCommits(store *policyStore, w Sandbox, limit int) ([]PolicyCommit, error) {

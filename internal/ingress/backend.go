@@ -13,9 +13,7 @@ import (
 )
 
 // DefaultMaxConns is the per-sandbox cap on the ingress's connections to
-// the sandbox. OpenShell's gateway allows 20 ForwardTcp streams per sandbox,
-// shared with Iwato's terminal and file connections (SSH over the same
-// relay): 6 are left for those.
+// the sandbox.
 const DefaultMaxConns = 14
 
 // replayLimit bounds what a connection may have sent before the sandbox

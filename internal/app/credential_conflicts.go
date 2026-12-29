@@ -9,27 +9,17 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
-	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 )
 
-// OpenShell (v0.1.4) puts a provider's credentials only into traffic it
-// inspects. A sandbox policy endpoint that matches an attached provider's
-// credentialed endpoint (a profile's endpoint, or a policy endpoint bound
-// to the provider: boundScopes) (host and port overlap, and the provider's path
-// covers the endpoint's) without L7 inspection (no protocol: "L4-only";
-// or tls: skip) and without allow_uninspected_credentials makes the
-// gateway refuse the sandbox's effective policy
-// (crates/openshell-server/src/grpc/policy.rs,
-// find_uninspected_credentialed_endpoint): "credentialed endpoint
-// 'api.anthropic.com:443' in rule 'allow_api_anthropic_com_443' uses
-// L4-only". OpenShell checks it when a policy is merged and when a
-// sandbox is created, but its attach checks only the sandbox's creation
-// policy, not the revisions approved since: the attach succeeds and the
-// sandbox then fails to provision (the 300 s repair window). Iwato checks
-// the latest revision before an attach, and refuses approvals and rules
-// that would create such an endpoint while the provider is attached. It
-// never sets allow_uninspected_credentials.
+// netd puts a provider's credentials only into traffic it inspects. A policy
+// endpoint that matches an attached provider's credentialed endpoint (a
+// profile's endpoint, or a policy endpoint bound to the provider:
+// boundScopes) (host and port overlap, and the provider's path covers the
+// endpoint's) without L7 inspection (no protocol: "L4-only"; or tls: skip)
+// and without allow_uninspected_credentials would let those requests past
+// without the credential, so Iwato refuses the attach, the approval or the
+// rule that would bring it about. It never sets
+// allow_uninspected_credentials.
 
 // credScope is one credentialed endpoint of a provider.
 type credScope struct {
@@ -41,13 +31,12 @@ type credScope struct {
 }
 
 // providerScopes are the credentialed endpoints of a provider of profile.
-// Profiles Iwato does not ship are left to OpenShell's own check.
 func providerScopes(provider, profile string) []credScope {
 	p, ok := profileByID(profile)
 	if !ok {
 		return nil
 	}
-	out := profileScopes(provider, p.Label, p.proto())
+	out := profileScopes(provider, p.Label, p.profile())
 	for i := range out {
 		out[i].Profile = profile
 	}
@@ -56,7 +45,7 @@ func providerScopes(provider, profile string) []credScope {
 
 // profileScopes are the credentialed endpoints of a provider of the
 // profile m.
-func profileScopes(provider, label string, m *pb.ProviderProfile) []credScope {
+func profileScopes(provider, label string, m *policy.Profile) []credScope {
 	if len(m.Credentials) == 0 {
 		return nil
 	}
@@ -87,15 +76,11 @@ type CredentialConflict struct {
 	Binaries []string `json:"binaries"`
 }
 
-// credentialConflicts finds the endpoints of rules that OpenShell would
-// refuse with scopes attached. The providers' own rules (_provider_*)
-// are inspected and left out.
+// credentialConflicts finds the endpoints of rules that send a request of
+// scopes' destinations uninspected, so without its credential.
 func credentialConflicts(rules map[string]policy.Rule, scopes []credScope) []CredentialConflict {
 	var out []CredentialConflict
 	for name, rule := range rules {
-		if strings.HasPrefix(name, "_provider_") {
-			continue
-		}
 		for _, e := range rule.Endpoints {
 			mode := ""
 			switch {
@@ -133,7 +118,7 @@ func credentialConflicts(rules map[string]policy.Rule, scopes []credScope) []Cre
 }
 
 // scopePathCovers: the provider's endpoint path covers the policy
-// endpoint's (as OpenShell's path_pattern_covers): every path when the
+// endpoint's : every path when the
 // provider's is empty or **; a policy path with a glob only when equal;
 // else the provider's pattern matches it (/v1/** matches /v1 and below).
 func scopePathCovers(scope, path string) bool {
@@ -173,10 +158,10 @@ func conflictMessage(cs []CredentialConflict, attaching bool) string {
 	what := cs[0].Provider + " (" + cs[0].Label + ")"
 	if attaching {
 		return what + " の値が送られる宛先を、ポリシーが検査なしで許可しています: " + strings.Join(parts, "、") +
-			"。OpenShell はプロバイダーの値を検査する通信にしか付けないので、このまま付けるとサンドボックスを起動できなくなります。この宛先を規則から外してから付けてください (プロバイダーが検査付きの規則を足します)。"
+			"。プロバイダーの値は検査する通信にしか付けられません。この宛先を規則から外してから付けてください (プロバイダーが検査付きの規則を足します)。"
 	}
 	return "このサンドボックスに付いている " + what + " の値が送られる宛先を、検査なしで許可することになります: " + strings.Join(parts, "、") +
-		"。OpenShell はこれを受け付けません。メソッドとパスを選んで検査付きにしてください。"
+		"。値は検査する通信にしか付けられません。メソッドとパスを選んで検査付きにしてください。"
 }
 
 func joinPorts(ports []uint32) string {
@@ -188,7 +173,7 @@ func joinPorts(ports []uint32) string {
 }
 
 // policyRulesRuntime reads a sandbox's latest network policy (nil when
-// OpenShell has no such sandbox). OpenShell and Fake implement it.
+// there is no such sandbox).
 type policyRulesRuntime interface {
 	PolicyRules(context.Context, Sandbox) (map[string]policy.Rule, error)
 }
@@ -230,8 +215,7 @@ func (s *Server) scopesOver(ctx context.Context, sb Sandbox, rules map[string]po
 	return append(scopes, boundScopes(rules, list)...), nil
 }
 
-// boundScopes are the credentialed endpoints the policy's bindings make
-// (OpenShell: extend_credentialed_scopes_from_policy_bindings).
+// boundScopes are the credentialed endpoints the policy's bindings make.
 func boundScopes(rules map[string]policy.Rule, list []ProviderInfo) []credScope {
 	var out []credScope
 	for _, name := range slices.Sorted(maps.Keys(rules)) {

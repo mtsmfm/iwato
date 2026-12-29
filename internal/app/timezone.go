@@ -81,7 +81,7 @@ func windowsZone(key string) (string, bool) {
 	return z, ok
 }
 
-// timezoneRuntime is a runtime that applies the setting (OpenShell).
+// timezoneRuntime is a runtime that applies the setting.
 type timezoneRuntime interface {
 	SetTimezone(setting string)
 	RewriteTermEnv(ctx context.Context, names []string)

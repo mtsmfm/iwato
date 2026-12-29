@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 func TestMCPServerNames(t *testing.T) {
@@ -60,20 +58,20 @@ func TestMCPServerProfileAndRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { unregisterMCPServer("board") })
-	pm := p.proto()
+	pm := p.profile()
 	c := pm.Credentials[0]
 	var material []string
 	for _, x := range c.Refresh.Material {
 		material = append(material, x.Name)
 	}
-	if pm.Id != "iwato-mcp-board" || len(pm.Endpoints) != 0 || pm.Annotations[credentialHostsKey] != "board.example.dev:443" || c.EnvVars[0] != "MCP_BOARD_TOKEN" || c.Refresh.TokenUrl != m.TokenURL ||
+	if pm.ID != "iwato-mcp-board" || len(pm.Endpoints) != 0 || pm.Annotations[credentialHostsKey] != "board.example.dev:443" || c.EnvVars[0] != "MCP_BOARD_TOKEN" || c.Refresh.TokenURL != m.TokenURL ||
 		!slices.Equal(material, []string{"client_id", "refresh_token", "resource", "client_secret", "token_endpoint_auth_method"}) || !c.Refresh.Material[3].Secret {
 		t.Fatalf("%v", pm)
 	}
-	if oauthCredentialKey(pm.Id) != "MCP_BOARD_TOKEN" || p.Guide != `claude mcp add --transport http board 'https://board.example.dev/mcp?x=1' --header 'Authorization: Bearer ${MCP_BOARD_TOKEN}'` {
+	if oauthCredentialKey(pm.ID) != "MCP_BOARD_TOKEN" || p.Guide != `claude mcp add --transport http board 'https://board.example.dev/mcp?x=1' --header 'Authorization: Bearer ${MCP_BOARD_TOKEN}'` {
 		t.Fatal(p.Guide)
 	}
-	initial, err := providerInitialRules(pm.Id, "p")
+	initial, err := providerInitialRules(pm.ID, "p")
 	if err != nil || len(initial) != 2 {
 		t.Fatal(initial, err)
 	}
@@ -97,7 +95,7 @@ func TestMCPServerProfileAndRule(t *testing.T) {
 		if ep.Protocol != "mcp" {
 			continue
 		}
-		if *ep.Mcp.AllowAllKnownMcpMethods || len(ep.Rules) != len(mcpBaseMethods) || slices.ContainsFunc(ep.Rules, func(x types.L7Rule) bool { return x.Allow.Method == "tools/call" }) {
+		if *ep.Mcp.AllowAllKnownMcpMethods || len(ep.Rules) != len(mcpBaseMethods) || slices.ContainsFunc(ep.Rules, func(x policy.L7Rule) bool { return x.Allow.Method == "tools/call" }) {
 			t.Fatalf("%+v", ep)
 		}
 	}
@@ -182,8 +180,8 @@ func TestMCPConfidentialClient(t *testing.T) {
 // A sandbox the provider was attached to before the blocked REST endpoint
 // existed gets it when the tools are saved, once.
 func TestProviderEndpointsAddsMissing(t *testing.T) {
-	bound := &types.NetworkCredentialBinding{Provider: "board"}
-	mcp := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", Mcp: &types.McpOptions{}, CredentialBinding: bound}
+	bound := &policy.CredentialBinding{Provider: "board"}
+	mcp := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: "/mcp/**", Protocol: "mcp", Mcp: &policy.MCPOptions{}, CredentialBinding: bound}
 	rest := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: mcpRESTPath, Protocol: "rest", CredentialBinding: bound}
 	want := map[string]policy.Rule{"board": {Endpoints: []policy.Endpoint{mcp}}, "board_blocked": {Endpoints: []policy.Endpoint{rest}}}
 	rules := map[string]policy.Rule{"board": want["board"]}
@@ -214,7 +212,7 @@ func TestProviderEndpointsAddsMissing(t *testing.T) {
 // (its endpoint is /**) takes neither the MCP rules nor the token.
 func TestApprovalBesideMCPTakesNoToken(t *testing.T) {
 	mcp := policy.Endpoint{Host: "board.example.dev", Port: 443, Path: "/**", Protocol: "mcp", Enforcement: policy.EnforcementEnforce,
-		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "tools/call"}}}, CredentialBinding: &types.NetworkCredentialBinding{Provider: "board"}}
+		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "tools/call"}}}, CredentialBinding: &policy.CredentialBinding{Provider: "board"}}
 	files := policy.Endpoint{Host: "board.example.dev", Port: 443, Protocol: "rest", Enforcement: policy.EnforcementEnforce,
 		Rules: []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/files/**"}}}}
 	plan := inheritShadowed(approvedRule("files", policy.Rule{Endpoints: []policy.Endpoint{files}}),

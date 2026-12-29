@@ -29,8 +29,7 @@ type Volume struct {
 	Size *DiskUsage `json:"size,omitempty"`
 }
 
-// volumeRuntime lists and removes the persisted paths' volumes. OpenShell
-// and Fake implement it.
+// volumeRuntime lists and removes the persisted paths' volumes.
 type volumeRuntime interface {
 	Volumes(context.Context) ([]Volume, error)
 	RemoveVolume(context.Context, string) error

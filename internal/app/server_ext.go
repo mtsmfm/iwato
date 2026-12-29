@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +20,7 @@ import (
 	"iwato/internal/termsync"
 )
 
-// Optional runtime capabilities. OpenShell and Fake implement them; tests
+// Optional runtime capabilities. Native and Fake implement them; tests
 // may not.
 type proposalRuntime interface {
 	Proposals(context.Context, Sandbox) (ProposalView, error)
@@ -56,8 +55,7 @@ type terminalsRuntime interface {
 }
 
 // sandboxRestartTerms tells which of a sandbox's terminals only a restart of
-// the sandbox renews (OpenShell: a daemon older than Iwato's, or main
-// without one).
+// the sandbox renews (a daemon older than Iwato's, or main without one).
 type sandboxRestartTerms interface {
 	SandboxRestartTerms(Sandbox, []string) []string
 }
@@ -139,7 +137,6 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 			notCreated := errors.As(e, &ce) && ce.code == "sandbox_missing"
 			v = ProposalView{Error: safeCLIError(e), NotCreated: notCreated, Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}
 		}
-		providers := map[string]RuleProvider{}
 		var list []ProviderInfo
 		var attached []string
 		if prt, ok := s.rt.(providerRuntime); ok {
@@ -147,10 +144,8 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 				log.Printf("sandbox %s: providers for the proposals: %v", sb.Name, safeText(english(err)))
 			} else {
 				list, attached = l, a[sb.Name]
-				providers = ruleProvidersOf(list, attached)
 			}
 		}
-		nameProviderRules(v.Policy, providers)
 		namePresetRules(v.Policy, sb.Presets)
 		offerBindings(v.Policy, list, attached)
 		if v.Policy != nil {
@@ -163,7 +158,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 				v.Pending[i].Offer = credentialOffers(*p, list, attached)
 			}
 		}
-		v.Changes = s.policyChangesFor(sb.Name, v.Policy)
+		v.Changes = s.policyChangesFor(sb.Name)
 		v.Limits, v.HostGateways, v.ListenPort = proposalLimits, hostGateways, s.listenPort()
 		jsonResponse(w, 200, v)
 		return
@@ -226,7 +221,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 	defer s.lockPolicy(sb.Name)()
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = withRejectNote(refuseDrift(ctx), body.Reason)
+	ctx = withRejectNote(ctx, body.Reason)
 	if parts[2] == "undo" || parts[2] == "restore" {
 		s.undoProposal(ctx, w, sb, body.RequestID, parts[2] == "restore")
 		return
@@ -236,7 +231,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 	}
 	change, e := rt.DecideProposal(ctx, sb, parts[2], body.RequestID, body.Digest, body.Scope)
 	if e != nil {
-		s.failGateway(ctx, w, sb, e)
+		failPolicy(w, e)
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)
@@ -248,7 +243,7 @@ func (s *Server) approvable(ctx context.Context, w http.ResponseWriter, sb Sandb
 	if pr, ok := s.rt.(proposedRuleRuntime); ok {
 		rule, digest, e := pr.ProposedRule(ctx, sb, request)
 		if e != nil {
-			s.failGateway(ctx, w, sb, e)
+			failPolicy(w, e)
 			return false
 		}
 		if rule != nil {
@@ -267,7 +262,7 @@ func (s *Server) approvable(ctx context.Context, w http.ResponseWriter, sb Sandb
 
 // approvalRefusal says why a proposed rule (as proposed, or narrowed) cannot
 // join rules (nil: the sandbox's policy): it may carry an attached
-// provider's credential uninspected, which OpenShell refuses, reach Iwato's
+// provider's credential uninspected, reach Iwato's
 // own port, or overlap an endpoint already there (a provider's, say) with
 // other settings.
 func (s *Server) approvalRefusal(ctx context.Context, sb Sandbox, rules map[string]policy.Rule, rule policy.Rule, scope *ProposalScope) error {
@@ -290,7 +285,7 @@ func (s *Server) approvalRefusal(ctx context.Context, sb Sandbox, rules map[stri
 	return s.checkApproval(ctx, sb, name, rule, scope, rules)
 }
 
-// batchApprovalRuntime approves several proposals in one revision.
+// batchApprovalRuntime approves several proposals in one change.
 type batchApprovalRuntime interface {
 	ApproveProposals(ctx context.Context, sb Sandbox, items []ProposalApproval, check approvalCheck) (ApprovalBatch, error)
 }
@@ -340,7 +335,6 @@ func (s *Server) approveMany(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	defer s.lockPolicy(sb.Name)()
 	ctx, cancel := timeout(s.ctx, approveManyTime)
 	defer cancel()
-	ctx = refuseDrift(withGatewayReads(ctx))
 	batch, e := rt.ApproveProposals(ctx, sb, body.Approvals, func(rules map[string]policy.Rule, proposed policy.Rule, scope *ProposalScope) error {
 		return s.approvalRefusal(ctx, sb, rules, proposed, scope)
 	})
@@ -348,22 +342,13 @@ func (s *Server) approveMany(w http.ResponseWriter, r *http.Request, sb Sandbox)
 	for _, c := range batch.Changes {
 		approved = append(approved, map[string]string{"id": c.Request, "rule": c.Rule})
 	}
-	var coded *codedError
-	if untold := errors.As(e, &coded) && coded.code == "approval_untold"; untold {
-		for _, c := range batch.Changes {
-			s.recordPolicyChange(sb.Name, c)
-		}
-	} else if e != nil && len(batch.Changes) > 0 {
-		detail := safeCLIError(e)
-		failCodeWith(w, 409, "approve_many_apply_failed", map[string]any{"count": len(batch.Changes), "detail": detail}, detail, map[string]any{"approved": approved, "skipped": batch.Skipped})
-		return
-	}
-	if e != nil {
-		s.failGateway(ctx, w, sb, e)
-		return
-	}
+	// The rules are in even when the sandbox could not be told.
 	for _, c := range batch.Changes {
 		s.recordPolicyChange(sb.Name, c)
+	}
+	if e != nil {
+		failPolicy(w, e)
+		return
 	}
 	version := uint32(0)
 	if len(batch.Changes) > 0 {
@@ -387,13 +372,12 @@ func (s *Server) previewApproval(w http.ResponseWriter, sb Sandbox, request, dig
 	}
 	ctx, cancel := timeout(s.ctx, 20*time.Second)
 	defer cancel()
-	ctx = withGatewayReads(ctx)
 	if !s.approvable(ctx, w, sb, request, digest, scope) {
 		return
 	}
 	p, e := rt.PreviewApproval(ctx, sb, request, digest, scope)
 	if e != nil {
-		s.failGateway(ctx, w, sb, e)
+		failPolicy(w, e)
 		return
 	}
 	jsonResponse(w, 200, p)
@@ -407,7 +391,7 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // (approved, its rule gone: put the rule back, then undo).
 var proposalOps = map[string]bool{"approve": true, "reject": true, "undo": true, "restore": true}
 
-// undoRuntime undoes approved proposals (openshell_policy_lists.go).
+// undoRuntime undoes approved proposals (policy_lists.go).
 type undoRuntime interface {
 	UndoProposal(ctx context.Context, sb Sandbox, request string, restore bool) (PolicyChange, error)
 }
@@ -420,24 +404,11 @@ func (s *Server) undoProposal(ctx context.Context, w http.ResponseWriter, sb San
 	}
 	change, e := rt.UndoProposal(ctx, sb, request, restore)
 	if e != nil {
-		s.failGateway(ctx, w, sb, e)
+		failPolicy(w, e)
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)
 	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version})
-}
-
-// nameProviderRules names the provider behind each _provider_* rule
-// (Server.ruleProviders).
-func nameProviderRules(p *CurrentPolicy, byRule map[string]RuleProvider) {
-	if p == nil {
-		return
-	}
-	for i, r := range p.Rules {
-		if rp, ok := byRule[r.Name]; ok && r.Source == "provider" {
-			p.Rules[i].Provider = &rp
-		}
-	}
 }
 
 // namePresetRules names, per rule of the sandbox's own, the presets of
@@ -458,9 +429,7 @@ func namePresetRules(p *CurrentPolicy, refs []PresetRef) {
 		}
 	}
 	for i, r := range p.Rules {
-		if r.Source != "provider" {
-			p.Rules[i].Presets = byRule[r.Name]
-		}
+		p.Rules[i].Presets = byRule[r.Name]
 	}
 }
 
@@ -470,14 +439,8 @@ func offerBindings(p *CurrentPolicy, list []ProviderInfo, attached []string) {
 	if p == nil {
 		return
 	}
-	rules := p.effective
-	if rules == nil {
-		rules = p.base
-	}
+	rules := p.stored
 	for _, r := range p.Rules {
-		if r.Source == "provider" {
-			continue
-		}
 		for i := range r.Endpoints {
 			if i < len(rules[r.Name].Endpoints) && r.Endpoints[i].Credential == "" {
 				r.Endpoints[i].Offer, _ = offerProvider(rules[r.Name].Endpoints[i], list, attached)
@@ -488,15 +451,12 @@ func offerBindings(p *CurrentPolicy, list []ProviderInfo, attached []string) {
 
 type policyRuntime interface {
 	EditPolicy(context.Context, Sandbox, PolicyEdit) (PolicyChange, error)
-	PolicyHistory(context.Context, Sandbox) ([]PolicyRevision, error)
-	PolicyAt(context.Context, Sandbox, uint32) (*CurrentPolicy, error)
 }
 
-var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "enforce": true, "any-program": true}
+var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "any-program": true}
 
 // handlePolicy changes the sandbox's network policy (POST
-// /api/sandboxes/NAME/policy/OP with a PolicyEdit), and lists its
-// revisions (GET .../policy/history) or shows one (GET .../history/VERSION).
+// /api/sandboxes/NAME/policy/OP with a PolicyEdit).
 // .../policy/yaml is the YAML editor (policy_yaml.go).
 func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []string) {
 	if len(parts) == 3 && parts[2] == "yaml" {
@@ -512,43 +472,6 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	rt, hasRT := s.rt.(policyRuntime)
-	if r.Method == http.MethodGet && (len(parts) == 3 || len(parts) == 4) && parts[2] == "history" {
-		var version uint64
-		if len(parts) == 4 {
-			v, err := strconv.ParseUint(parts[3], 10, 32)
-			if err != nil || v == 0 {
-				fail(w, 400, "invalid policy version")
-				return
-			}
-			version = v
-		}
-		sb, ok := s.sandboxFor(w, parts, len(parts))
-		if !ok || !s.require(w, r, false) {
-			return
-		}
-		if !hasRT {
-			fail(w, 409, "policy unavailable")
-			return
-		}
-		ctx, cancel := timeout(r.Context(), 20*time.Second)
-		defer cancel()
-		if version != 0 {
-			p, e := rt.PolicyAt(ctx, sb, uint32(version))
-			if e != nil {
-				fail(w, 409, safeCLIError(e))
-				return
-			}
-			jsonResponse(w, 200, p)
-			return
-		}
-		list, e := rt.PolicyHistory(ctx, sb)
-		if e != nil {
-			fail(w, 409, safeCLIError(e))
-			return
-		}
-		jsonResponse(w, 200, map[string]any{"revisions": list})
-		return
-	}
 	if r.Method != http.MethodPost || len(parts) != 3 || !policyOps[parts[2]] {
 		fail(w, 405, "method/operation not allowed")
 		return
@@ -579,14 +502,13 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 	}
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = refuseDrift(withGatewayReads(ctx))
 	defer s.lockPolicy(sb.Name)()
 	if edit.Op == "add" && isOpenNetworkRule(edit.Rule) {
 		fail(w, 400, "規則 iwato_open_network は原則許可モードの予約名です")
 		return
 	}
 	// A rule by hand without inspection, to where an attached provider's
-	// credential goes: OpenShell refuses it.
+	// credential goes: refused.
 	if edit.Op == "add" && edit.Access == "" && len(edit.Rules) == 0 {
 		scopes, e := s.attachedScopes(ctx, sb)
 		if e != nil {
@@ -612,7 +534,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 	}
 	change, e := rt.EditPolicy(ctx, sb, edit)
 	if e != nil {
-		s.failGateway(ctx, w, sb, e)
+		failPolicy(w, e)
 		return
 	}
 	s.recordPolicyChange(sb.Name, change)
@@ -622,11 +544,10 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version})
 }
 
-// appliedShown is how long a loaded change stays listed (as 反映済み).
+// appliedShown is how long a change stays listed.
 const appliedShown = 20 * time.Second
 
-// recordPolicyChange keeps a revision that an approval or edit made until
-// the sandbox has loaded it, so every page (a reload too) shows it waiting.
+// recordPolicyChange lists a change for a while, on every page.
 func (s *Server) recordPolicyChange(name string, c PolicyChange) {
 	if c.Version == 0 {
 		return
@@ -643,22 +564,15 @@ func (s *Server) recordPolicyChange(name string, c PolicyChange) {
 	s.policyChanges[name] = list
 }
 
-// policyChangesFor lists the sandbox's changes against its current policy:
-// it notes when each was first seen loaded, and drops it a while after.
-func (s *Server) policyChangesFor(name string, p *CurrentPolicy) []PolicyChange {
+func (s *Server) policyChangesFor(name string) []PolicyChange {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
+	since := time.Now().Add(-appliedShown).Unix()
 	kept := []PolicyChange{}
 	for _, c := range s.policyChanges[name] {
-		if p != nil && p.Active >= c.Version {
-			if c.AppliedAt == 0 {
-				c.AppliedAt = now.Unix()
-			} else if now.Sub(time.Unix(c.AppliedAt, 0)) > appliedShown {
-				continue
-			}
+		if c.At >= since {
+			kept = append(kept, c)
 		}
-		kept = append(kept, c)
 	}
 	if len(kept) == 0 {
 		delete(s.policyChanges, name)
@@ -868,7 +782,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, parts []stri
 		fail(w, 501, "stop unavailable")
 		return
 	}
-	op, _, interrupted, busy := s.beginOp(sb.Name, "stop")
+	op, _, busy := s.beginOp(sb.Name, "stop")
 	if busy != "" {
 		failBusy(w, busy)
 		return
@@ -876,12 +790,6 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, parts []stri
 	var e error
 	defer func() { s.endOp(sb.Name, op, e) }()
 	if e = rt.Stop(op.ctx, sb); e != nil {
-		// Stopping a start that OpenShell is still provisioning gives up
-		// waiting for it; OpenShell cannot stop it yet.
-		if interrupted && errors.Is(e, errNotStoppable) {
-			jsonResponse(w, 200, map[string]any{"ok": true, "canceled": true, "code": "start_canceled", "detail": "起動を待つのをやめました。" + e.Error()})
-			return
-		}
 		fail(w, 500, safeCLIError(e))
 		return
 	}
@@ -890,7 +798,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, parts []stri
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
-// handleDelete deletes the sandbox in OpenShell (its volumes too with purge)
+// handleDelete deletes the sandbox (its volumes too with purge)
 // and removes it from the configuration. The body must repeat the sandbox
 // name as confirmation.
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, parts []string) {
@@ -916,7 +824,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	// Deleting cancels a start in progress.
-	op, _, _, busy := s.beginOp(sb.Name, "delete")
+	op, _, busy := s.beginOp(sb.Name, "delete")
 	if busy != "" {
 		failBusy(w, busy)
 		return

@@ -85,7 +85,6 @@ func (d *Fake) fakeProposals(name string) []netd.Proposal {
 	downloads := restEndpoint("downloads.claude.ai", 443)
 	downloads.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/claude-code-releases/2.1.294/manifest.json"}}, {Allow: &policy.L7Allow{Method: "GET", Path: "/claude-code-releases/2.1.294/linux-x64/claude"}}}
 	gh := restEndpoint(fakeGHE, 443)
-	gh.Enforcement = policy.EnforcementAudit
 	gh.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: "GET", Path: "/"}}}
 	npm := restEndpoint("registry.npmjs.org", 443)
 	npm.Access = policy.AccessReadOnly
@@ -103,14 +102,11 @@ func (d *Fake) fakeProposals(name string) []netd.Proposal {
 		c("fake-pr", "pending", "allow_api_github_com_443", "octo-org/octo-repo に PR を作る", ago(14), rule("allow_api_github_com_443", []string{"/usr/bin/gh"}, pr)),
 		c("fake-downloads", "pending", "allow_downloads_claude_ai_443", "downloads を使う", ago(174), rule("allow_downloads_claude_ai_443", []string{fakeClaudeBin}, downloads)),
 		c("fake-datadog", "pending", "allow_http_intake_logs_us5_datadoghq_com_443", "datadog を使う", ago(302), rule("allow_http_intake_logs_us5_datadoghq_com_443", []string{fakeClaudeBin}, l4Endpoint("http-intake.logs.us5.datadoghq.com", 443))),
-		// Audited, where the GitHub provider's rule enforces: approving it as
-		// proposed is refused (endpoint_ambiguity.go).
 		c("fake-mise-gh", "pending", "allow_api_github_com_443", "mise-gh を使う", ago(8), rule("allow_api_github_com_443", []string{fakeMise}, mise)),
 		c("fake-uploads", "pending", "allow_uploads_github_com_443", "リリースにビルドしたファイルを上げる", ago(5), rule("allow_uploads_github_com_443", []string{"/usr/bin/gh"}, l4Endpoint("uploads.github.com", 443))),
-		// Approved: two into one rule, one for a glob, and one
+		// Approved: one, one for a glob, and one
 		// whose rule was taken out by hand.
 		c("fake-gh", "approved", fakeGHERule, "PR の一覧と CI の結果を見る", ago(2*day+40), rule(fakeGHERule, []string{"/usr/bin/gh"}, gh)),
-		c("fake-git-api", "approved", fakeGHERule, "git-api を使う", ago(day+90), rule(fakeGHERule, []string{"/usr/bin/git"}, gh)),
 		c("fake-npm", "approved", "allow_registry_npmjs_org_443", "npm を使う", ago(150), rule("allow_registry_npmjs_org_443", []string{fakeNodeGlob}, npm)),
 		c("fake-mise", "approved", "allow_mise_versions_jdx_dev_443", "mise を使う", ago(3*day), rule("allow_mise_versions_jdx_dev_443", []string{"/usr/local/bin/mise"}, l4Endpoint("mise-versions.jdx.dev", 443))),
 		// Rejected.
@@ -139,7 +135,7 @@ func (d *Fake) fakeProposals(name string) []netd.Proposal {
 		}
 		chunks = append(chunks, c("fake-huge", "pending", "allow_huge_example", "さらに多数の API を呼ぶ", ago(3), rule("allow_huge_example", []string{"/usr/bin/curl"}, huge)))
 	}
-	decided := map[string]time.Time{"fake-gh": ago(2*day + 30), "fake-git-api": ago(day + 60), "fake-npm": ago(60), "fake-mise": ago(3*day - 10), "fake-curl": ago(day - 30), "fake-gh-auto": ago(2 * day)}
+	decided := map[string]time.Time{"fake-gh": ago(2*day + 30), "fake-npm": ago(60), "fake-mise": ago(3*day - 10), "fake-curl": ago(day - 30), "fake-gh-auto": ago(2 * day)}
 	for i := range chunks {
 		chunks[i].DecidedAt = decided[chunks[i].ID]
 		if chunks[i].Status == "rejected" {
@@ -303,8 +299,7 @@ func (d *Fake) fakePropose(sandbox, host string) string {
 }
 
 // fakeProposeWS adds an agent's pending proposal for a websocket endpoint,
-// HOST:443/ws/** read-only, without enforcement (OpenShell's default,
-// audit) as agents propose it (the fake terminal's proposews HOST).
+// HOST:443/ws/** read-only, without enforcement as agents propose it (the fake terminal's proposews HOST).
 func (d *Fake) fakeProposeWS(sandbox, host string) string {
 	if !fakeHost.MatchString(host) {
 		return "proposews: bad host"
@@ -334,7 +329,7 @@ func (d *Fake) refuse(sandbox string, f func(id string)) {
 	f(id.ID)
 }
 
-// created says whether the fake sandbox exists in "OpenShell".
+// created says whether the fake sandbox was made.
 func (d *Fake) created(w Sandbox) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -342,7 +337,7 @@ func (d *Fake) created(w Sandbox) bool {
 }
 
 func (d *Fake) Proposals(ctx context.Context, w Sandbox) (ProposalView, error) {
-	// As OpenShell: a sandbox has a policy once it is made, running or not.
+	// A sandbox has a policy once it is made, running or not.
 	if !d.created(w) {
 		return ProposalView{Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}}, errCode("sandbox_missing", nil, "サンドボックスがありません")
 	}
@@ -402,45 +397,21 @@ func (d *Fake) UndoProposal(ctx context.Context, w Sandbox, id string, restore b
 // Exists says whether the fake sandbox was created.
 func (d *Fake) Exists(_ context.Context, w Sandbox) (bool, error) { return d.created(w), nil }
 
-// ApplyPolicyOps merges as the gateway does (a recreate's carried rules).
+// ApplyPolicyOps merges a recreate's carried rules.
 func (d *Fake) ApplyPolicyOps(ctx context.Context, w Sandbox, ops []policy.MergeOperation) error {
 	_, err := d.policies(w).applyOps(ctx, w, ops)
 	return err
-}
-
-// PolicyLayers is the fake sandbox's latest revision and effective
-// policy (none before it starts).
-func (d *Fake) PolicyLayers(ctx context.Context, w Sandbox) (map[string]policy.Rule, map[string]policy.Rule, error) {
-	if !d.created(w) {
-		return nil, nil, nil
-	}
-	return d.policies(w).PolicyLayers(ctx, w)
 }
 
 func (d *Fake) ProposedRule(ctx context.Context, w Sandbox, id string) (*policy.Rule, string, error) {
 	return d.policies(w).ProposedRule(ctx, w, id)
 }
 
-func (d *Fake) LatestPolicy(ctx context.Context, w Sandbox) (*policy.Status, error) {
+func (d *Fake) LatestPolicy(ctx context.Context, w Sandbox) (uint32, map[string]policy.Rule, error) {
 	if !d.created(w) {
-		return nil, errors.New("サンドボックスがありません")
+		return 0, nil, errors.New("サンドボックスがありません")
 	}
 	return d.policies(w).LatestPolicy(ctx, w)
-}
-
-func (d *Fake) PolicyStore(ctx context.Context, w Sandbox) (PolicyStoreState, error) {
-	if !d.created(w) {
-		return PolicyStoreState{}, errors.New("サンドボックスがありません")
-	}
-	return d.policies(w).PolicyStore(ctx, w)
-}
-
-func (d *Fake) ImportPolicy(ctx context.Context, w Sandbox) (PolicyStoreState, error) {
-	return d.policies(w).ImportPolicy(ctx, w)
-}
-
-func (d *Fake) OverwritePolicy(ctx context.Context, w Sandbox) (uint32, error) {
-	return d.policies(w).OverwritePolicy(ctx, w)
 }
 
 func (d *Fake) PolicyCommits(ctx context.Context, w Sandbox, limit int) ([]PolicyCommit, error) {
@@ -466,7 +437,7 @@ func (d *Fake) ReplacePolicyRules(ctx context.Context, w Sandbox, version uint32
 	return d.policies(w).ReplacePolicyRules(ctx, w, version, rules)
 }
 
-// ApplyPolicyChange merges as the gateway does.
+// ApplyPolicyChange merges operations.
 func (d *Fake) ApplyPolicyChange(ctx context.Context, w Sandbox, ops []policy.MergeOperation) (uint32, error) {
 	return d.policies(w).ApplyPolicyChange(ctx, w, ops)
 }
@@ -489,14 +460,6 @@ func (d *Fake) SetBinding(ctx context.Context, w Sandbox, b PolicyBinding) (Poli
 
 func (d *Fake) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (PolicyChange, error) {
 	return d.policies(w).EditPolicy(ctx, w, edit)
-}
-
-func (d *Fake) PolicyHistory(ctx context.Context, w Sandbox) ([]PolicyRevision, error) {
-	return d.policies(w).PolicyHistory(ctx, w)
-}
-
-func (d *Fake) PolicyAt(ctx context.Context, w Sandbox, version uint32) (*CurrentPolicy, error) {
-	return d.policies(w).PolicyAt(ctx, w, version)
 }
 
 // PolicyRules is nil before the sandbox is made.

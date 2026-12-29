@@ -20,10 +20,9 @@ func TestPolicyYAMLRoutes(t *testing.T) {
 	var got struct {
 		Version uint32 `json:"version"`
 		YAML    string `json:"yaml"`
-		Fixed   string `json:"fixed"`
 	}
 	r := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/yaml", "", "", "", s.host, cookie, "")
-	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Version == 0 || !strings.Contains(got.YAML, "allow_pypi_org_443:") || strings.Contains(got.YAML, "_provider_") || got.Fixed != "" {
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Version == 0 || !strings.Contains(got.YAML, "allow_pypi_org_443:") {
 		t.Fatal(r.Code, r.Body.String())
 	}
 	post := func(version uint32, yaml string, apply bool) (int, map[string]any) {
@@ -42,9 +41,9 @@ func TestPolicyYAMLRoutes(t *testing.T) {
 	add := func(host string) string {
 		return strings.Replace(got.YAML, "network_policies:\n", "network_policies:\n  mine:\n    endpoints:\n      - { host: "+host+", port: 443, protocol: rest, enforcement: enforce, access: read-only }\n    binaries: [/usr/bin/curl]\n", 1)
 	}
-	// Endpoint ambiguity, as OpenShell would refuse it.
-	audited := strings.Replace(add("api.example.com"), "enforcement: enforce, access: read-only", "enforcement: audit, access: read-only", 1)
-	if code, v := post(got.Version, audited, false); code != 409 || v["ambiguities"] == nil {
+	// Endpoint ambiguity.
+	slashes := strings.Replace(add("api.example.com"), "access: read-only", "access: read-only, allow_encoded_slash: true", 1)
+	if code, v := post(got.Version, slashes, false); code != 409 || v["ambiguities"] == nil {
 		t.Fatal("an ambiguous endpoint:", code, v)
 	}
 	edited := add("tools.example.com")
@@ -71,7 +70,7 @@ func TestPolicyYAMLRoutes(t *testing.T) {
 	}
 	r = reviewRequest(s, "GET", "/api/sandboxes/dev/policy/yaml", "", "", "", s.host, cookie, "")
 	json.Unmarshal(r.Body.Bytes(), &got)
-	if !strings.Contains(got.YAML, "  mine:") || strings.Contains(got.YAML, "allow_pypi_org_443") || got.Fixed != "" {
+	if !strings.Contains(got.YAML, "  mine:") || strings.Contains(got.YAML, "allow_pypi_org_443") {
 		t.Fatal("after applying:", got.YAML)
 	}
 }

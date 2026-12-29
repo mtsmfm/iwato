@@ -5,14 +5,12 @@ import (
 	"time"
 )
 
-// Gateway-owned refresh of a provider's credential (OpenShell's
-// ConfigureProviderRefresh and friends): Iwato hands the gateway an OAuth
-// grant once, and the gateway mints the access tokens from then on.
-// OpenShell and Fake implement providerRefresher.
+// The refresh of a provider's credential: once given an OAuth grant, the
+// runtime mints the access tokens from then on.
 
 // RefreshInfo is a credential's refresh state, without values.
 type RefreshInfo struct {
-	// Status is the gateway's: configured, refreshed, error,
+	// Status is: configured, refreshed, error,
 	// reauthorization_required, configuration_required,
 	// investigation_required; not_configured when there is none.
 	Status                                               string

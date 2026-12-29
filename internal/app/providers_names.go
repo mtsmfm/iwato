@@ -6,17 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
-// A provider's name is optional in Iwato: OpenShell needs one (and cannot
+// A provider's name is optional in Iwato: the runtime needs one (and cannot
 // rename it), so Iwato makes it from the profile (github for iwato-github)
-// and, when that is taken, appends -2, -3, …. OpenShell itself only bounds
-// the length (253) and would make up a random name; Iwato keeps its own
-// pattern (providerNamePattern), which the generated names follow.
+// and, when that is taken, appends -2, -3, …. The generated names
+// follow providerNamePattern.
 
 // providerNameRetries bounds the suffixes tried.
 const providerNameRetries = 100
@@ -60,13 +55,13 @@ func providerNameCandidate(base string, i int) string {
 
 // isAlreadyExists tells an error of Create for a name in use.
 func isAlreadyExists(err error) bool {
-	return err != nil && (v1.IsAlreadyExists(err) || status.Code(err) == codes.AlreadyExists || strings.Contains(strings.ToLower(err.Error()), "already exists"))
+	return err != nil && strings.Contains(err.Error(), "already exists")
 }
 
 // createProviderNamed creates the provider under name, or, when name is
 // empty, under the first free one of the profile's (base, base-2, …): it
 // skips the names listed and, as another client may create one meanwhile,
-// tries the next when the gateway answers that it exists. It returns the
+// tries the next when the runtime answers that it exists. It returns the
 // name created.
 func createProviderNamed(ctx context.Context, rt providerRuntime, name, profile string, creds, config map[string]string) (string, error) {
 	if name != "" {

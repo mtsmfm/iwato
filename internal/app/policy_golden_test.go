@@ -86,7 +86,7 @@ func TestPolicyStoreRoundTripAllBuiltins(t *testing.T) {
 		t.Fatalf("expected >= 20 combined built-in rules, got %d", len(all))
 	}
 
-	yaml1, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: all})
+	yaml1, err := encodeStorePolicy(all)
 	if err != nil {
 		t.Fatalf("encodeStorePolicy(1): %v", err)
 	}
@@ -94,7 +94,7 @@ func TestPolicyStoreRoundTripAllBuiltins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeStoreRules(1): %v", err)
 	}
-	yaml2, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: decoded})
+	yaml2, err := encodeStorePolicy(decoded)
 	if err != nil {
 		t.Fatalf("encodeStorePolicy(2): %v", err)
 	}

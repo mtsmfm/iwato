@@ -16,7 +16,7 @@
 // among them), and / does not list /proc, /sys and /dev, whose endless or
 // sizeless files make WebDAV clients that read everything hang.
 //
-// Semantics follow OpenShell's SFTP server where Iwato depends on them:
+// Semantics Iwato depends on:
 // Rename refuses an existing destination (SFTP v3), posix-rename@openssh.com
 // replaces it.
 package rootsftp
@@ -214,7 +214,7 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 	case "Setstat":
 		return h.setstat(r, p)
 	case "Rename":
-		// SFTP v3 (and OpenShell's server): an existing destination is an
+		// SFTP v3 : an existing destination is an
 		// error.
 		if _, err := h.root.Lstat(rel(r.Target)); err == nil {
 			return os.ErrExist

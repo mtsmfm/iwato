@@ -180,7 +180,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     const oss = mcpGroup.locator('.provider-row', { hasText: 'atlassian-oss' });
     check((await oss.innerText()).includes('再認可が必要です'), 'a revoked grant asks for 再接続');
     check(await oss.getByRole('button', { name: '値を変更' }).count() === 0, 'a refreshed credential has no 値を変更');
-    check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('ゲートウェイが更新しています'), 'a healthy grant shows its refresh times');
+    check((await mcpGroup.locator('.provider-row', { hasText: 'atlassian-work' }).innerText()).includes('Iwato が更新しています'), 'a healthy grant shows its refresh times');
     await mcpGroup.scrollIntoViewIfNeeded();
     await shot('mcp-seeded.png');
     // The tools are chosen in a dialog, the read ones too: a policy proposal cannot name an MCP tool.
@@ -251,7 +251,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
         await popup.close();
       }
       await box.locator('.provider-oauth-status', { hasText: expect === 'mcp-reconnect' ? '再接続しました' : '接続しました' }).waitFor({ timeout: 15000 });
-      check((await box.innerText()).includes('ゲートウェイが更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(variable), expect + ': done, refreshed, with the sandbox command');
+      check((await box.innerText()).includes('Iwato が更新しています') && (await box.locator('.provider-guide-command').innerText()).includes(variable), expect + ': done, refreshed, with the sandbox command');
       check(!/fake-(access|refresh)/.test(await page.content()), expect + ': no token reaches the page');
       await shot(expect + '-done.png');
     };
@@ -311,7 +311,7 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
         await popup.close();
       }
       await box.locator('.provider-oauth-status', { hasText: '接続しました' }).waitFor({ timeout: 15000 });
-      check((await box.innerText()).includes('ゲートウェイが更新しています') && !/fake-(access|refresh)/.test(await page.content()), 'Claude: done, refreshed, no token on the page');
+      check((await box.innerText()).includes('Iwato が更新しています') && !/fake-(access|refresh)/.test(await page.content()), 'Claude: done, refreshed, no token on the page');
       await shot('claude-done.png');
       await byName('Claude Code', 'claude-subscription').waitFor();
       check(true, 'the Claude provider is listed');

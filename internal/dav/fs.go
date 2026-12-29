@@ -23,8 +23,7 @@ import (
 	"golang.org/x/net/webdav"
 )
 
-// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (the home, or
-// the workspace with OpenShell's SFTP server).
+// sftpFS is a webdav.FileSystem on one sandbox's SFTP root (/, or the home).
 // One is made per request: it remembers the file infos the request has
 // already read, so a listing (PROPFIND, Depth 1) costs one stat and one
 // readdir instead of a few round trips per entry.
@@ -47,8 +46,7 @@ func newFS(p *Pool, name string) *sftpFS {
 }
 
 // rel turns webdav's slash-rooted name into a path relative to the SFTP
-// root. OpenShell reads an absolute path that starts with its root
-// ("/sandbox/…") as that root's, so relative paths are the unambiguous form.
+// root.
 func rel(name string) string {
 	name = path.Clean("/" + name)
 	if name == "/" {
@@ -354,7 +352,7 @@ func (f *sftpFS) Rename(ctx context.Context, oldName, newName string) error {
 	}
 	f.changed()
 	// webdav removes an existing destination first (Overwrite: T), so a
-	// rename that does not replace (OpenShell's) is enough.
+	// rename that does not replace is enough.
 	return l.c.Rename(from, to)
 }
 
@@ -508,7 +506,7 @@ func replace(c *sftp.Client, tmp, p string, old os.FileInfo) error {
 			return err
 		}
 	}
-	// OpenShell's rename does not replace a file: move the old one aside,
+	// The server's rename does not replace a file: move the old one aside,
 	// put the new one in its place, then remove the old one (or put it
 	// back when that fails).
 	aside := tempName(p, true)

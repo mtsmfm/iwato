@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
 
 // refFindAmbiguities is the plain all-pairs check, the reference for the
@@ -82,7 +80,7 @@ func randomEndpoint(rnd *rand.Rand) policy.Endpoint {
 		e.AllowedIPs = []string{pick("10.0.0.0/8", "192.168.0.0/16")}
 	}
 	if rnd.Intn(6) == 0 {
-		e.CredentialBinding = &types.NetworkCredentialBinding{Provider: pick("github", "gitlab")}
+		e.CredentialBinding = &policy.CredentialBinding{Provider: pick("github", "gitlab")}
 	}
 	if rnd.Intn(4) == 0 {
 		e.Rules = []policy.L7Rule{{Allow: &policy.L7Allow{Method: pick("GET", "POST"), Path: pick("/**", "/v1/x")}}}
@@ -107,9 +105,6 @@ func randomPolicy(rnd *rand.Rand) map[string]policy.Rule {
 	rules := map[string]policy.Rule{}
 	for i := range rnd.Intn(12) {
 		name := fmt.Sprintf("rule%d", i)
-		if rnd.Intn(4) == 0 {
-			name = providerRulePrefix + name
-		}
 		rules[name] = randomRule(rnd, name)
 	}
 	return rules

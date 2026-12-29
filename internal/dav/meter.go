@@ -12,7 +12,7 @@ import (
 // server owes answers, and the time of the last byte from it whether it is
 // still working on them. pkg/sftp has no timeouts of its own: a request
 // the server never answers waits forever, and so does everything queued
-// behind it (OpenShell serves a channel's requests one after another).
+// behind it (the server handles a channel's requests one after another).
 type meter struct {
 	mu       sync.Mutex
 	in, out  framer

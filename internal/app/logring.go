@@ -12,12 +12,11 @@ import (
 )
 
 // Iwato logs at two levels:
-//   - the standard logger (log.Printf, log.Writer) is the debug log: the
-//     gateway's and the driver's output, image builds, requests. It goes to
-//     the page's log view (logRing) and to iwato.log, and to the console
+//   - the standard logger (log.Printf, log.Writer) is the debug log: image
+//     builds, requests. It goes to the page's log view (logRing) and to iwato.log, and to the console
 //     only with -verbose;
-//   - noticef is for what the owner has to see on the console (the driver
-//     stopping, port problems, ...). It goes to the same places too.
+//   - noticef is for what the owner has to see on the console (port
+//     problems, ...). It goes to the same places too.
 var notice = log.New(os.Stderr, "", log.LstdFlags)
 
 func noticef(format string, a ...any) { notice.Printf(format, a...) }
@@ -130,7 +129,7 @@ func (r *rotatingFile) Close() error {
 }
 
 // logRing keeps the last lines Iwato logged (the preparation's steps, image
-// builds, the gateway's and the driver's output) for the page's log view.
+// builds) for the page's log view.
 type logRing struct {
 	mu      sync.Mutex
 	lines   []string

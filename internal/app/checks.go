@@ -195,7 +195,7 @@ func (s *Server) handleChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 // needsEngine tells the requests refused while the engine is unusable:
-// those that reach the engine or the gateway. The list, the checks, the
+// those that reach the engine. The list, the checks, the
 // session, the log and the settings stay available.
 func needsEngine(r *http.Request) bool {
 	p := r.URL.Path

@@ -25,15 +25,15 @@ import (
 //   - discovery: the resource's protected-resource metadata (RFC 9728),
 //     then its authorization server's metadata (RFC 8414, else OpenID
 //     Connect's). Its token endpoint becomes the provider's profile's
-//     token_url (OpenShell keeps token URLs in the profile).
+//     token_url.
 //   - a client by dynamic client registration (RFC 7591), one per flow:
 //     the redirect's port changes. Public when the server answers without
-//     a secret, else confidential: its secret goes to the gateway with the
+//     a secret, else confidential: its secret is kept with the
 //     refresh token. Client ID Metadata Documents need an https URL
 //     Iwato does not have.
 //   - PKCE S256, state, and the resource indicator (RFC 8707) on the
-//     authorization and the code exchange. Whether the server takes the
-//     gateway's refresh is checked by rotating once right after connecting.
+//     authorization and the code exchange. Whether the server takes
+//     Iwato's refresh is checked by rotating once right after connecting.
 //
 // No token, code, verifier or client secret is logged or returned to the
 // page.

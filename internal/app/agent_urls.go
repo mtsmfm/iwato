@@ -16,7 +16,7 @@ import (
 // start, and a section on the sandbox's published URLs, which Iwato
 // writes into running sandboxes whenever it changes (ADR 0016).
 
-// urlsWriter is a runtime that can write the section (OpenShell).
+// urlsWriter is a runtime that can write the section.
 type urlsWriter interface {
 	WriteURLs(ctx context.Context, sandbox, section string) error
 }

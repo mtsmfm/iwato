@@ -1,7 +1,6 @@
 // Package dav serves a sandbox's files over WebDAV (golang.org/x/net/webdav),
 // backed by an SFTP server in the sandbox: the sandbox daemon's, rooted at
-// / (the home with an older daemon), or OpenShell's (its supervisor
-// answers the SSH subsystem "sftp"), rooted at the workspace.
+// / (the home with an older daemon).
 // Iwato keeps no files; every request becomes SFTP requests.
 package dav
 
@@ -24,8 +23,7 @@ import (
 // not created, or not ready): the sandbox's folder then shows as stopped.
 var ErrStopped = errors.New("sandbox is not running")
 
-// Transport is one connection to a sandbox (an SSH connection through the
-// gateway's relay) on which SFTP channels open.
+// Transport is one connection to a sandbox on which SFTP channels open.
 type Transport interface {
 	// OpenSFTP opens one more SFTP channel: what the server sends, and
 	// what goes to it (closing that ends the channel).
@@ -86,12 +84,12 @@ func NewClient(t Transport) (*sftp.Client, error) {
 type Dialer func(ctx context.Context, sandbox string) (Transport, error)
 
 const (
-	// maxChannels bounds the SFTP channels per sandbox. OpenShell serves
+	// maxChannels bounds the SFTP channels per sandbox. The server handles
 	// each channel's requests one after another, so a few let a large
 	// download and a listing go on side by side.
 	maxChannels = 4
-	// stoppedFor keeps a sandbox known as stopped without asking the
-	// gateway again on every request.
+	// stoppedFor keeps a sandbox known as stopped without asking
+	// again on every request.
 	stoppedFor = 3 * time.Second
 )
 
@@ -427,7 +425,7 @@ func (cn *conn) close() {
 	cn.channels = nil
 	cn.mu.Unlock()
 	// The transport first: an SFTP client's Close waits until the server
-	// ends its channel, which OpenShell's does only after 30-60 s. With the
+	// ends its channel, which may take long. With the
 	// connection gone, the channels end at once.
 	cn.tOnce.Do(func() {
 		if cn.t != nil {

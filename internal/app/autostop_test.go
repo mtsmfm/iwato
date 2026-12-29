@@ -67,7 +67,7 @@ func TestAutoStopAfterTheLastTerminal(t *testing.T) {
 	rt.mu.Unlock()
 	s.autoStop.grace = 50 * time.Millisecond
 	rt.ended("dev")
-	op, _, _, _ := s.beginOp("dev", "start")
+	op, _, _ := s.beginOp("dev", "start")
 	s.endOp("dev", op, nil)
 	if stoppedWithin(rt, 150*time.Millisecond) {
 		t.Fatal("stopped after a start that came in between")

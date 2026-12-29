@@ -56,7 +56,7 @@ func TestTakeOver(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		content, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: rule("10.0.0.1", false)})
+		content, err := encodeStorePolicy(rule("10.0.0.1", false))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestTakeOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: rule("10.0.0.9", false)})
+	content, err := encodeStorePolicy(rule("10.0.0.9", false))
 	if err != nil {
 		t.Fatal(err)
 	}

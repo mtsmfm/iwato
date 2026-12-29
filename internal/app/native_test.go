@@ -126,19 +126,19 @@ func TestNativePolicy(t *testing.T) {
 	w, ctx := newSandbox("dev"), t.Context()
 	version := func(want uint32, rules ...string) {
 		t.Helper()
-		st, err := n.LatestPolicy(ctx, w)
-		if err != nil || st.Revision.Version != want || st.ActiveVersion != want {
-			t.Fatal(st, err)
+		v, stored, err := n.LatestPolicy(ctx, w)
+		if err != nil || v != want {
+			t.Fatal(v, err)
 		}
 		var got []string
-		for k := range st.Revision.Policy.NetworkPolicies {
+		for k := range stored {
 			got = append(got, k)
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, rules) {
 			t.Errorf("rules %v", got)
 		}
-		if sent := f.rules(t, n, "dev"); rulesKey(sent) != rulesKey(st.Revision.Policy.NetworkPolicies) {
+		if sent := f.rules(t, n, "dev"); rulesKey(sent) != rulesKey(stored) {
 			t.Error("netd has others:", sent)
 		}
 	}
@@ -215,15 +215,6 @@ func TestNativePolicy(t *testing.T) {
 		t.Error(v, err)
 	}
 	version(4, "a", "b")
-	if h, err := n.PolicyHistory(ctx, w); err != nil || len(h) != 4 || h[0].Version != 4 || !h[0].Active || h[3].Version != 1 || h[3].Active {
-		t.Error(h, err)
-	}
-	if p, err := n.PolicyAt(ctx, w, 1); err != nil || p.Version != 1 || p.Active != 4 || len(p.Rules) != 1 {
-		t.Error(p, err)
-	}
-	if st, err := n.PolicyStore(ctx, w); err != nil || st.State != "synced" || st.Version != 4 {
-		t.Error(st, err)
-	}
 
 	// Another start of Iwato knows the same sandboxes.
 	id, _ := n.rec.of("dev")
@@ -260,7 +251,7 @@ func TestNativeProposals(t *testing.T) {
 		return v
 	}
 	v := view()
-	if len(v.Pending) != 3 || v.Pending[0].Intent != "need it" || v.Pending[0].Source != "agent" {
+	if len(v.Pending) != 3 || v.Pending[0].Intent != "need it" {
 		t.Fatalf("%+v", v.Pending)
 	}
 	if p, err := n.PreviewApproval(ctx, w, v.Pending[0].ID, v.Pending[0].Digest, nil); err != nil || !strings.Contains(p.YAML, "api.example") {
@@ -282,12 +273,12 @@ func TestNativeProposals(t *testing.T) {
 		t.Error(err, f.proposals[2].Reason)
 	}
 	v = view()
-	if len(v.Pending) != 0 || len(v.Rejected) != 1 || len(v.Unlinked) != 0 || len(v.Policy.Rules) != 2 || len(v.Policy.Rules[1].Chunks) != 1 || v.Policy.Rules[1].Source != "proposal" {
+	if len(v.Pending) != 0 || len(v.Rejected) != 1 || len(v.Unlinked) != 0 || len(v.Policy.Rules) != 2 || v.Policy.Rules[1].Chunk == nil || v.Policy.Rules[1].Source != "proposal" {
 		t.Errorf("%+v", v)
 	}
 
 	// Undone, it waits again; so does one whose rule is gone.
-	link := v.Policy.Rules[1].Chunks[0]
+	link := v.Policy.Rules[1].Chunk
 	if _, err := n.UndoProposal(ctx, w, link.ID, true); err == nil {
 		t.Error("restored one whose rule is there")
 	}
@@ -324,10 +315,10 @@ func TestNativeProposals(t *testing.T) {
 
 	// Each has a rule of its own, also when another is the same or was removed.
 	f.propose("p4", "bad", "bad.example", "/**")
-	f.propose("p5", "_provider_x", "odd.example", "/**")
+	f.propose("p5", "odd", "odd.example", "/**")
 	f.propose("p6", "gone", "other.example", "/**")
 	f.proposals = append(f.proposals, netd.Proposal{ID: "p7", Name: "gone", Status: "approved", Rule: f.proposals[0].Rule})
-	for id, want := range map[string]string{"p4": "bad_2", "p5": "proposed_provider_x", "p6": "gone_2"} {
+	for id, want := range map[string]string{"p4": "bad_2", "p5": "odd", "p6": "gone_2"} {
 		p := view().Pending
 		x := p[slices.IndexFunc(p, func(p PendingProposal) bool { return p.ID == requestID(id) })]
 		if c, err := n.DecideProposal(ctx, w, "approve", x.ID, x.Digest, nil); err != nil || c.Rule != want {

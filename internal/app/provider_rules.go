@@ -21,9 +21,8 @@ import (
 // with every endpoint bound to the provider; detaching removes every
 // endpoint bound to it. Approvals and the policy screen bind more.
 //
-// OpenShell refuses a binding to a provider that is not attached, and a
-// detach while the policy binds the provider: the attach goes first and
-// the rules after it, the rules go first and the detach after them.
+// The attach goes first and the rules after it; the rules go first and the
+// detach after them, so that the policy binds only attached providers.
 
 var providerRuleFiles = presets.ProviderFiles
 
@@ -62,7 +61,7 @@ func providerInitialRules(profile, name string) (map[string]policy.Rule, error) 
 		for i := range p.Endpoints {
 			p.Endpoints[i].CredentialBinding = &policy.CredentialBinding{Provider: name}
 		}
-		key := strings.TrimPrefix(providerRuleName(name), "_")
+		key := providerRuleName(name)
 		return map[string]policy.Rule{key: {Name: key, Endpoints: p.Endpoints, Binaries: []policy.Binary{{Path: everyProgram}}}}, nil
 	}
 	p, ok := providerRulePresets()[profile]
@@ -134,8 +133,7 @@ func withoutProvider(rules map[string]policy.Rule, provider string) (out map[str
 }
 
 // credentialHost: the endpoint is on one of the hosts the profile's
-// credential is meant for, which may be patterns ("*" within one label, as
-// OpenShell's host patterns).
+// credential is meant for, which may be patterns ("*" within one label).
 func credentialHost(prof providerProfile, e policy.Endpoint) bool {
 	host := strings.ToLower(e.Host)
 	for _, port := range effectivePorts(e) {
@@ -165,7 +163,7 @@ func labelGlob(pattern, host string) bool {
 	return true
 }
 
-// bindable: OpenShell binds a credential only to an endpoint it inspects
+// bindable: a credential goes only to an endpoint that is inspected
 // (L7, TLS terminated).
 func bindable(e policy.Endpoint) bool {
 	p := strings.ToLower(strings.TrimSpace(e.Protocol))
@@ -258,7 +256,6 @@ func setBinding(rules map[string]policy.Rule, b PolicyBinding) (map[string]polic
 }
 
 // providerPolicyRuntime changes a sandbox's policy for its providers.
-// OpenShell and Fake implement it.
 type providerPolicyRuntime interface {
 	// AddProviderRules commits and applies the rules (a provider's
 	// initial rules) under free names, unless an endpoint of the policy is

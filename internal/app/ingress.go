@@ -229,8 +229,7 @@ func (m *ingressManager) readListening(sb Sandbox, r *listenRead) {
 }
 
 // forwarded admits a tailnet connection to a running sandbox's port only
-// while a socket listens there (a stale one, left with OpenShell's broker,
-// is swept before each read: ingress.ListenScript). A stopped
+// while a socket listens there. A stopped
 // sandbox's ports are admitted (they get the 停止中 page), and so is any
 // port when the ports cannot be read (the connection then gets 502 or a cut).
 // It runs in tsnet's handler, under the node's lock: it answers from the
@@ -572,8 +571,8 @@ func (m *ingressManager) observe(list []Status) {
 	go m.apply(context.WithoutCancel(m.s.ctx), states, false)
 }
 
-// sandboxState is a sandbox's state for the ingress: unknown while OpenShell
-// is not prepared or the state could not be read.
+// sandboxState is a sandbox's state for the ingress: unknown while the
+// runtime is not prepared or the state could not be read.
 func sandboxState(sb Sandbox, st Status, prepared bool) ingress.SandboxState {
 	return ingress.SandboxState{Name: sb.Name, Running: st.State == "running", Unknown: !prepared || st.State == "error", Exposed: sb.Ingress == nil || !sb.Ingress.Disabled}
 }
@@ -637,7 +636,7 @@ func (m *ingressManager) forget(name string) {
 }
 
 // reset drops the connections, tokens and port reads of a sandbox that
-// OpenShell deleted and makes again under the same name (a recreate). Its
+// is deleted and made again under the same name (a recreate). Its
 // node keeps its state: the name, and so the URLs, do not change.
 func (m *ingressManager) reset(name string) {
 	m.core.Reset(name)

@@ -14,14 +14,6 @@ import (
 	"iwato/internal/termd"
 )
 
-const (
-	// openshellWorkspace is the OpenShell workspace (its namespace for
-	// sandboxes) that holds Iwato's sandboxes.
-	openshellWorkspace = "default"
-	gatewayPort        = 17670
-	driverPort         = 17671
-)
-
 // persistVolume names the volume that keeps one of the sandbox's
 // persisted paths.
 func persistVolume(c Config, w Sandbox, target string) string {
@@ -36,10 +28,7 @@ func errTerminalLimit() error {
 	return errCodeEn("terminal_limit", map[string]any{"max": maxTerminals}, fmt.Sprintf("ターミナルは %d 個までです", maxTerminals), fmt.Sprintf("at most %d terminals", maxTerminals), nil)
 }
 
-// errNotStoppable: OpenShell stops only a ready sandbox.
-var errNotStoppable = errCodeEn("not_stoppable", nil, "OpenShell は準備中のサンドボックスを止められません。準備が終わるのを待つか、削除してください", "OpenShell cannot stop a sandbox it is still preparing; wait for it, or delete it", nil)
-
-// termEnv adds a truecolor terminal to the environment OpenShell gives the
+// termEnv adds a truecolor terminal to the environment of the
 // shells (USER is the image's, SHELL the login shell found in the image).
 var termEnv = map[string]string{"COLORTERM": "truecolor"}
 
@@ -75,8 +64,8 @@ fi
 `
 
 // shellCommand is a terminal's shell: the image's login shell, in ~/work
-// (enterWork), else in the workspace like the main process OpenShell
-// starts without a command.
+// (enterWork), else in the workspace like a main process
+// without a command.
 var shellCommand = []string{"/bin/sh", "-c", exportHome + enterWork + `exec "${SHELL:-/bin/sh}" -l`}
 
 // maxTerminals bounds a sandbox's terminals, the main one included.

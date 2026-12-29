@@ -129,7 +129,7 @@ func TestClaudeFlow(t *testing.T) {
 		t.Fatal("a value reached the log")
 	}
 	p, _ := profileByID(claudeSubscriptionProfileID)
-	if r := p.proto().Credentials[0].Refresh; r.TokenUrl != claudeTokenURL || strings.Join(r.Scopes, " ") != claudeScopes || p.Credentials[0].Env[0] != claudeOAuthCredentialKey {
+	if r := p.profile().Credentials[0].Refresh; r.TokenURL != claudeTokenURL || strings.Join(r.Scopes, " ") != claudeScopes || p.Credentials[0].Env[0] != claudeOAuthCredentialKey {
 		t.Fatal("the constants and the YAML differ")
 	}
 }

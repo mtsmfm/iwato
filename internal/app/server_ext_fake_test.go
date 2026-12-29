@@ -284,24 +284,7 @@ func TestPolicyRoutesEditTheFakePolicy(t *testing.T) {
 	if after.Version != before.Version+2 || added == nil || len(added.Endpoints[0].Rules) != 1 || added.Endpoints[0].Rules[0].Path != "/a/**" {
 		t.Fatalf("%+v", after)
 	}
-	var h struct{ Revisions []PolicyRevision }
-	w := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/history", "", "", "", s.host, cookie, "")
-	if json.Unmarshal(w.Body.Bytes(), &h) != nil || len(h.Revisions) != int(after.Version) || h.Revisions[0].Version != after.Version || h.Revisions[0].Status != "loaded" {
-		t.Fatal(w.Body.String())
-	}
-	var first CurrentPolicy
-	w = reviewRequest(s, "GET", "/api/sandboxes/dev/policy/history/1", "", "", "", s.host, cookie, "")
-	if json.Unmarshal(w.Body.Bytes(), &first) != nil || first.Version != 1 || len(first.Rules) != 2 {
-		t.Fatal(w.Body.String())
-	}
-	for _, path := range []string{"/api/sandboxes/dev/policy/history/0", "/api/sandboxes/dev/policy/history/x"} {
-		if c := reviewRequest(s, "GET", path, "", "", "", s.host, cookie, "").Code; c != 400 {
-			t.Fatal(path, c)
-		}
-	}
-	if c := reviewRequest(s, "GET", "/api/sandboxes/dev/policy/history", "", "", "", s.host, nil, "").Code; c != 401 {
-		t.Fatal("history without session", c)
-	}
+
 }
 
 // The sandbox list carries a running sandbox's pending agent proposals (the
@@ -333,7 +316,7 @@ func TestListCarriesPendingProposals(t *testing.T) {
 			t.Fatal("no pending list")
 		}
 		for _, x := range *p {
-			if x.Source != "agent" || x.State != "pending-approval" || x.Digest == "" {
+			if x.State != "pending-approval" || x.Digest == "" {
 				t.Fatalf("%+v", x)
 			}
 			out = append(out, x.Summary)

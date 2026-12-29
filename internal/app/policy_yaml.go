@@ -16,47 +16,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ai-openshell/sdk-go/openshell/v1/types"
-	sb "github.com/ai-openshell/sdk-go/proto/sandboxv1"
 	"go.yaml.in/yaml/v3"
 )
 
 // The policy tab's YAML editor: a sandbox's network policy as YAML.
 //
-//	GET  /api/sandboxes/NAME/policy/yaml   {version, yaml, fixed}
+//	GET  /api/sandboxes/NAME/policy/yaml   {version, yaml}
 //	POST /api/sandboxes/NAME/policy/yaml   {version, yaml, apply}
 //
-// Only network_policies change on a running sandbox: OpenShell's
-// UpdateConfig takes a whole policy for a sandbox, but refuses one whose
-// landlock or process differ from the creation policy, or whose
-// filesystem drops a path (openshell-server grpc/validation.rs
-// validate_static_fields_unchanged; added paths would only apply at the
-// next start, as Landlock is fixed once the workload runs). So the YAML
-// holds network_policies alone, with the endpoints' credential_binding, and
-// fixed shows the rest read-only; the providers' rules (_provider_*) are no
-// revision's, and are not in it.
+// A save names the version it was loaded at and is refused once the policy
+// moved on. Every rule added or changed is checked as an edit is, and a
+// binding as POST policy/binding checks it. Without apply the answer is the
+// difference, which the page shows before applying.
 //
-// Saving commits the rules and applies them as a whole
-// (openshell_policy_store.go), so the rules are exactly the YAML's: the
-// merge operations of an edit would fold a new rule into an existing one
-// with the same endpoint (merge.rs add_rule). A save names the version it
-// was loaded at and is refused once the policy moved on (an approval, an
-// edit elsewhere). expected_resource_version does not see revisions made
-// outside Iwato, so Iwato compares the versions itself, and serialises its
-// own saves.
-//
-// Before saving, a rule added or changed is checked as an edit is: its
-// shape and the endpoint ambiguity it would bring with the other rules and
-// the providers' (OpenShell's refusal, predicted), and a binding as
-// POST policy/binding checks it. Rules left as they were are sent as the
-// gateway gave them. Without apply the answer is the difference (added,
-// removed and changed rules, bindings added and removed), which the page
-// shows before applying.
-//
-// Iwato's records stay as an edit leaves them: Sandbox.Presets keeps the
-// presets (taking one out later removes only its rules that are still as
-// it made them), and approved proposals stay approved (one whose rule is
-// gone is listed to put back).
+// Sandbox.Presets keeps the presets (taking one out later removes only its
+// rules that are still as it made them), and an approved proposal whose rule
+// is gone is listed to put back.
 
 // policyYAMLLimit is the largest YAML a save takes.
 const policyYAMLLimit = 256 << 10
@@ -64,23 +39,6 @@ const policyYAMLLimit = 256 << 10
 // policyYAMLDoc is the editable part of a policy, as YAML.
 type policyYAMLDoc struct {
 	NetworkPolicies map[string]presetRuleDoc `yaml:"network_policies"`
-}
-
-// policyFixedDoc is the part of a policy fixed at creation.
-type policyFixedDoc struct {
-	Filesystem *struct {
-		IncludeWorkdir bool     `yaml:"include_workdir"`
-		ReadOnly       []string `yaml:"read_only,omitempty"`
-		ReadWrite      []string `yaml:"read_write,omitempty"`
-	} `yaml:"filesystem_policy,omitempty"`
-	Landlock *struct {
-		Compatibility string `yaml:"compatibility"`
-	} `yaml:"landlock,omitempty"`
-	Process *struct {
-		RunAsUser  string `yaml:"run_as_user,omitempty"`
-		RunAsGroup string `yaml:"run_as_group,omitempty"`
-	} `yaml:"process,omitempty"`
-	Middlewares map[string]any `yaml:"network_middlewares,omitempty"`
 }
 
 // PolicyYAMLRule is a rule in the difference a save makes.
@@ -151,134 +109,6 @@ func policyRulesYAML(rules map[string]policy.Rule) (string, error) {
 	return encodeYAML(doc)
 }
 
-// policyFixedYAML renders the parts of a policy fixed at creation ("" for
-// none).
-func policyFixedYAML(p *policy.SandboxPolicy) (string, error) {
-	if p == nil {
-		return "", nil
-	}
-	var d policyFixedDoc
-	if f := p.Filesystem; f != nil {
-		d.Filesystem = &struct {
-			IncludeWorkdir bool     `yaml:"include_workdir"`
-			ReadOnly       []string `yaml:"read_only,omitempty"`
-			ReadWrite      []string `yaml:"read_write,omitempty"`
-		}{f.IncludeWorkdir, f.ReadOnly, f.ReadWrite}
-	}
-	if l := p.Landlock; l != nil {
-		d.Landlock = &struct {
-			Compatibility string `yaml:"compatibility"`
-		}{l.Compatibility}
-	}
-	if pr := p.Process; pr != nil {
-		d.Process = &struct {
-			RunAsUser  string `yaml:"run_as_user,omitempty"`
-			RunAsGroup string `yaml:"run_as_group,omitempty"`
-		}{pr.RunAsUser, pr.RunAsGroup}
-	}
-	if len(p.NetworkMiddlewares) > 0 {
-		d.Middlewares = map[string]any{}
-		for k, m := range p.NetworkMiddlewares {
-			d.Middlewares[k] = prunedJSON(m)
-		}
-	}
-	if d.Filesystem == nil && d.Landlock == nil && d.Process == nil && d.Middlewares == nil {
-		return "", nil
-	}
-	return encodeYAML(d)
-}
-
-// policyEndpointDoc is an endpoint in the YAML format of presets and
-// profiles (endpointDoc). The gateway's markers (advisor_proposed,
-// provider_credentialed) and a provider's binding are not in it.
-func policyEndpointDoc(e policy.Endpoint) endpointDoc {
-	d := endpointDoc{Host: e.Host, Path: e.Path, Protocol: e.Protocol,
-		TLS:         enumName(tlsModes, sb.NetworkTlsMode(e.TLS), int32(e.TLS)),
-		Access:      enumName(accessPresets, sb.NetworkAccessPreset(e.Access), int32(e.Access)),
-		Enforcement: enumName(enforcementModes, sb.NetworkEnforcementMode(e.Enforcement), int32(e.Enforcement)),
-		AllowedIPs:  e.AllowedIPs, AllowEncodedSlash: e.AllowEncodedSlash, WebsocketCredentialRewrite: e.WebsocketCredentialRewrite,
-		RequestBodyCredentialRewrite: e.RequestBodyCredentialRewrite, AllowUninspectedCredentials: e.AllowUninspectedCredentials,
-		PersistedQueries: e.PersistedQueries, GraphqlMaxBodyBytes: e.GraphqlMaxBodyBytes, JSONRPCMaxBodyBytes: e.JSONRPCMaxBodyBytes,
-		CredentialSigning: e.CredentialSigning, SigningService: e.SigningService, SigningRegion: e.SigningRegion}
-	if ports := endpointPorts(e); len(ports) == 1 {
-		d.Port = ports[0]
-	} else {
-		d.Ports = ports
-	}
-	matchers := func(in map[string]policy.QueryMatcher) map[string]matcherDoc {
-		if len(in) == 0 {
-			return nil
-		}
-		out := map[string]matcherDoc{}
-		for k, m := range in {
-			out[k] = matcherDoc{Glob: m.Glob, Any: m.Any}
-		}
-		return out
-	}
-	if len(e.Rules) > 0 {
-		rules := []ruleDoc{}
-		for _, r := range e.Rules {
-			rd := ruleDoc{}
-			if a := r.Allow; a != nil {
-				rd.Allow = &matchDoc{Method: a.Method, Path: a.Path, Command: a.Command, Query: matchers(a.Query), OperationType: a.OperationType,
-					OperationName: a.OperationName, Fields: a.Fields, Params: matchers(a.Params)}
-			}
-			rules = append(rules, rd)
-		}
-		d.Rules = &rules
-	}
-	if len(e.DenyRules) > 0 {
-		deny := []matchDoc{}
-		for _, a := range e.DenyRules {
-			deny = append(deny, matchDoc{Method: a.Method, Path: a.Path, Command: a.Command, Query: matchers(a.Query), OperationType: a.OperationType,
-				OperationName: a.OperationName, Fields: a.Fields, Params: matchers(a.Params)})
-		}
-		d.DenyRules = &deny
-	}
-	if len(e.GraphqlPersistedQueries) > 0 {
-		d.GraphqlPersistedQueries = map[string]graphqlOpDoc{}
-		for k, op := range e.GraphqlPersistedQueries {
-			d.GraphqlPersistedQueries[k] = graphqlOpDoc{OperationType: op.OperationType, OperationName: op.OperationName, Fields: op.Fields}
-		}
-	}
-	if m := e.Mcp; m != nil && (len(m.Versions) > 0 || m.StrictToolNames != nil || m.AllowAllKnownMcpMethods != nil) {
-		d.MCP = &mcpDoc{Versions: m.Versions, StrictToolNames: m.StrictToolNames, AllowAllKnownMCPMethods: m.AllowAllKnownMcpMethods}
-	}
-	return d
-}
-
-// policyEndpoint is the endpoint the proto (endpointDoc.proto) says, in
-// the SDK's types, with every field the format has.
-func policyEndpoint(e *sb.NetworkEndpoint) policy.Endpoint {
-	x := profileEndpoint(e)
-	// profileEndpoint keeps the allow rules' request fields only.
-	x.Rules = nil
-	for _, r := range e.GetRules() {
-		rule := policy.L7Rule{}
-		if a := r.GetAllow(); a != nil {
-			rule.Allow = &policy.L7Allow{Method: a.GetMethod(), Path: a.GetPath(), Command: a.GetCommand(), Query: queryMatchers(a.GetQuery()), OperationType: a.GetOperationType(),
-				OperationName: a.GetOperationName(), Fields: slices.Clone(a.GetFields()), Params: queryMatchers(a.GetParams())}
-		}
-		x.Rules = append(x.Rules, rule)
-	}
-	for i, d := range e.GetDenyRules() {
-		x.DenyRules[i].Command, x.DenyRules[i].Params = d.GetCommand(), queryMatchers(d.GetParams())
-	}
-	for k, op := range e.GetGraphqlPersistedQueries() {
-		x.GraphqlPersistedQueries[k] = policy.GraphQLOperation{OperationType: op.GetOperationType(), OperationName: op.GetOperationName(), Fields: slices.Clone(op.GetFields())}
-	}
-	if m := e.GetMcp(); m != nil {
-		x.Mcp = &types.McpOptions{Versions: slices.Clone(m.GetVersions()), StrictToolNames: m.StrictToolNames, AllowAllKnownMcpMethods: m.AllowAllKnownMcpMethods}
-	}
-	if len(x.Ports) == 0 && x.Port != 0 {
-		x.Ports = []uint32{x.Port}
-	}
-	if len(x.Ports) > 0 {
-		x.Port = x.Ports[0]
-	}
-	return x
-}
-
 // parsePolicyYAML reads the editor's YAML: one document with
 // network_policies. Unknown fields are errors. The rules' contents are
 // checked by checkPolicyYAMLRule (the changed ones).
@@ -335,8 +165,8 @@ func checkPolicyYAMLRule(name string, r policy.Rule) error {
 	bad := func(msg string) error {
 		return errCode("policy_yaml_rule_invalid", map[string]any{"rule": name, "detail": msg}, "規則 "+name+": "+msg)
 	}
-	if !ruleNamePattern.MatchString(name) || isProviderRule(name) {
-		return bad("規則名は英数字と _ . - で 100 文字までにし、_provider_ で始めないでください")
+	if !ruleNamePattern.MatchString(name) {
+		return bad("規則名は英数字と _ . - で 100 文字までにしてください")
 	}
 	if len(r.Endpoints) == 0 || len(r.Binaries) == 0 {
 		return bad("endpoints と binaries が要ります (すべてのプログラムなら \"/**\")")
@@ -371,12 +201,12 @@ func checkPolicyYAMLRule(name string, r policy.Rule) error {
 }
 
 // canonEndpoint compares endpoints apart from their binding: without the
-// gateway's markers and with the ports as a set. MCP's flags are compared
-// as written (unset means true to OpenShell, which prunedJSON would not
+// markers and with the ports as a set. MCP's flags are compared
+// as written (unset means true, which prunedJSON would not
 // tell from false).
 func canonEndpoint(e policy.Endpoint) string {
 	e.Ports, e.Port = effectivePorts(e), 0
-	e.AdvisorProposed, e.ProviderCredentialed, e.CredentialBinding = false, false, nil
+	e.AdvisorProposed, e.CredentialBinding = false, nil
 	flag := func(b *bool) string {
 		if b == nil {
 			return "unset"
@@ -420,7 +250,7 @@ func yamlNorm(r policy.Rule) policy.Rule {
 	for i := range r.Endpoints {
 		e := &r.Endpoints[i]
 		e.Ports, e.Port = effectivePorts(*e), 0
-		e.AdvisorProposed, e.ProviderCredentialed = false, false
+		e.AdvisorProposed = false
 	}
 	return r
 }
@@ -433,8 +263,8 @@ func sameEndpointPlace(a, b policy.Endpoint) bool {
 }
 
 // policyYAMLPlan is the policy a save makes from the YAML's rules: the
-// rules left as they were are the gateway's, as it gave them; a changed
-// rule keeps the gateway's markers on the endpoints it did not change.
+// rules left as they were stay as they are; a changed
+// rule keeps the markers on the endpoints it did not change.
 // Bindings are the YAML's.
 func policyYAMLPlan(old, edited map[string]policy.Rule) (map[string]policy.Rule, PolicyYAMLDiff) {
 	out := map[string]policy.Rule{}
@@ -515,10 +345,10 @@ func (s *Server) checkYAMLBindings(ctx context.Context, sb Sandbox, old, rules m
 }
 
 // policyYAMLRuntime reads and replaces a sandbox's network policy as a
-// whole. OpenShell and Fake implement it.
+// whole. Native and Fake implement it.
 type policyYAMLRuntime interface {
 	// LatestPolicy is the latest revision, with its policy.
-	LatestPolicy(context.Context, Sandbox) (*policy.Status, error)
+	LatestPolicy(context.Context, Sandbox) (version uint32, rules map[string]policy.Rule, err error)
 	// ReplacePolicyRules makes a revision of the latest one with rules as
 	// its network_policies, unless the latest is no longer version.
 	ReplacePolicyRules(ctx context.Context, sb Sandbox, version uint32, rules map[string]policy.Rule) (PolicyChange, error)
@@ -559,22 +389,15 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 	if r.Method == http.MethodGet {
 		ctx, cancel := timeout(r.Context(), 20*time.Second)
 		defer cancel()
-		st, err := rt.LatestPolicy(ctx, sb)
+		version, rules, err := rt.LatestPolicy(ctx, sb)
 		if err != nil {
 			fail(w, 409, safeCLIError(err))
 			return
 		}
-		var rules map[string]policy.Rule
-		if st.Revision.Policy != nil {
-			rules = st.Revision.Policy.NetworkPolicies
-		}
 		doc, err := policyRulesYAML(rules)
 		if err == nil {
-			var fixed string
-			if fixed, err = policyFixedYAML(st.Revision.Policy); err == nil {
-				jsonResponse(w, 200, map[string]any{"version": st.Revision.Version, "yaml": doc, "fixed": fixed})
-				return
-			}
+			jsonResponse(w, 200, map[string]any{"version": version, "yaml": doc})
+			return
 		}
 		failErr(w, 500, err)
 		return
@@ -600,19 +423,14 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 	defer s.lockPolicy(sb.Name)()
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
-	ctx = refuseDrift(withGatewayReads(ctx))
-	st, err := rt.LatestPolicy(ctx, sb)
+	version, old, err := rt.LatestPolicy(ctx, sb)
 	if err != nil {
 		fail(w, 409, safeCLIError(err))
 		return
 	}
-	if st.Revision.Version != body.Version {
-		failErr(w, 409, errPolicyStale(body.Version, st.Revision.Version))
+	if version != body.Version {
+		failErr(w, 409, errPolicyStale(body.Version, version))
 		return
-	}
-	var old map[string]policy.Rule
-	if st.Revision.Policy != nil {
-		old = st.Revision.Policy.NetworkPolicies
 	}
 	rules, diff := policyYAMLPlan(old, edited)
 	if diff.empty() {
@@ -638,16 +456,16 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 		failErr(w, 409, err)
 		return
 	}
-	// OpenShell's endpoint ambiguity, with the providers' rules.
-	if _, effective, ok, err := s.policyLayers(ctx, sb); ok {
+	// Ambiguous endpoints, with the providers' rules.
+	if _, ok, err := s.policyRules(ctx, sb); ok {
 		if err != nil {
 			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 			return
 		}
-		after := withProviderRules(rules, effective)
-		if list := newAmbiguities(withProviderRules(old, effective), after); len(list) > 0 {
-			views := ambiguityViews(list, touched, after, s.ruleProviders(ctx, sb))
-			failCheck(w, errRefused("ambiguous_yaml", nil, ambiguityMessage("この YAML は OpenShell に拒否されます", views, editFix(views)), views, nil))
+		after := rules
+		if list := newAmbiguities(old, after); len(list) > 0 {
+			views := ambiguityViews(list, touched, rules, nil)
+			failCheck(w, errRefused("ambiguous_yaml", nil, ambiguityMessage("この YAML は使えません", views, editFix(views)), views, nil))
 			return
 		}
 	}
@@ -658,7 +476,7 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 	}
 	change, err := rt.ReplacePolicyRules(withPolicyNote(ctx, "yaml", yamlNote(diff)), sb, body.Version, rules)
 	if err != nil {
-		s.failGateway(ctx, w, sb, err)
+		failPolicy(w, err)
 		return
 	}
 	if len(touched) > 0 {
@@ -668,17 +486,5 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 	if err := s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(rules)); err != nil {
 		log.Printf("sandbox %s: save open network config after YAML apply: %v", sb.Name, err)
 	}
-	resp := map[string]any{"ok": true, "version": change.Version, "diff": diff}
-	// Another change (made outside Iwato) between the version check and
-	// the update was replaced by this one.
-	latest := change.Version
-	if st, err := rt.LatestPolicy(ctx, sb); err == nil {
-		latest = st.Revision.Version
-	}
-	if change.Version != body.Version+1 || latest != body.Version+1 {
-		resp["warningCode"] = "policy_yaml_overwritten"
-		resp["warning"] = fmt.Sprintf("保存の間に、ほかで変えたポリシー (版 %d から 版 %d) を上書きしたかもしれません。承認一覧と履歴を確かめてください。", body.Version, latest)
-		resp["params"] = map[string]any{"loaded": body.Version, "version": latest}
-	}
-	jsonResponse(w, 200, resp)
+	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version, "diff": diff})
 }

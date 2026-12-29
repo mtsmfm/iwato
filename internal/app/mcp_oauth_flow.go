@@ -31,8 +31,8 @@ import (
 //     access token (mcp_tools.go) and makes its profile and rule, creates
 //     the provider (named by the owner, or from the URL's host) (or, to
 //     reconnect, replaces its credential), hands the refresh token to the
-//     gateway (ConfigureRefresh) and forgets it, then rotates once to see
-//     that the gateway can refresh. The page polls
+//     runtime (ConfigureRefresh) and forgets it, then rotates once to see
+//     that the refresh works. The page polls
 //     GET /api/oauth/mcp/flows/ID.
 
 // oauthFlowTTL bounds a flow's wait for the owner's authorization.
@@ -464,7 +464,7 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, v)
 }
 
-// finishOAuth exchanges the code and gives the grant to the gateway.
+// finishOAuth exchanges the code and gives the grant to the runtime.
 func (s *Server) finishOAuth(f *oauthFlow, code string) {
 	result := func(status string, message, warning flowText, refresh *RefreshView) {
 		s.oauth.mu.Lock()
@@ -492,7 +492,7 @@ func (s *Server) finishOAuth(f *oauthFlow, code string) {
 	}
 	g := oauthGrant{log: "mcp oauth", name: f.name, reconnect: f.reconnect, profile: mcpProfileID(f.name), key: mcpVariable(f.name), clientID: f.client.ID, clientSecret: f.client.Secret,
 		material:    map[string]string{"resource": f.md.Resource},
-		noRefresh:   coded("oauth_no_refresh_mcp", nil, "refresh token がありません。ゲートウェイが更新できないので、プロバイダーは作りませんでした。"),
+		noRefresh:   coded("oauth_no_refresh_mcp", nil, "refresh token がありません。トークンを更新できないので、プロバイダーは作りませんでした。"),
 		refreshCode: "oauth_first_refresh_mcp",
 		before: func(ctx context.Context) error {
 			// Under providerMu, as saving the allowed tools is.

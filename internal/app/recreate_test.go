@@ -25,15 +25,13 @@ func TestCarrySteps(t *testing.T) {
 		"preset_same":    same,
 		"preset_removed": rule("preset_removed", rest("b.example")),
 		"changed":        rule("changed", rest("c.example")),
-		"_provider_gh":   rule("_provider_gh", rest("api.github.com")),
 		"approved_since": rule("approved_since", rest("f.example")),
 	}
 	changed := rule("changed", rest("c.example"), rest("d.example"))
 	carried := map[string]policy.Rule{
-		"preset_same":  sameAgain,
-		"changed":      changed,
-		"added":        rule("", rest("e.example")),
-		"_provider_xx": rule("_provider_xx", rest("x.example")),
+		"preset_same": sameAgain,
+		"changed":     changed,
+		"added":       rule("", rest("e.example")),
 	}
 	describe := func(steps []carryStep) []string {
 		var got []string
@@ -69,7 +67,7 @@ func TestCarrySteps(t *testing.T) {
 		}
 	}
 	for name, r := range carried {
-		if !isProviderRule(name) && !sameRule(rules[name], r) {
+		if !sameRule(rules[name], r) {
 			t.Errorf("rule %s: %+v, want %+v", name, rules[name], r)
 		}
 	}

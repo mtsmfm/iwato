@@ -20,7 +20,6 @@ import (
 	"iwato/internal/hostterm"
 	"iwato/internal/native"
 	"iwato/internal/netd"
-	"iwato/internal/policy"
 	"iwato/internal/protect"
 	"iwato/internal/sandboxinit"
 	"iwato/internal/termd"
@@ -282,7 +281,7 @@ func (n *Native) state(changed *storedPolicy, k *kept) (*netd.State, error) {
 				return nil, fmt.Errorf("the policy of %s: %w", name, err)
 			}
 		}
-		text, err := encodeStorePolicy(&policy.SandboxPolicy{NetworkPolicies: p.rules})
+		text, err := encodeStorePolicy(p.rules)
 		if err != nil {
 			return nil, err
 		}

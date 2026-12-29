@@ -28,8 +28,8 @@ import (
 // Iwato last applied, in OpenShell's policy YAML. One commit per change,
 // its message the reason; the last line names the change's kind
 // (policyChangeTrailer). A commit is written before the policy is applied
-// (its hash goes into the revision's provenance) and the branch moves to it
-// only once OpenShell took it, so the branch is never ahead of OpenShell.
+// and the branch moves to it
+// only once netd took it, so the branch is never ahead of netd.
 
 const (
 	policyFile          = "policy.yaml"
@@ -232,13 +232,22 @@ func commitMessage(kind, message string) string {
 	return strings.TrimRight(message, "\n") + "\n\n" + policyChangeTrailer + kind + "\n"
 }
 
+// storeFixedDoc are what policies written with OpenShell have besides the rules:
+// read and dropped.
+type storeFixedDoc struct {
+	Filesystem  any `yaml:"filesystem_policy,omitempty"`
+	Landlock    any `yaml:"landlock,omitempty"`
+	Process     any `yaml:"process,omitempty"`
+	Middlewares any `yaml:"network_middlewares,omitempty"`
+}
+
 // policyStoreDoc is policy.yaml: OpenShell's policy YAML. Endpoints carry
-// two fields OpenShell's YAML does not author: credential_binding is
-// OpenShell's, advisor_proposed Iwato's, so that a rule approved from a
-// proposal keeps OpenShell's marker (no exact-host private-address trust).
+// two fields a policy written by hand does not have: credential_binding, and
+// advisor_proposed, which marks an approved proposal's (no exact-host
+// private-address trust).
 type policyStoreDoc struct {
 	Version         uint32                  `yaml:"version"`
-	Fixed           policyFixedDoc          `yaml:",inline"`
+	Fixed           storeFixedDoc           `yaml:",inline"`
 	NetworkPolicies map[string]storeRuleDoc `yaml:"network_policies"`
 }
 
@@ -256,8 +265,8 @@ type storeEndpointDoc struct {
 // boundEndpointDoc is an endpoint with its credential binding, as the
 // policy's YAML (the editor's too) writes it.
 type boundEndpointDoc struct {
-	endpointDoc       `yaml:",inline"`
-	CredentialBinding *storeBindingDoc `yaml:"credential_binding,omitempty"`
+	policy.EndpointDoc `yaml:",inline"`
+	CredentialBinding  *storeBindingDoc `yaml:"credential_binding,omitempty"`
 }
 
 type storeBindingDoc struct {
@@ -265,7 +274,7 @@ type storeBindingDoc struct {
 }
 
 func boundEndpointDocOf(e policy.Endpoint) boundEndpointDoc {
-	d := boundEndpointDoc{endpointDoc: policyEndpointDoc(e)}
+	d := boundEndpointDoc{EndpointDoc: policy.EndpointDocOf(e)}
 	if b := e.CredentialBinding; b != nil {
 		d.CredentialBinding = &storeBindingDoc{Provider: b.Provider}
 	}
@@ -274,24 +283,20 @@ func boundEndpointDocOf(e policy.Endpoint) boundEndpointDoc {
 
 // endpoint is the endpoint in Iwato's policy types.
 func (d boundEndpointDoc) endpoint() (policy.Endpoint, error) {
-	pe, err := d.proto()
+	x, err := d.EndpointDoc.Endpoint()
 	if err != nil {
 		return policy.Endpoint{}, err
 	}
-	x := policyEndpoint(pe)
 	if b := d.CredentialBinding; b != nil {
 		x.CredentialBinding = &policy.CredentialBinding{Provider: b.Provider}
 	}
 	return x, nil
 }
 
-// storeRules renders rules for policy.yaml (the providers' left out).
+// storeRules renders rules for policy.yaml.
 func storeRules(rules map[string]policy.Rule) map[string]storeRuleDoc {
 	out := map[string]storeRuleDoc{}
 	for name, r := range rules {
-		if isProviderRule(name) {
-			continue
-		}
 		d := storeRuleDoc{Name: name, Endpoints: []storeEndpointDoc{}, Binaries: []binaryDoc{}}
 		for _, e := range r.Endpoints {
 			d.Endpoints = append(d.Endpoints, storeEndpointDoc{boundEndpointDoc: boundEndpointDocOf(e), AdvisorProposed: e.AdvisorProposed})
@@ -304,19 +309,9 @@ func storeRules(rules map[string]policy.Rule) map[string]storeRuleDoc {
 	return out
 }
 
-// encodeStorePolicy is policy.yaml for a policy.
-func encodeStorePolicy(p *policy.SandboxPolicy) ([]byte, error) {
-	doc := policyStoreDoc{Version: p.Version, NetworkPolicies: storeRules(p.NetworkPolicies)}
-	fixed, err := policyFixedYAML(p)
-	if err != nil {
-		return nil, err
-	}
-	if fixed != "" {
-		if err := yaml.Unmarshal([]byte(fixed), &doc.Fixed); err != nil {
-			return nil, err
-		}
-	}
-	s, err := encodeYAML(doc)
+// encodeStorePolicy is policy.yaml for rules.
+func encodeStorePolicy(rules map[string]policy.Rule) ([]byte, error) {
+	s, err := encodeYAML(policyStoreDoc{NetworkPolicies: storeRules(rules)})
 	return []byte(s), err
 }
 

@@ -59,8 +59,8 @@ import (
 //
 // Iwato's presets keep every endpoint inspected (rest, enforce), as the
 // providers' are, so that attaching a provider never makes an endpoint
-// ambiguous, and name programs (OpenShell allows no program for a rule
-// without binaries; "/**" is any program).
+// ambiguous, and name programs (a rule without binaries allows no
+// program; "/**" is any program).
 
 var builtinPresetFiles = presets.Files
 
@@ -360,17 +360,10 @@ func parsePresetYAML(b []byte, source string) (*networkPreset, error) {
 				return nil, errCodeEn("preset_endpoint_invalid", map[string]any{"rule": key, "index": i, "detail": "missing field host"},
 					fmt.Sprintf("規則 %s endpoints[%d]: missing field host", key, i), fmt.Sprintf("rule %s endpoints[%d]: missing field host", key, i), nil)
 			}
-			pe, err := e.proto()
+			x, err := e.Endpoint()
 			if err != nil {
 				return nil, errCodeEn("preset_endpoint_invalid", map[string]any{"rule": key, "index": i, "detail": err.Error()},
 					fmt.Sprintf("規則 %s endpoints[%d]: %v", key, i, err), fmt.Sprintf("rule %s endpoints[%d]: %v", key, i, err), err)
-			}
-			x := profileEndpoint(pe)
-			if len(x.Ports) == 0 && x.Port != 0 {
-				x.Ports = []uint32{x.Port}
-			}
-			if len(x.Ports) > 0 {
-				x.Port = x.Ports[0]
 			}
 			if x.Port == 0 {
 				return nil, errCodeEn("preset_endpoint_port_missing", map[string]any{"rule": key, "index": i},
@@ -558,10 +551,10 @@ func (p *networkPreset) build(params map[string]string) (map[string]policy.Rule,
 		name := sub(key, true)
 		r.Name = name
 		walkPresetStrings(&r, func(s string) string { return sub(s, false) })
-		if !ruleNamePattern.MatchString(name) || isProviderRule(name) {
+		if !ruleNamePattern.MatchString(name) {
 			return nil, errCodeEn("preset_rule_name_invalid", map[string]any{"rule": name},
-				fmt.Sprintf("規則名 %s は英数字と _ . - の 100 文字までにし、_provider_ で始めないでください", name),
-				fmt.Sprintf("rule name %s: up to 100 letters, digits, _ . -, not starting with _provider_", name), nil)
+				fmt.Sprintf("規則名 %s は英数字と _ . - の 100 文字までにしてください", name),
+				fmt.Sprintf("rule name %s: up to 100 letters, digits, _ . -", name), nil)
 		}
 		for _, e := range r.Endpoints {
 			if !hostPattern.MatchString(e.Host) {
@@ -579,7 +572,7 @@ func (p *networkPreset) build(params map[string]string) (map[string]policy.Rule,
 }
 
 // presetFitsProviders refuses rules that disagree with each other or with
-// the initial rules of Iwato's providers (OpenShell's endpoint ambiguity).
+// the initial rules of Iwato's providers (endpoint_ambiguity.go).
 func presetFitsProviders(rules map[string]policy.Rule) error {
 	if a := findEndpointAmbiguities(rules); len(a) > 0 {
 		return errCodeEn("preset_rules_ambiguous", map[string]any{"detail": a[0].String()},

@@ -38,9 +38,8 @@ type Config struct {
 	WSLC    string `json:"wslc,omitempty"`
 	Session string `json:"session,omitempty"`
 	Docker  string `json:"docker,omitempty"`
-	// DockerSocket overrides where the engine's API socket is on the
-	// engine's side, for the gateway's Docker driver (dockercli.Socket).
-	DockerSocket string `json:"dockerSocket,omitempty"`
+	// DockerSocket is an old field: read and dropped.
+	DockerSocket json.RawMessage `json:"dockerSocket,omitempty"`
 	// Ingress exposes the sandboxes' ports (ingress_config.go).
 	Ingress *IngressConfig `json:"ingress,omitempty"`
 	// TermTrace records what every terminal outputs, and its sizes, in the
@@ -65,12 +64,11 @@ type Config struct {
 	Sandboxes  []Sandbox   `json:"sandboxes"`
 }
 
-// Sandbox is one OpenShell sandbox.
+// Sandbox is one sandbox.
 type Sandbox struct {
-	// Name is the OpenShell sandbox name.
 	Name string `json:"name"`
-	// Image is any image reference the engine can use, as `openshell
-	// sandbox create --from`; empty means Iwato's sandbox image.
+	// Image is any image reference the engine can use; empty means
+	// Iwato's sandbox image.
 	Image string `json:"image,omitempty"`
 	// LegacyPersist are paths outside the home that a sandbox keeps on
 	// volumes of their own. Under the image convention (docs/adr/0005)
@@ -85,55 +83,34 @@ type Sandbox struct {
 	// put into its policy later. A recreate creates it with them all.
 	Presets []PresetRef `json:"presets,omitempty"`
 	// OpenNetwork allows public HTTP(S) traffic (ports 80 and 443) through
-	// the iwato_open_network policy rule while the supervisor blocks
+	// the iwato_open_network policy rule while netd blocks
 	// direct IPs, 1.1.1.2-blocked domains and newly registered domains
 	// (ADR 0051). Provider credentials stay explicitly bound.
 	OpenNetwork bool `json:"openNetwork,omitempty"`
-	// Providers are the OpenShell providers attached to the sandbox.
-	// OpenShell keeps them once it has the sandbox; this list is what
-	// it is created with (at the first start, or again after a failure).
+	// Providers are the providers attached to the sandbox.
 	Providers []string `json:"providers,omitempty"`
-	// GPU asks OpenShell for a GPU (SandboxSpec resources.gpu); the WSLc
-	// driver passes the machine's GPU through (--gpus all). It applies when
-	// OpenShell creates the sandbox.
+	// GPU passes the machine's GPU through (--gpus all). It applies when the
+	// sandbox is created.
 	GPU bool `json:"gpu,omitempty"`
-	// CPUs caps the CPU time at this many CPUs (resources.limits.cpu; the
-	// drivers' --cpus); 0 is no limit. Like the GPU, it applies when
-	// OpenShell creates the sandbox.
+	// CPUs caps the CPU time at this many CPUs (--cpus); 0 is no limit. It
+	// applies like the GPU.
 	CPUs int `json:"cpus,omitempty"`
-	// MemoryGiB caps the memory at this many GiB (resources.limits.memory;
-	// the drivers' --memory); 0 is no limit. It applies like the CPUs.
+	// MemoryGiB caps the memory at this many GiB (--memory); 0 is no limit.
+	// It applies like the GPU.
 	MemoryGiB int `json:"memoryGiB,omitempty"`
 	// ProvidersChangedAt is when a provider was attached or detached
 	// while the sandbox ran: its processes from before (the main
 	// terminal's included) lack the change until it is restarted.
 	// Starting the sandbox clears it.
 	ProvidersChangedAt time.Time `json:"providersChangedAt,omitzero"`
-	// ProviderApplying are the provider changes the running sandbox has
-	// not applied yet (OpenShell's receipts), and those it could not.
-	// Kept here so that a restarted Iwato still follows them; stopping or
-	// starting the sandbox clears them.
-	ProviderApplying []ProviderApply `json:"providerApplying,omitempty"`
+	// ProviderApplying is an old field: read and dropped.
+	ProviderApplying json.RawMessage `json:"providerApplying,omitempty"`
 	// Ingress overrides the port exposure for this sandbox.
 	Ingress *SandboxIngress `json:"ingress,omitempty"`
 	// Carry is the network policy a recreate (recreate.go) carries over,
 	// saved before the old sandbox is deleted and cleared once the new
 	// one has it: a recreate or start after a failure applies it.
 	Carry *CarriedPolicy `json:"carry,omitempty"`
-}
-
-// ProviderApply is a provider change a running sandbox applies on its own
-// (on its next settings poll).
-type ProviderApply struct {
-	Provider string    `json:"provider"`
-	Attach   bool      `json:"attach"`
-	Receipt  string    `json:"receipt"`
-	At       time.Time `json:"at"`
-	// Scope is an old field: read and ignored.
-	Scope bool `json:"scope,omitempty"`
-	// State is "" while pending, else withheld or failed (with Reason).
-	State  string `json:"state,omitempty"`
-	Reason string `json:"reason,omitempty"`
 }
 
 func randomHex(n int) string {
@@ -185,7 +162,10 @@ func readConfig(path string) (Config, error) {
 	if e = d.Decode(new(any)); e != io.EOF {
 		return c, errors.New("trailing JSON data")
 	}
-	c.ProviderScopes = nil
+	c.ProviderScopes, c.DockerSocket = nil, nil
+	for i := range c.Sandboxes {
+		c.Sandboxes[i].ProviderApplying = nil
+	}
 	if c.Resources != nil {
 		c.Resources = &ResourceSettings{Hide: c.Resources.Hide}
 	}
@@ -206,7 +186,7 @@ func (c Config) Validate() error {
 	if (runtime.GOOS == "windows" && strings.TrimSpace(c.WSLC) == "") || strings.ContainsAny(c.WSLC, "\x00\r\n") {
 		return errors.New("invalid wslc executable")
 	}
-	if strings.ContainsAny(c.Docker, "\x00\r\n") || (c.DockerSocket != "" && (!strings.HasPrefix(c.DockerSocket, "/") || strings.ContainsAny(c.DockerSocket, "\x00\r\n,="))) {
+	if strings.ContainsAny(c.Docker, "\x00\r\n") {
 		return errors.New("invalid docker executable")
 	}
 	if strings.ContainsAny(c.Session, "\x00\r\n") {
@@ -241,11 +221,6 @@ func (c Config) Validate() error {
 		}
 		if w.CPUs < 0 || w.MemoryGiB < 0 {
 			return fmt.Errorf("invalid limits for %s", w.Name)
-		}
-		for _, a := range w.ProviderApplying {
-			if !providerNamePattern.MatchString(a.Provider) || len(a.Receipt) > 200 || len(a.State) > 64 || len(a.Reason) > 200 {
-				return fmt.Errorf("provider change of %s: invalid entry", w.Name)
-			}
 		}
 		if e := validProviderList(w.Providers); e != nil {
 			return fmt.Errorf("providers for %s: %w", w.Name, e)

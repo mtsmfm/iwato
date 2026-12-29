@@ -53,15 +53,15 @@ func TestNativeProviders(t *testing.T) {
 	if err := n.CreateProvider(ctx, "gh", githubProfileID, nil, nil); !isAlreadyExists(err) {
 		t.Error(err)
 	}
-	if ok, _, err := n.AttachProvider(ctx, "dev", "gh"); ok || err != nil {
+	if ok, err := n.AttachProvider(ctx, "dev", "gh"); ok || err != nil {
 		t.Error("attached to a sandbox that has not been made:", err)
 	}
 	made(t, n, "dev")
 	f.running = true
-	if _, _, err := n.AttachProvider(ctx, "dev", "none"); err == nil {
+	if _, err := n.AttachProvider(ctx, "dev", "none"); err == nil {
 		t.Error("attached what there is not")
 	}
-	if ok, _, err := n.AttachProvider(ctx, "dev", "gh"); !ok || err != nil {
+	if ok, err := n.AttachProvider(ctx, "dev", "gh"); !ok || err != nil {
 		t.Fatal(err)
 	}
 	as := f.attached(t, n, "dev")
@@ -95,11 +95,11 @@ func TestNativeProviders(t *testing.T) {
 	if err := n.DeleteProvider(ctx, "gh"); err == nil {
 		t.Error("deleted an attached provider")
 	}
-	if _, _, err := n.DetachProvider(ctx, "dev", "gh"); err != nil || len(f.attached(t, n, "dev")) != 0 || len(f.env) != 0 {
+	if _, err := n.DetachProvider(ctx, "dev", "gh"); err != nil || len(f.attached(t, n, "dev")) != 0 || len(f.env) != 0 {
 		t.Error(err, f.env)
 	}
 	f.noEnv = errors.New("not reached")
-	if _, _, err := n.AttachProvider(ctx, "dev", "gh"); err != nil || len(f.env) != 0 {
+	if _, err := n.AttachProvider(ctx, "dev", "gh"); err != nil || len(f.env) != 0 {
 		t.Error(err, f.env)
 	}
 	f.noEnv = nil
@@ -131,7 +131,7 @@ func TestNativeGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	made(t, n, "dev")
-	if _, _, err := n.AttachProvider(ctx, "dev", "claude"); err != nil {
+	if _, err := n.AttachProvider(ctx, "dev", "claude"); err != nil {
 		t.Fatal(err)
 	}
 	if i, err := n.RefreshStatus(ctx, "claude", key); err != nil || i.Status != "not_configured" {
@@ -174,7 +174,7 @@ func TestNativeGrants(t *testing.T) {
 	if i, err := n.RefreshStatus(ctx, "claude", key); err != nil || i.Status != "reauthorization_required" || i.Recovery != "reauthorize" {
 		t.Error(i, err)
 	}
-	if _, _, err := n.DetachProvider(ctx, "dev", "claude"); err != nil {
+	if _, err := n.DetachProvider(ctx, "dev", "claude"); err != nil {
 		t.Fatal(err)
 	}
 	f.locked = true

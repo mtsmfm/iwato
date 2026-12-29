@@ -17,9 +17,6 @@ type Status struct {
 	// RestartPending: a provider changed while the sandbox ran; restarting
 	// it gives every terminal the change.
 	RestartPending bool `json:"restartPending,omitempty"`
-	// RecreateToUpdate: it runs older runtime images (the supervisor) than
-	// new sandboxes get, until recreated (openshell_runtime.go).
-	RecreateToUpdate bool `json:"recreateToUpdate,omitempty"`
 	// ImageOutdated: made from Iwato's sandbox image, it runs an older one
 	// than new sandboxes get, until recreated.
 	ImageOutdated bool `json:"imageOutdated,omitempty"`

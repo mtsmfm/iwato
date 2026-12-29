@@ -11,9 +11,7 @@ import (
 	"time"
 )
 
-// slowRuntime starts a sandbox only when release is closed, as OpenShell
-// while it provisions; stop answers as OpenShell for a sandbox still being
-// provisioned.
+// slowRuntime starts a sandbox only when release is closed.
 type slowRuntime struct {
 	mu       sync.Mutex
 	starts   int
@@ -44,7 +42,7 @@ func (r *slowRuntime) Start(ctx context.Context, w Sandbox) error {
 func (r *slowRuntime) Attach(context.Context, Sandbox, TermRef, int, int) (Terminal, error) {
 	return nil, nil
 }
-func (r *slowRuntime) Stop(context.Context, Sandbox) error { return errNotStoppable }
+func (r *slowRuntime) Stop(context.Context, Sandbox) error { return nil }
 func (r *slowRuntime) Delete(context.Context, Sandbox, bool) error {
 	r.deleted = true
 	return nil
@@ -106,15 +104,14 @@ func TestSecondStartJoinsTheOneInProgress(t *testing.T) {
 	}
 }
 
-// Stop gives up a start in progress: the start ends at once, and a stop
-// that OpenShell cannot do yet answers that the wait was canceled.
+// Stop gives up a start in progress: the start ends at once.
 func TestStopCancelsTheStartInProgress(t *testing.T) {
 	_, rt, do := newSlowServer(t)
 	first := make(chan *httptest.ResponseRecorder)
 	go func() { first <- do("POST", "/api/sandboxes/dev/start", "") }()
 	<-rt.started
 	w := do("POST", "/api/sandboxes/dev/stop", "{}")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"canceled":true`) {
+	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if r := <-first; r.Code != 500 || !strings.Contains(r.Body.String(), "やめました") || !rt.canceled {
@@ -145,7 +142,7 @@ func TestDeleteCancelsTheStartInProgress(t *testing.T) {
 // Stop and delete still refuse a start while they run (409).
 func TestStartWhileStoppingIsRefused(t *testing.T) {
 	s, _, do := newSlowServer(t)
-	op, _, _, busy := s.beginOp("dev", "stop")
+	op, _, busy := s.beginOp("dev", "stop")
 	if busy != "" {
 		t.Fatal(busy)
 	}
@@ -162,37 +159,30 @@ type revisionRuntime struct {
 	reviewRuntime
 	mu      sync.Mutex
 	version uint32
-	active  uint32
 }
 
 func (r *revisionRuntime) Proposals(context.Context, Sandbox) (ProposalView, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return ProposalView{Available: true, Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}, Policy: &CurrentPolicy{Version: r.version, Active: r.active, Rules: []PolicyRuleView{}}}, nil
+	return ProposalView{Available: true, Pending: []PendingProposal{}, Rejected: []RejectedProposal{}, Unlinked: []UnlinkedProposal{}, Policy: &CurrentPolicy{Version: r.version, Rules: []PolicyRuleView{}}}, nil
 }
 func (r *revisionRuntime) DecideProposal(context.Context, Sandbox, string, string, string, *ProposalScope) (PolicyChange, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.version++
-	return PolicyChange{Version: r.version, Kind: "approve", Summary: "s", At: 1}, nil
+	return PolicyChange{Version: r.version, Kind: "approve", Summary: "s", At: time.Now().Unix()}, nil
 }
 func (r *revisionRuntime) EditPolicy(context.Context, Sandbox, PolicyEdit) (PolicyChange, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.version++
-	return PolicyChange{Version: r.version, Kind: "edit", Rule: "git", At: 1}, nil
-}
-func (r *revisionRuntime) PolicyHistory(context.Context, Sandbox) ([]PolicyRevision, error) {
-	return nil, nil
-}
-func (r *revisionRuntime) PolicyAt(context.Context, Sandbox, uint32) (*CurrentPolicy, error) {
-	return nil, nil
+	return PolicyChange{Version: r.version, Kind: "edit", Rule: "git", At: time.Now().Unix()}, nil
 }
 
-// An approval or edit is listed with its revision until a while after the
-// sandbox loaded it; every page (a reload too) gets it from the server.
-func TestPolicyChangesAreListedUntilLoaded(t *testing.T) {
-	rt := &revisionRuntime{version: 4, active: 4}
+// An approval or edit is listed for a while; every page (a reload too) gets it
+// from the server.
+func TestPolicyChangesAreListedForAWhile(t *testing.T) {
+	rt := &revisionRuntime{version: 4}
 	s := newServer(testConfig(), rt, false, "127.0.0.1:29999")
 	cookie, csrf := reviewLogin(t, s)
 	view := func() ProposalView {
@@ -212,19 +202,11 @@ func TestPolicyChangesAreListedUntilLoaded(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	v := view()
-	if len(v.Changes) != 2 || v.Changes[0].Version != 5 || v.Changes[0].Kind != "approve" || v.Changes[1].Rule != "git" || v.Changes[0].AppliedAt != 0 {
+	if len(v.Changes) != 2 || v.Changes[0].Version != 5 || v.Changes[0].Kind != "approve" || v.Changes[1].Rule != "git" {
 		t.Fatalf("%+v", v.Changes)
 	}
-	rt.mu.Lock()
-	rt.active = 5
-	rt.mu.Unlock()
-	v = view()
-	if v.Changes[0].AppliedAt == 0 || v.Changes[1].AppliedAt != 0 {
-		t.Fatalf("%+v", v.Changes)
-	}
-	// A while after it was seen loaded, it goes.
 	s.mu.Lock()
-	s.policyChanges["dev"][0].AppliedAt -= int64(appliedShown/time.Second) + 1
+	s.policyChanges["dev"][0].At -= int64(appliedShown/time.Second) + 1
 	s.mu.Unlock()
 	if v = view(); len(v.Changes) != 1 || v.Changes[0].Version != 6 {
 		t.Fatalf("%+v", v.Changes)

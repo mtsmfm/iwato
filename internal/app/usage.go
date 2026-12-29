@@ -126,7 +126,7 @@ var geminiUsageScript = usageScriptHead("agy") + `printf '#!/bin/sh\nexit 1\n' >
 PATH="$d:$PATH" BROWSER="$d/open" AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 100 "$a" -p /usage --output-format json --print-timeout 90s </dev/null 2>/dev/null`
 
 // scriptRunner runs a shell script in a running sandbox as its user and
-// returns what it printed (OpenShell, Fake).
+// returns what it printed.
 type scriptRunner interface {
 	RunScript(ctx context.Context, w Sandbox, script string) ([]byte, error)
 }

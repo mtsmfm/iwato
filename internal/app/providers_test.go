@@ -10,7 +10,7 @@ import (
 // The profiles name the binaries of Iwato's sandbox image and the hosts.
 func TestProfilesMatchTheImage(t *testing.T) {
 	gh, _ := profileByID("iwato-github")
-	p := gh.proto()
+	p := gh.profile()
 	var paths, hosts []string
 	for _, b := range p.Binaries {
 		paths = append(paths, b.Path)
@@ -31,7 +31,7 @@ func TestProfilesMatchTheImage(t *testing.T) {
 		}
 	}
 	cl, _ := profileByID(claudeSubscriptionProfileID)
-	c := cl.proto()
+	c := cl.profile()
 	if len(c.Binaries) != 2 || c.Binaries[0].Path != "/home/dev/.local/share/claude/versions/*" || initialEndpoints(t, claudeSubscriptionProfileID)[0].Host != "api.anthropic.com" || c.Credentials[0].EnvVars[0] != "CLAUDE_CODE_OAUTH_TOKEN" || c.Credentials[0].AuthStyle != "bearer" {
 		t.Fatal(c)
 	}
@@ -42,7 +42,7 @@ func TestProfilesMatchTheImage(t *testing.T) {
 func TestClaudeBinariesMatchTheRealPaths(t *testing.T) {
 	cl, _ := profileByID(claudeSubscriptionProfileID)
 	match := func(p string) bool {
-		for _, b := range cl.proto().Binaries {
+		for _, b := range cl.profile().Binaries {
 			if ok, _ := path.Match(b.Path, p); ok {
 				return true
 			}
