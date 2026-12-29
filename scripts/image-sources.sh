@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 case ${1:-} in
-  sandbox) set -- sandboximage cmd/iwato-entrypoint internal/agentsmd internal/termd internal/rootsftp go.mod go.sum scripts/build-entrypoint.sh ;;
+  sandbox) set -- sandboximage ;;
   *) echo "usage: $0 sandbox" >&2; exit 2 ;;
 esac
 git ls-tree HEAD -- "$@" | sha256sum | cut -c1-16

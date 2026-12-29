@@ -4,8 +4,7 @@
 # the sandbox starts.
 export PLAYWRIGHT_FIREFOX_POLICIES_JSON="${PLAYWRIGHT_FIREFOX_POLICIES_JSON:-/etc/firefox/policies/policies.json}"
 # Not $NODE_EXTRA_CA_CERTS: a project may name a CA of its own there.
-iwato_ca=/run/iwato/mitm-ca.pem # with ADR 0052's runtime
-[ -r "$iwato_ca" ] || iwato_ca=/run/openshell-supervisor-ca/material/ca.crt
+iwato_ca=/run/iwato/mitm-ca.pem
 # Newer Chromium makes its database in ~/.local/share, but takes the old place
 # when that is there.
 iwato_nss=${HOME:-}/.pki/nssdb
