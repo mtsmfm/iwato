@@ -12,6 +12,14 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Verify on real hardware (Windows): the takeover from OpenShell, a GPU, the agents with real providers (substitution, refresh while Iwato is closed), Firefox and Chromium with the sandbox's CA
 - [ ] Chromium without `--no-zygote`: `iwato-init` does not refuse `capset`, which OpenShell did. Once checked, drop the flag from the image's `install.md` and the user docs
 
+## Network modes (ADR 0054)
+
+- [ ] Verify on real hardware: a new sandbox reads a site without a rule, a `POST` is refused and shown, an existing sandbox stays strict after the update
+- Limit: a program that takes the sandbox's certificate but speaks something other than HTTP inside TLS on 443 fails without showing in the blocked traffic
+- Limit: **Allow** on a host with both refused requests and a connection that could not be inspected makes an inspected rule, which does not help the latter: add a rule that lets everything through by hand
+- Limit: a mode changed while a new sandbox starts for the first time (its image is being pulled) may not apply. The Policy tab then shows the mode it has
+- Limit: a proposal for one write, once approved, ends the free reading of its host. Only `network.md` tells agents to include the reads
+
 ## Subscription usage (ADR 0050)
 
 - [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the refresh
