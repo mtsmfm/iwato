@@ -253,7 +253,7 @@ func workerServe(args []string) error {
 }
 
 // deleteInstance returns when Vast.ai has deleted this instance, which it does
-// not do for one whose program ended.
+// not do for one whose program ended, or refuses to: Iwato then deletes it.
 func deleteInstance(id, key string) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	for ; ; time.Sleep(time.Minute) {
@@ -272,5 +272,8 @@ func deleteInstance(id, key string) {
 			return
 		}
 		fmt.Fprintln(os.Stderr, "iwato-init: deleting the instance:", res.Status)
+		if res.StatusCode < 500 && res.StatusCode != http.StatusTooManyRequests {
+			return
+		}
 	}
 }

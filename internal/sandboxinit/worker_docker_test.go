@@ -4,6 +4,7 @@ package sandboxinit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -108,7 +109,7 @@ func TestDockerWorker(t *testing.T) {
 		}
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 	})
-	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+config.Text(), "-e", "CONTAINER_API_KEY=not-for-programs", "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
+	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
 	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
 
 	tunnel := func(o wk.Owner) (*mux.Session, error) {
@@ -229,7 +230,11 @@ func TestDockerWorker(t *testing.T) {
 	if err := errors.Join(wk.Renew(s, time.Hour, 5*time.Second), wk.Renew(s, 0, 5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	must("wait", name)
+	waited, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(waited, "docker", "wait", name).CombinedOutput(); err != nil {
+		t.Fatalf("the container goes on: %v %s", err, out)
+	}
 	if status := must("inspect", "-f", "{{.State.ExitCode}}", name); status != "0" {
 		t.Errorf("ended with %s", status)
 	}
