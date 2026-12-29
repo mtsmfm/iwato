@@ -186,7 +186,7 @@ RUN sh /tmp/package-defaults.sh && rm /tmp/package-defaults.sh
 # Firefox trusts the CA that TLS is inspected with; it does not read the
 # system's bundle. Playwright's reads this file too (etc/browser-ca.sh).
 RUN install -d -m 755 /etc/firefox/policies \
-    && echo '{"policies":{"Certificates":{"Install":["/run/openshell-supervisor-ca/material/ca.crt"]}}}' > /etc/firefox/policies/policies.json \
+    && echo '{"policies":{"Certificates":{"Install":["/run/iwato/mitm-ca.pem","/run/openshell-supervisor-ca/material/ca.crt"]}}}' > /etc/firefox/policies/policies.json \
     && ln -s /etc/iwato/browser-ca.sh /etc/profile.d/iwato-browser-ca.sh \
     && echo '[ -r /etc/iwato/browser-ca.sh ] && . /etc/iwato/browser-ca.sh' >> /etc/bash.bashrc
 # OpenShell's Policy Advisor guide, which its supervisor means to install but
