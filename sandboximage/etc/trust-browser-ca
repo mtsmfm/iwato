@@ -1,0 +1,16 @@
+#!/bin/sh
+# trust-browser-ca CA.pem DIR: puts the CA into the NSS database in DIR, in
+# place of the one before, and keeps what else is there.
+set -eu
+dir=$2
+umask 077
+mkdir -p "$dir"
+exec 9>"$dir/iwato-ca.lock"
+flock -w 5 9
+# -f: a database with a password of the owner's fails instead of asking.
+nss() { certutil "$@" -d "sql:$dir" -f /dev/null; }
+[ -e "$dir/cert9.db" ] || nss -N
+nss -D -n "Iwato sandbox CA" || :
+nss -A -n "Iwato sandbox CA" -t C,, -i "$1"
+cp "$1" "$dir/iwato-ca.pem.new"
+mv -f "$dir/iwato-ca.pem.new" "$dir/iwato-ca.pem"
