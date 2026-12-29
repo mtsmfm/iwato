@@ -30,11 +30,16 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// Serve serves SFTP for dir on r and w until the client closes r.
+// Serve serves SFTP for dir on r and w until the client closes r. When dir is /,
+// relative paths start at the working directory.
 func Serve(dir string, r io.Reader, w io.WriteCloser) error {
 	h := &handler{}
+	options := []sftp.RequestServerOption{sftp.WithRSMaxTxPacket(64 << 10)}
 	if path.Clean(dir) == "/" {
 		h.root = wholeFS{}
+		if start, err := os.Getwd(); err == nil {
+			options = append(options, sftp.WithStartDirectory(start))
+		}
 	} else {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
@@ -43,7 +48,7 @@ func Serve(dir string, r io.Reader, w io.WriteCloser) error {
 		defer root.Close()
 		h.root = root
 	}
-	s := sftp.NewRequestServer(pipe{r, w}, sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}, sftp.WithRSMaxTxPacket(64<<10))
+	s := sftp.NewRequestServer(pipe{r, w}, sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}, options...)
 	defer s.Close()
 	if err := s.Serve(); err != nil && !errors.Is(err, io.EOF) {
 		return err

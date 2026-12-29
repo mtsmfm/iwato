@@ -22,8 +22,9 @@
 //	'V' env: JSON Env; the daemon answers 'R' (or 'e') and closes
 //	'C' run: JSON Run, then the program's input; the daemon answers 'o' as
 //	    the program writes and 'q' at its end, or 'e'
+//	'H' ssh: the daemon answers 'R' (or 'e'); an SSH connection follows
 //
-// The client sends nothing after 'S' or 'D' until 'R' (OpenStream).
+// The client sends nothing after 'S', 'D' or 'H' until 'R' (OpenStream).
 //
 // On an open connection, from Iwato:
 //
@@ -77,10 +78,12 @@ const (
 	CapForward    = "forward"
 	CapEnv        = "env"
 	CapRun        = "run"
+	// CapSSH: 'H'.
+	CapSSH = "ssh"
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapCwd, CapPixels, CapStatus, CapProgram, CapSFTPStream, CapForward, CapEnv, CapRun}
+var Capabilities = []string{CapTerminals, CapCwd, CapPixels, CapStatus, CapProgram, CapSFTPStream, CapForward, CapEnv, CapRun, CapSSH}
 
 // MaxMessage bounds one message's payload.
 const MaxMessage = 1 << 20
@@ -106,6 +109,7 @@ const (
 	KindDial    byte = 'D'
 	KindEnv     byte = 'V'
 	KindRun     byte = 'C'
+	KindSSH     byte = 'H'
 	KindReady   byte = 'R'
 )
 
@@ -192,7 +196,7 @@ type Env struct {
 	Vars map[string]string `json:"vars"`
 }
 
-// OpenStream sends an 'S', 'D' or 'V' request and waits for its answer. After
+// OpenStream sends an 'S', 'D', 'H' or 'V' request and waits for its answer. After
 // it, rw carries the stream's bytes.
 func OpenStream(rw io.ReadWriter, kind byte, v any) error {
 	if err := WriteJSON(rw, kind, v); err != nil {

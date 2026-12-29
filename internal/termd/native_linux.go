@@ -11,8 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -63,7 +61,7 @@ func ServeListener(ctx context.Context, ln *net.UnixListener, o Options) error {
 	defer cancel()
 	d := &daemon{started: time.Now(), terms: map[string]*term{}}
 	d.path, _ = os.Executable()
-	d.native = &native{ctx: ctx, o: o, sftp: make(chan struct{}, maxSFTP), forwards: make(chan struct{}, maxForwards), runs: make(chan struct{}, maxRuns)}
+	d.native = &native{ctx: ctx, o: o, sftp: make(chan struct{}, maxSFTP), forwards: make(chan struct{}, maxForwards), runs: make(chan struct{}, maxRuns), ssh: make(chan struct{}, maxSSH)}
 	d.listen(ctx, ln, o.PeerUID)
 	return nil
 }
@@ -87,6 +85,7 @@ type native struct {
 	ctx                  context.Context
 	o                    Options
 	sftp, forwards, runs chan struct{} // one entry each while it runs
+	ssh                  chan struct{}
 	mu                   sync.Mutex
 	env                  Env
 }
@@ -104,6 +103,8 @@ func (n *native) serve(c *net.UnixConn, r *bufio.Reader, kind byte, p []byte) {
 	switch kind {
 	case KindSFTP:
 		e = n.serveSFTP(c, r)
+	case KindSSH:
+		e = n.serveSSH(c, r)
 	case KindDial:
 		var d Forward
 		if json.Unmarshal(p, &d) != nil {
@@ -191,25 +192,15 @@ func (n *native) serveSFTP(c *net.UnixConn, r *bufio.Reader) *Error {
 
 // forward connects c to a port of the sandbox's loopback.
 func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
-	if port == 0 || slices.Contains(n.o.ReservedPorts, port) {
-		return &Error{ErrRefused, fmt.Sprintf("port %d is reserved", port)}
-	}
 	select {
 	case n.forwards <- struct{}{}:
 		defer func() { <-n.forwards }()
 	default:
 		return &Error{ErrLimit, fmt.Sprintf("at most %d connections", maxForwards)}
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	var up net.Conn
-	var err error
-	for _, host := range []string{"127.0.0.1", "::1"} { // Node's localhost may be only ::1
-		if up, err = dialer.DialContext(n.ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port)))); err == nil {
-			break
-		}
-	}
-	if err != nil {
-		return &Error{ErrRefused, fmt.Sprintf("nothing answers on port %d", port)}
+	up, e := n.dialPort(port)
+	if e != nil {
+		return e
 	}
 	defer up.Close()
 	defer context.AfterFunc(n.ctx, func() { up.Close(); c.Close() })()
@@ -221,10 +212,9 @@ func (n *native) forward(c *net.UnixConn, r *bufio.Reader, port uint16) *Error {
 	go func() {
 		defer close(sent)
 		_, _ = io.Copy(up, r)
-		_ = up.(*net.TCPConn).CloseWrite()
+		_ = up.CloseWrite()
 	}()
-	_, err = io.Copy(c, up)
-	if err != nil {
+	if _, err := io.Copy(c, up); err != nil {
 		return nil
 	}
 	_ = c.CloseWrite()

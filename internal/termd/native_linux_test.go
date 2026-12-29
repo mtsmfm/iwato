@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) == 3 && os.Args[1] == "ssh-connect" {
+		os.Exit(sshConnect(os.Args[2]))
+	}
 	os.Exit(m.Run())
 }
 
