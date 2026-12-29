@@ -1,0 +1,175 @@
+// Package rent rents the machines of workers within the owner's budgets
+// (ADR 0053): what was reserved and spent (Book), and the providers (Source).
+package rent
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"time"
+
+	"iwato/internal/worker"
+)
+
+// Money is in millionths of a US dollar.
+type Money int64
+
+func Dollars(d float64) Money { return Money(math.Ceil(d * 1e6)) }
+
+func (m Money) String() string { return fmt.Sprintf("$%.2f", float64(m)/1e6) }
+
+// For is the cost of a time at m an hour.
+func (m Money) For(d time.Duration) Money {
+	return Money(math.Ceil(float64(m) * d.Hours()))
+}
+
+// Budget is what the owner allows a sandbox.
+type Budget struct {
+	Total   Money         `json:"total"`   // of all its rentals together
+	Workers int           `json:"workers"` // at once
+	Longest time.Duration `json:"longest"` // of one rental
+}
+
+// Rental is a worker of a sandbox, from before the provider is asked until the
+// provider confirms that the machine is gone.
+type Rental struct {
+	ID     string `json:"id"` // tags the machine at the provider
+	Box    string `json:"box"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Offer  Offer  `json:"offer"`
+	// Machine is the provider's id, "" while it is not known whether the
+	// machine was made.
+	Machine string       `json:"machine,omitempty"`
+	Owner   worker.Owner `json:"owner"`
+
+	Since    time.Time `json:"since"`
+	Ends     time.Time `json:"ends"`
+	Reserved Money     `json:"reserved"`
+	// Ending: it is to be returned, whatever its end.
+	Ending bool `json:"ending,omitempty"`
+}
+
+// Book is the budgets and the rentals. Its keeper saves it after each change
+// and before asking a provider for anything that costs money.
+type Book struct {
+	Budgets map[string]Budget `json:"budgets"`
+	Spent   map[string]Money  `json:"spent"` // by the rentals that ended
+	Rentals map[string]Rental `json:"rentals"`
+}
+
+func (b Book) Copy() Book {
+	c := Book{Budgets: map[string]Budget{}, Spent: map[string]Money{}, Rentals: map[string]Rental{}}
+	maps.Copy(c.Budgets, b.Budgets)
+	maps.Copy(c.Spent, b.Spent)
+	maps.Copy(c.Rentals, b.Rentals)
+	return c
+}
+
+// Of are a sandbox's rentals by name.
+func (b Book) Of(box string) []Rental {
+	var out []Rental
+	for _, r := range b.Rentals {
+		if r.Box == box {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(x, y Rental) int { return x.Since.Compare(y.Since) })
+	return out
+}
+
+// Left is what a sandbox may still reserve.
+func (b Book) Left(box string) Money {
+	left := b.Budgets[box].Total - b.Spent[box]
+	for _, r := range b.Of(box) {
+		left -= r.Reserved
+	}
+	return left
+}
+
+var (
+	ErrOverBudget = errors.New("over the budget")
+	ErrTooMany    = errors.New("as many workers as allowed are rented")
+	ErrTooLong    = errors.New("longer than allowed")
+	errUnknown    = errors.New("no such rental")
+)
+
+// Reserve adds r for a time, named, or changes nothing.
+func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
+	budget := b.Budgets[r.Box]
+	of := b.Of(r.Box)
+	switch {
+	case long <= 0 || long > budget.Longest:
+		return r, ErrTooLong
+	case len(of) >= budget.Workers:
+		return r, ErrTooMany
+	case r.Offer.Rate <= 0:
+		return r, errors.New("the offer has no price")
+	}
+	if _, there := b.Rentals[r.ID]; there || r.ID == "" {
+		return r, errors.New("a rental needs an id of its own")
+	}
+	r.Ends, r.Reserved = r.Since.Add(long), r.Offer.Rate.For(long)
+	if r.Reserved > b.Left(r.Box) {
+		return r, ErrOverBudget
+	}
+	for n := 1; ; n++ {
+		r.Name = fmt.Sprintf("worker-%d", n)
+		if !slices.ContainsFunc(of, func(o Rental) bool { return o.Name == r.Name }) {
+			break
+		}
+	}
+	b.Rentals[r.ID] = r
+	return r, nil
+}
+
+// Extend moves a rental's end.
+func (b Book) Extend(id string, ends time.Time) error {
+	r, ok := b.Rentals[id]
+	if !ok || r.Ending {
+		return errUnknown
+	}
+	long := ends.Sub(r.Since)
+	if long > b.Budgets[r.Box].Longest {
+		return ErrTooLong
+	}
+	more := r.Offer.Rate.For(long) - r.Reserved
+	if more <= 0 {
+		return errors.New("not later than its end")
+	}
+	if more > b.Left(r.Box) {
+		return ErrOverBudget
+	}
+	r.Ends, r.Reserved = ends, r.Reserved+more
+	b.Rentals[id] = r
+	return nil
+}
+
+// Update changes what f changes, but not whose it is or what it costs.
+func (b Book) Update(id string, f func(*Rental)) error {
+	r, ok := b.Rentals[id]
+	if !ok {
+		return errUnknown
+	}
+	next := r
+	f(&next)
+	next.ID, next.Box, next.Name, next.Since, next.Ends, next.Reserved = r.ID, r.Box, r.Name, r.Since, r.Ends, r.Reserved
+	b.Rentals[id] = next
+	return nil
+}
+
+// Settle takes away a rental whose machine is confirmed gone, or was never
+// made: only what it cost is spent.
+func (b Book) Settle(id string, gone time.Time, made bool) error {
+	r, ok := b.Rentals[id]
+	if !ok {
+		return errUnknown
+	}
+	if made {
+		b.Spent[r.Box] += r.Offer.Rate.For(max(gone.Sub(r.Since), time.Minute))
+	}
+	delete(b.Rentals, id)
+	return nil
+}

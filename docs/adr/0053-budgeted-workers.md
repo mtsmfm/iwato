@@ -60,7 +60,7 @@ The agent, its conversation, the credentials and the home stay in the sandbox. I
 ### Return
 
 - A worker is returned when the agent says so, when it is idle, at the end of the rental, or when its sandbox is deleted.
-- The machine also ends without Iwato, at the end of the rental or 30 minutes after it last heard from the owner's `iwato-netd` (not `iwato.exe`; the owner can choose the end of the rental only, for a machine that sleeps), in the way its source has: a stop time at the provider that is moved on (RunPod's `stopAt`), a key that can only delete that machine (Vast.ai's per-instance key, never given to the agent's programs), or a shutdown that deletes (EC2). A stopped machine whose disk is still billed is deleted at the next start of Iwato. A source without such a way is not supported.
+- The machine also ends without Iwato. The owner's `iwato-netd` (not `iwato.exe`) renews a **lease** over the tunnel every 30 seconds: 30 minutes, or less when the rental ends sooner. When it is over, Iwato's program on the machine ends it in the way its source has: by exiting, where the provider deletes a machine whose program ended (RunPod's `terminateOnExit`, with `stopAt` in case the program hangs), or with a key that can only delete that machine (Vast.ai's per-instance key, never given to the agent's programs), or by a shutdown that deletes (EC2). A stopped machine whose disk is still billed is deleted at the next start of Iwato. A source without such a way is not supported. For an owner's machine that sleeps, a choice of the end of the rental only can come later.
 - At start Iwato compares its records with the provider's list, by tag, and returns what is left over.
 
 ### Order

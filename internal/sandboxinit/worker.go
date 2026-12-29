@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,13 +21,26 @@ import (
 	"syscall"
 	"time"
 
+	_ "golang.org/x/crypto/x509roots/fallback" // for images without CAs
 	"golang.org/x/sys/unix"
 
+	"iwato/internal/mux"
 	wk "iwato/internal/worker"
 )
 
 // WorkerConfig is the variable with a worker's configuration (worker.Config).
 const WorkerConfig = "IWATO_WORKER"
+
+// workerEnv are the variables the worker's programs get of the container's.
+// The others may be the provider's, with a key for the machine.
+var workerEnv = []string{"PATH", "LANG", "TZ", "LD_LIBRARY_PATH", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "CUDA_HOME"}
+
+// served is what worker leaves to workerServe.
+type served struct {
+	Config wk.Config
+	// Vast.ai's: the key that can delete this instance, and its id.
+	Instance, InstanceKey string
+}
 
 // outsideProbes are asked by a worker's boot: one that answers it must not
 // answer the worker's programs.
@@ -45,10 +60,13 @@ func worker(args []string) error {
 	if os.Getuid() != 0 {
 		return errors.New("worker starts as root")
 	}
-	config := os.Getenv(WorkerConfig)
-	var c wk.Config
-	if err := json.Unmarshal([]byte(config), &c); err != nil || c.Port == 0 {
-		return errors.New(WorkerConfig + " is not a worker's configuration") // it has a key: no details
+	c, err := wk.ParseConfig(os.Getenv(WorkerConfig))
+	if err != nil {
+		return fmt.Errorf("%s: %w", WorkerConfig, err)
+	}
+	left, err := json.Marshal(served{Config: c, Instance: os.Getenv("CONTAINER_ID"), InstanceKey: os.Getenv("CONTAINER_API_KEY")})
+	if err != nil {
+		return err
 	}
 	runtime.LockOSThread() // what it execs has only what this thread keeps
 	self, err := os.Executable()
@@ -78,10 +96,10 @@ func worker(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(config) > 4096 { // what a pipe takes with no reader yet
-		return errors.New(WorkerConfig + " is too long")
+	if len(left) > 4096 { // what a pipe takes with no reader yet
+		return errors.New("the configuration is too long")
 	}
-	if _, err := io.WriteString(configW, config); err != nil {
+	if _, err := configW.Write(left); err != nil {
 		return err
 	}
 	configW.Close()
@@ -98,7 +116,10 @@ func worker(args []string) error {
 	o.outside = reachable(outsideProbes)
 	child := exec.Command(self, o.args("worker-box")...)
 	child.Dir = "/"
-	child.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, WorkerConfig+"=") })
+	child.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return !slices.Contains(workerEnv, name)
+	})
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	child.ExtraFiles = []*os.File{sock, stopR, theirs} // 3, 4 and 5
 	if err := child.Start(); err != nil {
@@ -173,7 +194,7 @@ func workerBox(args []string) error {
 }
 
 // workerServe has the tunnel and the sockets of worker-box's programs. When it
-// ends, so does the container.
+// ends, so does the container: with termd, or once the lease is over.
 func workerServe(args []string) error {
 	stopped, ended := make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(stopped, syscall.SIGTERM, syscall.SIGINT)
@@ -199,7 +220,7 @@ func workerServe(args []string) error {
 		}
 		failed <- err
 	}()
-	var c wk.Config
+	var c served
 	f := os.NewFile(relayFiles+2, "config")
 	err = json.NewDecoder(f).Decode(&c)
 	f.Close()
@@ -212,9 +233,44 @@ func workerServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	lease := wk.NewLeased()
 	go func() {
-		failed <- c.Serve(ln, func(rw io.ReadWriteCloser) { _ = serveBridge(rw, socketPath, 0) })
+		failed <- c.Config.Serve(ln, func(rw io.ReadWriteCloser) {
+			_ = mux.Serve(rw, func(st *mux.Stream) {
+				lease.Handle(st, func(st *mux.Stream) { toDaemon(st, socketPath, 0) })
+			})
+		})
+	}()
+	go func() {
+		<-lease.Over
+		if c.InstanceKey != "" {
+			deleteInstance(c.Instance, c.InstanceKey)
+		}
+		failed <- nil // where the provider deletes a machine whose program ended
 	}()
 	go func() { failed <- supervise(o.child, os.NewFile(relayFiles, "stop"), stopped, ended) }()
 	return <-failed
+}
+
+// deleteInstance returns when Vast.ai has deleted this instance, which it does
+// not do for one whose program ended.
+func deleteInstance(id, key string) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	for ; ; time.Sleep(time.Minute) {
+		q, err := http.NewRequest(http.MethodDelete, "https://console.vast.ai/api/v0/instances/"+url.PathEscape(id)+"/", nil)
+		if err != nil {
+			return
+		}
+		q.Header.Set("Authorization", "Bearer "+key)
+		res, err := client.Do(q)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "iwato-init: deleting the instance:", err)
+			continue
+		}
+		res.Body.Close()
+		if res.StatusCode < 300 {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "iwato-init: deleting the instance:", res.Status)
+	}
 }

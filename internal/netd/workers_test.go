@@ -30,19 +30,19 @@ func TestWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var last atomic.Pointer[io.ReadWriteCloser]
+	lease := worker.NewLeased()
 	// The worker's side: a daemon that echoes instead of speaking SSH.
 	go func() {
 		_ = config.Serve(ln, func(rw io.ReadWriteCloser) {
 			last.Store(&rw)
 			_ = mux.Serve(rw, func(st *mux.Stream) {
-				r := bufio.NewReader(st)
-				switch kind, _, _ := termd.ReadMessage(r); kind {
-				case termd.KindList:
-					_ = termd.WriteJSON(st, termd.KindListed, termd.List{})
-				case termd.KindSSH:
-					_ = termd.WriteMessage(st, termd.KindReady, nil)
-					_, _ = io.Copy(st, r)
-				}
+				lease.Handle(st, func(st *mux.Stream) {
+					r := bufio.NewReader(st)
+					if kind, _, _ := termd.ReadMessage(r); kind == termd.KindSSH {
+						_ = termd.WriteMessage(st, termd.KindReady, nil)
+						_, _ = io.Copy(st, r)
+					}
+				})
 				_ = st.CloseWrite()
 			})
 		})
@@ -56,7 +56,7 @@ func TestWorkers(t *testing.T) {
 		}
 		return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
 	}
-	box := Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("a.example"), Workers: []WorkerState{{Name: "worker-1", Address: public, Owner: owner}}}
+	box := Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("a.example"), Workers: []WorkerState{{Name: "worker-1", Address: public, Owner: owner, Ends: time.Now().Add(time.Hour)}}}
 	s.Set(box)
 	s.Set(Sandbox{ID: "other", Secret: "sesame", Policy: snapshot("*.iwato.internal")})
 	t.Cleanup(func() { s.Remove("box"); s.Remove("other") })
@@ -107,6 +107,23 @@ func TestWorkers(t *testing.T) {
 	_, _ = c.Write([]byte("ok"))
 	if _, err := io.ReadFull(c, b); err != nil {
 		t.Fatalf("after a policy change: %v", err)
+	}
+	// An end that has come ends the worker, also over a tunnel opened later.
+	box.Workers = []WorkerState{{Name: "worker-1", Address: public, Owner: owner, Ends: time.Now()}}
+	s.Set(box)
+	select {
+	case <-lease.Over:
+		t.Error("over before it was told")
+	default:
+	}
+	(*last.Load()).Close()
+	select {
+	case <-lease.Over:
+	case <-time.After(10 * time.Second):
+		t.Error("the worker goes on after its rental")
+	}
+	if c, err = to("box", "worker-1.iwato.internal", 22); err != nil {
+		t.Fatal(err)
 	}
 	box.Workers = nil
 	s.Set(box)

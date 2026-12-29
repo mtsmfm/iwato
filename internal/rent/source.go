@@ -1,0 +1,184 @@
+package rent
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Need is what the work needs; zero values ask for nothing.
+type Need struct {
+	CPUs      int    `json:"cpus,omitempty"`
+	MemoryGiB int    `json:"memory_gib,omitempty"`
+	DiskGiB   int    `json:"disk_gib,omitempty"`
+	GPUs      int    `json:"gpus,omitempty"`
+	GPUMemory int    `json:"gpu_memory_gib,omitempty"` // of each
+	GPUModel  string `json:"gpu_model,omitempty"`      // a part of its name
+	// Interruptible: the machine may be taken away at any time.
+	Interruptible bool `json:"interruptible,omitempty"`
+}
+
+// Offer is a machine that can be rented.
+type Offer struct {
+	ID            string `json:"id"`   // the source's
+	Rate          Money  `json:"rate"` // the highest price of an hour, disk included
+	CPUs          int    `json:"cpus"`
+	MemoryGiB     int    `json:"memory_gib"`
+	DiskGiB       int    `json:"disk_gib"`
+	GPUs          int    `json:"gpus,omitempty"`
+	GPUMemory     int    `json:"gpu_memory_gib,omitempty"`
+	GPUModel      string `json:"gpu_model,omitempty"`
+	Interruptible bool   `json:"interruptible,omitempty"`
+	Bid           Money  `json:"bid,omitempty"`
+}
+
+// Order is what Rent asks for.
+type Order struct {
+	Tag   string // the rental's id
+	Offer Offer
+	Image string
+	Args  []string // to the image's entrypoint
+	Env   map[string]string
+	Port  uint16    // the TCP port to publish
+	Lease time.Time // when the machine ends unless Keep moves it on, where the source can
+}
+
+type State string
+
+const (
+	Preparing State = "preparing"
+	Running   State = "running"
+	Stopped   State = "stopped" // no longer runs, but may still cost
+)
+
+// Machine is one at the provider.
+type Machine struct {
+	ID, Tag string
+	State   State
+	Address netip.AddrPort // of the published port, once known
+	Rate    Money          // what it costs an hour, 0 when not told
+}
+
+// Source is a provider with the owner's account.
+type Source interface {
+	// Offers fit the need, the cheapest first.
+	Offers(context.Context, Need) ([]Offer, error)
+	// Rent makes a machine. After an error that is not Refused it may exist.
+	Rent(context.Context, Order) (id string, err error)
+	// List has every machine whose tag starts with the prefix.
+	List(ctx context.Context, prefix string) ([]Machine, error)
+	// Keep moves on the time at which the machine ends by itself.
+	Keep(ctx context.Context, id string, until time.Time) error
+	// End deletes the machine; one that is gone is no error.
+	End(ctx context.Context, id string) error
+}
+
+// Refused is a provider's no: nothing was made.
+type Refused struct {
+	Status int
+	Text   string
+}
+
+func (e *Refused) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Text) }
+
+func gone(err error) bool {
+	var r *Refused
+	return errors.As(err, &r) && (r.Status == http.StatusNotFound || r.Status == http.StatusGone)
+}
+
+// api is a provider's JSON API.
+type api struct {
+	base string
+	key  string
+	http *http.Client
+}
+
+const apiWait = 40 * time.Second
+
+func (a api) do(ctx context.Context, method, path string, query url.Values, header http.Header, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, apiWait)
+	defer cancel()
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	q, err := http.NewRequestWithContext(ctx, method, a.base+path, body)
+	if err != nil {
+		return err
+	}
+	for k, v := range header {
+		q.Header[k] = v
+	}
+	q.Header.Set("Authorization", "Bearer "+a.key)
+	if in != nil {
+		q.Header.Set("Content-Type", "application/json")
+	}
+	client := *cmp.Or(a.http, http.DefaultClient)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(q)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	switch {
+	case res.StatusCode >= 500:
+		return fmt.Errorf("HTTP %d", res.StatusCode)
+	case res.StatusCode >= 300:
+		return &Refused{res.StatusCode, says(b)}
+	case err != nil:
+		return err
+	case out == nil:
+		return nil
+	}
+	return json.Unmarshal(b, out)
+}
+
+// says is the text of a provider's error, for the owner.
+func says(b []byte) string {
+	var e struct{ Detail, Msg, Error, Title string }
+	_ = json.Unmarshal(b, &e)
+	text := []rune(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, cmp.Or(e.Detail, e.Msg, e.Error, e.Title, "no reason given")))
+	return string(text[:min(len(text), 300)])
+}
+
+func cheapest(offers []Offer) []Offer {
+	slices.SortStableFunc(offers, func(a, b Offer) int { return cmp.Compare(a.Rate, b.Rate) })
+	return offers
+}
+
+// isModel compares GPU names as people write them: "rtx4090", "RTX 4090".
+func isModel(name, asked string) bool {
+	plain := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return unicode.ToLower(r)
+			}
+			return -1
+		}, s)
+	}
+	return strings.Contains(plain(name), plain(asked))
+}

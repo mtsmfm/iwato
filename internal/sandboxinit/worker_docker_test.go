@@ -4,7 +4,7 @@ package sandboxinit
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -100,10 +100,6 @@ func TestDockerWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
 	name := fmt.Sprintf("iwato-worker-test-%d", os.Getpid())
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -112,7 +108,7 @@ func TestDockerWorker(t *testing.T) {
 		}
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 	})
-	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+string(b), "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
+	must("run", "-d", "--name", name, "-e", WorkerConfig+"="+config.Text(), "-e", "CONTAINER_API_KEY=not-for-programs", "-v", dir+":/w:ro", "--entrypoint", "/w/iwato-init", image, "worker", "-uid", "10001", "-gid", "10001")
 	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
 
 	tunnel := func(o wk.Owner) (*mux.Session, error) {
@@ -128,7 +124,7 @@ func TestDockerWorker(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		st, err := s.Open()
+		st, err := wk.Daemon(s)
 		if err != nil {
 			return err
 		}
@@ -171,7 +167,7 @@ func TestDockerWorker(t *testing.T) {
 		t.Errorf("the programs run as: %s", got)
 	}
 	// Neither the tunnel's key nor Iwato's program is in their reach.
-	if got := run(nil, "env; cat /proc/1/environ /proc/1/mem; ls /proc/1/fd; kill -9 1; kill -9 $(ps -eo pid= 2>/dev/null)"); strings.Contains(got, WorkerConfig) || strings.Contains(got, `"key"`) {
+	if got := run(nil, "env; cat /proc/1/environ /proc/1/mem; ls /proc/1/fd; kill -9 1; kill -9 $(ps -eo pid= 2>/dev/null)"); strings.Contains(got, WorkerConfig) || strings.Contains(got, "not-for-programs") {
 		t.Errorf("the configuration can be read: %s", got)
 	}
 	other, _, err := wk.Pair(7000)
@@ -179,7 +175,7 @@ func TestDockerWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s, err := tunnel(wk.Owner{Key: other.Key, Worker: owner.Worker}); err == nil {
-		if st, err := s.Open(); err == nil && termd.OpenStream(st, termd.KindSSH, nil) == nil {
+		if st, err := wk.Daemon(s); err == nil && termd.OpenStream(st, termd.KindSSH, nil) == nil {
 			t.Error("a stranger got in")
 		}
 		s.Close()
@@ -224,9 +220,18 @@ func TestDockerWorker(t *testing.T) {
 		t.Errorf("the check finds no leak where there is one: reached %v, received %d\n%s", reached, received, out)
 	}
 
-	must("stop", "-t", "15", name)
+	// A lease that is over ends the container.
+	s, err := tunnel(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := errors.Join(wk.Renew(s, time.Hour, 5*time.Second), wk.Renew(s, 0, 5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	must("wait", name)
 	if status := must("inspect", "-f", "{{.State.ExitCode}}", name); status != "0" {
-		t.Errorf("stopped with %s", status)
+		t.Errorf("ended with %s", status)
 	}
 }
 

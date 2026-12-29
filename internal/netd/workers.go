@@ -4,7 +4,6 @@ package netd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -25,8 +24,8 @@ import (
 const workerDomain = ".iwato.internal"
 
 const (
-	// The tunnels stay open and are asked every workerCheck, whether used or
-	// not: a worker that hears nothing from the owner's side ends itself.
+	// The tunnels stay open and renew the lease every workerCheck, whether
+	// used or not: a worker that hears nothing ends itself.
 	workerCheck = 30 * time.Second
 	workerWait  = 20 * time.Second // for an answer
 	workerRetry = 30 * time.Second // at most, between two tries
@@ -37,6 +36,7 @@ type WorkerState struct {
 	Name    string         `json:"name"`
 	Address netip.AddrPort `json:"address"`
 	Owner   worker.Owner   `json:"owner"`
+	Ends    time.Time      `json:"ends"` // of the rental
 }
 
 func (w WorkerState) same(o WorkerState) bool {
@@ -45,10 +45,10 @@ func (w WorkerState) same(o WorkerState) bool {
 
 // tunnel keeps the connection to one worker.
 type tunnel struct {
-	WorkerState
-	dial func(context.Context, netip.AddrPort) (net.Conn, error)
-	ctx  context.Context
-	end  context.CancelFunc
+	WorkerState // Ends under mu
+	dial        func(context.Context, netip.AddrPort) (net.Conn, error)
+	ctx         context.Context
+	end         context.CancelFunc
 
 	mu      sync.Mutex
 	session *mux.Session  // nil: not connected
@@ -96,7 +96,7 @@ func (t *tunnel) keep() {
 	}
 }
 
-// connect returns once the worker's daemon answers over the tunnel.
+// connect returns once the worker answers over the tunnel.
 func (t *tunnel) connect() (*mux.Session, error) {
 	c, err := t.dial(t.ctx, t.Address)
 	if err != nil {
@@ -106,7 +106,7 @@ func (t *tunnel) connect() (*mux.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := alive(s); err != nil {
+	if err := t.renew(s); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -124,28 +124,18 @@ func (t *tunnel) watch(s *mux.Session) {
 		case <-s.Done():
 			return
 		case <-tick.C:
-			if alive(s) != nil {
+			if t.renew(s) != nil {
 				return
 			}
 		}
 	}
 }
 
-func alive(s *mux.Session) error {
-	st, err := s.Open()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	_ = st.SetReadDeadline(time.Now().Add(workerWait))
-	if err := termd.WriteMessage(st, termd.KindList, nil); err != nil {
-		return err
-	}
-	kind, _, err := termd.ReadMessage(st)
-	if err == nil && kind != termd.KindListed {
-		err = errors.New("the worker does not answer as one")
-	}
-	return err
+func (t *tunnel) renew(s *mux.Session) error {
+	t.mu.Lock()
+	left := time.Until(t.Ends)
+	t.mu.Unlock()
+	return worker.Renew(s, left, workerWait)
 }
 
 // ssh opens an SSH connection, waiting for the tunnel if need be.
@@ -155,7 +145,7 @@ func (t *tunnel) ssh(ctx context.Context) (*mux.Stream, error) {
 		s, changed := t.session, t.changed
 		t.mu.Unlock()
 		if s != nil {
-			st, err := s.Open()
+			st, err := worker.Daemon(s)
 			if err != nil {
 				return nil, fmt.Errorf("the connection to %s was lost: %w", t.Name, err)
 			}
@@ -199,6 +189,9 @@ func (s *Server) setWorkers(b *box, ws []WorkerState) {
 	for _, w := range ws {
 		if t := b.workers[w.Name]; t != nil && t.same(w) {
 			next[w.Name] = t
+			t.mu.Lock()
+			t.Ends = w.Ends
+			t.mu.Unlock()
 		} else {
 			next[w.Name] = newTunnel(w, s.dialWorker)
 		}

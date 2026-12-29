@@ -1,7 +1,8 @@
 // Package worker is the tunnel between the owner's iwato-netd and a rented
 // worker (ADR 0053): TLS 1.3 on the worker's public port, each side known by a
-// key made for the rental, and internal/mux in it. A stream carries a request
-// to the worker's daemon (internal/termd), an SSH connection above all.
+// key made for the rental, and internal/mux in it. A stream's first byte says what
+// it is: a request to the worker's daemon (internal/termd), an SSH connection
+// above all, or the lease, how long the machine may go on.
 package worker
 
 import (
@@ -10,6 +11,8 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -31,6 +34,22 @@ type Config struct {
 type Owner struct {
 	Key    ed25519.PrivateKey `json:"key"`
 	Worker ed25519.PublicKey  `json:"worker"`
+}
+
+// Text is the config as a variable's value that any provider's API takes.
+func (c Config) Text() string {
+	b, _ := json.Marshal(c)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// ParseConfig reads Text. Its errors tell nothing of the key.
+func ParseConfig(s string) (Config, error) {
+	var c Config
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || json.Unmarshal(b, &c) != nil || c.Port == 0 || len(c.Key) != ed25519.PrivateKeySize || len(c.Owner) != ed25519.PublicKeySize {
+		return c, errors.New("not a worker's configuration")
+	}
+	return c, nil
 }
 
 // Pair makes the keys of a rental.

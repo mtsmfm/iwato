@@ -120,7 +120,8 @@ func TestDaemon(t *testing.T) {
 	if seen := g.seen.String(); g.gone[0] < strings.LastIndex(seen, "state=idle") || !strings.Contains(seen, "IN-6") {
 		t.Fatalf("gone at %d in %q", g.gone[0], seen)
 	}
-	g.send(KindInput, []byte("sh -c '"+report+" working; echo Z-$((5+5)); sleep 20'\n"))
+	// exec: a stop that arrives while sh is in vfork does not stop it.
+	g.send(KindInput, []byte("sh -c '"+report+" working; echo Z-$((5+5)); exec sleep 20'\n"))
 	g.waitFor(t, "Z-10")
 	g.send(KindInput, []byte("\x1a"))
 	g.waitUntil(t, "the job's stop", func(string) bool { return len(g.gone) == 2 })
