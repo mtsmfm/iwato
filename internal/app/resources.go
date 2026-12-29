@@ -14,11 +14,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"iwato/internal/sandboxinit"
 )
 
 // The sandboxes' CPU, memory, GPU and home size (docs/adr/0020). Iwato reads
-// them with an engine exec into the sandbox's
-// container as root. Only while a page asks (GET /api/resources).
+// them as the sandbox's user. Only while a page asks (GET /api/resources).
 const (
 	resourceFocusEvery = 4 * time.Second  // the sandbox the page shows
 	resourceOtherEvery = 14 * time.Second // the others (the sidebar)
@@ -61,7 +62,7 @@ type GPUUsage struct {
 
 // statsScript prints the sections parseStats reads. $1 = gpu adds
 // nvidia-smi's. timeout keeps a stuck nvidia-smi from outliving the exec.
-const statsScript = `cd /sys/fs/cgroup || exit 1
+const statsScript = `cd ` + sandboxinit.BoxGroup + ` || exit 1
 for f in cpu.stat cpu.max memory.current memory.max; do echo "== $f"; cat "$f" 2>/dev/null; done
 echo "== memory.stat"; grep -E '^(anon|file|inactive_file) ' memory.stat 2>/dev/null
 echo "== meminfo"; grep '^MemTotal:' /proc/meminfo

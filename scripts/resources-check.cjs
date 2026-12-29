@@ -76,6 +76,25 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await panel.evaluate((p) => p.scrollWidth <= p.clientWidth + 1), 'the tab does not scroll sideways');
     await shot('tab.png');
 
+    // The limits change while the sandbox runs, and not below the memory in use.
+    const cpus = panel.getByLabel('CPU の上限'), memory = panel.getByLabel('メモリの上限');
+    const change = panel.getByRole('button', { name: '上限を変更' });
+    check(await cpus.inputValue() === '16' && await memory.inputValue() === '32' && await change.isDisabled(), 'the limits show, none for a sandbox without one');
+    await cpus.press('Home');
+    await cpus.press('ArrowRight');
+    check(await panel.locator('.limit-value').first().innerText() === '2 / 16 コア', 'the slider sets 2 cores');
+    await change.click();
+    await panel.getByText('変更しました。').waitFor();
+    await panel.getByText('上限 2 コア').waitFor({ timeout: 15000 });
+    check(await card.locator('.badge[data-state=running]').isVisible() && await change.isDisabled(), 'the limit applies without a restart');
+    await memory.press('Home');
+    await change.click();
+    await panel.getByText(/変更できませんでした: 今 \d+\.\d GB 使っている/).waitFor();
+    check(await memory.inputValue() === '1' && await change.isEnabled(), 'less memory than it uses is refused');
+    await memory.press('End');
+    check(await panel.evaluate((p) => p.scrollWidth <= p.clientWidth + 1), 'the limits do not scroll sideways');
+    await shot('limits.png');
+
     await openList();
     await nav('experiment').click();
     await card.locator('.res-row .res-gpu').waitFor({ timeout: 15000 });

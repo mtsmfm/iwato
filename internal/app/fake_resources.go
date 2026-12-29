@@ -25,6 +25,18 @@ func (d *Fake) running(name string) bool {
 	return d.started[name]
 }
 
+func fakeMemory(sb Sandbox) uint64 {
+	t := float64(time.Now().UnixMilli()) / 1000
+	return uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+float64(len(sb.Name)))))
+}
+
+func (d *Fake) SetLimits(_ context.Context, sb Sandbox, _, memoryGiB int) error {
+	if used := fakeMemory(sb); d.running(sb.Name) && memoryGiB > 0 && used > uint64(memoryGiB)<<30 {
+		return errMemoryInUse(used)
+	}
+	return nil
+}
+
 func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {
 	if !d.running(sb.Name) {
 		return "", errors.New("not running")
@@ -38,7 +50,7 @@ func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {
 		cores = sb.CPUs
 	}
 	load := (3.2*t + 1.6*math.Sin(t/7+seed)*7) * float64(cores) / 8
-	used := uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+seed)))
+	used := fakeMemory(sb)
 	var b strings.Builder
 	fmt.Fprintf(&b, "== cpu.stat\nusage_usec %d\nuser_usec 1\n== cpu.max\n%d 100000\n", uint64(load*1e6), cores*100000)
 	limit := uint64(8 << 30)

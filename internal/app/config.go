@@ -92,11 +92,9 @@ type Sandbox struct {
 	// GPU passes the machine's GPU through (--gpus all). It applies when the
 	// sandbox is created.
 	GPU bool `json:"gpu,omitempty"`
-	// CPUs caps the CPU time at this many CPUs (--cpus); 0 is no limit. It
-	// applies like the GPU.
+	// CPUs caps the CPU time at this many CPUs; 0 is no limit (limits.go).
 	CPUs int `json:"cpus,omitempty"`
-	// MemoryGiB caps the memory at this many GiB (--memory); 0 is no limit.
-	// It applies like the GPU.
+	// MemoryGiB caps the memory at this many GiB; 0 is no limit.
 	MemoryGiB int `json:"memoryGiB,omitempty"`
 	// ProvidersChangedAt is when a provider was attached or detached
 	// while the sandbox ran: its processes from before (the main

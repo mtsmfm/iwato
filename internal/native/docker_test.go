@@ -3,7 +3,10 @@
 package native
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -16,6 +19,7 @@ import (
 	"iwato/internal/netd"
 	"iwato/internal/policy"
 	"iwato/internal/sandboxinit"
+	"iwato/internal/termd"
 )
 
 // TestDocker runs netd and a sandbox on a Docker engine as Iwato will. It runs
@@ -95,11 +99,11 @@ func TestDocker(t *testing.T) {
 	set(r)
 
 	must("volume", "create", home)
-	box := Box{Name: "a", Image: image, UID: 10001, Home: "/home/dev", Volumes: []Volume{{home, "/home/dev"}}, Env: map[string]string{"IWATO_TEST": "x"}, CPUs: 1, MemoryGiB: 1}
+	box := Box{Name: "a", Image: image, UID: 10001, Home: "/home/dev", Volumes: []Volume{{home, "/home/dev"}}, Env: map[string]string{"IWATO_TEST": "x"}}
 	if err := r.CreateBox(t.Context(), box); err != nil {
 		t.Fatal(err)
 	}
-	config := sandboxinit.Config{Sandbox: "box-id", Secret: "sesame", CA: ca}
+	config := sandboxinit.Config{Sandbox: "box-id", Secret: "sesame", CA: ca, CPUs: 1, MemoryGiB: 1}
 	get := func(when string) {
 		t.Helper()
 		got := ""
@@ -118,6 +122,7 @@ func TestDocker(t *testing.T) {
 		}
 		get(when)
 		streams(t, r, "a")
+		limits(t, r, "a")
 		if s, err := r.Box(t.Context(), "a"); err != nil || !s.Running || s.ImageID == "" {
 			t.Error(s, err)
 		}
@@ -174,5 +179,83 @@ func TestDocker(t *testing.T) {
 		if left := must(append(kind, "--quiet", "--filter", "label="+ownerLabel+"="+o.Owner)...); left != "" {
 			t.Error("left:", kind[0], left)
 		}
+	}
+}
+
+// limits starts with 1 CPU and 1 GiB.
+func limits(t *testing.T, r *Runtime, name string) {
+	t.Helper()
+	run := func(script string) string {
+		t.Helper()
+		p, err := r.RunIn(t.Context(), name, termd.Run{Cmd: []string{"/bin/sh", "-c", script}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		out, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	const show = "cd " + sandboxinit.BoxGroup + "; cat cpu.max memory.max; "
+	if got := run(show + "cat /proc/self/cgroup"); got != "100000 100000\n1073741824\n0::/box\n" {
+		t.Errorf("at the start: %q", got)
+	}
+	for script, want := range map[string]string{
+		// Neither its limits nor its group.
+		"cd /sys/fs/cgroup; for f in box/cpu.max box/memory.max box/cgroup.procs init/cgroup.procs cgroup.procs; do (echo 0 >$f) 2>/dev/null && echo $f; done; mkdir box/x 2>/dev/null; echo end": "end\n",
+		"grep -E '^Cap' /proc/self/status | tr -d '0\\t\\n'":                           "CapInh:CapPrm:CapEff:CapBnd:CapAmb:",
+		"grep -E '^Cap(Eff|Bnd)' /proc/1/status | tr -d '0\\t\\n'; cat /proc/1/cgroup": "CapEff:CapBnd:0::/init\n",
+		// The largest program ends, and only it.
+		`awk 'BEGIN { s = "x"; while (1) s = s s }' 2>/dev/null; echo $?; grep '^oom_kill ' /sys/fs/cgroup/init/memory.events`: "137\noom_kill 0\n",
+	} {
+		if got := run(script); got != want {
+			t.Errorf("%s: %q", script, got)
+		}
+	}
+	// Two busy programs for 2 seconds, in CPU seconds.
+	busy := func() float64 {
+		t.Helper()
+		const usage = "sed -n 's/^usage_usec //p' " + sandboxinit.BoxGroup + "/cpu.stat; "
+		var from, to float64
+		out := run(usage + "for i in 1 2; do timeout 2 sh -c 'while :; do :; done' & done; wait; " + usage)
+		if _, err := fmt.Sscan(out, &from, &to); err != nil {
+			t.Fatalf("%q: %v", out, err)
+		}
+		return (to - from) / 1e6
+	}
+	if got := busy(); got > 2.5 {
+		t.Errorf("%.1f CPU seconds in 2 with 1 CPU", got)
+	}
+
+	if err := r.SetLimits(t.Context(), name, 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	const changed = "max 100000\n2147483648\n"
+	if got := run(show); got != changed {
+		t.Errorf("changed: %q", got)
+	}
+	if got := busy(); got < 2.6 {
+		t.Errorf("%.1f CPU seconds in 2 without a limit", got)
+	}
+
+	// 1.5 GB in use.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p, err := r.RunIn(ctx, name, termd.Run{Cmd: []string{"/bin/sh", "-c", `dd if=/dev/zero of=/dev/shm/x bs=1M count=1000 2>/dev/null
+		awk 'BEGIN { s = "x"; for (i = 0; i < 29; i++) s = s s; print "ready"; fflush(); system("sleep 60") }'`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(p, make([]byte, len("ready"))); err != nil {
+		t.Fatal(err)
+	}
+	var inUse *MemoryInUseError
+	if err := r.SetLimits(t.Context(), name, 1, 1); !errors.As(err, &inUse) || inUse.Used < 1<<30 {
+		t.Errorf("less than it uses: %v", err)
+	}
+	if got := run(show); got != changed {
+		t.Errorf("refused, it changed: %q", got)
 	}
 }

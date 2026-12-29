@@ -87,7 +87,7 @@ Chromium 160 (Playwright 1.66's `chromium-1259` and `chromium_headless_shell-125
 
 ### /dev/shm
 
-WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Selkies' docs recommend `--shm-size=2g`). Any sandbox can run the desktop, so **every** sandbox gets `--shm-size 1g` (`internal/native/box.go`); `--gpus all` is added only for a GPU request. `--shm-size` only caps the `/dev/shm` tmpfs (`size=`); it allocates nothing, and only written pages use memory (Docker's meaning; counted within `--memory` if set). WSLc accepts it at container create (`container create` in WSL's `ArgumentDefinitions.h`). `iwato-desktop run` warns below 512 MB.
+WSLc's default, like Docker's, is 64 MB, which crashes Chromium and Firefox (Selkies' docs recommend `--shm-size=2g`). Any sandbox can run the desktop, so **every** sandbox gets `--shm-size 1g` (`internal/native/box.go`); `--gpus all` is added only for a GPU request. `--shm-size` only caps the `/dev/shm` tmpfs (`size=`); it allocates nothing, and only written pages use memory (Docker's meaning; counted within the sandbox's memory limit). WSLc accepts it at container create (`container create` in WSL's `ArgumentDefinitions.h`). `iwato-desktop run` warns below 512 MB.
 
 ### Commands
 

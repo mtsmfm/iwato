@@ -220,14 +220,6 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     const gpu = recreate.getByLabel('GPU を使う');
     check(await gpu.isVisible() && !(await gpu.isChecked()), 'the recreate dialog offers the GPU, preset to the sandbox\'s');
     await gpu.check();
-    const cpus = recreate.getByLabel('CPU の上限');
-    const cpusShown = () => recreate.locator('.limit-value').first().innerText();
-    check(await cpus.isVisible() && await cpus.inputValue() === '16' && await cpusShown() === '制限なし', 'the recreate dialog offers the CPU limit, none for a sandbox without one');
-    await cpus.press('Home');
-    await cpus.press('ArrowRight');
-    check(await cpusShown() === '2 / 16 コア', 'the slider sets 2 cores (' + await cpusShown() + ')');
-    const memory = recreate.getByLabel('メモリの上限');
-    check(await memory.isVisible() && await memory.inputValue() === '32' && await recreate.locator('.limit-value').nth(1).innerText() === '制限なし', 'the recreate dialog offers the memory limit, none for a sandbox without one');
     check(await noSideScroll(recreate), 'the recreate dialog does not scroll sideways');
     await shot('recreate-pull.png');
     await recreate.getByLabel('確認のためサンドボックス名を入力').fill('dev');
@@ -236,10 +228,6 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
     check(await recreate.isHidden(), 'the recreate finished after the pull');
     await card.locator('.res-row .res-gpu').waitFor({ timeout: 15000 });
-    const cpuLimit = () => page.evaluate(async () => (await (await fetch('/api/resources?focus=dev')).json()).sandboxes.dev?.cpuLimit);
-    let limit;
-    for (let i = 0; i < 20 && (limit = await cpuLimit()) !== 2; i++) await page.waitForTimeout(500);
-    check(limit === 2, 'the recreated sandbox runs with the CPU limit (' + limit + ')');
     check(await recreateBadge.isHidden() && await page.locator('#sandbox-nav .recreate-mark:not([hidden])').count() === 0, 'the recreated sandbox is not marked');
 
     // The language (web/i18n.js): English at once, remembered, then automatic (ja-JP here).

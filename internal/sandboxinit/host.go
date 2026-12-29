@@ -22,4 +22,17 @@ type Config struct {
 	Sandbox string `json:"sandbox"` // its id
 	Secret  string `json:"secret"`  // tells netd that it is this sandbox
 	CA      string `json:"ca"`      // the certificate netd's TLS inspection signs with, in PEM
+	// The limits of the sandbox's programs together; 0 is none.
+	CPUs      int `json:"cpus,omitempty"`
+	MemoryGiB int `json:"memory_gib,omitempty"`
+}
+
+// BoxGroup is the cgroup of the sandbox's programs, in its container.
+const BoxGroup = "/sys/fs/cgroup/box"
+
+// LimitsAnswer is what iwato-init limits prints.
+type LimitsAnswer struct {
+	// InUse is the memory in use, in bytes, when the limit is below it: then
+	// nothing changed.
+	InUse uint64 `json:"in_use,omitempty"`
 }

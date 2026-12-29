@@ -114,7 +114,7 @@ func TestDocker(t *testing.T) {
 	w.Close()
 
 	netd1 := startNetd(prefix + "-1")
-	box := container(prefix+"-box", "--network", "none", "--cap-add", "NET_ADMIN", "--user", "0:0", "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
+	box := container(prefix+"-box", "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--user", "0:0", "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
 		"-v", prefix+"-channel:"+netproto.Dir+":ro", "-v", filepath.Join(bin, "iwato-init")+":/iwato-init:ro", "--entrypoint", "/iwato-init", image, "boot", "-uid", "10001", "-gid", "10001")
 	if out, err := docker(archive.Bytes(), "cp", "-", box+":/"); err != nil {
 		t.Fatalf("%v %s", err, out)

@@ -590,7 +590,7 @@ type sandboxOp struct {
 }
 
 // opBusy is the answer to an operation while another one runs.
-var opBusy = map[string]string{"start": "起動処理が進行中です", "stop": "停止処理が進行中です", "delete": "削除処理が進行中です", "recreate": "作り直しの処理が進行中です", "restart": "ターミナルを再起動しています"}
+var opBusy = map[string]string{"start": "起動処理が進行中です", "stop": "停止処理が進行中です", "delete": "削除処理が進行中です", "recreate": "作り直しの処理が進行中です", "restart": "ターミナルを再起動しています", "limits": "CPU とメモリの上限を変更しています"}
 
 // opStuck is the answer when a start in progress would not stop.
 const opStuck = "起動処理を止められませんでした"
@@ -649,7 +649,9 @@ func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, busy string)
 			s.ops[name] = op
 			s.mu.Unlock()
 			// A check armed before this operation does not apply after it.
-			s.autoStop.cancel(name)
+			if kind != "limits" {
+				s.autoStop.cancel(name)
+			}
 			return op, nil, ""
 		}
 		if kind == "start" && cur.kind == "start" {
@@ -658,7 +660,7 @@ func (s *Server) beginOp(name, kind string) (op, joined *sandboxOp, busy string)
 			return nil, cur, ""
 		}
 		s.mu.Unlock()
-		if kind == "start" || kind == "restart" || cur.kind != "start" {
+		if kind == "start" || kind == "restart" || kind == "limits" || cur.kind != "start" {
 			return nil, nil, opBusy[cur.kind]
 		}
 		cur.cancel()
@@ -679,8 +681,8 @@ func (s *Server) endOp(name string, op *sandboxOp, err error) {
 		delete(s.ops, name)
 	}
 	s.mu.Unlock()
-	// A terminal restart leaves the sandbox's files and ports as they are.
-	if op.kind != "restart" {
+	// These leave the sandbox's files and ports as they are.
+	if op.kind != "restart" && op.kind != "limits" {
 		s.filesChanged(name)
 		s.ingress.kick()
 	}

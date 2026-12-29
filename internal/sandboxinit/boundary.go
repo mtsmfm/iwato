@@ -37,6 +37,54 @@ func DropTo(uid, gid int) error {
 	return noNewPrivs()
 }
 
+// dropBounding takes the capabilities from what this thread execs, root's
+// programs included.
+func dropBounding(caps ...uintptr) error {
+	for _, c := range caps {
+		if err := unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0); err != nil {
+			return fmt.Errorf("capability %d: %w", c, err)
+		}
+	}
+	return nil
+}
+
+func dropAllBounding() error {
+	var caps []uintptr
+	for c := uintptr(0); ; c++ {
+		if _, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, c, 0, 0, 0); err != nil { // past the kernel's last
+			return dropBounding(caps...)
+		}
+		caps = append(caps, c)
+	}
+}
+
+// dropAdmin gives up CAP_SYS_ADMIN, which only makeGroups needs.
+func dropAdmin() error {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &caps[0]); err != nil {
+		return fmt.Errorf("capget: %w", err)
+	}
+	const admin = 1 << unix.CAP_SYS_ADMIN
+	caps[0].Effective &^= admin
+	caps[0].Permitted &^= admin
+	caps[0].Inheritable &^= admin
+	return errors.Join(dropBounding(unix.CAP_SYS_ADMIN), unix.Capset(&hdr, &caps[0]))
+}
+
+// checkBounding makes sure that nothing this process execs can have a
+// capability.
+func checkBounding() error {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(b), "\nCapBnd:\t0000000000000000\n") {
+		return errors.New("the boundary is not in place: capabilities are left")
+	}
+	return nil
+}
+
 func noNewPrivs() error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("no_new_privs: %w", err)

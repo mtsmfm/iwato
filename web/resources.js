@@ -223,7 +223,7 @@
 
     // The Resources tab.
     class Panel {
-      constructor(sandbox, store) {
+      constructor(sandbox, store, limits) {
         this.sandbox = sandbox;
         this.store = store;
         this.root = element('section', 'side-panel res-panel');
@@ -233,7 +233,7 @@
         this.body = element('div', 'res-detail');
         this.status = element('p', 'panel-meta');
         this.status.setAttribute('role', 'status');
-        this.root.append(panelHeader({ key: 'res.title' }, this.closeButton), this.status, this.body);
+        this.root.append(panelHeader({ key: 'res.title' }, this.closeButton), limits, this.status, this.body);
       }
 
       show() { this.root.hidden = false; this.render(); }
@@ -258,6 +258,7 @@
         if (this.root.hidden) return;
         const u = this.store.get(this.sandbox.name);
         this.body.replaceChildren();
+        if (this.store.settings.hide) { this.status.textContent = ''; return; }
         this.status.textContent = !u || (u.running && !u.memory && !u.disk) ? t('res.collecting') : u.running ? '' : t('res.stopped');
         if (!u) return;
         const hist = this.store.history.get(this.sandbox.name) || [];
