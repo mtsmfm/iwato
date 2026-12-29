@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -21,11 +22,9 @@ type Box struct {
 	UID   int // its user's and group's, of no other sandbox
 	Home  string
 	// Volumes are the persisted paths', which must exist, by the path.
-	Volumes   []Volume
-	Env       map[string]string
-	GPU       bool
-	CPUs      int
-	MemoryGiB int
+	Volumes []Volume
+	Env     map[string]string
+	GPU     bool
 }
 
 type Volume struct{ Name, Path string }
@@ -46,11 +45,11 @@ const (
 )
 
 func (r *Runtime) CreateBox(ctx context.Context, b Box) error {
-	args := []string{"--label", nameLabel + "=" + b.Name, "--network", "none", "--cap-add", "NET_ADMIN", "--shm-size", shmSize, "--stop-timeout", strconv.Itoa(boxStop),
+	args := []string{"--label", nameLabel + "=" + b.Name, "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--cap-add", "SETPCAP", "--shm-size", shmSize, "--stop-timeout", strconv.Itoa(boxStop),
 		"--mount", mount(r.runtimeVolume(), true, sandboxinit.RuntimeDir), "--mount", mount(r.channelVolume(), true, netproto.Dir)}
 	if r.Docker {
 		// iwato-init has limits of its own, which need what these forbid.
-		args = append(args, "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined")
+		args = append(args, "--cgroupns", "private", "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined")
 	}
 	if b.GPU {
 		if r.Docker {
@@ -58,12 +57,6 @@ func (r *Runtime) CreateBox(ctx context.Context, b Box) error {
 		} else {
 			args = append(args, "--gpus", "all")
 		}
-	}
-	if b.CPUs > 0 {
-		args = append(args, "--cpus", strconv.Itoa(b.CPUs))
-	}
-	if b.MemoryGiB > 0 {
-		args = append(args, "--memory", strconv.Itoa(b.MemoryGiB)+"G")
 	}
 	for k, v := range b.Env {
 		args = append(args, "--env", k+"="+v)
@@ -121,6 +114,31 @@ func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Confi
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// LimitsResult is what SetLimits could do now.
+type LimitsResult struct {
+	Running bool // else StartBox gives the limits
+	// MemoryInUse is the memory in use, in bytes, when the limit is below it: the
+	// memory limit stays as it was.
+	MemoryInUse uint64
+}
+
+// SetLimits changes a running sandbox's limits; 0 is none.
+func (r *Runtime) SetLimits(ctx context.Context, name string, cpus, memoryGiB int) (LimitsResult, error) {
+	s, err := r.Box(ctx, name)
+	if err != nil || !s.Running {
+		return LimitsResult{}, err
+	}
+	out, err := r.Run.Run(ctx, nil, "container", "exec", "--user", asUser(sandboxinit.BridgeID), s.ID, sandboxinit.InitPath, "limits", strconv.Itoa(cpus), strconv.Itoa(memoryGiB))
+	if err != nil {
+		return LimitsResult{}, err
+	}
+	var a sandboxinit.LimitsAnswer
+	if err := json.Unmarshal(out, &a); err != nil {
+		return LimitsResult{}, errAnswer
+	}
+	return LimitsResult{Running: true, MemoryInUse: a.InUse}, nil
 }
 
 func (r *Runtime) StopBox(ctx context.Context, name string) error {

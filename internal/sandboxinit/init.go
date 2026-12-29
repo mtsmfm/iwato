@@ -10,6 +10,8 @@
 //	relay (PID 1)         RelayID: names and outbound connections, to netd;
 //	                      waits for termd, stops it on SIGTERM
 //	bridge                BridgeID: an exec of Iwato's, to termd's socket
+//	limits                BridgeID: an exec of Iwato's, changes the workload's
+//	                      CPU and memory limits (limits.go)
 //
 // Nothing of the image runs before the limits are in place.
 package sandboxinit
@@ -60,7 +62,7 @@ const relayFiles = 100
 // Main runs one command of iwato-init.
 func Main(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: iwato-init boot|bridge|install|collect|adopt")
+		return errors.New("usage: iwato-init boot|bridge|limits|install|collect|adopt")
 	}
 	switch cmd, args := args[0], args[1:]; cmd {
 	case "boot":
@@ -73,6 +75,8 @@ func Main(args []string) error {
 		return relay(args)
 	case "bridge":
 		return bridge(args)
+	case "limits":
+		return limits(args)
 	case "sftp":
 		return rootsftp.Serve("/", os.Stdin, os.Stdout)
 	case "install": // the installer container: install DIR ID
@@ -170,6 +174,10 @@ func boot(args []string) error {
 		return errors.New("boot is for a container's first process, as root")
 	}
 	noCoreDumps()
+	runtime.LockOSThread() // what it execs has only what this thread keeps
+	if err := errors.Join(makeGroups(), dropAdmin()); err != nil {
+		return err
+	}
 	self, err := os.Executable() // its links resolved: this version's path
 	if err != nil {
 		return err
@@ -194,6 +202,9 @@ func boot(args []string) error {
 	}
 	var files []*os.File // the relay's, after stopW
 	if config != nil {
+		if err := setLimits(config.CPUs, config.MemoryGiB); err != nil {
+			return fmt.Errorf("the limits: %w", err)
+		}
 		o.network = true
 		if err := errors.Join(addAddress(), redirect(), addRoute()); err != nil {
 			return fmt.Errorf("the network needs CAP_NET_ADMIN and nftables: %w", err)
@@ -228,8 +239,7 @@ func boot(args []string) error {
 	sock.Close()
 	stopR.Close()
 
-	runtime.LockOSThread()
-	if err := DropTo(RelayID, RelayID); err != nil {
+	if err := errors.Join(dropAllBounding(), DropTo(RelayID, RelayID)); err != nil {
 		return err
 	}
 	for i, f := range append([]*os.File{stopW}, files...) {
@@ -385,7 +395,10 @@ func workload(args []string) error {
 		return err
 	}
 	runtime.LockOSThread()
-	if err := DropTo(o.id.UID, o.id.GID); err != nil {
+	if err := writeGroup(BoxGroup+"/cgroup.procs", "0"); err != nil {
+		return err
+	}
+	if err := errors.Join(dropAllBounding(), DropTo(o.id.UID, o.id.GID)); err != nil {
 		return err
 	}
 	paths := slices.Concat([]string{o.id.Home, "/tmp", "/var/tmp", "/dev/shm", "/dev/pts", userDir}, devices(), o.writable)
@@ -434,7 +447,7 @@ func serveTermd(args []string) error {
 	// Not for the user's programs, which start from here.
 	unix.CloseOnExec(3)
 	unix.CloseOnExec(4)
-	if err := CheckSelf(o.id.UID, o.id.GID, true); err != nil {
+	if err := errors.Join(CheckSelf(o.id.UID, o.id.GID, true), checkBounding()); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
@@ -473,7 +486,7 @@ func relay(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := CheckSelf(RelayID, RelayID, false); err != nil {
+	if err := errors.Join(CheckSelf(RelayID, RelayID, false), checkBounding()); err != nil {
 		return err
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {

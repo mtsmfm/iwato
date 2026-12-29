@@ -2115,8 +2115,12 @@
   // A new sandbox's memory starts at three quarters of the engine's: one
   // that fills it leaves the others room.
   function memoryDefault(max) { return Math.max(1, Math.floor(max * 3 / 4)); }
-  // 「作り直す」で変えられます is about the GPU and the limits.
-  function renderCreateNote() { $('create-recreate-note').hidden = $('create-gpu-label').hidden && $('create-cpus-label').hidden && $('create-memory-label').hidden; }
+  // How each of the choices shown can be changed later.
+  function renderCreateNote() {
+    const gpu = !$('create-gpu-label').hidden, limits = !$('create-cpus-label').hidden || !$('create-memory-label').hidden;
+    $('create-recreate-note').hidden = !gpu && !limits;
+    bind($('create-recreate-note'), !limits ? 'create.recreateNote' : gpu ? 'create.changeNote' : 'create.limitsNote');
+  }
   function setLimit(kind, input, out, max, value) {
     input.max = String(max);
     input.value = String(value > 0 && value < max ? value : max);
@@ -2130,9 +2134,9 @@
   }
   // The slider's limit: 0 (none) at all of them.
   function limitChoice(input) { const n = Number(input.value); return n > 0 && n < Number(input.max) ? n : 0; }
-  // The recreate dialog's slider (the create form's are in index.html).
-  function limitRow(kind) {
-    const row = element('label', 'limit-choice recreate-limit');
+  // The Resources tab's slider (the create form's are in index.html).
+  function limitRow(kind, moved) {
+    const row = element('label', 'limit-choice');
     const head = element('span', 'limit-head');
     const out = element('span', 'limit-value');
     out.setAttribute('aria-hidden', 'true');
@@ -2141,7 +2145,7 @@
     input.type = 'range';
     input.min = '1';
     input.step = '1';
-    input.addEventListener('input', () => showLimit(kind, input, out));
+    input.addEventListener('input', () => { showLimit(kind, input, out); moved(); });
     row.append(head, input);
     return [row, input, out];
   }
@@ -5013,6 +5017,72 @@
     return t('recreate.notCarried', { rules: failed.map((f) => f.rule + ' — ' + f.error).join(' / ') });
   }
 
+  // The CPU and memory limits, in the Resources tab (limits.go): a running
+  // sandbox gets them at once, a stopped one when it starts.
+  class LimitsForm {
+    constructor(sandbox) {
+      this.sandbox = sandbox;
+      this.root = element('form', 'limits-form');
+      this.rows = ['cpus', 'memory'].map((kind) => {
+        const [root, input, out] = limitRow(kind, () => { this.status.textContent = ''; this.renderSubmit(); });
+        return { kind, root, input, out, shown: 0 };
+      });
+      this.note = element('p', 'panel-meta');
+      this.submit = bind(element('button', 'button'), 'limits.submit');
+      this.submit.type = 'submit';
+      this.status = element('p', 'panel-meta');
+      this.status.setAttribute('role', 'status');
+      this.root.append(...this.rows.map((r) => r.root), this.note, this.submit, this.status);
+      this.root.addEventListener('submit', (event) => { event.preventDefault(); this.save(); });
+      this.update(sandbox);
+    }
+
+    // Moved: only these are sent. A limit at or above the engine's memory (a
+    // smaller VM now) shows as none.
+    moved(row) { return !row.root.hidden && limitChoice(row.input) !== row.shown; }
+    renderSubmit() { this.submit.disabled = !!this.busy || !this.rows.some((r) => this.moved(r)); }
+
+    update(sandbox) {
+      this.sandbox = sandbox;
+      for (const row of this.rows) {
+        const max = state[row.kind], value = row.kind === 'cpus' ? sandbox.cpus : sandbox.memoryGiB;
+        if (this.moved(row)) continue; // being chosen
+        row.root.hidden = !(max > 1);
+        if (row.root.hidden) continue;
+        setLimit(row.kind, row.input, row.out, max, value);
+        row.shown = limitChoice(row.input);
+      }
+      this.root.hidden = this.rows.every((r) => r.root.hidden);
+      bind(this.note, sandbox.status === 'running' ? 'limits.now' : 'limits.nextStart');
+      this.renderSubmit();
+    }
+
+    async save() {
+      if (this.busy || !state.authorized) return;
+      const body = {}, sent = this.rows.filter((r) => this.moved(r)).map((r) => [r, limitChoice(r.input)]);
+      if (!sent.length) return;
+      for (const [row, value] of sent) body[row.kind === 'cpus' ? 'cpus' : 'memoryGiB'] = value;
+      this.busy = true;
+      this.renderSubmit();
+      this.status.textContent = t('limits.saving');
+      try {
+        const result = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/limits', { method: 'POST', body: JSON.stringify(body), timeoutMs: 70000 });
+        for (const [row, value] of sent) row.shown = value;
+        this.status.textContent = result.later === 'stopped' ? t('limits.later.stopped')
+          : result.later === 'memory_in_use' ? t('limits.later.memory', { used: text(result.used, 20) })
+            : result.later ? t('limits.later.failed') : t('limits.saved');
+        await refreshSandboxes({ force: true }).catch(() => {});
+        refreshResources(true);
+      } catch (error) {
+        this.status.textContent = t('limits.failed', { message: error.message });
+        if (error.status === 401 || error.status === 403) invalidateSession();
+      } finally {
+        this.busy = false;
+        this.renderSubmit();
+      }
+    }
+  }
+
   // Recreating a sandbox (作り直す): Iwato deletes it and creates
   // it again under the same name from the current image, with its volumes,
   // providers, network rules and settings (recreate.go). It asks for the
@@ -5043,8 +5113,6 @@
       this.gpuBox = element('input');
       this.gpuBox.type = 'checkbox';
       this.gpu.append(this.gpuBox, bind(element('span'), 'create.gpu'));
-      [this.cpus, this.cpusInput, this.cpusValue] = limitRow('cpus');
-      [this.memory, this.memoryInput, this.memoryValue] = limitRow('memory');
       this.form = element('form', 'login-form');
       this.input = element('input', 'text-input');
       this.input.type = 'text';
@@ -5057,7 +5125,7 @@
       this.status = element('p', 'panel-meta', '');
       this.status.setAttribute('role', 'status');
       this.closeButton = bind(button('button-subtle', '', () => { this.close(); this.card.restoreFocus(); }), 'common.close');
-      this.root.append(panelHeader({ key: 'recreate.title' }, this.closeButton), this.note, this.kept, this.lost, this.pull, this.gpu, this.cpus, this.memory, this.form, this.status);
+      this.root.append(panelHeader({ key: 'recreate.title' }, this.closeButton), this.note, this.kept, this.lost, this.pull, this.gpu, this.form, this.status);
     }
 
     toggle() {
@@ -5066,13 +5134,6 @@
         // Shown without a GPU too while the sandbox has one, to turn it off.
         this.gpuBox.checked = this.card.sandbox.gpu === true;
         this.gpu.hidden = state.gpu === false && !this.gpuBox.checked;
-        this.cpus.hidden = !(state.cpus > 1);
-        if (!this.cpus.hidden) setLimit('cpus', this.cpusInput, this.cpusValue, state.cpus, this.card.sandbox.cpus);
-        this.memory.hidden = !(state.memory > 1);
-        if (!this.memory.hidden) setLimit('memory', this.memoryInput, this.memoryValue, state.memory, this.card.sandbox.memoryGiB);
-        // Sent only when moved: a limit at or above the engine's memory (a
-        // smaller VM now) shows as none.
-        this.memoryShown = limitChoice(this.memoryInput);
         this.root.hidden = false;
         if (!touchScreen()) this.input.focus();
         api('/api/images').then((d) => { this.pull.hidden = !imageView(d).moves; }, () => {});
@@ -5094,10 +5155,6 @@
       if (String(this.input.value || '').trim() !== name) { this.status.textContent = t('delete.mismatch'); return; }
       const body = { confirm: name };
       if (!this.gpu.hidden) body.gpu = this.gpuBox.checked;
-      const cpus = limitChoice(this.cpusInput);
-      if (!this.cpus.hidden && cpus !== (card.sandbox.cpus || 0)) body.cpus = cpus;
-      const memory = limitChoice(this.memoryInput);
-      if (!this.memory.hidden && memory !== this.memoryShown) body.memoryGiB = memory;
       this.busy = true;
       this.submit.disabled = true;
       // The pull comes first; when it fails, nothing is recreated.
@@ -5583,7 +5640,8 @@
       this.files = new FilesPanel(this.sandbox);
       this.editor = new EditorPanel(this.sandbox, () => state.selected === this.sandbox.name);
       this.ports = new ingressUI.PortsPanel(this.sandbox, openSettings);
-      this.resources = new resUI.Panel(this.sandbox, resStore);
+      this.limits = new LimitsForm(this.sandbox);
+      this.resources = new resUI.Panel(this.sandbox, resStore, this.limits.root);
       for (const panel of [this.links, this.text, this.files, this.editor, this.ports, this.resources]) panel.onClose = () => this.selectTab('terminal');
       // Closing the editor side by side leaves the terminal alone.
       this.editor.onClose = () => { if (this.root.dataset.split === 'true') this.toggleSplit(false, 'terminal'); else this.selectTab('terminal'); };
@@ -6277,6 +6335,7 @@
       this.editor.sandbox = sandbox;
       this.ports.sandbox = sandbox;
       this.resources.sandbox = sandbox;
+      this.limits.update(sandbox);
       this.title.textContent = sandbox.name;
       this.title.title = sandbox.name;
       this.navTitle.textContent = sandbox.name;
@@ -6348,7 +6407,6 @@
       // The list is newer than the last numbers when it just stopped or started.
       const shown = u && u.running === (this.sandbox.status === 'running') ? u : null;
       this.resRow.update(shown, resStore.settings);
-      this.viewItems.resources.hidden = resStore.settings.hide;
       if (this.root.dataset.tab === 'resources') this.resources.render();
     }
 

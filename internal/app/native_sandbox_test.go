@@ -163,6 +163,10 @@ func (l *liveRuntime) StartBox(ctx context.Context, _ string, c sandboxinit.Conf
 	return nil
 }
 
+func (l *liveRuntime) SetLimits(context.Context, string, int, int) (native.LimitsResult, error) {
+	return native.LimitsResult{}, nil
+}
+
 func (l *liveRuntime) StopBox(context.Context, string) error { l.halt(); return nil }
 func (l *liveRuntime) RemoveBox(context.Context, string) error {
 	l.halt()
@@ -270,10 +274,10 @@ func TestNativeSandbox(t *testing.T) {
 	if s := n.Status(ctx, w); s.State != "running" || !s.ImageOutdated {
 		t.Errorf("%+v", s)
 	}
-	if b := l.box; b.UID != firstUID || l.adopted != firstUID || b.Home != homeDir || b.CPUs != 3 || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
+	if b := l.box; b.UID != firstUID || l.adopted != firstUID || b.Home != homeDir || len(b.Volumes) != 1 || volumes[b.Volumes[0].Name] == nil || b.Volumes[0].Path != homeDir {
 		t.Errorf("%+v %v", b, volumes)
 	}
-	if id, _ := n.rec.of("dev"); l.config != (sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA}) || len(id.Attached) != 1 {
+	if id, _ := n.rec.of("dev"); l.config != (sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA, CPUs: 3}) || len(id.Attached) != 1 {
 		t.Errorf("%+v %+v", l.config, id)
 	}
 	if p, err := n.stored("dev"); err != nil || p.version != 1 || len(p.rules) == 0 || rulesKey(p.rules) != rulesKey(f.rules(t, n, "dev")) {

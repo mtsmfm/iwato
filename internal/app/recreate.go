@@ -202,10 +202,9 @@ type recreateRuntime interface {
 }
 
 // recreateSandbox recreates the sandbox and starts it: see the top of this
-// file, with the GPU and the limits set to gpu, cpus and memoryGiB. A
-// previous carry-over that did not finish is applied first. The error says
+// file, with the GPU set to gpu. A previous carry-over that did not finish is applied first. The error says
 // what state the sandbox was left in.
-func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus, memoryGiB int) ([]CarryFailure, error) {
+func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool) ([]CarryFailure, error) {
 	rt, ok := s.rt.(recreateRuntime)
 	if !ok {
 		return nil, errors.New("recreate unavailable")
@@ -255,7 +254,7 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			if base != nil {
 				openNet = hasOpenNetworkRule(base)
 			}
-			list[i].Providers, list[i].OpenNetwork, list[i].Carry, list[i].GPU, list[i].CPUs, list[i].MemoryGiB = providers, openNet, carry, gpu, cpus, memoryGiB
+			list[i].Providers, list[i].OpenNetwork, list[i].Carry, list[i].GPU = providers, openNet, carry, gpu
 			// Only the home persists: the new sandbox does not mount the
 			// volumes of the paths an older one kept outside it, which
 			// stay in the volumes screen, no longer in use.
@@ -271,10 +270,10 @@ func (s *Server) recreateSandbox(ctx context.Context, sb Sandbox, gpu bool, cpus
 			return nil, fmt.Errorf("サンドボックスを削除できませんでした: %s。ボリュームと設定は残っています。もう一度「作り直す」を試してください", safeCLIError(err))
 		}
 		s.forgetSandboxSessions(sb.Name)
-	} else if sb.GPU != gpu || sb.CPUs != cpus || sb.MemoryGiB != memoryGiB {
+	} else if sb.GPU != gpu {
 		err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
 			if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
-				list[i].GPU, list[i].CPUs, list[i].MemoryGiB = gpu, cpus, memoryGiB
+				list[i].GPU = gpu
 			}
 			return list, nil
 		})
@@ -403,36 +402,20 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	var body struct {
-		Confirm   string `json:"confirm"`
-		GPU       *bool  `json:"gpu"`
-		CPUs      *int   `json:"cpus"`
-		MemoryGiB *int   `json:"memoryGiB"`
+		Confirm string `json:"confirm"`
+		GPU     *bool  `json:"gpu"`
 	}
 	if decode(w, r, &body) != nil || body.Confirm != sb.Name {
 		fail(w, 400, "confirm must equal the sandbox name")
 		return
 	}
-	gpu, cpus, memoryGiB := sb.GPU, sb.CPUs, sb.MemoryGiB
+	gpu := sb.GPU
 	if body.GPU != nil {
 		gpu = *body.GPU
 	}
 	if gpu && !sb.GPU && !s.gpuAvailable(r.Context()) {
 		failCode(w, 400, "gpu_unavailable", nil, "この環境では GPU を使えません")
 		return
-	}
-	if body.CPUs != nil {
-		cpus = *body.CPUs
-		if err := s.checkCPUs(cpus); cpus != sb.CPUs && err != nil {
-			failErr(w, 400, err)
-			return
-		}
-	}
-	if body.MemoryGiB != nil {
-		memoryGiB = *body.MemoryGiB
-		if err := s.checkMemory(memoryGiB); memoryGiB != sb.MemoryGiB && err != nil {
-			failErr(w, 400, err)
-			return
-		}
 	}
 	if _, ok := s.rt.(recreateRuntime); !ok {
 		fail(w, 501, "recreate unavailable")
@@ -446,7 +429,7 @@ func (s *Server) handleRecreate(w http.ResponseWriter, r *http.Request, parts []
 	}
 	var e error
 	defer func() { s.endOp(sb.Name, op, e) }()
-	failed, e := s.recreateSandbox(op.ctx, sb, gpu, cpus, memoryGiB)
+	failed, e := s.recreateSandbox(op.ctx, sb, gpu)
 	if failed == nil {
 		failed = []CarryFailure{}
 	}

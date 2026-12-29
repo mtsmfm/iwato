@@ -104,6 +104,8 @@ func (s *Server) handleSandbox(w http.ResponseWriter, r *http.Request) {
 		s.handleDelete(w, r, parts)
 	case "recreate":
 		s.handleRecreate(w, r, parts)
+	case "limits":
+		s.handleLimits(w, r, parts)
 	case "ports":
 		s.handlePorts(w, r, parts)
 	case "paste-image":

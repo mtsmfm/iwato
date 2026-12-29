@@ -9,6 +9,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"iwato/internal/native"
 )
 
 // The fake's resources: statsScript's and duScript's output, made up and
@@ -25,6 +27,31 @@ func (d *Fake) running(name string) bool {
 	return d.started[name]
 }
 
+func fakeMemory(sb Sandbox) uint64 {
+	t := float64(time.Now().UnixMilli()) / 1000
+	return uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+float64(len(sb.Name)))))
+}
+
+// setMemoryLimit is called under mu.
+func (d *Fake) setMemoryLimit(sb Sandbox) {
+	if d.memoryLimit == nil {
+		d.memoryLimit = map[string]int{}
+	}
+	d.memoryLimit[sb.Name] = sb.MemoryGiB
+}
+
+func (d *Fake) ApplyLimits(_ context.Context, sb Sandbox) (native.LimitsResult, error) {
+	done := native.LimitsResult{Running: d.running(sb.Name)}
+	if used := fakeMemory(sb); done.Running && sb.MemoryGiB > 0 && used > uint64(sb.MemoryGiB)<<30 {
+		done.MemoryInUse = used
+	} else {
+		d.mu.Lock()
+		d.setMemoryLimit(sb)
+		d.mu.Unlock()
+	}
+	return done, nil
+}
+
 func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {
 	if !d.running(sb.Name) {
 		return "", errors.New("not running")
@@ -38,12 +65,15 @@ func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {
 		cores = sb.CPUs
 	}
 	load := (3.2*t + 1.6*math.Sin(t/7+seed)*7) * float64(cores) / 8
-	used := uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+seed)))
+	used := fakeMemory(sb)
 	var b strings.Builder
 	fmt.Fprintf(&b, "== cpu.stat\nusage_usec %d\nuser_usec 1\n== cpu.max\n%d 100000\n", uint64(load*1e6), cores*100000)
 	limit := uint64(8 << 30)
-	if sb.MemoryGiB > 0 {
-		limit = uint64(sb.MemoryGiB) << 30
+	d.mu.Lock()
+	gib := d.memoryLimit[sb.Name]
+	d.mu.Unlock()
+	if gib > 0 {
+		limit = uint64(gib) << 30
 	}
 	fmt.Fprintf(&b, "== memory.current\n%d\n== memory.max\n%d\n", used+(900<<20), limit)
 	fmt.Fprintf(&b, "== memory.stat\nanon %d\nfile %d\ninactive_file %d\n", used-(300<<20), uint64(1200<<20), uint64(900<<20))

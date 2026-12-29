@@ -1114,7 +1114,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(delPanel.hidden, true); assert.equal(del.card().children[0].children[1].textContent, '未作成');
   ok('sandbox deletion requires typing the name, sends purge only when chosen, and refreshes the list');
   const rec = await environment({fake: false, status: 'running'}); const recButton = rec.buttons()[7]; assert.equal(recButton.textContent, '作り直す'); assert.equal(recButton.disabled, false); recButton.click();
-  const recPanel = rec.side('recreate-panel'); assert.equal(recPanel.hidden, false); const [, , kept, lost, recPull, recGpu, , , recForm, recStatus] = recPanel.children; assert.equal(recPull.hidden, true, 'no pull option for a tag that does not move'); assert.equal(recGpu.hidden, false); assert.equal(recGpu.children[1].textContent, 'GPU を使う'); assert.equal(recGpu.children[0].checked, false); recGpu.children[0].checked = true; const [recInput] = recForm.children;
+  const recPanel = rec.side('recreate-panel'); assert.equal(recPanel.hidden, false); const [, , kept, lost, recPull, recGpu, recForm, recStatus] = recPanel.children; assert.equal(recPull.hidden, true, 'no pull option for a tag that does not move'); assert.equal(recGpu.hidden, false); assert.equal(recGpu.children[1].textContent, 'GPU を使う'); assert.equal(recGpu.children[0].checked, false); recGpu.children[0].checked = true; const [recInput] = recForm.children;
   const items = box => box.children[1].children.map(li => li.textContent).join(' ');
   assert.match(items(kept), /ボリューム.*\/home\/dev/); assert.match(items(kept), /プロバイダー/); assert.match(items(kept), /ポリシーの規則/); assert.match(items(kept), /作成時の設定: イメージ・通信のプリセット/); assert.match(items(kept), /ホームの外のパスは引き継がず/); assert.match(items(lost), /ボリューム以外/); assert.match(items(lost), /承認待ちと却下した提案/);
   recInput.value = 'wrong'; recForm.listeners.submit({preventDefault() {}}); await flush(); assert.equal(rec.requests.filter(r => r.path.endsWith('/recreate')).length, 0); assert.match(recStatus.textContent, /一致しません/);
@@ -1124,7 +1124,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('recreating a sandbox requires typing the name, says what is kept and lost, and reports the rules not carried over');
   for (const gpu of [false, true]) {
     const rg = await environment({fake: false, status: 'running'}); rg.setSandboxHandler(() => response({fake: false, sandboxes: [{...rg.sandbox, gpu}], gpu: false})); await rg.tickPoll();
-    rg.buttons()[7].click(); await flush(); const [, , , , , gpuLabel, , , gpuForm] = rg.side('recreate-panel').children;
+    rg.buttons()[7].click(); await flush(); const [, , , , , gpuLabel, gpuForm] = rg.side('recreate-panel').children;
     assert.equal(gpuLabel.hidden, !gpu); assert.equal(gpuLabel.children[0].checked, gpu);
     if (gpu) gpuLabel.children[0].checked = false;
     gpuForm.children[0].value = 'api'; gpuForm.listeners.submit({preventDefault() {}}); await flush();
@@ -1133,25 +1133,24 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   ok('without a GPU, recreate shows the GPU choice only to turn it off');
   {
     const rc = await environment({fake: false, status: 'running'}); rc.setSandboxHandler(() => response({fake: false, sandboxes: [{...rc.sandbox, cpus: 4}], gpu: false, cpus: 16, memoryGiB: 32})); await rc.tickPoll();
-    rc.buttons()[7].click(); await flush(); const [, , , , , , cpusRow, memoryRow, cpusForm] = rc.side('recreate-panel').children;
+    const form = rc.side('res-panel').children[1]; const [cpusRow, memoryRow, note, submit] = form.children;
     const [cpusHead, cpus] = cpusRow.children; const shownCpus = () => cpusHead.children[1].textContent;
-    assert.equal(cpusRow.hidden, false); assert.equal(cpus.type, 'range'); assert.equal(cpus.max, '16', 'up to the engine\'s CPUs'); assert.equal(cpus.value, '4'); assert.equal(shownCpus(), '4 / 16 コア');
-    const recreates = () => rc.requests.filter(r => r.path.endsWith('/recreate')).map(r => JSON.parse(r.body));
-    cpusForm.children[0].value = 'api'; cpusForm.listeners.submit({preventDefault() {}}); await flush();
-    assert.deepEqual(recreates(), [{confirm: 'api'}], 'an untouched limit is not sent');
-    cpus.value = '16'; cpus.listeners.input(); assert.equal(shownCpus(), '制限なし'); assert.equal(cpus.getAttribute('aria-valuetext'), '制限なし');
-    cpusForm.listeners.submit({preventDefault() {}}); await flush();
-    assert.deepEqual(recreates()[1], {confirm: 'api', cpus: 0}, 'all the CPUs is no limit');
+    assert.equal(cpus.type, 'range'); assert.equal(cpus.max, '16', 'up to the engine\'s CPUs'); assert.equal(cpus.value, '4'); assert.equal(shownCpus(), '4 / 16 コア'); assert.equal(submit.disabled, true); assert.match(note.textContent, /すぐ反映/);
+    const sent = () => rc.requests.filter(r => r.path.endsWith('/limits')).map(r => JSON.parse(r.body));
+    cpus.value = '16'; cpus.listeners.input(); assert.equal(shownCpus(), '制限なし'); assert.equal(cpus.getAttribute('aria-valuetext'), '制限なし'); assert.equal(submit.disabled, false);
+    await rc.tickPoll(); assert.equal(cpus.value, '16', 'a refresh keeps what is being chosen');
+    form.listeners.submit({preventDefault() {}}); await flush();
+    assert.deepEqual(sent(), [{cpus: 0}], 'all the CPUs is no limit; the memory was not moved');
     const [memoryHead, memory] = memoryRow.children;
-    assert.equal(memoryRow.hidden, false); assert.equal(memory.max, '32'); assert.equal(memory.value, '32', 'a sandbox made without a limit keeps none'); assert.equal(memoryHead.children[1].textContent, '制限なし');
+    assert.equal(memory.max, '32'); assert.equal(memory.value, '32', 'a sandbox made without a limit keeps none'); assert.equal(memoryHead.children[1].textContent, '制限なし');
     memory.value = '24'; memory.listeners.input(); assert.equal(memoryHead.children[1].textContent, '24 / 32 GB');
-    cpusForm.listeners.submit({preventDefault() {}}); await flush();
-    assert.deepEqual(recreates()[2], {confirm: 'api', cpus: 0, memoryGiB: 24});
+    form.listeners.submit({preventDefault() {}}); await flush();
+    assert.equal(sent()[1].memoryGiB, 24);
   }
-  ok('recreate shows the CPU and memory limits on sliders up to the engine\'s, all of it being none, and sends them only when changed');
+  ok('the Resources tab changes the CPU and memory limits on sliders up to the engine\'s, all of it being none, and sends those moved');
   {
     const rm = await environment({fake: false, status: 'running'}); rm.setSandboxHandler(() => response({fake: false, sandboxes: [{...rm.sandbox, memoryGiB: 16}], gpu: false, cpus: 16, memoryGiB: 15})); await rm.tickPoll();
-    rm.buttons()[7].click(); await flush(); const [, , , , , , , , rmForm] = rm.side('recreate-panel').children;
+    rm.buttons()[7].click(); await flush(); const [, , , , , , rmForm] = rm.side('recreate-panel').children;
     rmForm.children[0].value = 'api'; rmForm.listeners.submit({preventDefault() {}}); await flush();
     assert.deepEqual(JSON.parse(rm.requests.find(r => r.path.endsWith('/recreate')).body), {confirm: 'api'});
   }
@@ -1161,7 +1160,7 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   const rp = await environment({fake: false, status: 'running'}); let phase = 'updated'; const order = [];
   rp.setImagesHandler((path, opt) => { if (opt?.method === 'POST') { order.push('pull'); return response({ok: true}); } return response({available: true, image: 'ghcr.io/mtsmfm/iwato-sandbox:edge', moves: true, present: true, update: order.length ? {phase, message: phase === 'failed' ? 'pull <b>failed</b>' : '新しいイメージを取得しました'} : {}}); });
   rp.buttons()[7].click(); await flush();
-  const rpPanel = rp.side('recreate-panel'); const [, , , , pullLabel, , , , rpForm, rpStatus] = rpPanel.children;
+  const rpPanel = rp.side('recreate-panel'); const [, , , , pullLabel, , rpForm, rpStatus] = rpPanel.children;
   assert.equal(pullLabel.hidden, false); assert.equal(pullLabel.children[1].textContent, '最新のイメージを取得してから作り直す');
   phase = 'failed'; pullLabel.children[0].checked = true; rpForm.children[0].value = 'api'; rpForm.listeners.submit({preventDefault() {}}); await flush();
   assert.deepEqual(order, ['pull']); assert.equal(rp.requests.filter(r => r.path.endsWith('/recreate')).length, 0, 'a failed pull recreates nothing'); assert.match(rpStatus.textContent, /作り直していません。pull <b>failed<\/b>/);

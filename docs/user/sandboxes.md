@@ -11,8 +11,8 @@ Create a sandbox with **Create a sandbox** in the sidebar:
 - **Name**: a lowercase letter first, then lowercase letters, digits and hyphens, up to 32 characters. It also names the sandbox's published ports (`5173.NAME.localhost`), so a name that is not a valid DNS label gets no local port links ([publishing](publishing.md))
 - **Image**: empty for Iwato's standard image (below), or any image (for example `ubuntu:24.04`)
 - **Use the GPU**: passes this PC's GPU into the sandbox (WSL's GPU; no choice of model or count). It can be changed later by **Recreate**, and appears only where a GPU is available. See [desktop and GPU](desktop.md)
-- **CPU limit**: a slider up to the CPUs the sandboxes' engine has: the most the sandbox may use, as `docker run --cpus`. All of them (the default) is no limit. It limits CPU time, so programs inside may still see all the CPUs (`nproc`). It can be changed later by **Recreate**
-- **Memory limit**: a slider up to the memory of the engine's VM, in GB: the most the sandbox may use, as `docker run --memory`. It starts at three quarters of the VM, so that a sandbox that fills its memory leaves the others room: past the limit, the kernel ends the largest program in that sandbox only. All of it is no limit. The slider shows once Iwato knows the VM's memory (from a running sandbox's resources, or Docker's `docker info`); until then sandboxes are created without a limit. It can be changed later by **Recreate**; a sandbox made without a limit keeps none until then
+- **CPU limit**: a slider up to the CPUs the sandboxes' engine has: the most the sandbox's programs may use together. All of them (the default) is no limit. It limits CPU time, so programs inside may still see all the CPUs (`nproc`). It can be changed later in **Resources**
+- **Memory limit**: a slider up to the memory of the engine's VM, in GB: the most the sandbox's programs may use together. It starts at three quarters of the VM, so that a sandbox that fills its memory leaves the others room: past the limit, the kernel ends the largest program in that sandbox only. All of it is no limit. The slider shows once Iwato knows the VM's memory (from a running sandbox's resources, or Docker's `docker info`); until then sandboxes are created without a limit. It can be changed later in **Resources**
 - **Network presets**: the first network rules. Packages, Tool installs and Agent CLIs start checked; Reading references and Antigravity CLI do not. Details shows what each allows ([network policy](network-policy.md#presets))
 - **Providers**: credentials to attach ([providers](providers.md))
 
@@ -25,6 +25,8 @@ The sidebar lists the running sandboxes first and the others below a line. Drag 
 ## Resources
 
 The card's header shows the sandbox's CPU (a percentage of its limit, or of the PC's cores without one), its memory against its limit and, with a GPU, the GPU's memory; a stopped sandbox shows its home's size as last measured. Values turn amber from 80 % and red from 95 %. Clicking them opens **Resources**: CPU and memory over the last 10 minutes (only while the page is open), the memory's used, cache and free parts, the home's largest folders (measured every 10 minutes while the sandbox runs, or with **Measure again**) and the GPU's memory. On WSL the GPU's numbers are the whole GPU's, other sandboxes and Windows apps included. The sidebar shows the running sandboxes' total against the PC; **Volumes** shows each home's size.
+
+**Resources** also has the sliders of the CPU and memory limits. **Change limits** applies them to a running sandbox at once, without a restart, and to a stopped one when it starts. A memory limit below what the sandbox uses now is saved and applies at its next start, since the kernel would end programs in it.
 
 ## Stopping when the terminals end
 
@@ -51,7 +53,7 @@ A sandbox keeps the image it was created from. To move it to a newer image (for 
 - Kept: the home volume, the attached providers, the policy's rules and their history, and the creation settings (image, presets, GPU, CPU and memory limits, publishing settings)
 - Lost: files outside the home, and pending and rejected proposals
 - Rules Iwato no longer accepts are not restored; Iwato tells you which
-- "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one), and "CPU limit" and "Memory limit" change its limits
+- "Use the GPU" turns the GPU on or off for the new sandbox (shown where a GPU is available, or while the sandbox has one)
 - Tick "Pull the latest image first" to fetch a newer standard image before recreating (development builds, see below)
 - When a sandbox made from the standard image runs an older one than new sandboxes get (after an Iwato update that brings a new image, or **Update the standard image**), its card shows **Recreate to update** (↻ in the sidebar); click it to open Recreate
 

@@ -92,6 +92,7 @@ type nativeRuntime interface {
 	StartBox(ctx context.Context, name string, c sandboxinit.Config) error
 	StopBox(ctx context.Context, name string) error
 	RemoveBox(ctx context.Context, name string) error
+	SetLimits(ctx context.Context, name string, cpus, memoryGiB int) (native.LimitsResult, error)
 
 	Terminals(ctx context.Context, name string) (termd.List, error)
 	Attach(ctx context.Context, name string, o termd.Open) (*hostterm.Held, error)
