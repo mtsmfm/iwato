@@ -267,6 +267,45 @@ func TestInspectWebSocket(t *testing.T) {
 	}
 }
 
+// TestInspectNotWebSocket: a request that only looks like a WebSocket's gets
+// neither another protocol nor a plain answer.
+func TestInspectNotWebSocket(t *testing.T) {
+	upgrades := make(chan bool, 1)
+	_, c, _ := inspected(t, false, func(w http.ResponseWriter, r *http.Request) {
+		upgrades <- true
+		fmt.Fprint(w, "content")
+	}, policy.Endpoint{Path: "/**", Protocol: "websocket", Access: policy.AccessFull}, rest("/plain", policy.AccessReadOnly))
+	for _, tc := range []struct {
+		path    string
+		upgrade []string
+		status  int
+		reaches bool
+	}{
+		{"/ws", []string{"websocket"}, 403, true},
+		{"/plain", []string{"websocket"}, 200, true},
+		{"/ws", []string{"h2c", "websocket"}, 403, false},
+		{"/ws", []string{"h2c, websocket"}, 403, false},
+	} {
+		r, _ := http.NewRequest("GET", "https://a.example"+tc.path, nil)
+		r.Header["Connection"], r.Header["Upgrade"] = []string{"Upgrade"}, tc.upgrade
+		res, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		reached := false
+		select {
+		case <-upgrades:
+			reached = true
+		default:
+		}
+		if res.StatusCode != tc.status || (string(b) == "content") != (tc.status == 200) || reached != tc.reaches {
+			t.Errorf("%s %q: %d %s, reached the server: %v", tc.path, tc.upgrade, res.StatusCode, b, reached)
+		}
+	}
+}
+
 // TestInspectBody: an endpoint that does not read bodies takes a long one where
 // another that does covers the path, and an answer may come amid the upload.
 func TestInspectBody(t *testing.T) {

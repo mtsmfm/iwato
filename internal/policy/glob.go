@@ -146,6 +146,9 @@ func CanonicalizePath(raw string) (policy, wire string, err error) {
 				return "", "", fmt.Errorf("%w: bad percent-encoding", ErrInvalidPath)
 			}
 			u.b = hexVal(raw[i+1])<<4 | hexVal(raw[i+2])
+			if u.b == ';' { // some servers read it as the start of parameters, others as a name's
+				return "", "", fmt.Errorf("%w: an encoded semicolon", ErrInvalidPath)
+			}
 			u.encoded = strings.IndexByte("/!$&'()*+,=:@", u.b) >= 0
 			i += 2
 		case c >= 0x80 || c == '#' || c == '?':
@@ -308,7 +311,55 @@ func CompileEndpointPath(pattern string) (PathMatcher, error) {
 	if pattern == "" {
 		return PathMatcher{matchAll: true}, nil
 	}
+	pattern, err := canonicalPattern(pattern)
+	if err != nil {
+		return PathMatcher{}, err
+	}
 	return compileGlob(pattern, '/', true)
+}
+
+// compileRulePath is CompileRuleGlob for a request's path.
+func compileRulePath(pattern string) (PathMatcher, error) {
+	if _, err := CompileRuleGlob(pattern, '/'); err != nil {
+		return PathMatcher{}, err
+	}
+	pattern, err := canonicalPattern(pattern)
+	if err != nil {
+		return PathMatcher{}, err
+	}
+	return CompileRuleGlob(pattern, '/')
+}
+
+// canonicalPattern encodes a path pattern as CanonicalizePath does the paths it
+// is matched with. What could not match any is an error: a deny would miss.
+func canonicalPattern(p string) (string, error) {
+	var out strings.Builder
+	class := false
+	for i := 0; i < len(p); i++ {
+		c, encoded := p[i], false
+		if c == '%' {
+			if i+2 >= len(p) || !isHexDigit(p[i+1]) || !isHexDigit(p[i+2]) {
+				return "", fmt.Errorf("path %q: bad percent-encoding", p)
+			}
+			c, encoded = hexVal(p[i+1])<<4|hexVal(p[i+2]), true
+			i += 2
+		}
+		plain := isUnreservedOrSubDelim(c)
+		switch {
+		case c == ';', encoded && c == '*':
+			return "", fmt.Errorf("path %q: %q is not supported", p, c)
+		case !encoded && (c == '[' || c == ']'):
+			class = c == '['
+			out.WriteByte(c)
+		case class && (encoded || !plain && c != '^'):
+			return "", fmt.Errorf("path %q: only plain characters are supported in []", p)
+		case plain, class, !encoded && (c == '/' || c == '?'):
+			out.WriteByte(c)
+		default:
+			fmt.Fprintf(&out, "%%%02X", c)
+		}
+	}
+	return out.String(), nil
 }
 
 // CompileRuleGlob compiles the glob of an allow or deny rule. As in OpenShell

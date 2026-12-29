@@ -98,14 +98,19 @@ func CompileSnapshot(rules map[string]Rule, opts SnapshotOptions) (*Snapshot, []
 				ce.binaries, ce.anyBinary, err = compileBinaries(r.Binaries)
 			}
 			if err != nil {
+				path, perr := CompileEndpointPath(e.Path)
+				if perr != nil && len(e.DenyRules) == 0 {
+					drop(false, err) // it matches no request
+					continue
+				}
 				drop(true, err)
 				host := e.Host
 				if checkHost(host) != nil {
 					host = "**" // which hosts it meant is not known
 				}
 				ce = compiledEndpoint{blocked: true, anyBinary: true, host: CompileHostGlob(host), ports: EffectivePorts(e), path: PathMatcher{matchAll: true}}
-				if p, perr := CompileEndpointPath(e.Path); perr == nil {
-					ce.path = p
+				if perr == nil {
+					ce.path = path
 				}
 			}
 			ce.ruleName = name
@@ -156,6 +161,9 @@ func compileEndpoint(e Endpoint, drop func(error)) (compiledEndpoint, error) {
 	}
 	if ce.path, err = CompileEndpointPath(e.Path); err != nil {
 		return ce, err
+	}
+	if (ce.protocol == ProtoNone || ce.tlsSkip) && (len(e.Rules) > 0 || e.Access != AccessUnspecified && e.Access != AccessFull) {
+		return ce, errors.New("access and rules need a protocol, and no tls: skip")
 	}
 	if ce.protocol != ProtoNone && e.Enforcement != EnforcementEnforce {
 		drop(errors.New("audit mode is not supported: the rules are enforced"))
@@ -287,7 +295,7 @@ func compileRule(a L7Allow, proto InspectProtocol) (compiledRule, error) {
 	}
 	cr.path = PathMatcher{matchAll: true}
 	if a.Path != "" {
-		if cr.path, err = CompileRuleGlob(a.Path, '/'); err != nil {
+		if cr.path, err = compileRulePath(a.Path); err != nil {
 			return cr, err
 		}
 	}
