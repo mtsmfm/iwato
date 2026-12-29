@@ -9,6 +9,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"iwato/internal/native"
 )
 
 // The fake's resources: statsScript's and duScript's output, made up and
@@ -30,11 +32,12 @@ func fakeMemory(sb Sandbox) uint64 {
 	return uint64(2.5*(1<<30) + 1.2*(1<<30)*(1+math.Sin(t/40+float64(len(sb.Name)))))
 }
 
-func (d *Fake) SetLimits(_ context.Context, sb Sandbox, _, memoryGiB int, save func() error) error {
-	if used := fakeMemory(sb); d.running(sb.Name) && memoryGiB > 0 && used > uint64(memoryGiB)<<30 {
-		return errMemoryInUse(used)
+func (d *Fake) ApplyLimits(_ context.Context, sb Sandbox) (native.LimitsResult, error) {
+	done := native.LimitsResult{Running: d.running(sb.Name)}
+	if used := fakeMemory(sb); done.Running && sb.MemoryGiB > 0 && used > uint64(sb.MemoryGiB)<<30 {
+		done.MemoryInUse = used
 	}
-	return save()
+	return done, nil
 }
 
 func (d *Fake) ResourceStats(_ context.Context, sb Sandbox) (string, error) {

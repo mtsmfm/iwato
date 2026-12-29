@@ -32,7 +32,7 @@ const BoxGroup = "/sys/fs/cgroup/box"
 
 // LimitsAnswer is what iwato-init limits prints.
 type LimitsAnswer struct {
-	// InUse is the memory in use, in bytes, when the limit is below it: then
-	// nothing changed.
+	// InUse is the memory in use, in bytes, when the limit is below it: the
+	// memory limit stays as it was.
 	InUse uint64 `json:"in_use,omitempty"`
 }

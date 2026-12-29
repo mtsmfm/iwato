@@ -336,11 +336,7 @@ func (n *Native) start(ctx context.Context, w Sandbox) error {
 	if err != nil {
 		return err
 	}
-	for _, now := range n.sandboxes() { // they can have changed since the caller read w
-		if now.Name == w.Name {
-			w.CPUs, w.MemoryGiB = now.CPUs, now.MemoryGiB
-		}
-	}
+	w = n.withLimits(w)
 	if err := n.rt.StartBox(ctx, w.Name, sandboxinit.Config{Sandbox: id.ID, Secret: id.Secret, CA: id.CA, CPUs: w.CPUs, MemoryGiB: w.MemoryGiB}); err != nil {
 		if box.Running { // before this start
 			return err
@@ -518,22 +514,25 @@ func (n *Native) delete(ctx context.Context, w Sandbox, purge bool) error {
 	return nil
 }
 
-// SetLimits changes the limits of a running sandbox at once; one that is
-// stopped starts with those of the configuration.
-func (n *Native) SetLimits(ctx context.Context, w Sandbox, cpus, memoryGiB int, save func() error) error {
+// ApplyLimits gives a running sandbox the configuration's limits.
+func (n *Native) ApplyLimits(ctx context.Context, w Sandbox) (native.LimitsResult, error) {
 	if err := n.prepared(ctx); err != nil {
-		return err
+		return native.LimitsResult{}, err
 	}
 	defer n.operating.lock(w.Name)()
-	err := n.rt.SetLimits(ctx, w.Name, cpus, memoryGiB)
-	var inUse *native.MemoryInUseError
-	if errors.As(err, &inUse) {
-		return errMemoryInUse(inUse.Used)
+	w = n.withLimits(w)
+	return n.rt.SetLimits(ctx, w.Name, w.CPUs, w.MemoryGiB)
+}
+
+// withLimits is w with the configuration's limits, which can have changed since
+// w was read. Under w's operating lock, the last ones saved are applied last.
+func (n *Native) withLimits(w Sandbox) Sandbox {
+	for _, now := range n.sandboxes() {
+		if now.Name == w.Name {
+			w.CPUs, w.MemoryGiB = now.CPUs, now.MemoryGiB
+		}
 	}
-	if err != nil {
-		return err
-	}
-	return save()
+	return w
 }
 
 func (n *Native) Exists(ctx context.Context, w Sandbox) (bool, error) {

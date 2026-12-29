@@ -5066,9 +5066,11 @@
       this.renderSubmit();
       this.status.textContent = t('limits.saving');
       try {
-        await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/limits', { method: 'POST', body: JSON.stringify(body) });
+        const result = await api('/api/sandboxes/' + encodeURIComponent(this.sandbox.name) + '/limits', { method: 'POST', body: JSON.stringify(body), timeoutMs: 70000 });
         for (const [row, value] of sent) row.shown = value;
-        this.status.textContent = t('limits.saved');
+        this.status.textContent = result.later === 'stopped' ? t('limits.later.stopped')
+          : result.later === 'memory_in_use' ? t('limits.later.memory', { used: text(result.used, 20) })
+            : result.later ? t('limits.later.failed') : t('limits.saved');
         await refreshSandboxes({ force: true }).catch(() => {});
         refreshResources(true);
       } catch (error) {

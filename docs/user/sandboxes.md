@@ -26,7 +26,7 @@ The sidebar lists the running sandboxes first and the others below a line. Drag 
 
 The card's header shows the sandbox's CPU (a percentage of its limit, or of the PC's cores without one), its memory against its limit and, with a GPU, the GPU's memory; a stopped sandbox shows its home's size as last measured. Values turn amber from 80 % and red from 95 %. Clicking them opens **Resources**: CPU and memory over the last 10 minutes (only while the page is open), the memory's used, cache and free parts, the home's largest folders (measured every 10 minutes while the sandbox runs, or with **Measure again**) and the GPU's memory. On WSL the GPU's numbers are the whole GPU's, other sandboxes and Windows apps included. The sidebar shows the running sandboxes' total against the PC; **Volumes** shows each home's size.
 
-**Resources** also has the sliders of the CPU and memory limits. **Change limits** applies them to a running sandbox at once, without a restart, and to a stopped one when it starts. A memory limit below what the sandbox uses is refused, since the kernel would end programs in it: end some first.
+**Resources** also has the sliders of the CPU and memory limits. **Change limits** applies them to a running sandbox at once, without a restart, and to a stopped one when it starts. A memory limit below what the sandbox uses now is saved and applies at its next start, since the kernel would end programs in it.
 
 ## Stopping when the terminals end
 

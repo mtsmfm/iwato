@@ -2,28 +2,25 @@ package app
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
+
+	"iwato/internal/native"
 )
 
-// limitsRuntime changes a running sandbox's CPU and memory limits without a
-// restart (internal/sandboxinit's limits.go), and saves them. No start comes
-// between the two.
+// limitsRuntime applies the configuration's CPU and memory limits to a running
+// sandbox, without a restart (internal/sandboxinit's limits.go).
 type limitsRuntime interface {
-	SetLimits(ctx context.Context, sb Sandbox, cpus, memoryGiB int, save func() error) error
-}
-
-func errMemoryInUse(used uint64) error {
-	gib := strconv.FormatFloat(float64(used)/(1<<30), 'f', 1, 64)
-	return errCode("memory_in_use", map[string]any{"used": gib}, fmt.Sprintf("今 %s GB 使っているので、それより小さい上限にはできません", gib))
+	ApplyLimits(ctx context.Context, sb Sandbox) (native.LimitsResult, error)
 }
 
 // handleLimits: POST /api/sandboxes/NAME/limits {cpus, memoryGiB} (absent: as
-// it is; 0: no limit) applies them at once, or at the next start.
+// it is; 0: no limit) saves them, then applies them at once. What cannot be is
+// for the next start; "later" says why: stopped, memory_in_use (with "used", in
+// GB; the CPU limit is applied) or failed.
 func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, parts []string) {
 	if r.Method != http.MethodPost {
 		fail(w, 405, "method not allowed")
@@ -46,41 +43,45 @@ func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, parts []st
 		fail(w, 501, "limits unavailable")
 		return
 	}
-	if kind := s.opKind(sb.Name); kind != "" { // rather than wait for it
-		failBusy(w, opBusy[kind])
-		return
-	}
-	cpus, memoryGiB := sb.CPUs, sb.MemoryGiB
-	if body.CPUs != nil && *body.CPUs != cpus {
-		cpus = *body.CPUs
-		if err := s.checkCPUs(cpus); err != nil {
+	if body.CPUs != nil && *body.CPUs != sb.CPUs {
+		if err := s.checkCPUs(*body.CPUs); err != nil {
 			failErr(w, 400, err)
 			return
 		}
 	}
-	if body.MemoryGiB != nil && *body.MemoryGiB != memoryGiB {
-		memoryGiB = *body.MemoryGiB
-		if err := s.checkMemory(memoryGiB); err != nil {
+	if body.MemoryGiB != nil && *body.MemoryGiB != sb.MemoryGiB {
+		if err := s.checkMemory(*body.MemoryGiB); err != nil {
 			failErr(w, 400, err)
 			return
 		}
 	}
-	ctx, cancel := timeout(r.Context(), time.Minute)
-	defer cancel()
-	err := rt.SetLimits(ctx, sb, cpus, memoryGiB, func() error {
-		return s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
-			if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
-				list[i].CPUs, list[i].MemoryGiB = cpus, memoryGiB
+	err := s.updateSandboxes(func(list []Sandbox) ([]Sandbox, error) {
+		if i := slices.IndexFunc(list, func(x Sandbox) bool { return x.Name == sb.Name }); i >= 0 {
+			if body.CPUs != nil {
+				list[i].CPUs = *body.CPUs
 			}
-			return list, nil
-		})
+			if body.MemoryGiB != nil {
+				list[i].MemoryGiB = *body.MemoryGiB
+			}
+			sb = list[i]
+		}
+		return list, nil
 	})
-	if ce := (*codedError)(nil); errors.As(err, &ce) {
-		failErr(w, 409, err)
-		return
-	} else if err != nil {
-		fail(w, 502, safeCLIError(err))
+	if err != nil {
+		failErr(w, 500, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"ok": true})
+	ctx, cancel := timeout(s.ctx, time.Minute) // also when the page is closed
+	defer cancel()
+	answer := map[string]any{"ok": true}
+	switch done, err := rt.ApplyLimits(ctx, sb); {
+	case err != nil:
+		log.Printf("sandbox %s: its limits are for the next start: %v", sb.Name, english(err))
+		answer["later"] = "failed"
+	case !done.Running:
+		answer["later"] = "stopped"
+	case done.MemoryInUse > 0:
+		answer["later"], answer["used"] = "memory_in_use", strconv.FormatFloat(float64(done.MemoryInUse)/(1<<30), 'f', 1, 64)
+	}
+	jsonResponse(w, 200, answer)
 }

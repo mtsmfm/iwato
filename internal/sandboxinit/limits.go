@@ -82,27 +82,40 @@ func writeGroup(path, value string) error {
 	return errors.Join(err, f.Close())
 }
 
-// setLimits caps BoxGroup; 0 is no limit. Swap is capped as Docker does, at as
-// much again, so that a full sandbox does not take the engine's instead.
+// setLimits caps BoxGroup; 0 is no limit.
 func setLimits(cpus, memoryGiB int) error {
-	if cpus < 0 || cpus > maxCPUs || memoryGiB < 0 || memoryGiB > maxGiB {
-		return errors.New("invalid limits")
-	}
-	cpu, memory := "max", "max"
-	if cpus > 0 {
-		cpu = strconv.Itoa(cpus * 100000)
-	}
-	if memoryGiB > 0 {
-		memory = strconv.Itoa(memoryGiB << 30)
-	}
-	if err := writeGroup(BoxGroup+"/memory.swap.max", memory); err != nil && !errors.Is(err, fs.ErrNotExist) { // a kernel without swap accounting
-		return err
-	}
-	return errors.Join(writeGroup(BoxGroup+"/cpu.max", cpu+" 100000"), writeGroup(BoxGroup+"/memory.max", memory))
+	return errors.Join(setCPUs(cpus), setMemory(memoryGiB))
 }
 
-// limits is an exec of Iwato's, as BridgeID: limits CPUS GIB. It refuses less
-// memory than the sandbox uses, which would end programs in it.
+func setCPUs(n int) error {
+	if n < 0 || n > maxCPUs {
+		return errors.New("invalid CPU limit")
+	}
+	v := "max"
+	if n > 0 {
+		v = strconv.Itoa(n * 100000)
+	}
+	return writeGroup(BoxGroup+"/cpu.max", v+" 100000")
+}
+
+// setMemory also caps swap as Docker does, at as much again, so that a full
+// sandbox does not take the engine's instead.
+func setMemory(gib int) error {
+	if gib < 0 || gib > maxGiB {
+		return errors.New("invalid memory limit")
+	}
+	v := "max"
+	if gib > 0 {
+		v = strconv.Itoa(gib << 30)
+	}
+	if err := writeGroup(BoxGroup+"/memory.swap.max", v); err != nil && !errors.Is(err, fs.ErrNotExist) { // a kernel without swap accounting
+		return err
+	}
+	return writeGroup(BoxGroup+"/memory.max", v)
+}
+
+// limits is an exec of Iwato's, as BridgeID: limits CPUS GIB. Less memory than
+// the sandbox uses would end programs in it: that limit is left as it was.
 func limits(args []string) error {
 	if len(args) != 2 {
 		return errors.New("usage: iwato-init limits CPUS GIB")
@@ -115,20 +128,18 @@ func limits(args []string) error {
 	if err != nil {
 		return err
 	}
-	var a LimitsAnswer
-	if gib > 0 {
-		used, err := memoryUsed()
-		if err != nil {
-			return err
-		}
-		if used > uint64(gib)<<30 {
-			a.InUse = used
-		}
+	if err := setCPUs(cpus); err != nil {
+		return err
 	}
-	if a.InUse == 0 {
-		if err := setLimits(cpus, gib); err != nil {
-			return err
-		}
+	used, err := memoryUsed()
+	if err != nil {
+		return err
+	}
+	var a LimitsAnswer
+	if gib > 0 && used > uint64(gib)<<30 {
+		a.InUse = used
+	} else if err := setMemory(gib); err != nil {
+		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(a)
 }

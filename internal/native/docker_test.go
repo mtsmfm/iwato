@@ -4,7 +4,6 @@ package native
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -229,11 +228,10 @@ func limits(t *testing.T, r *Runtime, name string) {
 		t.Errorf("%.1f CPU seconds in 2 with 1 CPU", got)
 	}
 
-	if err := r.SetLimits(t.Context(), name, 0, 2); err != nil {
-		t.Fatal(err)
+	if done, err := r.SetLimits(t.Context(), name, 0, 2); err != nil || done != (LimitsResult{Running: true}) {
+		t.Fatal(done, err)
 	}
-	const changed = "max 100000\n2147483648\n"
-	if got := run(show); got != changed {
+	if got := run(show); got != "max 100000\n2147483648\n" {
 		t.Errorf("changed: %q", got)
 	}
 	if got := busy(); got < 2.6 {
@@ -251,11 +249,10 @@ func limits(t *testing.T, r *Runtime, name string) {
 	if _, err := io.ReadFull(p, make([]byte, len("ready"))); err != nil {
 		t.Fatal(err)
 	}
-	var inUse *MemoryInUseError
-	if err := r.SetLimits(t.Context(), name, 1, 1); !errors.As(err, &inUse) || inUse.Used < 1<<30 {
-		t.Errorf("less than it uses: %v", err)
+	if done, err := r.SetLimits(t.Context(), name, 1, 1); err != nil || done.MemoryInUse < 1<<30 {
+		t.Errorf("less than it uses: %+v %v", done, err)
 	}
-	if got := run(show); got != changed {
-		t.Errorf("refused, it changed: %q", got)
+	if got := run(show); got != "100000 100000\n2147483648\n" {
+		t.Errorf("only the CPUs should have changed: %q", got)
 	}
 }

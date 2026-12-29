@@ -76,7 +76,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await panel.evaluate((p) => p.scrollWidth <= p.clientWidth + 1), 'the tab does not scroll sideways');
     await shot('tab.png');
 
-    // The limits change while the sandbox runs, and not below the memory in use.
+    // The limits change while the sandbox runs, and less memory than it uses waits for the next start.
     const cpus = panel.getByLabel('CPU の上限'), memory = panel.getByLabel('メモリの上限');
     const change = panel.getByRole('button', { name: '上限を変更' });
     check(await cpus.inputValue() === '16' && await memory.inputValue() === '32' && await change.isDisabled(), 'the limits show, none for a sandbox without one');
@@ -89,9 +89,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     check(await card.locator('.badge[data-state=running]').isVisible() && await change.isDisabled(), 'the limit applies without a restart');
     await memory.press('Home');
     await change.click();
-    await panel.getByText(/変更できませんでした: 今 \d+\.\d GB 使っている/).waitFor();
-    check(await memory.inputValue() === '1' && await change.isEnabled(), 'less memory than it uses is refused');
+    await panel.getByText(/保存しました。今 \d+\.\d GB 使っているので、メモリの上限は次に起動したとき/).waitFor();
+    check(await memory.inputValue() === '1' && await change.isDisabled(), 'less memory than it uses is saved for the next start');
+    await shot('limits-later.png');
     await memory.press('End');
+    await change.click();
+    await panel.getByText('変更しました。').waitFor();
     check(await panel.evaluate((p) => p.scrollWidth <= p.clientWidth + 1), 'the limits do not scroll sideways');
     await shot('limits.png');
 

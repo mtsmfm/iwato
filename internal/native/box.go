@@ -116,32 +116,29 @@ func (r *Runtime) StartBox(ctx context.Context, name string, c sandboxinit.Confi
 	}
 }
 
-// MemoryInUseError refuses a memory limit below what the sandbox uses.
-type MemoryInUseError struct{ Used uint64 }
-
-func (e *MemoryInUseError) Error() string {
-	return fmt.Sprintf("the sandbox uses %d bytes of memory", e.Used)
+// LimitsResult is what SetLimits could do now.
+type LimitsResult struct {
+	Running bool // else StartBox gives the limits
+	// MemoryInUse is the memory in use, in bytes, when the limit is below it: the
+	// memory limit stays as it was.
+	MemoryInUse uint64
 }
 
-// SetLimits changes a running sandbox's limits; 0 is none. One that is stopped
-// gets them from StartBox.
-func (r *Runtime) SetLimits(ctx context.Context, name string, cpus, memoryGiB int) error {
+// SetLimits changes a running sandbox's limits; 0 is none.
+func (r *Runtime) SetLimits(ctx context.Context, name string, cpus, memoryGiB int) (LimitsResult, error) {
 	s, err := r.Box(ctx, name)
 	if err != nil || !s.Running {
-		return err
+		return LimitsResult{}, err
 	}
 	out, err := r.Run.Run(ctx, nil, "container", "exec", "--user", asUser(sandboxinit.BridgeID), s.ID, sandboxinit.InitPath, "limits", strconv.Itoa(cpus), strconv.Itoa(memoryGiB))
 	if err != nil {
-		return err
+		return LimitsResult{}, err
 	}
 	var a sandboxinit.LimitsAnswer
 	if err := json.Unmarshal(out, &a); err != nil {
-		return errAnswer
+		return LimitsResult{}, errAnswer
 	}
-	if a.InUse > 0 {
-		return &MemoryInUseError{a.InUse}
-	}
-	return nil
+	return LimitsResult{Running: true, MemoryInUse: a.InUse}, nil
 }
 
 func (r *Runtime) StopBox(ctx context.Context, name string) error {

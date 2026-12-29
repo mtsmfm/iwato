@@ -163,7 +163,9 @@ func (l *liveRuntime) StartBox(ctx context.Context, _ string, c sandboxinit.Conf
 	return nil
 }
 
-func (l *liveRuntime) SetLimits(context.Context, string, int, int) error { return nil }
+func (l *liveRuntime) SetLimits(context.Context, string, int, int) (native.LimitsResult, error) {
+	return native.LimitsResult{}, nil
+}
 
 func (l *liveRuntime) StopBox(context.Context, string) error { l.halt(); return nil }
 func (l *liveRuntime) RemoveBox(context.Context, string) error {
