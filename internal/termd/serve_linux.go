@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -22,102 +21,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-// Dir is the directory of the daemons' sockets and locks: the user's own
-// (0700), so that only the sandbox user reaches them. It keeps the name of
-// the daemon's first version (iwato-term), so that both binaries (the
-// image's iwato-entrypoint and an older sandbox's iwato-term) reach the
-// same daemon.
-func Dir() string { return fmt.Sprintf("/tmp/iwato-term-%d", os.Getuid()) }
-
-// SocketPath is the socket of the daemon with key.
-func SocketPath(key string) string { return filepath.Join(Dir(), key+".sock") }
-
-// ensureDir makes Dir, or checks that the existing one is the user's own
-// directory that no one else can enter.
-func ensureDir() (string, error) {
-	dir := Dir()
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
-	return dir, checkDir(dir)
-}
-
-// checkDir checks that dir is the user's own directory that no one else
-// can enter (another user could have made it first, to serve a daemon of
-// its own there).
-func checkDir(dir string) error {
-	var st unix.Stat_t
-	if err := unix.Lstat(dir, &st); err != nil {
-		return err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != os.Getuid() || st.Mode&0o077 != 0 {
-		return fmt.Errorf("%s is not a private directory of this user", dir)
-	}
-	return nil
-}
-
-// ErrRunning is Serve's error when another daemon holds the key (only
-// with standby false).
-var ErrRunning = errors.New("another daemon serves this key")
-
-// Serve runs the daemon for key until SIGTERM or SIGINT, which end its
-// terminals. One daemon serves a key: with standby, Serve waits for the
-// one running to end and then takes over (OpenShell's main process must
-// not exit); without, it returns ErrRunning.
-func Serve(key string, standby bool) error {
-	if !ValidKey(key) {
-		return errors.New("invalid key")
-	}
-	// Not PR_SET_DUMPABLE 0: OpenShell reads a connection's process and its
-	// ancestors through /proc and denies the connection when it cannot read
-	// the daemon's. Its seccomp filter refuses ptrace and process_vm_readv
-	// to the sandbox's processes anyway.
-	dir, err := ensureDir()
-	if err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, key+".lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	how := unix.LOCK_EX
-	if !standby {
-		how |= unix.LOCK_NB
-	}
-	for {
-		err = unix.Flock(int(lock.Fd()), how)
-		if err != unix.EINTR {
-			break
-		}
-	}
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return ErrRunning
-	} else if err != nil {
-		return err
-	}
-	// The lock is ours: a socket there is a dead daemon's.
-	path := SocketPath(key)
-	_ = os.Remove(path)
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		return err
-	}
-	ln.SetUnlinkOnClose(true)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	newDaemon(Capabilities).listen(ctx, ln, os.Getuid())
-	return nil
-}
-
-func newDaemon(caps []string) *daemon {
-	d := &daemon{started: time.Now(), caps: caps, terms: map[string]*term{}}
-	// Its path tells Iwato which binary serves the CLI's commands (the
-	// image's, or the one the WSLc driver placed in an older sandbox).
-	d.path, _ = os.Executable()
-	return d
-}
 
 // listen serves the clients of user peer until ctx ends, then ends the terminals.
 func (d *daemon) listen(ctx context.Context, ln *net.UnixListener, peer int) {
@@ -165,8 +68,7 @@ func peerIs(c *net.UnixConn, uid int) bool {
 type daemon struct {
 	started time.Time
 	path    string
-	caps    []string
-	native  *native        // nil: OpenShell's sandbox (Serve)
+	native  *native
 	writers sync.WaitGroup // the clients' writers
 	mu      sync.Mutex
 	terms   map[string]*term
@@ -262,11 +164,7 @@ func (d *daemon) serve(c *net.UnixConn) {
 		}
 		d.attach(c, r, o)
 	case KindSFTP, KindDial, KindEnv, KindRun:
-		if d.native != nil {
-			d.native.serve(c, r, kind, p)
-			return
-		}
-		fallthrough
+		d.native.serve(c, r, kind, p)
 	default:
 		_ = WriteJSON(c, KindError, Error{ErrInvalid, "unknown request"})
 		c.Close()
@@ -286,7 +184,7 @@ func (d *daemon) list() List {
 		ts = append(ts, t)
 	}
 	d.mu.Unlock()
-	l := List{Version: Version, Capabilities: d.caps, Path: d.path, DaemonStarted: d.started.UnixMilli(), Terminals: []Terminal{}}
+	l := List{Version: Version, Capabilities: Capabilities, Path: d.path, DaemonStarted: d.started.UnixMilli(), Terminals: []Terminal{}}
 	for _, t := range ts {
 		t.mu.Lock()
 		l.Terminals = append(l.Terminals, Terminal{Name: t.name, Started: t.started.UnixMilli(), Cols: t.cols, Rows: t.rows})
@@ -346,7 +244,7 @@ func (d *daemon) attach(c *net.UnixConn, r *bufio.Reader, o Open) {
 	if created {
 		replayed = 0 // its first output: queries in it are for this attachment
 	}
-	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: d.caps, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone, Program: t.program})
+	hello, _ := json.Marshal(Hello{Version: Version, Capabilities: Capabilities, DaemonStarted: d.started.UnixMilli(), Started: t.started.UnixMilli(), Created: created, Cols: cols, Rows: rows, Offset: offset, Replay: replayed, Gone: t.gone, Program: t.program})
 	cl.out <- Message(KindHello, hello)
 	for len(replay) > 0 {
 		n := min(len(replay), 64<<10)
@@ -481,8 +379,7 @@ func (t *term) unread() int {
 // groupGone tells whether the leader of a process group (the program a
 // shell started: the first of a pipeline) has ended or is stopped
 // (Ctrl-Z). What it left running in its group (a server, a child still
-// handling a SIGINT) does not count. Read from /proc: OpenShell's sandbox
-// refuses kill(-pgrp, 0).
+// handling a SIGINT) does not count.
 func groupGone(pgrp int) bool {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pgrp) + "/stat")
 	if err != nil {
@@ -560,11 +457,7 @@ func (d *daemon) start(o Open) (*term, error) {
 	}
 	defer pts.Close()
 	cmd := exec.Command(o.Cmd[0], o.Cmd[1:]...)
-	env := o.Env
-	if d.native != nil {
-		env = d.native.environ(o.Env)
-	}
-	cmd.Env = append(withoutKey(env, "TERM"), "TERM=xterm-256color")
+	cmd.Env = append(withoutKey(d.native.environ(o.Env), "TERM"), "TERM=xterm-256color")
 	if o.Dir != "" {
 		if fi, err := os.Stat(o.Dir); err == nil && fi.IsDir() {
 			cmd.Dir = o.Dir
@@ -795,85 +688,4 @@ func setSize(ptm *os.File, cols, rows, width, height int) error {
 		return cerr
 	}
 	return err
-}
-
-// the client side, used by the CLI (cmd/iwato-entrypoint)
-
-// Conn is a connection to a daemon.
-type Conn = *net.UnixConn
-
-// Dial connects to the daemon with key. It reaches only a daemon in this
-// user's private directory: the open request carries the environment.
-func Dial(key string) (*net.UnixConn, error) {
-	if err := checkDir(Dir()); err != nil {
-		return nil, err
-	}
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: SocketPath(key), Net: "unix"})
-	if err != nil {
-		return nil, err
-	}
-	if !peerIs(c, os.Getuid()) {
-		c.Close()
-		return nil, errors.New("the terminal daemon's socket is another user's")
-	}
-	return c, nil
-}
-
-// DialOrSpawn connects to the daemon with key, starting one (self, in a
-// session of its own so that it outlives the exec that started it) when
-// there is none.
-func DialOrSpawn(key, self string) (*net.UnixConn, error) {
-	c, err := Dial(key)
-	if err == nil {
-		return c, nil
-	}
-	if _, err := ensureDir(); err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(self, "serve", "-key", key, "-detached")
-	cmd.Env = []string{}
-	cmd.Dir = "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() { _ = cmd.Wait() }()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if c, err = Dial(key); err == nil || time.Now().After(deadline) {
-			return c, err
-		}
-	}
-}
-
-// Relay sends the open request, then copies messages between the daemon
-// and in/out until the daemon closes the connection.
-func Relay(c *net.UnixConn, o Open, in io.Reader, out io.Writer) error {
-	if err := WriteJSON(c, KindOpen, o); err != nil {
-		return err
-	}
-	go func() {
-		_, _ = io.Copy(c, in)
-		_ = c.CloseWrite()
-	}()
-	_, err := io.Copy(out, c)
-	return err
-}
-
-// Request sends a list or kill request and copies the answer (one message)
-// to out.
-func Request(c *net.UnixConn, kind byte, v any, out io.Writer) error {
-	var err error
-	if v == nil {
-		err = WriteMessage(c, kind, nil)
-	} else {
-		err = WriteJSON(c, kind, v)
-	}
-	if err != nil {
-		return err
-	}
-	k, p, err := ReadMessage(c)
-	if err != nil {
-		return err
-	}
-	return WriteMessage(out, k, p)
 }

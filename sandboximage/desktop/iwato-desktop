@@ -25,14 +25,12 @@
 # IWATO_STOP_WAIT             tenths of a second stop waits after TERM (100)
 # IWATO_START_WAIT            tenths of a second start waits for the pidfile (50)
 # IWATO_TMP, IWATO_PROC       /tmp and /proc (for tests)
-# IWATO_NOID_LIB              the LD_PRELOAD shim that lets Xvfb start xkbcomp
-#                             (default /usr/local/lib/iwato/libiwato-noid.so)
 set -eu
 PORT="${IWATO_DESKTOP_PORT:-6080}"
-NV_DIR="${IWATO_NVIDIA_LIBS:-${HOME:-/sandbox}/.local/lib/wsl-nvidia}"
+NV_DIR="${IWATO_NVIDIA_LIBS:-${HOME:-/home/dev}/.local/lib/wsl-nvidia}"
 export IWATO_NVIDIA_LIBS="$NV_DIR"
 
-HOME_DIR="${HOME:-/sandbox}"
+HOME_DIR="${HOME:-/home/dev}"
 TMP="${IWATO_TMP:-/tmp}"
 PROC="${IWATO_PROC:-/proc}"
 PIDFILE="${IWATO_DESKTOP_PIDFILE:-$HOME_DIR/.cache/iwato-desktop.pid}"
@@ -264,21 +262,8 @@ fi
 shm_mb="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')"
 case "$shm_mb" in
   ''|*[!0-9]*) ;;
-  *) [ "$shm_mb" -ge 512 ] || echo "iwato-desktop: /dev/shm is ${shm_mb} MB; browsers may crash (the driver sets 1 GB; is this an older sandbox?)" >&2 ;;
+  *) [ "$shm_mb" -ge 512 ] || echo "iwato-desktop: /dev/shm is ${shm_mb} MB; browsers may crash (Iwato sets 1 GB)" >&2 ;;
 esac
-
-# Xvfb starts xkbcomp (to compile the keymap) in a child that first calls
-# setgid(getgid()) and setuid(getuid()) and exits 127 if either fails; the
-# sandbox's seccomp filter makes both fail with EPERM, so Xvfb dies with "XKB:
-# Failed to compile keymap". The shim answers 0 when the id does not change.
-# It is preloaded for the whole session (Xvfb is started by `selkies session`);
-# any other id still goes to the real function.
-NOID="${IWATO_NOID_LIB:-/usr/local/lib/iwato/libiwato-noid.so}"
-if [ -r "$NOID" ]; then
-  LD_PRELOAD="$NOID${LD_PRELOAD:+ $LD_PRELOAD}"; export LD_PRELOAD
-else
-  echo "iwato-desktop: $NOID not found; Xvfb cannot start xkbcomp under the sandbox's seccomp filter (see docs/dev/gpu.md)" >&2
-fi
 
 # The browser. A terminal exports BROWSER=iwato-browser (it asks the web
 # terminal to open a tab through /dev/tty), and this script is usually started
@@ -291,9 +276,9 @@ fi
 export BROWSER=firefox IWATO_DESKTOP_SESSION=1
 
 # Firefox's own sandbox (user namespaces, seccomp-bpf, chroot, and shared memory
-# through memfd_create or /dev/shm) cannot be set up inside the OpenShell
+# through memfd_create or /dev/shm) cannot be set up inside the
 # sandbox's Landlock and seccomp filters: its content, GMP, RDD, socket and
-# utility processes would fail to start, and the tabs with them. The OpenShell
+# utility processes would fail to start, and the tabs with them. The
 # sandbox is the isolation boundary here, so Firefox's is turned off with the
 # documented environment variables (the names are from Mozilla's sandbox code;
 # an unknown one is ignored).

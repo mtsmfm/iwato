@@ -1,5 +1,4 @@
-# Iwato's sandbox image for amd64 and arm64, which
-# carries Iwato's daemon cmd/iwato-entrypoint of the same commit. It
+# Iwato's sandbox image for amd64 and arm64. It
 # is tagged with the hash of its sources (scripts/image-sources.sh sandbox) and
 # built only when that tag is not in ghcr.io yet (a run by hand builds it).
 # A push to main tags it `main-src-<hash>` and points `edge` and
@@ -12,8 +11,8 @@
 # Nothing a pull request made may reach main's images (docs/adr/0044): main
 # neither takes `src-` images nor reads pull requests' cache, and as a token
 # that writes packages can write any tag, no job with `packages: write` runs
-# a pull request's code. Its scripts run in `sources` and `daemon`; its
-# Dockerfiles, and the daemon they copy, are used only inside BuildKit.
+# a pull request's code. Its scripts run in `sources`; its
+# Dockerfile is used only inside BuildKit.
 #
 # Each image and architecture builds natively on its own runner (no QEMU)
 # with a BuildKit cache per image and architecture, pushes by digest, and
@@ -102,29 +101,9 @@ jobs:
             echo "$name-digest=$digest" >> "$GITHUB_OUTPUT"
           done
           echo "build=[$build]" >> "$GITHUB_OUTPUT"
-  daemon:
-    needs: plan
-    if: contains(needs.plan.outputs.build, 'iwato-sandbox')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.REF }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - run: scripts/build-entrypoint.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: daemon
-          path: sandboximage/_entrypoint/
-          if-no-files-found: error
-          retention-days: 1
   images:
-    needs: [plan, daemon]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build != '[]' && (needs.daemon.result == 'success' || needs.daemon.result == 'skipped') }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build != '[]' }}
     strategy:
       matrix:
         name: ${{ fromJSON(needs.plan.outputs.build) }}
@@ -150,16 +129,12 @@ jobs:
           ref: ${{ env.REF }}
           persist-credentials: false
       # A link could make the build read the runner's files (the registry
-      # login) or the download below write outside the context.
+      # login).
       - name: Refuse links in the build context
         run: |
           [ "$(git cat-file -t "HEAD:$CONTEXT")" = tree ] || { echo "$CONTEXT is not a folder" >&2; exit 1; }
           links=$(git ls-tree -r HEAD -- "$CONTEXT" | grep -v '^100' || true)
           [ -z "$links" ] || { echo "not a regular file: $links" >&2; exit 1; }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: daemon
-          path: sandboximage/_entrypoint
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: env.PUBLISH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

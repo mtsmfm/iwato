@@ -1,6 +1,6 @@
 # 0021. A patched supervisor for HTTP/2 on opted-in endpoints
 
-- Status: Accepted
+- Status: Superseded by [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-10-26
 
 ## Context

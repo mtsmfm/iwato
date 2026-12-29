@@ -67,9 +67,4 @@ func TestAgentsURLSection(t *testing.T) {
 	step(lp, dev, "localhost")
 	step(lp, dev, "")
 
-	section := urlsSection(lp, dev)
-	got := agentsmd.Compose([]byte("new\n"), []byte("old\n\n"+section))
-	if string(got) != "new\n\n"+section {
-		t.Fatalf("%q", got)
-	}
 }

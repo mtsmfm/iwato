@@ -1,6 +1,6 @@
 # 0030. An installed app's client secret goes to the gateway with the refresh token
 
-- Status: Accepted
+- Status: Superseded by [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-11-28
 
 ## Context

@@ -238,7 +238,7 @@ func TestCopyTreeIntoItselfThroughALink(t *testing.T) {
 	}
 	toServer, fromClient := io.Pipe()
 	toClient, fromServer := io.Pipe()
-	go func() { _ = rootsftp.Serve(dir, nil, toServer, fromServer) }()
+	go func() { _ = rootsftp.Serve(dir, toServer, fromServer) }()
 	c, err := sftp.NewClientPipe(toClient, fromClient)
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,6 @@
 # 0005. Sandbox convention: only the home persists, and the working directory is outside it
 
-- Status: Accepted; its SFTP root superseded by [0032](0032-files-from-the-root.md)
+- Status: Accepted; its daemon in the image, `WORKDIR` and SFTP root superseded by [0032](0032-files-from-the-root.md) and [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-10-17
 
 ## Context

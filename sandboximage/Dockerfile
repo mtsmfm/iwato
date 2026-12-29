@@ -14,20 +14,12 @@
 # persists. The environment's instructions are /AGENTS.md, a link to a file in
 # the home that Iwato writes from /etc/iwato/AGENTS.md with the sandbox's URLs
 # (ADR 0016).
-# The image follows Iwato's convention (docs/adr/0005-sandbox-image-
-# convention.md): it carries Iwato's daemon (/usr/local/lib/iwato/
-# iwato-entrypoint, the sandbox's main process: terminals, and SFTP rooted
-# at the home for the files tab, the editor and image paste; the label
-# iwato.entrypoint names it) and /AGENTS.md; its WORKDIR (/sandbox) is outside
-# the home.
-# OpenShell runs the workload as the image's user (dev) with every capability
-# dropped and no sudo, so OS packages belong here. Iwato sets HOME=/home/dev
-# and keeps it on a volume: only what is under it outlives the sandbox.
+# Iwato puts its own programs into the container (iwato-init, ADR 0052) and runs
+# everything as the user dev, without capabilities or sudo, so OS packages
+# belong here. /home/dev is a volume: only what is under it outlives the sandbox.
 # Terminals start in ~/work. Release exes pull this image from ghcr.io
 # tagged with their version (.github/workflows/release.yml), other exes the
-# `edge` tag main publishes (.github/workflows/image.yml);
-# `scripts/build-exe.sh --local-images` builds it from the sources embedded
-# in the exe.
+# `edge` tag main publishes (.github/workflows/image.yml).
 #
 # Layer order is for cache reuse: the heavy desktop layers (about a gigabyte
 # of packages, Firefox, Selkies) come right after the base packages and
@@ -137,7 +129,6 @@ RUN arch="$(dpkg --print-architecture)"; \
 #    Playwright's nativeDeps for Ubuntu 24.04 (xvfb and the CJK and emoji
 #    fonts are in the desktop layer);
 #  - locales: en_US.UTF-8 and ja_JP.UTF-8 are generated (C.UTF-8 is built in).
-# The toolchain also builds the desktop's setuid shim below.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential pkg-config cmake autoconf automake libtool bison make patch file \
         libssl-dev zlib1g-dev libyaml-dev libffi-dev libreadline-dev libgmp-dev libgdbm-dev libgdbm-compat-dev \
@@ -155,24 +146,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && locale -a | grep -qix 'ja_JP.utf8' && locale -a | grep -qix 'en_US.utf8' \
     && for c in gcc g++ make cmake pkg-config autoconf sqlite3 psql mysql convert ffmpeg zstd rsync ssh unzip ps; do \
         command -v "$c" >/dev/null || { echo "development packages: no $c on PATH" >&2; exit 1; }; done
-# GNU Make 4.4.1 replaces Ubuntu's 4.3 as /usr/bin/make (and gmake, its
-# link: cmake runs it by that path); dpkg-divert keeps an update of the make
-# package from putting 4.3 back. Make 4.3 starts recipes with
-# posix_spawn(POSIX_SPAWN_RESETIDS), whose seteuid and setegid OpenShell's
-# seccomp refuses even when the id does not change, so every recipe fails
-# with "Operation not permitted" (native gems and wheels too). 4.4 does not
-# reset the ids. Drop it once ai-openshell/openshell#4102 is fixed.
-ARG MAKE_VERSION=4.4.1
-ARG MAKE_SHA256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
-RUN curl -fsSL --retry 5 --retry-all-errors -o /tmp/make.tgz "https://ftp.gnu.org/gnu/make/make-${MAKE_VERSION}.tar.gz" \
-    && echo "${MAKE_SHA256}  /tmp/make.tgz" | sha256sum -c - \
-    && mkdir /tmp/make && tar -xzf /tmp/make.tgz -C /tmp/make --strip-components=1 \
-    && cd /tmp/make && ./configure --prefix=/usr --disable-nls --disable-dependency-tracking >/dev/null && ./build.sh >/dev/null \
-    && dpkg-divert --local --rename --divert /usr/bin/make.ubuntu --add /usr/bin/make \
-    && install -m 755 make /usr/bin/make && cd / && rm -rf /tmp/make /tmp/make.tgz \
-    && make --version | head -1 | grep -qx "GNU Make ${MAKE_VERSION}" \
-    && gmake --version | head -1 | grep -qx "GNU Make ${MAKE_VERSION}" \
-    || { echo "make: cannot build GNU Make ${MAKE_VERSION}" >&2; exit 1; }
 COPY install-tools.sh /tmp/install-tools.sh
 RUN sh /tmp/install-tools.sh && rm /tmp/install-tools.sh
 COPY etc/ /etc/iwato/
@@ -183,7 +156,7 @@ RUN sh /tmp/package-defaults.sh && rm /tmp/package-defaults.sh
 # Firefox trusts the CA that TLS is inspected with; it does not read the
 # system's bundle. Playwright's reads this file too (etc/browser-ca.sh).
 RUN install -d -m 755 /etc/firefox/policies \
-    && echo '{"policies":{"Certificates":{"Install":["/run/iwato/mitm-ca.pem","/run/openshell-supervisor-ca/material/ca.crt"]}}}' > /etc/firefox/policies/policies.json \
+    && echo '{"policies":{"Certificates":{"Install":["/run/iwato/mitm-ca.pem"]}}}' > /etc/firefox/policies/policies.json \
     && ln -s /etc/iwato/browser-ca.sh /etc/profile.d/iwato-browser-ca.sh \
     && echo '[ -r /etc/iwato/browser-ca.sh ] && . /etc/iwato/browser-ca.sh' >> /etc/bash.bashrc
 # The GPU settings must reach exec'd terminals (the image's ENV does not), so
@@ -193,18 +166,7 @@ COPY desktop/gpu-env.sh /etc/iwato/desktop/gpu-env.sh
 COPY iwato-topic /usr/local/bin/iwato-topic
 COPY desktop/iwato-desktop /usr/local/bin/iwato-desktop
 COPY desktop/iwato-desktop-doctor /usr/local/bin/iwato-desktop-doctor
-# The seccomp filter of OpenShell's sandboxes makes setuid(getuid()) and
-# setgid(getgid()) fail with EPERM, which kills the child Xvfb starts xkbcomp
-# with ("XKB: Failed to compile keymap"). iwato-desktop preloads this shim,
-# which makes those calls succeed when the id does not change. It is built
-# with the toolchain of the development packages above.
-COPY desktop/iwato-noid.c /tmp/iwato-noid.c
-RUN install -d -m 755 /usr/local/lib/iwato \
-    && { gcc -shared -fPIC -O2 -nostdlib -o /usr/local/lib/iwato/libiwato-noid.so /tmp/iwato-noid.c \
-        && test -s /usr/local/lib/iwato/libiwato-noid.so \
-        || { echo "desktop: cannot build the setuid shim (iwato-noid.c)" >&2; exit 1; }; } \
-    && rm -f /tmp/iwato-noid.c \
-    && command -v Xvfb >/dev/null && command -v xkbcomp >/dev/null \
+RUN command -v Xvfb >/dev/null && command -v xkbcomp >/dev/null \
     && command -v selkies >/dev/null && command -v xfce4-session >/dev/null
 RUN ln -s /home/dev/.iwato-agents.md /AGENTS.md \
     && ln -s /etc/iwato/gitconfig /etc/gitconfig && ln -s /etc/iwato/tmux.conf /etc/tmux.conf \
@@ -218,23 +180,5 @@ RUN ln -s /home/dev/.iwato-agents.md /AGENTS.md \
 # made in it here would be seen: a shell without ~/.bashrc gets the defaults
 # from here, and the owner's ~/.bashrc replaces them.
 RUN echo '[ -e "$HOME/.bashrc" ] || { [ -r /etc/iwato/shell/bashrc ] && . /etc/iwato/shell/bashrc; }' >> /etc/bash.bashrc
-# Iwato's daemon, built from the same commit as Iwato (cmd/iwato-entrypoint)
-# into _entrypoint/ for each architecture: by scripts/build-entrypoint.sh for
-# the image's workflows, by the exe for a local build (--local-images). Last,
-# since it changes with Iwato more often than anything above.
-COPY _entrypoint/ /tmp/iwato-entrypoint/
-RUN arch="$(dpkg --print-architecture)" \
-    && case "$arch" in amd64) elf=x86-64 ;; arm64) elf=aarch64 ;; *) elf=none ;; esac \
-    && install -m 0555 "/tmp/iwato-entrypoint/iwato-entrypoint-$arch" /usr/local/lib/iwato/iwato-entrypoint \
-    && rm -rf /tmp/iwato-entrypoint \
-    && file -b /usr/local/lib/iwato/iwato-entrypoint | grep -q "ELF 64-bit.*$elf" \
-    || { echo "iwato-entrypoint: no binary for $arch in _entrypoint/ (scripts/build-entrypoint.sh)" >&2; exit 1; }
-LABEL iwato.entrypoint=/usr/local/lib/iwato/iwato-entrypoint
-# The workspace (OpenShell's working directory) is outside the home, so that
-# the home can be a volume within OpenShell's rules (a volume cannot cover
-# the working directory or its parents). It is not kept: work happens in
-# ~/work.
-RUN install -d -o dev -g dev -m 700 /sandbox
 USER dev
-WORKDIR /sandbox
 CMD ["/bin/bash", "-l"]

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -52,7 +53,7 @@ func (h *Held) Program() string {
 
 // Statuses: see Statuser. Call it before the first Read.
 func (h *Held) Statuses(gone func()) (replay, at int64, ok bool) {
-	if !termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapStatus) {
+	if !slices.Contains(h.Hello.Capabilities, termd.CapStatus) {
 		return 0, 0, false
 	}
 	h.gone = gone
@@ -125,7 +126,7 @@ func (h *Held) Resize(cols, rows int) error {
 // ResizePixels is Resize with the size in pixels, which only daemons with
 // CapPixels take (older ones drop such a resize).
 func (h *Held) ResizePixels(cols, rows, width, height int) error {
-	if !termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapPixels) || width <= 0 || height <= 0 {
+	if !slices.Contains(h.Hello.Capabilities, termd.CapPixels) || width <= 0 || height <= 0 {
 		return h.Resize(cols, rows)
 	}
 	return h.send(termd.KindResize, termd.ResizePixelsPayload(cols, rows, width, height))
@@ -134,7 +135,7 @@ func (h *Held) ResizePixels(cols, rows, width, height int) error {
 // Cwd asks the daemon for the terminal's working directory ("" when it
 // does not know or cannot tell). The answer comes through Read.
 func (h *Held) Cwd(ctx context.Context) string {
-	if !termd.Has(h.Hello.Version, h.Hello.Capabilities, termd.CapCwd) {
+	if !slices.Contains(h.Hello.Capabilities, termd.CapCwd) {
 		return ""
 	}
 	h.cwdMu.Lock()

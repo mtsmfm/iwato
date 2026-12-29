@@ -1,7 +1,6 @@
 # Proposes updates of the base images' digests (FROM ubuntu:24.04@sha256:...,
 # pinned: docs/dev/development.md#bumping-pinned-versions), not other Ubuntu
-# releases, and of the Go modules, in one pull request a week. OpenShell's
-# SDK moves with OpenShell, by hand.
+# releases, and of the Go modules, in one pull request a week.
 version: 2
 updates:
   - package-ecosystem: docker
@@ -18,5 +17,3 @@ updates:
     groups:
       go:
         patterns: ["*"]
-    ignore:
-      - dependency-name: github.com/ai-openshell/sdk-go

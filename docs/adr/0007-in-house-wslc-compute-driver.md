@@ -1,6 +1,6 @@
 # 0007. An in-house OpenShell compute driver for WSLc
 
-- Status: Accepted
+- Status: Superseded by [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-10-07
 
 ## Context

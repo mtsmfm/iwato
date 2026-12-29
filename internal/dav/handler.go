@@ -190,7 +190,7 @@ func stoppedFS(ctx context.Context, name string) webdav.FileSystem {
 	fs := webdav.NewMemFS()
 	f, err := fs.OpenFile(ctx, "/"+StoppedFile, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
 	if err == nil {
-		_, _ = io.WriteString(f, "サンドボックス "+name+" は停止しています。\r\nIwato の画面で起動すると、ここに /sandbox のファイルが表示されます。\r\n")
+		_, _ = io.WriteString(f, "サンドボックス "+name+" は停止しています。\r\nIwato の画面で起動すると、ここにサンドボックスのファイルが表示されます。\r\n")
 		f.Close()
 	}
 	return fs

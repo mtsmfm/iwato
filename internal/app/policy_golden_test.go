@@ -10,8 +10,7 @@ import (
 
 // TestPolicyStoreRoundTripAllBuiltins locks down the policy.yaml representation
 // of every built-in preset, provider rule, MCP rule, advisor-proposed marker,
-// and open-network rule before internal/policy switches from sdk-go aliases to
-// standalone structs (ADR 0052).
+// and open-network rule.
 func TestPolicyStoreRoundTripAllBuiltins(t *testing.T) {
 	all := map[string]policy.Rule{}
 

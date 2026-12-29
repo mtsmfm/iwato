@@ -1,20 +1,14 @@
-// Package rootsftp is an SFTP server of one directory: `iwato-entrypoint
-// sftp` serves it on its stdin and stdout, in a TTY-less exec that Iwato
-// starts as the sandbox user, for the files tab (WebDAV), the editor and
-// image paste. The client's "/" is the directory.
+// Package rootsftp is an SFTP server of one directory: `iwato-init sftp`
+// serves / on its stdin and stdout as the sandbox user, for the files tab
+// (WebDAV), the editor and image paste. The client's "/" is the directory.
 //
-// A directory other than / is a confinement: every path is resolved
-// through an os.Root, so that neither `..` nor a symbolic link (absolute or
-// relative, at any component) reaches outside it, and such a request fails.
-// A link is listed and read (Readlink) as it is; only following it out of
-// the directory is refused.
+// A directory other than / (the tests') is a confinement: every path is
+// resolved through an os.Root, so that neither `..` nor a symbolic link
+// reaches outside it. A link is listed and read (Readlink) as it is.
 //
-// / is the whole filesystem, as far as the sandbox user may go: Landlock
-// keeps / itself and folders such as /home from being listed (os.OpenRoot
-// of / fails), so a folder that cannot be listed lists the next components
-// of the shown paths under it (Serve's show: the policy's paths, the home
-// among them), and / does not list /proc, /sys and /dev, whose endless or
-// sizeless files make WebDAV clients that read everything hang.
+// / is the whole filesystem, as far as the sandbox user may go. It does not
+// list /proc, /sys and /dev, whose endless or sizeless files make WebDAV
+// clients that read everything hang.
 //
 // Semantics Iwato depends on:
 // Rename refuses an existing destination (SFTP v3), posix-rename@openssh.com
@@ -36,13 +30,11 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// Serve serves SFTP for dir on r and w until the client closes r. show
-// matters only for /: absolute paths whose folders on the way are listed
-// even when they cannot be read.
-func Serve(dir string, show []string, r io.Reader, w io.WriteCloser) error {
+// Serve serves SFTP for dir on r and w until the client closes r.
+func Serve(dir string, r io.Reader, w io.WriteCloser) error {
 	h := &handler{}
 	if path.Clean(dir) == "/" {
-		h.root, h.show = wholeFS{}, show
+		h.root = wholeFS{}
 	} else {
 		root, err := os.OpenRoot(dir)
 		if err != nil {
@@ -113,7 +105,6 @@ func (wholeFS) Chown(name string, uid, gid int) error     { return os.Chown(abs(
 
 type handler struct {
 	root fsys
-	show []string // with wholeFS: paths whose folders on the way are listed
 }
 
 // hidden are what / does not list (wholeFS): endless files, and the native
@@ -319,8 +310,7 @@ func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	return nil, sftp.ErrSSHFxOpUnsupported
 }
 
-// list reads folder p; with wholeFS, a folder it may not read lists the
-// next components of h.show under it, and / leaves out hidden.
+// list reads folder p; / leaves out hidden.
 func (h *handler) list(p string) ([]os.FileInfo, error) {
 	// Only a folder is opened: a named pipe's open would block.
 	if fi, err := h.root.Stat(p); err != nil {
@@ -334,53 +324,16 @@ func (h *handler) list(p string) ([]os.FileInfo, error) {
 		list, err = d.Readdir(-1)
 		d.Close()
 	}
-	if _, whole := h.root.(wholeFS); !whole {
-		return list, err
-	}
-	real := abs(p) // with its links followed
-	if r, rerr := filepath.EvalSymlinks(real); rerr == nil {
-		real = r
-	}
 	if err != nil {
-		if !errors.Is(err, os.ErrPermission) {
-			return nil, err
-		}
-		// The shown paths are the policy's, as written: either side of
-		// a link (/home -> /var/home) may be among them.
-		if list = h.shown(real); list == nil {
-			list = h.shown(abs(p))
-		}
-		if list == nil {
-			return nil, err
+		return nil, err
+	}
+	if _, whole := h.root.(wholeFS); whole {
+		if real, err := filepath.EvalSymlinks(abs(p)); err == nil && real == "/" {
+			list = slices.DeleteFunc(list, func(fi os.FileInfo) bool { return hidden[fi.Name()] })
 		}
 	}
-	if real == "/" {
-		list = slices.DeleteFunc(list, func(fi os.FileInfo) bool { return hidden[fi.Name()] })
-	}
-	return list, nil
-}
 
-// shown lists the next components of h.show under folder dir (absolute;
-// nil when none), as they are (Lstat).
-func (h *handler) shown(dir string) []os.FileInfo {
-	prefix := strings.TrimSuffix(dir, "/") + "/"
-	var list []os.FileInfo
-	seen := map[string]bool{}
-	for _, s := range h.show {
-		rest, ok := strings.CutPrefix(path.Clean(s), prefix)
-		if !ok || rest == "" {
-			continue
-		}
-		name, _, _ := strings.Cut(rest, "/")
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		if fi, err := os.Lstat(prefix + name); err == nil {
-			list = append(list, fi)
-		}
-	}
-	return list
+	return list, nil
 }
 
 func (h *handler) Lstat(r *sftp.Request) (sftp.ListerAt, error) {

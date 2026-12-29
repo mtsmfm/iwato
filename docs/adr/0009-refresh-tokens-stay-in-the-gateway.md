@@ -1,6 +1,6 @@
 # 0009. OAuth refresh tokens are kept by the gateway, not by Iwato
 
-- Status: Accepted
+- Status: Superseded by [0052](0052-native-sandbox-runtime.md)
 - Date: 2026-10-08
 
 ## Context

@@ -1,34 +1,27 @@
-// Package termd keeps a sandbox's terminals alive across Iwato restarts:
-// cmd/iwato-entrypoint runs in the sandbox as a daemon (Serve) that owns
-// every terminal's PTY and process, and Iwato reaches it through a TTY-less
-// exec of `iwato-entrypoint attach`, whose stdin and stdout carry this
-// package's messages (the daemon's own, relayed unchanged).
+// Package termd keeps a sandbox's terminals alive across Iwato restarts: a
+// daemon in the sandbox (ServeListener, run by iwato-init) owns every
+// terminal's PTY and process, and Iwato reaches its socket through the
+// sandbox's bridge.
 //
-// Versions: Iwato and the daemon of a sandbox's image may differ (an Iwato
-// update leaves the image as it was). The daemon tells its Version and
-// Capabilities in each list and hello; Iwato uses what the daemon has and
-// shows the rest as available after recreating the sandbox. A message or
-// field is never changed in a way an older side cannot read: new ones are
-// added, and only a deliberate break raises MinVersion.
+// Versions: a running sandbox keeps the daemon it was started with, so Iwato's
+// may be newer. The daemon tells its Version and Capabilities in each list and
+// hello, and Iwato uses what it has. A message or field is never changed in a
+// way an older side cannot read: new ones are added.
 //
 // Messages are a kind byte, a big-endian uint32 length and the payload, as
 // in internal/termsync.
 //
-// From a client to the daemon, first on its connection (the CLI sends it;
-// Iwato never does):
+// From Iwato to the daemon, first on its connection:
 //
 //	'O' open: JSON Open; then input, resize and kill as below
 //	'L' list: the daemon answers 'l' and closes
 //	'K' kill: JSON Kill; the daemon answers 'k' (or 'e') once it ended
-//
-// and only to a native runtime's daemon (ServeListener):
-//
-//	'S' sftp: the daemon answers 'R' (or 'e'); SFTP bytes follow (CapSFTPStream)
+//	'S' sftp: the daemon answers 'R' (or 'e'); SFTP bytes follow
 //	'D' dial: JSON Forward; the daemon answers 'R' (or 'e'); the port's bytes
-//	    follow (CapForward)
-//	'V' env: JSON Env; the daemon answers 'R' (or 'e') and closes (CapEnv)
+//	    follow
+//	'V' env: JSON Env; the daemon answers 'R' (or 'e') and closes
 //	'C' run: JSON Run, then the program's input; the daemon answers 'o' as
-//	    the program writes and 'q' at its end, or 'e' (CapRun)
+//	    the program writes and 'q' at its end, or 'e'
 //
 // The client sends nothing after 'S' or 'D' until 'R' (OpenStream).
 //
@@ -65,34 +58,21 @@ import (
 	"regexp"
 )
 
-// Version is the daemon's version. 1: terminals (iwato-term); 2: the
-// capabilities, the daemon's path and the SFTP server (iwato-entrypoint).
+// Version is the daemon's version.
 const Version = 2
 
-// MinVersion is the oldest daemon Iwato talks to; an older one counts as
-// none (its terminals work as without a daemon).
-const MinVersion = 1
-
-// Capabilities: what a daemon serves besides its terminals' protocol.
+// Capabilities: what a daemon serves.
 const (
-	// CapTerminals: the terminals (every version).
 	CapTerminals = "terminals"
-	// CapSFTP: `iwato-entrypoint sftp`, an SFTP server rooted at the home
-	// (internal/rootsftp).
-	CapSFTP = "sftp"
 	// CapCwd: the cwd message.
 	CapCwd = "cwd"
-	// CapSFTPWhole: `iwato-entrypoint sftp -root / -show PATHS`, the whole
-	// filesystem.
-	CapSFTPWhole = "sftp-whole"
 	// CapPixels: a resize can carry the size in pixels.
 	CapPixels = "pixels"
 	// CapStatus: 'g' messages, and the hello's Replay and Gone.
 	CapStatus = "status"
 	// CapProgram: 'p' messages, and the hello's Program.
 	CapProgram = "program"
-	// CapSFTPStream, CapForward, CapEnv and CapRun: 'S', 'D', 'V' and 'C'
-	// (ServeListener).
+	// CapSFTPStream, CapForward, CapEnv and CapRun: 'S', 'D', 'V' and 'C'.
 	CapSFTPStream = "sftp-stream"
 	CapForward    = "forward"
 	CapEnv        = "env"
@@ -100,21 +80,7 @@ const (
 )
 
 // Capabilities are this daemon's.
-var Capabilities = []string{CapTerminals, CapSFTP, CapCwd, CapSFTPWhole, CapPixels, CapStatus, CapProgram}
-
-// Has tells whether a daemon of version with caps (as its list or hello
-// said them) serves capability c. Version 1 said none: it has terminals.
-func Has(version int, caps []string, c string) bool {
-	if version <= 1 && len(caps) == 0 {
-		return c == CapTerminals
-	}
-	for _, x := range caps {
-		if x == c {
-			return true
-		}
-	}
-	return false
-}
+var Capabilities = []string{CapTerminals, CapCwd, CapPixels, CapStatus, CapProgram, CapSFTPStream, CapForward, CapEnv, CapRun}
 
 // MaxMessage bounds one message's payload.
 const MaxMessage = 1 << 20
@@ -142,19 +108,6 @@ const (
 	KindRun     byte = 'C'
 	KindReady   byte = 'R'
 )
-
-// Path is where the sandbox image carries iwato-entrypoint (root's, 0555;
-// the image convention, docs/adr/0005-sandbox-image-convention.md).
-const Path = "/usr/local/lib/iwato/iwato-entrypoint"
-
-// LegacyPath is where the WSLc driver placed the daemon (then iwato-term)
-// before the image carried it. Sandboxes made then run it as their main
-// process from there, and the driver keeps placing the current binary
-// there on each of their starts (until they are recreated).
-const LegacyPath = "/usr/local/lib/iwato/iwato-term"
-
-// IsDaemonPath tells whether p is one of the daemon's paths.
-func IsDaemonPath(p string) bool { return p == Path || p == LegacyPath }
 
 // MaxTerminals bounds the terminals one daemon runs (Iwato's maxTerminals).
 const MaxTerminals = 8
@@ -205,7 +158,7 @@ const (
 	ErrLimit       = "limit"       // MaxTerminals are running
 	ErrInvalid     = "invalid"     // a bad request
 	ErrStart       = "start"       // the command did not start
-	ErrUnavailable = "unavailable" // (the CLI's) the daemon cannot be reached
+	ErrUnavailable = "unavailable" // the request could not be done
 	ErrRefused     = "refused"     // nothing answers on the port, or it is reserved
 )
 
@@ -267,9 +220,7 @@ type Terminal struct {
 	Rows    int    `json:"rows"`
 }
 
-// List is the daemon's version, capabilities and path (its executable:
-// the same binary serves the CLI's commands, sftp included) and its running
-// terminals. Version 1 sent neither capabilities nor path.
+// List is the daemon's version, capabilities, executable and running terminals.
 type List struct {
 	Version       int        `json:"version"`
 	Capabilities  []string   `json:"capabilities,omitempty"`
@@ -282,12 +233,6 @@ var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // ValidName accepts Iwato's terminal names.
 func ValidName(name string) bool { return namePattern.MatchString(name) }
-
-var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-// ValidKey accepts a daemon's key (Iwato's sandbox name), which names its
-// socket.
-func ValidKey(key string) bool { return keyPattern.MatchString(key) }
 
 // WriteMessage writes one message.
 func WriteMessage(w io.Writer, kind byte, payload []byte) error {
