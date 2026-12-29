@@ -1,8 +1,8 @@
 #!/bin/sh
-# trust-browser-ca CA.pem: puts the CA into the home's NSS database, in place
-# of the one before, and keeps what else is there.
+# trust-browser-ca CA.pem DIR: puts the CA into the NSS database in DIR, in
+# place of the one before, and keeps what else is there.
 set -eu
-dir=$HOME/.pki/nssdb
+dir=$2
 umask 077
 mkdir -p "$dir"
 exec 9>"$dir/iwato-ca.lock"
