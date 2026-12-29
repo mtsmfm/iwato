@@ -975,6 +975,7 @@ func TestUnsupportedPartsAreRefused(t *testing.T) {
 		{"access beside a rule left out", func(e *Endpoint) { e.Access, e.Rules = AccessFull, []L7Rule{{Allow: &L7Allow{Command: "ls"}}} }, false},
 		{"access without a protocol", func(e *Endpoint) { e.Protocol, e.Access = "", AccessReadOnly }, true},
 		{"rules with tls: skip", func(e *Endpoint) { e.TLS, e.Rules = TLSModeSkip, []L7Rule{get} }, true},
+		{"endpoint path with parameters", func(e *Endpoint) { e.Access, e.Path = AccessReadOnly, "/a;b/**" }, false},
 		{"deny path with parameters", func(e *Endpoint) { e.Access, e.DenyRules = AccessReadOnly, []L7DenyRule{{Method: "*", Path: "/a;b"}} }, true},
 		{"json-rpc", func(e *Endpoint) { e.Protocol, e.Access = "json-rpc", AccessFull }, true},
 		{"hostless", func(e *Endpoint) { e.Host, e.AllowedIPs = "", []string{"10.0.0.0/8"} }, false},
