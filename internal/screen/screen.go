@@ -690,6 +690,7 @@ func (t *Term) dropHistoryEnd(n int) {
 }
 
 func (t *Term) clearHistory() {
+	t.undo = nil // its rows are cleared too
 	t.histFirst += uint64(len(t.hist))
 	t.hist, t.histBytes = nil, 0
 }
@@ -1035,15 +1036,21 @@ func (t *Term) fullReset() {
 // redraw (a reconnecting phone sends a row less, then the row back), so the
 // screen must still be what it last drew. Output in between stays, with the
 // rows a shrink took given back around it: a program that redraws every
-// second writes in those milliseconds too.
+// second writes in those milliseconds too. A resize part of the way back (a
+// phone's keyboard closing in two steps) gives back as many rows as it adds.
 func (t *Term) Resize(cols, rows int) {
 	cols, rows = max(cols, 1), max(rows, 1)
 	if cols == t.cols && rows == t.rows {
 		return
 	}
-	if u := t.undo; u != nil && cols == u.cols && rows == u.rows && t.restore(u) {
-		t.undo = nil
+	if u := t.undo; u != nil && cols == u.cols && rows <= u.rows && t.restore(u, rows) {
+		drawn := u.version != t.version
 		t.version++
+		if rows == u.rows {
+			t.undo = nil
+		} else if !drawn {
+			u.version = t.version
+		}
 		t.cols, t.rows = cols, rows
 		t.resetTabs()
 		return
@@ -1063,46 +1070,51 @@ type resizeUndo struct {
 	version    uint64
 	main, alt  grid
 	altActive  bool
-	// The rows the resize took from the top of each screen, and the
-	// history's next id after it.
+	// The rows the resize took from the top of each screen and has not given
+	// back, and the history's next id after it.
 	mainTop, altTop int
 	hist            uint64
 }
 
-// restore puts back the screens of before the resize u undoes, and takes
-// the rows the shrink moved to the history out of it, as other terminals
-// do: a program that redraws for the larger size writes them again.
-func (t *Term) restore(u *resizeUndo) bool {
-	if u.version == t.version {
+// restore puts back the screens of before the resize u undoes, up to rows
+// rows, and takes the rows it puts back out of the history, as other
+// terminals do: a program that redraws for the larger size writes them again.
+func (t *Term) restore(u *resizeUndo, rows int) bool {
+	if rows == u.rows && u.version == t.version {
 		t.main, t.alt = u.main, u.alt
 		t.dropHistoryEnd(u.mainTop)
 		return true
 	}
-	// Output came in between: it stays, and the rows the shrink took come
+	// What is on the screen stays, and the rows the shrink took come
 	// back above and below it. Not when the output scrolled or switched
 	// screens: the rows would not be where the program left them.
-	if t.cols != u.cols || t.rows >= u.rows || t.altActive != u.altActive || t.histFirst+uint64(len(t.hist)) != u.hist {
+	if t.cols != u.cols || rows <= t.rows || t.altActive != u.altActive || t.histFirst+uint64(len(t.hist)) != u.hist {
 		return false
 	}
-	giveBack(&t.main, u.main, u.mainTop)
-	giveBack(&t.alt, u.alt, u.altTop)
-	t.dropHistoryEnd(u.mainTop)
+	n := giveBack(&t.main, u.main, u.mainTop, rows)
+	t.dropHistoryEnd(n)
+	u.mainTop -= n
+	u.hist -= uint64(n)
+	u.altTop -= giveBack(&t.alt, u.alt, u.altTop, rows)
 	return true
 }
 
-// giveBack puts the rows of before that a shrink took back around g's: top
-// of them above, the rest below.
-func giveBack(g *grid, before grid, top int) {
-	rows := make([]*Row, 0, len(before.rows))
-	rows = append(rows, before.rows[:top]...)
+// giveBack puts the rows of before that a shrink took back around g's, until
+// g has size rows: first those above (top of them are left), then those
+// below. It returns how many it put above.
+func giveBack(g *grid, before grid, top, size int) int {
+	n := min(top, size-len(g.rows))
+	rows := make([]*Row, 0, size)
+	rows = append(rows, before.rows[top-n:top]...)
 	rows = append(rows, g.rows...)
-	rows = append(rows, before.rows[top+len(g.rows):]...)
+	rows = append(rows, before.rows[top+len(g.rows):][:size-len(rows)]...)
 	g.rows = rows
-	g.y += top
+	g.y += n
 	if g.saved != nil {
-		g.saved.y += top
+		g.saved.y += n
 	}
-	g.top, g.bot, g.wrapNext = 0, len(rows)-1, false
+	g.top, g.bot, g.wrapNext = 0, size-1, false
+	return n
 }
 
 func cloneGrid(g grid) grid {

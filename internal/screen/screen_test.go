@@ -268,6 +268,57 @@ func TestResizeBackRestores(t *testing.T) {
 	}
 }
 
+// A phone's keyboard closing in two steps: each gives back as many rows as
+// it adds, so what the program redraws is not in the history too.
+func TestResizeBackInSteps(t *testing.T) {
+	draw := func(tm *Term, from int) {
+		tm.Write([]byte("\x1b[H"))
+		for i := from; i <= 6; i++ {
+			tm.Write([]byte(fmt.Sprintf("\x1b[2K%d", i)))
+			if i < 6 {
+				tm.Write([]byte("\r\n"))
+			}
+		}
+	}
+	for _, drawn := range []bool{false, true} {
+		tm := New(10, 6)
+		draw(tm, 1)
+		for i, rows := range []int{2, 5, 6} {
+			tm.Resize(10, rows)
+			if drawn {
+				draw(tm, 7-rows)
+			}
+			if got, want := len(histText(tm)), 6-rows; got != want {
+				t.Fatalf("drawn %v, step %d: %d history lines, want %d", drawn, i, got, want)
+			}
+			if _, y := tm.Cursor(); rowText(tm, 0) != fmt.Sprint(7-rows) || rowText(tm, rows-1) != "6" || y != rows-1 {
+				t.Fatalf("drawn %v, step %d: screen %q … %q, cursor row %d", drawn, i, rowText(tm, 0), rowText(tm, rows-1), y)
+			}
+		}
+	}
+	// Rows cleared with the history in between do not come back.
+	for _, rows := range []int{5, 6} {
+		tm := New(10, 6)
+		draw(tm, 1)
+		tm.Resize(10, 2)
+		tm.Write([]byte("\x1b[H\x1b[2J\x1b[3J$"))
+		tm.Resize(10, rows)
+		if rowText(tm, 0) != "$" || rowText(tm, 1) != "" {
+			t.Fatalf("cleared, then %d rows: %q, %q", rows, rowText(tm, 0), rowText(tm, 1))
+		}
+	}
+	// The alternate screen's rows came off its bottom.
+	tm := New(10, 4)
+	tm.Write([]byte("\x1b[?1049ha\r\nb\r\nc\r\nd\x1b[1;1H"))
+	tm.Resize(10, 1)
+	tm.Write([]byte("x"))
+	tm.Resize(10, 3)
+	tm.Resize(10, 4)
+	if got := fmt.Sprint(rowText(tm, 0), rowText(tm, 1), rowText(tm, 2), rowText(tm, 3)); got != "xbcd" {
+		t.Fatalf("alternate screen %q", got)
+	}
+}
+
 func TestEmojiWidths(t *testing.T) {
 	for r, want := range map[rune]int{'⚡': 2, '⭐': 2, '✅': 2, '🔒': 2, '🀄': 2, '✳': 1, '⏺': 1, '✻': 1, '♥': 1, 0x1F1EF: 1, 'a': 1} {
 		if got := Width(r); got != want {
