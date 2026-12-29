@@ -143,7 +143,10 @@ func run(args []string) (err error) {
 	if fake == nil {
 		opts.serving = func() {
 			served = true
-			go removeOldExe()
+			// Until OpenShell is replaced, the owner may go back to it.
+			if _, err := os.Stat(filepath.Join(filepath.Dir(*configFile), "openshell")); errors.Is(err, os.ErrNotExist) {
+				go removeOldExe()
+			}
 		}
 		opts.pushFile = filepath.Join(filepath.Dir(*configFile), "webpush.json")
 		opts.configPath = *configFile

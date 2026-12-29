@@ -52,6 +52,7 @@ type Native struct {
 	prepMu  sync.Mutex
 	ready   chan struct{} // closed once Prepare ended
 	prepErr error
+	agreed  bool // the owner, to take over (native_takeover.go)
 	prep    ImageState
 	busy    map[string]string // the state of the sandboxes being started or stopped
 

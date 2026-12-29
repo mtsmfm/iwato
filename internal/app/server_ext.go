@@ -962,6 +962,30 @@ func (s *Server) requireImages(w http.ResponseWriter) bool {
 	return ok
 }
 
+// handleTakeOver is the owner's answer to the switch from OpenShell.
+func (s *Server) handleTakeOver(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, 405, "method not allowed")
+		return
+	}
+	if !s.require(w, r, true) {
+		return
+	}
+	confirmed := false
+	resetting := !s.resets.unlessRunning(func() {
+		rt, ok := s.rt.(interface{ ConfirmTakeOver(context.Context) bool })
+		confirmed = ok && rt.ConfirmTakeOver(s.ctx)
+	})
+	switch {
+	case resetting:
+		failBusy(w, opBusy["reset"])
+	case confirmed:
+		jsonResponse(w, 200, map[string]bool{"ok": true})
+	default:
+		fail(w, 409, "nothing to confirm")
+	}
+}
+
 func (s *Server) handleImagesRetry(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		fail(w, 405, "method not allowed")

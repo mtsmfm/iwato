@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -180,6 +181,15 @@ func nativeAfterOpenShell(ctx context.Context, t *testing.T, e *Engine, dir stri
 		}
 	})
 	n.Prepare(ctx)
+	if err := n.prepared(ctx); !errors.Is(err, errTakeOver) {
+		t.Fatal("not asked:", err)
+	}
+	if out, err := exec.CommandContext(ctx, e.exe, "container", "ls", "--all", "--quiet", "--filter", "label=openshell.ai/managed-by").Output(); err != nil || len(out) == 0 {
+		t.Errorf("OpenShell's containers went before the owner agreed: %s %v", out, err)
+	}
+	if !n.ConfirmTakeOver(ctx) {
+		t.Fatal("not confirmed")
+	}
 	if err := n.prepared(ctx); err != nil {
 		t.Fatal(err)
 	}

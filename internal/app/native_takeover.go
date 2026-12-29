@@ -20,10 +20,32 @@ import (
 
 func (n *Native) openShellDir() string { return filepath.Join(filepath.Dir(n.dir), "openshell") }
 
-// takenOverFile, in OpenShell's folder, says that nothing more is to be read from
-// OpenShell: an interrupted takeover goes on without it, as does an owner who
-// makes the file.
+// takenOverFile, in OpenShell's folder, says that the owner agreed and nothing more
+// is to be read from OpenShell: an interrupted takeover goes on, as it does for an
+// owner who makes the file.
 const takenOverFile = "taken-over"
+
+// gatewayFile, in OpenShell's folder, is what was read of the gateway: with WSLc it
+// no longer answers when the owner agrees.
+const gatewayFile = "gateway.json"
+
+// gatewayRecord is what only OpenShell's gateway has.
+type gatewayRecord struct {
+	Started   string // of the gateway that was read
+	Providers []ProviderInfo
+	Policies  map[string]gatewayPolicy
+}
+
+type gatewayPolicy struct {
+	Provenance map[string]string
+	Policy     json.RawMessage
+}
+
+// errTakeOver waits for the owner: until ConfirmTakeOver nothing is changed, and
+// the version before this one can be used again.
+var errTakeOver = errCodeEn("takeover_confirm", nil,
+	"OpenShell を使わない版への切り替えの確認を待っています",
+	"waiting for the owner to agree, in the page, to the switch from OpenShell", nil)
 
 // takeOver replaces OpenShell, which earlier versions of Iwato ran the sandboxes
 // with (ADR 0052): its containers go, and with them what the sandboxes had
@@ -66,13 +88,26 @@ func (n *Native) takeRecords(ctx context.Context) error {
 		return fmt.Errorf("%s: %w", providerListFile, err)
 	}
 	if !done {
-		found, err := n.readGateway(ctx, !listed)
+		n.prepMu.Lock()
+		agreed := n.agreed
+		n.prepMu.Unlock()
+		found, err := n.readGateway(ctx, !listed, agreed)
 		if err != nil {
 			return errCodeEn("takeover_unread", map[string]any{"file": takenOverFile, "folder": n.openShellDir()},
-				"OpenShell からプロバイダーとポリシーを読めませんでした。前の版の Iwato を起動し、準備が終わったら閉じて、すぐにこの版を起動してください (読まずに進めるなら、空のファイル "+takenOverFile+" を "+n.openShellDir()+" に作ってください)",
-				"could not read the providers and the policies from OpenShell: start the version of Iwato before this one, close it once it is ready, and start this one right after (to go on without them, make an empty file "+takenOverFile+" in "+n.openShellDir()+")", err)
+				"OpenShell からプロバイダーとポリシーを読めませんでした。前の版の Iwato を起動し、準備が終わったら閉じて、すぐにこの版を起動してください (読まずに切り替えるなら、空のファイル "+takenOverFile+" を "+n.openShellDir()+" に作ってください。元には戻せません)",
+				"could not read the providers and the policies from OpenShell: start the version of Iwato before this one, close it once it is ready, and start this one right after (to switch without them, make an empty file "+takenOverFile+" in "+n.openShellDir()+"; there is no way back)", err)
 		}
-		list = append(list, found...)
+		if found != nil {
+			if !agreed {
+				return errTakeOver
+			}
+			for name, p := range found.Policies {
+				if err := n.takePolicy(name, p); err != nil {
+					return fmt.Errorf("the policy of %s: %w", name, err)
+				}
+			}
+			list = append(list, found.Providers...)
+		}
 	}
 	if err := n.rec.change(func(k *kept) error {
 		for _, p := range list {
@@ -87,10 +122,21 @@ func (n *Native) takeRecords(ctx context.Context) error {
 	return os.WriteFile(taken, nil, 0o600)
 }
 
-// readGateway reads the policies into the repositories, and answers the providers
-// when asked to. A stopped gateway is started first; with WSLc that fails, as it
-// waits for the driver that only the earlier versions run.
-func (n *Native) readGateway(ctx context.Context, providers bool) (list []ProviderInfo, err error) {
+// ConfirmTakeOver goes on with the takeover that waits for the owner.
+func (n *Native) ConfirmTakeOver(ctx context.Context) bool {
+	n.prepMu.Lock()
+	waits := errors.Is(n.prepErr, errTakeOver)
+	n.agreed = n.agreed || waits
+	n.prepMu.Unlock()
+	return waits && n.RetryPreparation(ctx)
+}
+
+// readGateway answers what the gateway has, the providers when asked to, and keeps
+// it in gatewayFile; nil when there is no gateway. What was kept is as good when
+// kept says so, or when the gateway has not run again since. A stopped gateway is
+// started; with WSLc that fails, as it waits for the driver that only the earlier
+// versions run.
+func (n *Native) readGateway(ctx context.Context, providers, kept bool) (*gatewayRecord, error) {
 	prefix := n.e.config.prefix()
 	d, err := n.e.inspect(ctx, "container", prefix+"-gateway")
 	if err != nil {
@@ -102,15 +148,55 @@ func (n *Native) readGateway(ctx context.Context, providers bool) (list []Provid
 		}
 		return nil, fmt.Errorf("no container %s-gateway", prefix)
 	}
+	file := filepath.Join(n.openShellDir(), gatewayFile)
+	var last *gatewayRecord
+	if b, err := os.ReadFile(file); err == nil {
+		if err := json.Unmarshal(b, &last); err != nil {
+			return nil, fmt.Errorf("%s: %w", gatewayFile, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	started := val(obj(d["State"])["StartedAt"])
+	switch {
+	case last != nil && kept:
+		return last, nil
+	case last != nil && (started == "" || started != last.Started):
+		last = nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	g := gatewayCLI{e: n.e, container: prefix + "-gateway"}
 	if running, _ := obj(d["State"])["Running"].(bool); !running {
+		if last != nil {
+			return last, nil
+		}
 		if _, err := n.e.run(ctx, "container", "start", g.container); err != nil {
 			return nil, err
 		}
 		g.starting = time.Now().Add(time.Minute)
+		if d, err = n.e.inspect(ctx, "container", g.container); err != nil {
+			return nil, err
+		}
+		started = val(obj(d["State"])["StartedAt"])
 	}
+	found, err := n.askGateway(ctx, g, providers)
+	if err != nil {
+		if last != nil { // it is ending, with the version before this one
+			return last, nil
+		}
+		return nil, err
+	}
+	found.Started = started
+	b, err := json.Marshal(found)
+	if err != nil {
+		return nil, err
+	}
+	return found, os.WriteFile(file, b, 0o600)
+}
+
+func (n *Native) askGateway(ctx context.Context, g gatewayCLI, providers bool) (*gatewayRecord, error) {
+	found := &gatewayRecord{Policies: map[string]gatewayPolicy{}}
 	var sandboxes []string
 	if err := g.pages(ctx, func(page gatewayPage) {
 		for _, x := range page.Sandboxes {
@@ -123,40 +209,35 @@ func (n *Native) readGateway(ctx context.Context, providers bool) (list []Provid
 		if !slices.Contains(sandboxes, sb.Name) {
 			continue // not made yet
 		}
-		if err := n.takePolicy(ctx, g, sb.Name); err != nil {
+		var latest struct {
+			Revisions []struct{ Version uint32 }
+		}
+		if err := g.ask(ctx, &latest, "policy", "list", sb.Name, "--page-size", "1"); err != nil {
 			return nil, fmt.Errorf("the policy of %s: %w", sb.Name, err)
 		}
+		if len(latest.Revisions) == 0 {
+			continue
+		}
+		var p gatewayPolicy
+		if err := g.ask(ctx, &p, "policy", "get", sb.Name, "--rev", fmt.Sprint(latest.Revisions[0].Version), "--base"); err != nil {
+			return nil, fmt.Errorf("the policy of %s: %w", sb.Name, err)
+		}
+		found.Policies[sb.Name] = p
 	}
-	if providers {
-		err = g.pages(ctx, func(page gatewayPage) {
-			for _, p := range page.Providers {
-				list = append(list, ProviderInfo{Name: p.Name, Profile: p.Type, CreatedAt: time.Now()})
-			}
-		}, "provider", "list")
+	if !providers {
+		return found, nil
 	}
-	return list, err
+	return found, g.pages(ctx, func(page gatewayPage) {
+		for _, p := range page.Providers {
+			found.Providers = append(found.Providers, ProviderInfo{Name: p.Name, Profile: p.Type, CreatedAt: time.Now()})
+		}
+	}, "provider", "list")
 }
 
 // takePolicy commits the sandbox's rules in OpenShell when its repository has
 // other ones: they were changed with OpenShell's CLI, or before Iwato had
 // repositories.
-func (n *Native) takePolicy(ctx context.Context, g gatewayCLI, name string) error {
-	var latest struct {
-		Revisions []struct{ Version uint32 }
-	}
-	if err := g.ask(ctx, &latest, "policy", "list", name, "--page-size", "1"); err != nil {
-		return err
-	}
-	if len(latest.Revisions) == 0 {
-		return nil
-	}
-	var rev struct {
-		Provenance map[string]string
-		Policy     json.RawMessage
-	}
-	if err := g.ask(ctx, &rev, "policy", "get", name, "--rev", fmt.Sprint(latest.Revisions[0].Version), "--base"); err != nil {
-		return err
-	}
+func (n *Native) takePolicy(name string, rev gatewayPolicy) error {
 	cur, err := n.stored(name)
 	if err != nil {
 		return err

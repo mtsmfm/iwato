@@ -95,6 +95,31 @@ func TestTakeOver(t *testing.T) {
 		"provider list":                     `{"next_page_token":"x","providers":[{"credential_keys":["GITHUB_TOKEN"],"id":"1","name":"gh","resource_version":1,"type":"iwato-github","workspace":"default"}]}`,
 		"provider list --page-token x":      `{"next_page_token":"","providers":[{"credential_keys":["K"],"id":"2","name":"mine","resource_version":1,"type":"iwato-claude-for-mine","workspace":"default"}]}`,
 	}
+	started := func(at string) {
+		w.objs["container"]["iwato-personal-gateway"]["State"] = map[string]any{"Running": true, "StartedAt": at}
+	}
+	started("1")
+	answers := gateway
+	waits := func(when string) {
+		t.Helper()
+		if err := n.takeOver(t.Context()); !errors.Is(err, errTakeOver) || len(w.names("container")) != 3 {
+			t.Errorf("%s: %v %v", when, err, w.names("container"))
+		}
+		if p, err := n.stored("changed"); err != nil || p.version != 1 {
+			t.Errorf("%s: the policy changed: %+v %v", when, p, err)
+		}
+	}
+	waits("not agreed")
+	gateway = nil
+	waits("the gateway ended")
+	started("2")
+	if err := n.takeOver(t.Context()); err == nil || errors.Is(err, errTakeOver) {
+		t.Error("what an older gateway had is taken:", err)
+	}
+	gateway = answers
+	waits("the older version ran again")
+	gateway = nil
+	n.agreed = true
 	if err := n.takeOver(t.Context()); err == nil {
 		t.Error("what is left is not told")
 	}
