@@ -1,11 +1,14 @@
 // Package termbin carries iwato-init and iwato-netd (ADR 0052), built for
 // Linux on this exe's architecture. scripts/build-exe.sh puts them in bin/ for
-// the exe's build (go build -overlay). Without them (go test, a plain go
-// build) they are nil.
+// the exe's build (go build -overlay), compressed with gzip. Without them (go
+// test, a plain go build) they are nil.
 package termbin
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
+	"io"
 	"runtime"
 )
 
@@ -17,7 +20,15 @@ func Netd() []byte { return binary("iwato-netd") }
 
 // binary is nil when this build has none for its architecture.
 func binary(name string) []byte {
-	b, err := files.ReadFile("bin/" + name)
+	z, err := files.ReadFile("bin/" + name + ".gz")
+	if err != nil {
+		return nil
+	}
+	r, err := gzip.NewReader(bytes.NewReader(z))
+	if err != nil {
+		return nil
+	}
+	b, err := io.ReadAll(r)
 	if err != nil || !isELF(b, runtime.GOARCH) {
 		return nil
 	}
