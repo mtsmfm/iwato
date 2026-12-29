@@ -152,4 +152,5 @@ jobs:
         run: |
           for a in amd64 arm64; do cp dist/windows-$a/iwato.exe iwato-windows-$a.exe; cp dist/linux-$a/iwato iwato-linux-$a; done
           cp dist/darwin-arm64/iwato iwato-darwin-arm64
-          gh release create "$GITHUB_REF_NAME" --title "Iwato $GITHUB_REF_NAME" --generate-notes iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 dist/iwato-build.json
+          gzip -9nk iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 # what updates download
+          gh release create "$GITHUB_REF_NAME" --title "Iwato $GITHUB_REF_NAME" --generate-notes iwato-windows-amd64.exe iwato-windows-arm64.exe iwato-darwin-arm64 iwato-linux-amd64 iwato-linux-arm64 iwato-*.gz dist/iwato-build.json

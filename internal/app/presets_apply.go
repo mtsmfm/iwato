@@ -385,18 +385,12 @@ func sortJSON[T any](list []T) {
 	}
 }
 
-// presetsAmbiguities are what a new sandbox's presets, open network mode
+// presetsAmbiguities are what a new sandbox's presets, network mode
 // and providers would bring that is refused: endpoints that disagree, and
 // endpoints of the presets that would carry a provider's credential
 // without inspection.
-func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, openNetwork bool, providers []ProviderInfo) error {
-	rules := presetRules(refs)
-	if openNetwork {
-		if rules == nil {
-			rules = map[string]policy.Rule{}
-		}
-		rules[openNetworkRuleName] = openNetworkRule()
-	}
+func (s *Server) presetsAmbiguities(ctx context.Context, refs []PresetRef, network string, providers []ProviderInfo) error {
+	rules := withNetworkMode(presetRules(refs), network)
 	if len(rules) == 0 {
 		return nil
 	}

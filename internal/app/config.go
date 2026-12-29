@@ -82,11 +82,10 @@ type Sandbox struct {
 	// it was created with (their rules are in its first policy) and those
 	// put into its policy later. A recreate creates it with them all.
 	Presets []PresetRef `json:"presets,omitempty"`
-	// OpenNetwork allows public HTTP(S) traffic (ports 80 and 443) through
-	// the iwato_open_network policy rule while netd blocks
-	// direct IPs, 1.1.1.2-blocked domains and newly registered domains
-	// (ADR 0051). Provider credentials stay explicitly bound.
-	OpenNetwork bool `json:"openNetwork,omitempty"`
+	// Network is its network mode (open_network.go), as the policy has it once
+	// there is one. LegacyOpenNetwork is how "open" was written.
+	Network           string `json:"network,omitempty"`
+	LegacyOpenNetwork bool   `json:"openNetwork,omitempty"`
 	// Providers are the providers attached to the sandbox.
 	Providers []string `json:"providers,omitempty"`
 	// GPU passes the machine's GPU through (--gpus all). It applies when the
@@ -163,6 +162,9 @@ func readConfig(path string) (Config, error) {
 	c.ProviderScopes, c.DockerSocket = nil, nil
 	for i := range c.Sandboxes {
 		c.Sandboxes[i].ProviderApplying = nil
+		if sb := &c.Sandboxes[i]; sb.LegacyOpenNetwork {
+			sb.Network, sb.LegacyOpenNetwork = networkOpen, false
+		}
 	}
 	if c.Resources != nil {
 		c.Resources = &ResourceSettings{Hide: c.Resources.Hide}

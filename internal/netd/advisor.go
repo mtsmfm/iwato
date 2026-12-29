@@ -467,7 +467,7 @@ func (o operation) rule() (name string, r policy.Rule, err error) {
 	}
 	sent := o.AddRule.Rule
 	name = plain(cmp.Or(o.AddRule.RuleName, sent.Name, "proposal"), 128)
-	if name == policy.OpenNetworkRuleName {
+	if policy.NetworkModeRule(name) {
 		return "", r, errors.New("the rule's name is reserved")
 	}
 	r.Name = name

@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -350,6 +351,22 @@ func (u *selfUpdate) get(ctx context.Context, target string, w io.Writer, limit 
 	return stalled(ctx, err)
 }
 
+// getGzip is get for a file compressed with gzip; limit is for both sizes.
+func (u *selfUpdate) getGzip(ctx context.Context, target string, w io.Writer, limit int64) error {
+	body, in := io.Pipe()
+	defer body.Close()
+	go func() { in.CloseWithError(u.get(ctx, target, in, limit)) }()
+	z, err := gzip.NewReader(body)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(w, io.LimitReader(z, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("GET %s: too large", target)
+	}
+	return err
+}
+
 // updateStall is how long a request may go without data before it fails,
 // so that a dead connection does not hold the update for its whole limit.
 var updateStall = time.Minute
@@ -656,7 +673,18 @@ func (u *selfUpdate) download(ctx context.Context, tag string, m buildMeta) (str
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	h := sha256.New()
-	if err := u.get(dctx, u.assetURL(tag, m, asset), io.MultiWriter(tmp, h), updateAssetLimit); err != nil {
+	source := u.assetURL(tag, m, asset)
+	err = u.getGzip(dctx, source+".gz", io.MultiWriter(tmp, h), updateAssetLimit)
+	if err != nil && dctx.Err() == nil {
+		// Builds before the compressed ones have only this.
+		log.Printf("update: %v; downloading it uncompressed", err)
+		h.Reset()
+		_, serr := tmp.Seek(0, io.SeekStart)
+		if err = errors.Join(serr, tmp.Truncate(0)); err == nil {
+			err = u.get(dctx, source, io.MultiWriter(tmp, h), updateAssetLimit)
+		}
+	}
+	if err != nil {
 		return "", errCode("update_download", map[string]any{"detail": err.Error()}, "ダウンロードできませんでした: "+err.Error())
 	}
 	if err := tmp.Close(); err != nil {

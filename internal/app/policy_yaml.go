@@ -176,12 +176,12 @@ func checkPolicyYAMLRule(name string, r policy.Rule) error {
 			return bad(fmt.Sprintf("プログラム %q は / で始まる絶対パスにしてください", b.Path))
 		}
 	}
-	if isOpenNetworkRule(name) && !isCanonicalOpenNetworkRule(name, r) {
-		return bad("規則 iwato_open_network は原則許可モードの予約名です。中身を変えずに残すか、削除してください")
+	if policy.NetworkModeRule(name) && !isCanonicalNetworkRule(name, r) {
+		return bad("これは通信のモードの予約名です。中身を変えずに残すか、削除してください")
 	}
 	for _, e := range r.Endpoints {
 		if e.Host == "" {
-			if !isCanonicalOpenNetworkRule(name, r) {
+			if !isCanonicalNetworkRule(name, r) {
 				return bad("ホストが必要です")
 			}
 		} else if !hostPattern.MatchString(e.Host) {
@@ -483,8 +483,8 @@ func (s *Server) handlePolicyYAML(w http.ResponseWriter, r *http.Request, parts 
 		change.Rule = touched[0]
 	}
 	s.recordPolicyChange(sb.Name, change)
-	if err := s.setSandboxOpenNetwork(sb.Name, hasOpenNetworkRule(rules)); err != nil {
-		log.Printf("sandbox %s: save open network config after YAML apply: %v", sb.Name, err)
+	if err := s.setSandboxNetwork(sb.Name, networkMode(rules)); err != nil {
+		log.Printf("sandbox %s: save its network mode after YAML apply: %v", sb.Name, err)
 	}
 	jsonResponse(w, 200, map[string]any{"ok": true, "version": change.Version, "diff": diff})
 }

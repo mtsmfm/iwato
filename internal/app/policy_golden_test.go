@@ -79,7 +79,7 @@ func TestPolicyStoreRoundTripAllBuiltins(t *testing.T) {
 		}},
 	}
 	all[proposed.Name] = proposed
-	all[openNetworkRuleName] = openNetworkRule()
+	all[openNetworkRuleName] = networkModeRule(openNetworkRuleName)
 
 	if len(all) < 20 {
 		t.Fatalf("expected >= 20 combined built-in rules, got %d", len(all))

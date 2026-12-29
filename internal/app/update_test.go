@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -155,6 +158,50 @@ func TestUpdateApply(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(u.exe); string(got) != "old" {
 		t.Fatal("not restored")
+	}
+}
+
+// The compressed asset is what is downloaded, and the plain one when that is
+// broken (or not there: the other tests).
+func TestUpdateCompressed(t *testing.T) {
+	asset := assetName(runtime.GOOS, runtime.GOARCH)
+	if runtime.GOOS == "windows" || asset == "" {
+		t.Skip("the fake binary is a shell script")
+	}
+	commit := "2222222" + strings.Repeat("0", 33)
+	for _, broken := range []bool{false, true} {
+		srv, bin := fakeRelease(t, commit, false)
+		var z bytes.Buffer
+		w := gzip.NewWriter(&z)
+		_, _ = w.Write(bin)
+		_ = w.Close()
+		packed, next, plain := z.Bytes(), srv.Config.Handler, false
+		if broken {
+			packed = packed[:len(packed)-6]
+		}
+		srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch path.Base(r.URL.Path) {
+			case asset + ".gz":
+				_, _ = w.Write(packed)
+				return
+			case asset:
+				plain = true
+			}
+			next.ServeHTTP(w, r)
+		})
+		u := testUpdate(t, srv)
+		if err := u.check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := u.start(t.Context(), commit); err != nil {
+			t.Fatal(err)
+		}
+		if v := waitPhase(t, u); v.Phase != "restarting" || plain != broken {
+			t.Errorf("broken %v: %+v, plain %v", broken, v, plain)
+		}
+		if got, _ := os.ReadFile(u.exe); !bytes.Equal(got, bin) {
+			t.Errorf("broken %v: %q", broken, got)
+		}
 	}
 }
 

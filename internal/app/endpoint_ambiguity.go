@@ -109,6 +109,9 @@ func endpointRefs(rules map[string]policy.Rule, prior map[refID]*endpointRef) []
 		if name == "" {
 			name = key
 		}
+		if policy.NetworkModeRule(name) {
+			continue // only for the hosts that no other rule names
+		}
 		for i, e := range r.Endpoints {
 			if p := prior[refID{key, i}]; p != nil && p.rule == name && reflect.DeepEqual(p.e, e) {
 				out = append(out, p)

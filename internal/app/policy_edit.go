@@ -76,8 +76,8 @@ func policyView(version uint32, rules map[string]policy.Rule) *CurrentPolicy {
 	p := &CurrentPolicy{Version: version, Rules: []PolicyRuleView{}, stored: rules}
 	for name, rule := range rules {
 		r := PolicyRuleView{Name: name, Binaries: []string{}, Endpoints: []EndpointView{}, Source: "hand"}
-		if isCanonicalOpenNetworkRule(name, rule) {
-			r.Source = "open-network"
+		if policy.NetworkModeRule(name) {
+			r.Source = "network-mode"
 		}
 		for _, b := range rule.Binaries {
 			r.Binaries = append(r.Binaries, b.Path)
@@ -100,11 +100,11 @@ func policyView(version uint32, rules map[string]policy.Rule) *CurrentPolicy {
 		}
 		p.Rules = append(p.Rules, r)
 	}
-	// Open-network first.
+	// The network mode first.
 	sort.Slice(p.Rules, func(i, j int) bool {
 		a, b := p.Rules[i], p.Rules[j]
-		if open := a.Source == "open-network"; open != (b.Source == "open-network") {
-			return open
+		if mode := a.Source == "network-mode"; mode != (b.Source == "network-mode") {
+			return mode
 		}
 		return a.Name < b.Name
 	})

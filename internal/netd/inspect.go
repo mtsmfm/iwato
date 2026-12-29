@@ -32,6 +32,7 @@ import (
 
 // inspection is a connection whose HTTP requests are decided one by one.
 type inspection struct {
+	asked atomic.Bool // a request has come
 	s     *Server
 	box   string
 	st    *stream
@@ -70,7 +71,7 @@ func account(creds *policy.CredentialTable, d policy.RequestDecision) string {
 }
 
 func (f *inflight) allowed(b Sandbox) bool {
-	d := decideRequest(b.Policy, f.in)
+	d := b.Policy.EvaluateRequest(f.in)
 	if !d.Allowed || f.account != "" && f.account != account(b.creds, d) {
 		return false
 	}
@@ -92,7 +93,7 @@ func (s *Server) inspect(c *netproto.Stream, box string, st *stream, ca *authori
 	}
 	i := &inspection{s: s, box: box, st: st, https: first[0] == 0x16, upstreams: map[upstreamKey]*http.Transport{}}
 	defer i.close()
-	srv := &http.Server{Handler: i, ReadHeaderTimeout: time.Minute, ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Handler: i, ReadHeaderTimeout: time.Minute, ErrorLog: log.New(handshakeErrors{i}, "", 0)}
 	ln := &oneConn{c: conn}
 	if i.https {
 		srv.TLSConfig = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -106,6 +107,28 @@ func (s *Server) inspect(c *netproto.Stream, box string, st *stream, ca *authori
 		_ = srv.Serve(ln)
 	}
 	<-conn.done
+	if !i.https && !i.asked.Load() {
+		i.uninspectable()
+	}
+}
+
+// uninspectable tells the owner of a connection that only the network mode
+// let in, and that no request came out of: it needs a rule without inspection.
+func (i *inspection) uninspectable() {
+	if i.st.guarded {
+		i.s.advisor.block(i.box, i.st.host, i.st.port, "", "", "not_inspectable")
+	}
+}
+
+// handshakeErrors finds the programs that do not trust the sandbox's CA in
+// net/http's log, the only place that has them.
+type handshakeErrors struct{ i *inspection }
+
+func (h handshakeErrors) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("TLS handshake error")) {
+		h.i.uninspectable()
+	}
+	return len(b), nil
 }
 
 func (i *inspection) close() {
@@ -117,6 +140,7 @@ func (i *inspection) close() {
 }
 
 func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	i.asked.Store(true)
 	host, port := r.Host, ""
 	if h, p, err := net.SplitHostPort(r.Host); err == nil {
 		host, port = h, p
@@ -142,7 +166,7 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ws := httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") && len(r.Header["Upgrade"]) == 1 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Method == http.MethodGet
-	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws}
+	in := policy.RequestInput{Host: i.st.host, Port: i.st.port, Method: r.Method, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Headers: r.Header, IsWebSocketUpgrade: ws, HasBody: r.ContentLength != 0}
 	p := i.s.policy(i.box)
 	if p == nil || r.Method == http.MethodConnect {
 		refuseRequest(w, r, http.StatusForbidden, "method_not_allowed")
@@ -193,6 +217,27 @@ func (i *inspection) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r, err = substitute(r, f.creds, d, to); err != nil {
 		refuseRequest(w, r, http.StatusForbidden, err.Error())
 		return
+	}
+	if d.ReadOnly {
+		r.Header, r.Host, r.Trailer = readHeaders(r.Header), d.Host, nil // the host's case and trailers' names could carry something
+		if !i.s.spend(i.box, d.Host, d.WirePath, to.RawQuery, r.Header) {
+			i.block(r, "read_limit")
+			refuseRequest(w, r, http.StatusForbidden, "read_limit")
+			return
+		}
+	}
+	if d.NeedsHostGuardCheck {
+		// After the limit: a lookup tells the host's name to its owner.
+		if err := i.s.checkHost(ctx, i.box, d.Host); err != nil {
+			var refused *netproto.Reply
+			if errors.As(err, &refused) {
+				i.block(r, refused.Message)
+				refuseRequest(w, r, http.StatusForbidden, refused.Message)
+			} else {
+				refuseRequest(w, r, http.StatusBadGateway, "unreachable: "+err.Error())
+			}
+			return
+		}
 	}
 	// Not the ones net/http adds when the server sent none.
 	w.Header()["Content-Type"], w.Header()["Date"] = nil, nil
