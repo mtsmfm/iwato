@@ -845,6 +845,10 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid request")
 			return
 		}
+		if rt, ok := s.rt.(interface{ takingOver() bool }); ok && rt.takingOver() { // it would replace exe.old
+			failCode(w, 409, "update_takeover", nil, "OpenShell からの切り替えが終わるまで更新できません (前の版を残しておくためです)")
+			return
+		}
 		var err error
 		if action == "/switch" {
 			err = u.switchTo(s.ctx, body.Tag, body.Commit)

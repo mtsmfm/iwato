@@ -118,6 +118,26 @@ func TestTakeOver(t *testing.T) {
 	}
 	gateway = answers
 	waits("the older version ran again")
+	if err := os.WriteFile(filepath.Join(old, gatewayFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waits("the record was cut short")
+	// The older version changed a policy after the reading.
+	p, err := n.stored("same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := encodeStorePolicy(&policy.SandboxPolicy{Version: 1, NetworkPolicies: rule("10.0.0.9", false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := n.store.write(p.repo, content, p.head, "newer")
+	if err == nil {
+		err = n.store.advance(p.repo, p.head, newer)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	gateway = nil
 	n.agreed = true
 	if err := n.takeOver(t.Context()); err == nil {
@@ -137,7 +157,7 @@ func TestTakeOver(t *testing.T) {
 		host     string
 		proposed bool
 		version  uint32
-	}{"same": {"10.0.0.1", false, 1}, "changed": {"10.0.0.2", true, 2}, "never": {"10.0.0.3", true, 1}} {
+	}{"same": {"10.0.0.9", false, 2}, "changed": {"10.0.0.2", true, 2}, "never": {"10.0.0.3", true, 1}} {
 		p, err := n.stored(name)
 		if err != nil {
 			t.Fatal(name, err)

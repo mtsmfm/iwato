@@ -37,6 +37,7 @@ type gatewayRecord struct {
 }
 
 type gatewayPolicy struct {
+	Head       string // of Iwato's repository at the reading
 	Provenance map[string]string
 	Policy     json.RawMessage
 }
@@ -122,6 +123,12 @@ func (n *Native) takeRecords(ctx context.Context) error {
 	return os.WriteFile(taken, nil, 0o600)
 }
 
+// takingOver is whether OpenShell is still to be replaced.
+func (n *Native) takingOver() bool {
+	_, err := os.Stat(n.openShellDir())
+	return err == nil
+}
+
 // ConfirmTakeOver goes on with the takeover that waits for the owner.
 func (n *Native) ConfirmTakeOver(ctx context.Context) bool {
 	n.prepMu.Lock()
@@ -151,8 +158,8 @@ func (n *Native) readGateway(ctx context.Context, providers, kept bool) (*gatewa
 	file := filepath.Join(n.openShellDir(), gatewayFile)
 	var last *gatewayRecord
 	if b, err := os.ReadFile(file); err == nil {
-		if err := json.Unmarshal(b, &last); err != nil {
-			return nil, fmt.Errorf("%s: %w", gatewayFile, err)
+		if json.Unmarshal(b, &last) != nil {
+			last = nil // cut short: read again
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -222,6 +229,11 @@ func (n *Native) askGateway(ctx context.Context, g gatewayCLI, providers bool) (
 		if err := g.ask(ctx, &p, "policy", "get", sb.Name, "--rev", fmt.Sprint(latest.Revisions[0].Version), "--base"); err != nil {
 			return nil, fmt.Errorf("the policy of %s: %w", sb.Name, err)
 		}
+		cur, err := n.stored(sb.Name)
+		if err != nil {
+			return nil, err
+		}
+		p.Head = cur.head.String()
 		found.Policies[sb.Name] = p
 	}
 	if !providers {
@@ -236,13 +248,14 @@ func (n *Native) askGateway(ctx context.Context, g gatewayCLI, providers bool) (
 
 // takePolicy commits the sandbox's rules in OpenShell when its repository has
 // other ones: they were changed with OpenShell's CLI, or before Iwato had
-// repositories.
+// repositories. A repository that moved on since, with the version before this one,
+// has newer ones.
 func (n *Native) takePolicy(name string, rev gatewayPolicy) error {
 	cur, err := n.stored(name)
 	if err != nil {
 		return err
 	}
-	if cur.version > 0 && rev.Provenance["iwato/commit"] == cur.head.String() {
+	if head := cur.head.String(); head != rev.Head || cur.version > 0 && rev.Provenance["iwato/commit"] == head {
 		return nil
 	}
 	rules, err := decodeStoreRules(rev.Policy)
