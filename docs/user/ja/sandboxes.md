@@ -64,7 +64,7 @@ Iwato の標準イメージ (`ghcr.io/mtsmfm/iwato-sandbox`、`sandboximage/` �
 - mise (ツールは何も指定していません) と starship、Omarchy の bash の既定をもとにしたシェルの設定
 - ビルドのツールチェーン (build-essential、pkg-config、cmake、autoconf、automake、libtool、bison) と、mise が Ruby・Python をビルドするのと、よく使う native の gem・wheel に要る開発用ヘッダー (OpenSSL、zlib、libyaml、libffi、readline、GMP、GDBM、SQLite、bzip2、liblzma、ncurses、uuid、libpq、MySQL のクライアント、libxml2、libxslt、libcurl)
 - クライアントと CLI: sqlite3、postgresql-client、MySQL のクライアント、unzip、zip、xz-utils、zstd、rsync、openssh-client、imagemagick、ffmpeg、procps、file、patch、tzdata、locales (en_US.UTF-8 と ja_JP.UTF-8)
-- Playwright の Chromium と Firefox の動作に要るシステムのライブラリ (ブラウザ自体は `npx playwright install chromium` などでホームに入れます)。Chromium は `--no-sandbox --no-zygote` を付けないと起動しません (Playwright は前者を自分で付けるので、後者を `launchOptions: { args: ['--no-zygote'] }` で足します)。Chromium が使うユーザー名前空間と `capset` をサンドボックスが拒否するためです
+- Playwright の Chromium と Firefox の動作に要るシステムのライブラリ (ブラウザ自体は `npx playwright install chromium` などでホームに入れます)。Chromium は `--no-sandbox --no-zygote` を付けないと起動しません (Playwright は前者を自分で付けるので、後者を `launchOptions: { args: ['--no-zygote'] }` で足します)。Chromium が使うユーザー名前空間と `capset` をサンドボックスが拒否するためです。どちらも、サンドボックスの TLS の検査に使う CA を信頼します。シェルを開くと、ホームの NSS データベースに入り (Chromium)、ポリシーファイルが指定されます (Playwright の Firefox、`PLAYWRIGHT_FIREFOX_POLICIES_JSON`)
 - デスクトップ (Xfce、Firefox、Selkies) と Mesa の d3d12 ([デスクトップと GPU](desktop.md))
 - `/AGENTS.md`: エージェント向けの環境の説明 (通信と提案、残るもの、認証情報が置き換え用の値であること、git)。[エージェント](agents.md)
 - Iwato のサンドボックスの決まり (下記)
@@ -82,7 +82,7 @@ Iwato の標準イメージ (`ghcr.io/mtsmfm/iwato-sandbox`、`sandboximage/` �
 | pip | なし (pip 26.0 は期間を受け付けず、今の Python に入っているため) | | pip 26.1 以降で `~/.config/pip/pip.conf` か仮想環境の `pip.conf` に `[global] uploaded-prior-to = P7D`。1 回だけなら `--uploaded-prior-to P7D` |
 | Bundler (4.0.13 以降) | `BUNDLE_COOLDOWN=7` (日) | シェルの環境変数 | `bundle config set --local cooldown N`。1 回だけなら `--cooldown 0` |
 
-- これより古い版は設定を無視します。npm 11.10 より前は `min-release-age` を知らないという警告を出すことがあります
+- これより古い版は設定を無視します。Node 22 以前に付く npm 10 には、この設定がありません。Node を入れたあとに `npm install -g npm@11` を実行すると、クールダウンが効きます
 - インストールスクリプトの要るパッケージ (native のビルド) は npm では失敗するか、ビルドされないままになります。そのインストールだけ `--ignore-scripts=false` を付けるか、後から `npm rebuild PKG --ignore-scripts=false` を実行します。pnpm 10 以降と Bun は、もともとプロジェクトが許したパッケージにしか依存のスクリプトを実行しません (Bun はよく使われるパッケージの一覧も)。Yarn Berry では `.yarnrc.yml` の `enableScripts: false` で止まります
 - uv はクールダウンを `uv.lock` に記録します。クールダウンなしで作られたロックファイルのプロジェクトでは、`uv lock` がロックファイルを書き換え、`uv sync --locked` は失敗します。`uv sync --frozen` はロックファイルのとおりに入れます。クールダウンの要らないプロジェクトは `[tool.uv]` に `exclude-newer = false` を書きます (uv 0.11.24 以降)
 - pnpm 11 以降と最近の Yarn Berry には 1 日の既定のクールダウンがあります (`minimumReleaseAge` (分)、`npmMinimalAgeGate`)。延ばすにはプロジェクトかグローバルの設定 (`~/.config/pnpm/config.yaml`、`~/.yarnrc.yml`) に書きます。Bun には既定がなく、グローバルの `~/.bunfig.toml` はホームにあるのでイメージでは設定できません。そこかプロジェクトの `bunfig.toml` に `[install] minimumReleaseAge = 604800` (秒) を書きます
