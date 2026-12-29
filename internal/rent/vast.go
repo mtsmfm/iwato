@@ -30,13 +30,16 @@ const (
 )
 
 func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
-	disk := max(n.DiskGiB, 1)
+	disk := n.disk()
 	is := func(op string, x any) map[string]any { return map[string]any{op: x} }
 	q := map[string]any{
 		"limit": 200, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
 		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk),
 		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024),
+	}
+	if n.For > 0 {
+		q["duration"] = is("gte", int(n.For.Seconds()))
 	}
 	if n.Interruptible {
 		q["type"] = "bid"
@@ -134,7 +137,8 @@ func (v *Vast) List(ctx context.Context, prefix string) ([]Machine, error) {
 			}
 			m := Machine{ID: strconv.FormatInt(i.ID, 10), Tag: *i.Label, Rate: Dollars(i.Total), State: Preparing}
 			switch {
-			case i.Intended == "stopped" || i.Actual != nil && slices.Contains([]string{"exited", "stopped", "offline", "unknown"}, *i.Actual):
+			// "offline" and "unknown" may pass: the host lost touch with Vast.ai.
+			case i.Intended == "stopped" || i.Actual != nil && slices.Contains([]string{"exited", "stopped"}, *i.Actual):
 				m.State = Stopped
 			case i.Actual != nil && *i.Actual == "running":
 				m.State = Running

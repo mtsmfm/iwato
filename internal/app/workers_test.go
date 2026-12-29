@@ -151,6 +151,10 @@ func TestWorkersRent(t *testing.T) {
 	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: "worker-1", Rent: netd.WorkerWish{Hours: 2}}); err != nil || m.kept != r.Ends.Add(stopMargin) {
 		t.Error(r, err)
 	}
+	kept := m.kept
+	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: "worker-1", Rent: netd.WorkerWish{Hours: 1e5}}); code(err) != "too_long" || m.kept != kept {
+		t.Error("a refused extension moved the machine's end", err)
+	}
 	left(1)
 	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskReturn, Name: "worker-1"}); err != nil || len(m.there) != 1 {
 		t.Error(err, m.there)

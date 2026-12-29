@@ -59,3 +59,21 @@ func TestTunnelKnowsItsPeer(t *testing.T) {
 		t.Errorf("another worker was believed: %q", got)
 	}
 }
+
+// A worker that takes nothing any more: the lease does not wait behind an upload.
+func TestRenewStuck(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := mux.Client(a)
+	go func() { _, _ = s.Open() }() // holds the pipe
+	done := make(chan error, 1)
+	go func() { done <- Renew(s, Lease, 100*time.Millisecond) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("renewed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it waits on")
+	}
+}

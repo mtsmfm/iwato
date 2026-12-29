@@ -37,9 +37,7 @@ type workers struct {
 	last *workersKept
 	sent map[string]bool // the rentals that got iwato-init, or are getting it
 
-	// step's:
-	taken  map[string]bool // the requests at the desk that were taken
-	listed time.Time       // the last comparison
+	taken map[string]bool // step's: the requests at the desk that were taken
 }
 
 type workersRuntime interface {
@@ -191,24 +189,30 @@ func shown(r rent.Rental) *netd.WorkerShown {
 
 // Run goes on until ctx ends.
 func (w *workers) Run(ctx context.Context) {
+	// Apart: neither a slow provider nor a missing netd holds up the other.
+	go repeat(ctx, compareEvery, func() error { return w.compare(ctx, time.Now()) })
+	repeat(ctx, deskEvery, func() error { return w.step(ctx) })
+}
+
+func repeat(ctx context.Context, every time.Duration, f func() error) {
 	failing := false
-	for sleepCtx(ctx, deskEvery) {
-		err := w.step(ctx)
+	for sleepCtx(ctx, every) {
+		err := f()
 		if (err != nil) != failing {
 			if failing = err != nil; failing {
-				log.Printf("workers (trying again every %s): %v", deskEvery, english(err))
+				log.Printf("workers (trying again every %s): %v", every, english(err))
 			}
 		}
 	}
 }
 
-// step looks at the desk, and now and then at the providers' lists.
+// step looks at the desk.
 func (w *workers) step(ctx context.Context) error {
 	k, err := w.get()
 	if err != nil {
 		return err
 	}
-	if len(k.Book.Budgets) > 0 {
+	if len(k.Book.Budgets) > 0 || len(k.Book.Rentals) > 0 {
 		a, err := w.runtime.Ask(ctx, netd.Request{Desk: true})
 		if err != nil {
 			return err
@@ -224,10 +228,6 @@ func (w *workers) step(ctx context.Context) error {
 			}
 		}
 		w.taken = taken
-	}
-	if len(k.Keys) > 0 && time.Since(w.listed) >= compareEvery {
-		w.listed = time.Now()
-		return w.compare(ctx, time.Now())
 	}
 	return nil
 }
@@ -295,6 +295,9 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	switch ask.Kind {
 	case netd.AskExtend:
 		ends := r.Ends.Add(hours(ask.Rent.Hours))
+		if err := budgeted(k.Book, box, k.Book.Copy().Extend(r.ID, ends)); err != nil {
+			return r, err
+		}
 		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
 			// First: the machine may stop later than what is paid for, not sooner.
 			if err := s.Keep(ctx, r.Machine, ends.Add(stopMargin)); err != nil {
@@ -411,6 +414,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	wish.For = hours(wish.Hours)
 	offers, err := w.offers(ctx, k, wish.Need)
 	if err != nil {
 		return rent.Rental{}, err
@@ -452,6 +456,22 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	return rent.Rental{}, refusal
 }
 
+// reset returns the machines and forgets everything, the keys too, once remove
+// has deleted the files.
+func (w *workers) reset(ctx context.Context, remove func() error) (returning, removing error) {
+	k, err := w.get()
+	failed := []error{err}
+	for _, r := range k.Book.Rentals {
+		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
+			failed = append(failed, s.End(ctx, r.Machine))
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.last = nil
+	return errors.Join(failed...), remove()
+}
+
 // start gives a rental's machine its iwato-init, unless that is under way. The
 // next comparison tries again.
 func (w *workers) start(ctx context.Context, id string, to netip.AddrPort) {
@@ -474,7 +494,7 @@ func (w *workers) start(ctx context.Context, id string, to netip.AddrPort) {
 // machines' addresses, ends those that are to end, and settles those gone.
 func (w *workers) compare(ctx context.Context, now time.Time) error {
 	before, err := w.get()
-	if err != nil {
+	if err != nil || len(before.Keys) == 0 {
 		return err
 	}
 	boxes, err := w.runtime.boxes()

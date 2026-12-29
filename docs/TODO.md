@@ -27,6 +27,11 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
 - The cheapest offer is taken whatever its processor: CPU-only work often lands on an old Xeon
 - Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
+- Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources
+- Limit: an extension can go past the time a Vast.ai host offers its machine, which then ends early
+- Limit: replacing an API key with one of another account loses sight of the machines rented with the old one; they end by their lease
+- Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
+- Limit: a sandbox made from an image of your own needs `/etc/iwato/ssh-workers.conf` in its ssh configuration, which images based on the standard one have
 - Limit: until `iwato-init` arrives, a Vast.ai machine deletes itself only when its image could install `curl`; Iwato returns it when it runs again
 
 ## Subscription usage (ADR 0050)

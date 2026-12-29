@@ -25,10 +25,10 @@ func NewRunPod(key string) *RunPod {
 const runPodDisk = 0.10 / 720
 
 func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
-	disk := max(n.DiskGiB, 1)
+	disk := n.disk()
 	available := url.Values{"include": {"AVAILABILITY"}, "product": {"POD"}}
 	var out []Offer
-	if n.GPUs == 0 && n.GPUMemory == 0 && n.GPUModel == "" {
+	if !n.WantsGPU() {
 		var l struct {
 			CPUs []struct {
 				ID        string
@@ -130,13 +130,6 @@ func (p *RunPod) List(ctx context.Context, prefix string) ([]Machine, error) {
 			Pods []struct {
 				ID, Name, Status string
 				Cost             float64
-				Runtime          *struct {
-					Ports []struct {
-						Public *uint16
-						Type   string
-						IP     *string
-					}
-				}
 			}
 			Pagination struct{ NextCursor string }
 		}
@@ -154,11 +147,10 @@ func (p *RunPod) List(ctx context.Context, prefix string) ([]Machine, error) {
 			case "RUNNING":
 				m.State = Running
 			}
-			if d.Runtime != nil {
-				for _, t := range d.Runtime.Ports {
-					if t.Type == "tcp" && t.Public != nil && t.IP != nil {
-						m.Address = address(*t.IP, *t.Public)
-					}
+			if m.State == Running {
+				var err error
+				if m.Address, err = p.address(ctx, d.ID); err != nil && !gone(err) {
+					return nil, err
 				}
 			}
 			out = append(out, m)
@@ -167,6 +159,28 @@ func (p *RunPod) List(ctx context.Context, prefix string) ([]Machine, error) {
 			return out, nil
 		}
 	}
+}
+
+// address is a pod's published port, which the list leaves out.
+func (p *RunPod) address(ctx context.Context, id string) (a netip.AddrPort, err error) {
+	var pod struct {
+		Runtime *struct {
+			Ports []struct {
+				Public *uint16
+				Type   string
+				IP     *string
+			}
+		}
+	}
+	if err := p.do(ctx, "GET", "/pods/"+url.PathEscape(id), nil, nil, nil, &pod); err != nil || pod.Runtime == nil {
+		return a, err
+	}
+	for _, t := range pod.Runtime.Ports {
+		if t.Type == "tcp" && t.Public != nil && t.IP != nil {
+			a = address(*t.IP, *t.Public)
+		}
+	}
+	return a, nil
 }
 
 // address is the published port, when it is on a public address.

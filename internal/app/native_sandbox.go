@@ -643,8 +643,9 @@ func (n *Native) Reset(ctx context.Context, sandboxes []Sandbox, step func(code 
 	defer n.mu.Unlock()
 	n.rec.mu.Lock()
 	n.rec.last = nil
-	err := os.RemoveAll(n.dir)
+	returning, err := n.workers.reset(ctx, func() error { return os.RemoveAll(n.dir) })
 	n.rec.mu.Unlock()
+	warnTo("workers", nil, "could not return the rented workers", returning)
 	warnTo("folder", map[string]any{"folder": filepath.Base(n.dir)}, "could not delete "+n.dir, err)
 	n.readMu.Lock()
 	n.read = nil

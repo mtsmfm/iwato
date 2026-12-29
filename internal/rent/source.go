@@ -27,7 +27,12 @@ type Need struct {
 	GPUModel  string `json:"gpu_model,omitempty"`      // a part of its name
 	// Interruptible: the machine may be taken away at any time.
 	Interruptible bool `json:"interruptible,omitempty"`
+	// For is how long the machine must be offered.
+	For time.Duration `json:"-"`
 }
+
+// disk has room for the tools a worker starts with.
+func (n Need) disk() int { return max(n.DiskGiB, 20) }
 
 // MinCUDA is what a GPU machine's driver must support: the workers' images have it.
 const MinCUDA = "12.8"

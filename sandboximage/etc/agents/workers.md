@@ -5,7 +5,7 @@ For work that needs more CPU, memory or GPU than this sandbox has. The owner giv
 `http://policy.local`:
 
 - `GET /v1/workers`: the budget left, the limits, the images and your workers. `no_budget`: ask the owner to set one in Iwato (the sandbox's Resources)
-- `POST /v1/workers`: rents the cheapest machine that fits. `hours` and `reason` are needed; the rest is optional: `cpus`, `memory_gib`, `disk_gib`, `gpus`, `gpu_memory_gib` (of each), `gpu_model` (a part of its name), `image`, `interruptible` (cheaper, but it may be taken away at any time)
+- `POST /v1/workers`: rents the cheapest machine that fits. `hours` and `reason` are needed; the rest is optional: `cpus`, `memory_gib`, `disk_gib` (at least 20), `gpus`, `gpu_memory_gib` (of each), `gpu_model` (a part of its name), `image`, `interruptible` (cheaper, but it may be taken away at any time)
 - `GET /v1/workers/NAME?wait=300`: answers once it is no longer `preparing`, which takes some minutes
 - `POST /v1/workers/NAME/extend` with `{"hours": 1}`
 - `DELETE /v1/workers/NAME`: returns it. Its files are lost

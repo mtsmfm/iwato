@@ -165,14 +165,15 @@ func (b Book) Update(id string, f func(*Rental)) error {
 }
 
 // Settle takes away a rental whose machine is confirmed gone, or was never
-// made: only what it cost is spent.
+// made: only what it cost is spent, at most what was reserved, as gone may be
+// long after its end.
 func (b Book) Settle(id string, gone time.Time, made bool) error {
 	r, ok := b.Rentals[id]
 	if !ok {
 		return errUnknown
 	}
 	if made {
-		b.Spent[r.Box] += r.Offer.Rate.For(max(gone.Sub(r.Since), time.Minute))
+		b.Spent[r.Box] += min(r.Offer.Rate.For(max(gone.Sub(r.Since), time.Minute)), r.Reserved)
 	}
 	delete(b.Rentals, id)
 	return nil

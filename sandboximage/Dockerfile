@@ -170,6 +170,7 @@ RUN command -v Xvfb >/dev/null && command -v xkbcomp >/dev/null \
     && command -v selkies >/dev/null && command -v xfce4-session >/dev/null
 RUN ln -s /home/dev/.iwato-agents.md /AGENTS.md \
     && ln -s /etc/iwato/gitconfig /etc/gitconfig && ln -s /etc/iwato/tmux.conf /etc/tmux.conf \
+    && ln -s /etc/iwato/ssh-workers.conf /etc/ssh/ssh_config.d/iwato-workers.conf \
     && install -m 755 /etc/iwato/iwato-browser /usr/local/bin/iwato-browser \
     && chmod 755 /usr/local/bin/iwato-topic /usr/local/bin/iwato-desktop /usr/local/bin/iwato-desktop-doctor && chmod -R a+rX /etc/iwato \
     && ln -s /etc/iwato/desktop/gpu-env.sh /etc/profile.d/iwato-gpu.sh \

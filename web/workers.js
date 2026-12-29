@@ -58,18 +58,15 @@
           const info = element('div', 'volume-info');
           info.append(element('span', 'volume-path', name), bind(element('span', 'panel-meta'), s.set ? 'workers.set' : 'workers.unset'));
           row.append(info);
-          if (s.set) {
-            row.append(bind(button('button-disconnect', '', () => this.remove(s.name)), 'workers.remove'));
-            return row;
-          }
           const input = element('input', 'text-input');
           input.type = 'password';
           input.autocomplete = 'off';
           input.setAttribute('aria-label', t('workers.key', { name }));
-          input.placeholder = t('workers.key', { name });
+          input.placeholder = t(s.set ? 'workers.key.new' : 'workers.key', { name });
           const save = bind(element('button', 'button button-primary'), 'workers.save');
           save.type = 'submit';
           row.append(input, save);
+          if (s.set) row.append(bind(button('button-disconnect', '', () => this.remove(s.name)), 'workers.remove'));
           row.addEventListener('submit', (event) => {
             event.preventDefault();
             const key = input.value.trim();

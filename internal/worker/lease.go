@@ -32,14 +32,15 @@ func Daemon(s *mux.Session) (*mux.Stream, error) {
 }
 
 // Renew tells the worker how long it may go on from now, at most Lease; 0 ends
-// it. It fails when the worker does not answer in time.
+// it. A session on which the worker does not answer in time is closed.
 func Renew(s *mux.Session, left, wait time.Duration) error {
+	// Writing waits too, behind an upload that is stuck.
+	defer time.AfterFunc(wait, func() { s.Close() }).Stop()
 	st, err := s.Open()
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	_ = st.SetReadDeadline(time.Now().Add(wait))
 	q := binary.BigEndian.AppendUint32([]byte{kindLease}, uint32(min(max(left, 0), Lease)/time.Second))
 	if _, err := st.Write(q); err != nil {
 		return err

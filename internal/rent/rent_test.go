@@ -62,6 +62,11 @@ func TestBook(t *testing.T) {
 		t.Error(err)
 	}
 	left(8.5)
+	// Found gone long after its end.
+	if _, err := take("e", 1, time.Hour); err != nil || b.Settle("e", now.Add(72*time.Hour), true) != nil {
+		t.Error(err)
+	}
+	left(7.5)
 	if r, err := take("d", 1, time.Hour); err != nil || r.Name != "worker-1" {
 		t.Error(r, err)
 	}
@@ -103,11 +108,11 @@ func TestRunPod(t *testing.T) {
 			{"id":"NVIDIA GeForce RTX 4090","name":"RTX 4090","memory":24,"price":{"secure":0.44,"community":0.31},"availability":"HIGH"},
 			{"id":"NVIDIA RTX A4000","name":"RTX A4000","memory":16,"price":{"secure":0.2,"community":0.1},"availability":"HIGH"},
 			{"id":"NVIDIA L4","name":"L4","memory":24,"price":{"secure":0.1,"community":null},"availability":"NONE"}]}`,
-		"GET /catalog/cpus": `{"cpus":[{"id":"cpu3c","vcpu":{"min":2,"max":32},"ramGbPerVcpu":2,"maxContainerDiskGbPerVcpu":10,"price":{"securePerVcpu":0.04},"availability":"LOW"}]}`,
-		"POST /pods":        `{"id":"p1","status":"PROVISIONING"}`,
-		"GET /pods":         `{"pods":[{"id":"p0","name":"mine","status":"RUNNING"}],"pagination":{"nextCursor":"n","hasNextPage":true}}`,
-		"GET /pods?cursor=n": `{"pods":[{"id":"p1","name":"iwato-1","status":"RUNNING","cost":0.31,"runtime":{"ports":[
-			{"private":7000,"public":43210,"type":"tcp","ip":"45.23.12.1"}]}}],"pagination":{"nextCursor":null,"hasNextPage":false}}`,
+		"GET /catalog/cpus":  `{"cpus":[{"id":"cpu3c","vcpu":{"min":2,"max":32},"ramGbPerVcpu":2,"maxContainerDiskGbPerVcpu":10,"price":{"securePerVcpu":0.04},"availability":"LOW"}]}`,
+		"POST /pods":         `{"id":"p1","status":"PROVISIONING"}`,
+		"GET /pods":          `{"pods":[{"id":"p0","name":"mine","status":"RUNNING"}],"pagination":{"nextCursor":"n","hasNextPage":true}}`,
+		"GET /pods?cursor=n": `{"pods":[{"id":"p1","name":"iwato-1","status":"RUNNING","cost":0.31,"runtime":null}],"pagination":{"nextCursor":null,"hasNextPage":false}}`,
+		"GET /pods/p1":       `{"id":"p1","runtime":{"ports":[{"private":7000,"public":43210,"type":"tcp","ip":"45.23.12.1"}]}}`,
 	})
 	p := &RunPod{a}
 	offers, err := p.Offers(t.Context(), Need{CPUs: 8, MemoryGiB: 30, DiskGiB: 72, GPUs: 2, GPUMemory: 20})
