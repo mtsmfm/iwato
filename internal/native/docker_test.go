@@ -208,7 +208,7 @@ func limits(t *testing.T, r *Runtime, name string) {
 		"grep -E '^Cap' /proc/self/status | tr -d '0\\t\\n'":                           "CapInh:CapPrm:CapEff:CapBnd:CapAmb:",
 		"grep -E '^Cap(Eff|Bnd)' /proc/1/status | tr -d '0\\t\\n'; cat /proc/1/cgroup": "CapEff:CapBnd:0::/init\n",
 		// The largest program ends, and only it.
-		`awk 'BEGIN { s = "x"; while (1) s = s s }' 2>/dev/null; echo $?; grep '^oom_kill ' /sys/fs/cgroup/init/memory.events`: "137\noom_kill 0\n",
+		`awk 'BEGIN { s = "x"; for (i = 0; i < 24; i++) s = s s; while (1) a[n++] = s n }' 2>/dev/null; echo $?; grep '^oom_kill ' /sys/fs/cgroup/init/memory.events`: "137\noom_kill 0\n",
 	} {
 		if got := run(script); got != want {
 			t.Errorf("%s: %q", script, got)
