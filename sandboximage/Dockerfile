@@ -149,7 +149,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         sqlite3 postgresql-client default-mysql-client \
         unzip zip xz-utils zstd rsync openssh-client imagemagick ffmpeg procps locales tzdata \
         libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcairo-gobject2 libcups2t64 \
-        libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libgdk-pixbuf-2.0-0 libgtk-3-0t64 libnspr4 libnss3 \
+        libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libgdk-pixbuf-2.0-0 libgtk-3-0t64 libnspr4 libnss3 libnss3-tools \
         libpango-1.0-0 libpangocairo-1.0-0 libfontconfig1 libfreetype6 libx11-6 libx11-xcb1 libxcb1 libxcb-shm0 \
         libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 \
         fonts-liberation \
@@ -183,6 +183,12 @@ COPY AGENTS.md /etc/iwato/AGENTS.md
 # Package-manager defaults against malicious releases (ADR 0022).
 COPY package-defaults.sh /tmp/package-defaults.sh
 RUN sh /tmp/package-defaults.sh && rm /tmp/package-defaults.sh
+# Firefox trusts the CA that TLS is inspected with; it does not read the
+# system's bundle. Playwright's reads this file too (etc/browser-ca.sh).
+RUN install -d -m 755 /etc/firefox/policies \
+    && echo '{"policies":{"Certificates":{"Install":["/run/openshell-supervisor-ca/material/ca.crt"]}}}' > /etc/firefox/policies/policies.json \
+    && ln -s /etc/iwato/browser-ca.sh /etc/profile.d/iwato-browser-ca.sh \
+    && echo '[ -r /etc/iwato/browser-ca.sh ] && . /etc/iwato/browser-ca.sh' >> /etc/bash.bashrc
 # OpenShell's Policy Advisor guide, which its supervisor means to install but
 # writes into its own container (NVIDIA/OpenShell#3698).
 COPY openshell-skills/ /etc/openshell/skills/
