@@ -38,7 +38,7 @@ fi
 if [ -n "$digests" ]; then
   [ -n "$registry" ] || { echo "--image-digests needs --images" >&2; exit 2; }
   for d in $(echo "$digests" | tr ',' ' '); do
-    echo "$d" | grep -Eqx 'iwato-(gateway|sandbox)=sha256:[0-9a-f]{64}' || { echo "bad image digest: $d" >&2; exit 2; }
+    echo "$d" | grep -Eqx 'iwato-sandbox=sha256:[0-9a-f]{64}' || { echo "bad image digest: $d" >&2; exit 2; }
   done
   echo ",$digests" | grep -q ",iwato-sandbox=" || { echo "--image-digests has no iwato-sandbox" >&2; exit 2; }
   images="$images -X main.imageDigests=$digests"

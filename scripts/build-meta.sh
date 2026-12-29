@@ -9,7 +9,7 @@ set -eu
 echo "$1" | grep -Eqx 'edge|release|pr-[1-9][0-9]{0,8}' || { echo "bad channel: $1" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^const version = "\(.*\)"$/\1/p' internal/app/config.go)
-images=$(echo "$2" | tr ',' '\n' | jq -Rn '[inputs | select(length > 0) | split("=") | {(.[0]): .[1]}] | add | del(.["iwato-gateway"])')
+images=$(echo "$2" | tr ',' '\n' | jq -Rn '[inputs | select(length > 0) | split("=") | {(.[0]): .[1]}] | add')
 assets=$(for t in windows-amd64:.exe windows-arm64:.exe darwin-arm64: linux-amd64: linux-arm64:; do
   p=${t%:*} ext=${t#*:}
   printf '%s %s\n' "iwato-$p$ext" "$(sha256sum "dist/$p/iwato$ext" | cut -d' ' -f1)"
