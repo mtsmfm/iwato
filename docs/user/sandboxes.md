@@ -29,6 +29,15 @@ The card's header shows the sandbox's CPU (a percentage of its limit, or of the 
 
 **Resources** also has the sliders of the CPU and memory limits. **Change limits** applies them to a running sandbox at once, without a restart, and to a stopped one when it starts. A memory limit below what the sandbox uses now is saved and applies at its next start, since the kernel would end programs in it.
 
+### Workers: renting bigger machines
+
+For heavy work, an agent can rent machines at [RunPod](https://www.runpod.io) or [Vast.ai](https://vast.ai) by the hour. Add your API key in the settings, under **Where to rent workers**, then give the sandbox a budget in **Resources**: a total in dollars, how many at once and the longest rental. Within it the agent rents, uses and returns machines without asking; a total of 0 allows none. The list there shows each machine with its cost, and **Return** ends it.
+
+- Iwato picks the cheapest machine that fits. The cost of the whole rental is set aside first, and what was not used comes back when the machine is gone. It is an estimate: set a spending limit at the provider too
+- Programs on a rented machine reach only the sandbox, not the internet, and never get your API key or the sandbox's credentials
+- **Whoever owns the machine can read what is sent to it.** Do not give a budget to a sandbox whose files must stay private
+- A machine ends with its rental, with the sandbox, or 30 minutes after it last heard from this PC. Iwato must be open to rent, extend and return
+
 ## Stopping when the terminals end
 
 A sandbox stops as soon as its last terminal exits. Stopping also ends processes outside the terminals (background dev servers, the desktop), so keep a terminal open while you need them. The home stays, and Start resumes it.

@@ -20,6 +20,15 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a mode changed while a new sandbox starts for the first time (its image is being pulled) may not apply. The Policy tab then shows the mode it has
 - Limit: a proposal for one write, once approved, ends the free reading of its host. Only `network.md` tells agents to include the reads
 
+## Workers (ADR 0053)
+
+- [ ] Try at RunPod and Vast.ai (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU
+- [ ] The images in `internal/app/worker_images.go` are pinned by hand: renew them now and then
+- [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
+- The cheapest offer is taken whatever its processor: CPU-only work often lands on an old Xeon
+- Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
+- Limit: until `iwato-init` arrives, a Vast.ai machine deletes itself only when its image could install `curl`; Iwato returns it when it runs again
+
 ## Subscription usage (ADR 0050)
 
 - [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the refresh
