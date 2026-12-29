@@ -61,6 +61,13 @@ built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # ends, so the output does not interleave.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The page's text files go in compressed, under their own names (web/embed.go).
+page=""
+for f in $(find web -name '*.html' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.txt'); do
+  mkdir -p "$tmp/page/$(dirname "$f")"
+  gzip -9nc "$f" >"$tmp/page/$f"
+  page="$page,\"$PWD/$f\":\"$tmp/page/$f\""
+done
 # The macOS build carries the arm64 one: the engine's VM runs Linux on the
 # Mac's architecture.
 build() {
@@ -72,7 +79,7 @@ build() {
   mkdir "$tmp/$1" &&
     CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/$1/" ./cmd/iwato-init ./cmd/iwato-netd &&
     gzip -9n "$tmp/$1/iwato-init" "$tmp/$1/iwato-netd" &&
-    printf '{"Replace":{"%s":"%s","%s":"%s"}}\n' "$bin/iwato-init.gz" "$tmp/$1/iwato-init.gz" "$bin/iwato-netd.gz" "$tmp/$1/iwato-netd.gz" >"$tmp/overlay-$1.json" &&
+    printf '{"Replace":{"%s":"%s","%s":"%s"%s}}\n' "$bin/iwato-init.gz" "$tmp/$1/iwato-init.gz" "$bin/iwato-netd.gz" "$tmp/$1/iwato-netd.gz" "$page" >"$tmp/overlay-$1.json" &&
     CGO_ENABLED=0 GOOS=$os GOARCH=$a go build -overlay "$tmp/overlay-$1.json" -buildvcs=false -trimpath -ldflags="-s -w $gui -X main.buildCommit=$commit -X main.buildTime=$built $release $images" -o "$out" .
 }
 targets="windows-amd64 windows-arm64 darwin-arm64 linux-amd64 linux-arm64"
