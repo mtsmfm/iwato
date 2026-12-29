@@ -40,6 +40,7 @@ type SandboxState struct {
 	CAKey string `json:"ca_key,omitempty"`
 
 	Attachments []AttachmentState `json:"attachments,omitempty"`
+	Workers     []WorkerState     `json:"workers,omitempty"`
 }
 
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
@@ -69,7 +70,9 @@ type Answer struct {
 	// Dropped are the parts of each sandbox's policy that are not supported.
 	Dropped     map[string][]policy.Dropped `json:"dropped,omitempty"`
 	Connections map[string]int              `json:"connections"` // open, by sandbox
-	Grants      map[string]GrantStatus      `json:"grants,omitempty"`
+	// Workers tells which are connected, by sandbox and name.
+	Workers map[string]map[string]bool `json:"workers,omitempty"`
+	Grants  map[string]GrantStatus     `json:"grants,omitempty"`
 	// Waiting are the proposals the owner has not decided, by sandbox, and
 	// Proposals and Blocked those of the sandbox asked for.
 	Waiting   map[string]int `json:"waiting,omitempty"`

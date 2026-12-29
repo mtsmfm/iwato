@@ -1,0 +1,119 @@
+//go:build linux
+
+package netd
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"iwato/internal/mux"
+	"iwato/internal/netproto"
+	"iwato/internal/termd"
+	"iwato/internal/worker"
+)
+
+func TestWorkers(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	owner, config, err := worker.Pair(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last atomic.Pointer[io.ReadWriteCloser]
+	// The worker's side: a daemon that echoes instead of speaking SSH.
+	go func() {
+		_ = config.Serve(ln, func(rw io.ReadWriteCloser) {
+			last.Store(&rw)
+			_ = mux.Serve(rw, func(st *mux.Stream) {
+				r := bufio.NewReader(st)
+				switch kind, _, _ := termd.ReadMessage(r); kind {
+				case termd.KindList:
+					_ = termd.WriteJSON(st, termd.KindListed, termd.List{})
+				case termd.KindSSH:
+					_ = termd.WriteMessage(st, termd.KindReady, nil)
+					_, _ = io.Copy(st, r)
+				}
+				_ = st.CloseWrite()
+			})
+		})
+	}()
+
+	s, ask, _ := start(t, stallWait)
+	public := netip.MustParseAddrPort("203.0.113.5:41234")
+	s.dialWorker = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		if to != public {
+			t.Errorf("connected to %s", to)
+		}
+		return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
+	}
+	box := Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("a.example"), Workers: []WorkerState{{Name: "worker-1", Address: public, Owner: owner}}}
+	s.Set(box)
+	s.Set(Sandbox{ID: "other", Secret: "sesame", Policy: snapshot("*.iwato.internal")})
+	t.Cleanup(func() { s.Remove("box"); s.Remove("other") })
+
+	to := func(sandbox, host string, port uint16) (*netproto.Stream, error) {
+		return ask(netproto.Request{Sandbox: sandbox, Secret: "sesame", Kind: netproto.KindConnect, Host: host, Port: port})
+	}
+	echo := func() {
+		t.Helper()
+		c, err := to("box", "Worker-1.iwato.internal", 22)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write([]byte("hi"))
+		_ = c.CloseWrite()
+		if b, err := io.ReadAll(c); string(b) != "hi" || err != nil {
+			t.Fatalf("%q %v", b, err)
+		}
+	}
+	echo()
+	if !s.workers()["box"]["worker-1"] {
+		t.Error("the worker is not told as connected")
+	}
+	// Only the sandbox that has it, and only SSH; a rule changes nothing.
+	for _, q := range []struct {
+		box, host string
+		port      uint16
+	}{{"other", "worker-1.iwato.internal", 22}, {"other", "worker-1.iwato.internal", 5432}, {"box", "worker-2.iwato.internal", 22}, {"box", "worker-1.iwato.internal", 80}} {
+		_, err := to(q.box, q.host, q.port)
+		if r := (*netproto.Reply)(nil); !errors.As(err, &r) || r.Code != netproto.CodeDenied {
+			t.Errorf("%v: %v", q, err)
+		}
+	}
+
+	// A broken tunnel is opened again.
+	(*last.Load()).Close()
+	time.Sleep(100 * time.Millisecond)
+	echo()
+
+	// A policy change leaves its connections; taking the worker away ends them.
+	c, err := to("box", "worker-1.iwato.internal", 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.Policy = snapshot("b.example")
+	s.Set(box)
+	b := make([]byte, 2)
+	_, _ = c.Write([]byte("ok"))
+	if _, err := io.ReadFull(c, b); err != nil {
+		t.Fatalf("after a policy change: %v", err)
+	}
+	box.Workers = nil
+	s.Set(box)
+	if _, err := c.Read(b); err == nil {
+		t.Error("the connection goes on without its worker")
+	}
+	if _, err := to("box", "worker-1.iwato.internal", 22); err == nil {
+		t.Error("a returned worker is reached")
+	}
+}

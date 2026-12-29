@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"iwato/internal/policy"
+	"iwato/internal/termd"
 )
 
 // admin applies states and keeps the last one in file: netd restarts without
@@ -101,7 +102,14 @@ func (a *admin) apply(s State) error {
 		if len(d) > 0 {
 			dropped[b.ID] = d
 		}
-		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p, PolicyYAML: b.PolicyYAML}
+		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p, PolicyYAML: b.PolicyYAML, Workers: b.Workers}
+		names := map[string]bool{}
+		for _, w := range b.Workers {
+			if !termd.ValidName(w.Name) || names[w.Name] || !w.Address.IsValid() {
+				return fmt.Errorf("sandbox %q: the worker %q has no valid name or address, or is there twice", b.ID, w.Name)
+			}
+			names[w.Name] = true
+		}
 		if b.CA != "" {
 			var err error
 			if box.ca, err = newAuthority(b.CA, b.CAKey); err != nil {
@@ -181,7 +189,7 @@ func (a *admin) answer(err error) Answer {
 		}
 		return r
 	}
-	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner(), Stopping: a.stop != nil && a.stop.Err() != nil}
+	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Workers: a.server.workers(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner(), Stopping: a.stop != nil && a.stop.Err() != nil}
 	r.Waiting = map[string]int{}
 	for id := range a.ids {
 		ps, _, _ := a.server.advisor.proposals(id)

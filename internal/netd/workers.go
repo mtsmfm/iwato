@@ -1,0 +1,247 @@
+//go:build linux
+
+package netd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"iwato/internal/mux"
+	"iwato/internal/netproto"
+	"iwato/internal/termd"
+	"iwato/internal/worker"
+)
+
+// workerDomain has the names of a sandbox's workers (ADR 0053). No policy rule
+// reaches it, nor DNS.
+const workerDomain = ".iwato.internal"
+
+const (
+	// The tunnels stay open and are asked every workerCheck, whether used or
+	// not: a worker that hears nothing from the owner's side ends itself.
+	workerCheck = 30 * time.Second
+	workerWait  = 20 * time.Second // for an answer
+	workerRetry = 30 * time.Second // at most, between two tries
+)
+
+// WorkerState is a worker of a sandbox.
+type WorkerState struct {
+	Name    string         `json:"name"`
+	Address netip.AddrPort `json:"address"`
+	Owner   worker.Owner   `json:"owner"`
+}
+
+func (w WorkerState) same(o WorkerState) bool {
+	return w.Name == o.Name && w.Address == o.Address && w.Owner.Key.Equal(o.Owner.Key) && w.Owner.Worker.Equal(o.Owner.Worker)
+}
+
+// tunnel keeps the connection to one worker.
+type tunnel struct {
+	WorkerState
+	dial func(context.Context, netip.AddrPort) (net.Conn, error)
+	ctx  context.Context
+	end  context.CancelFunc
+
+	mu      sync.Mutex
+	session *mux.Session  // nil: not connected
+	changed chan struct{} // closed when session is set
+}
+
+func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
+	return d.DialContext(ctx, "tcp", to.String())
+}
+
+func newTunnel(w WorkerState, dial func(context.Context, netip.AddrPort) (net.Conn, error)) *tunnel {
+	t := &tunnel{WorkerState: w, dial: dial, changed: make(chan struct{})}
+	t.ctx, t.end = context.WithCancel(context.Background())
+	go t.keep()
+	return t
+}
+
+func (t *tunnel) keep() {
+	wait, told := time.Second, false
+	for t.ctx.Err() == nil {
+		s, err := t.connect()
+		if err == nil {
+			wait, told = time.Second, false
+			t.mu.Lock()
+			t.session = s
+			close(t.changed)
+			t.mu.Unlock()
+			t.watch(s)
+			s.Close()
+			t.mu.Lock()
+			t.session, t.changed = nil, make(chan struct{})
+			t.mu.Unlock()
+			continue
+		}
+		if !told && t.ctx.Err() == nil {
+			told = true
+			log.Printf("the worker %s: %v", t.Name, err)
+		}
+		select {
+		case <-t.ctx.Done():
+		case <-time.After(wait):
+			wait = min(2*wait, workerRetry)
+		}
+	}
+}
+
+// connect returns once the worker's daemon answers over the tunnel.
+func (t *tunnel) connect() (*mux.Session, error) {
+	c, err := t.dial(t.ctx, t.Address)
+	if err != nil {
+		return nil, err
+	}
+	s, err := t.Owner.Client(t.ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := alive(s); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// watch returns when the session no longer answers.
+func (t *tunnel) watch(s *mux.Session) {
+	tick := time.NewTicker(workerCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case <-s.Done():
+			return
+		case <-tick.C:
+			if alive(s) != nil {
+				return
+			}
+		}
+	}
+}
+
+func alive(s *mux.Session) error {
+	st, err := s.Open()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	_ = st.SetReadDeadline(time.Now().Add(workerWait))
+	if err := termd.WriteMessage(st, termd.KindList, nil); err != nil {
+		return err
+	}
+	kind, _, err := termd.ReadMessage(st)
+	if err == nil && kind != termd.KindListed {
+		err = errors.New("the worker does not answer as one")
+	}
+	return err
+}
+
+// ssh opens an SSH connection, waiting for the tunnel if need be.
+func (t *tunnel) ssh(ctx context.Context) (*mux.Stream, error) {
+	for {
+		t.mu.Lock()
+		s, changed := t.session, t.changed
+		t.mu.Unlock()
+		if s != nil {
+			st, err := s.Open()
+			if err != nil {
+				return nil, fmt.Errorf("the connection to %s was lost: %w", t.Name, err)
+			}
+			stop := context.AfterFunc(ctx, func() { st.Close() })
+			defer stop()
+			if err := termd.OpenStream(st, termd.KindSSH, nil); err != nil {
+				st.Close()
+				return nil, err
+			}
+			return st, nil
+		}
+		select {
+		case <-changed:
+		case <-t.ctx.Done():
+			return nil, denied("no_such_worker")
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s cannot be reached", t.Name)
+		}
+	}
+}
+
+func (t *tunnel) connected() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.session != nil
+}
+
+// workerName is the name of the worker that host names, "" when it is no
+// worker's.
+func workerName(host string) string {
+	name, ok := strings.CutSuffix(strings.TrimSuffix(strings.ToLower(host), "."), workerDomain)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// setWorkers replaces the tunnels of b by those of ws; s.mu is held.
+func (s *Server) setWorkers(b *box, ws []WorkerState) {
+	next := map[string]*tunnel{}
+	for _, w := range ws {
+		if t := b.workers[w.Name]; t != nil && t.same(w) {
+			next[w.Name] = t
+		} else {
+			next[w.Name] = newTunnel(w, s.dialWorker)
+		}
+	}
+	for name, t := range b.workers {
+		if next[name] != t {
+			t.end() // and with it its session and what uses it
+		}
+	}
+	b.workers = next
+}
+
+// workers tells which are connected, by sandbox and name.
+func (s *Server) workers() map[string]map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]map[string]bool{}
+	for id, b := range s.boxes {
+		for name, t := range b.workers {
+			if out[id] == nil {
+				out[id] = map[string]bool{}
+			}
+			out[id][name] = t.connected()
+		}
+	}
+	return out
+}
+
+// joinWorker copies both ways until both have ended.
+func joinWorker(c *netproto.Stream, st *mux.Stream) {
+	defer c.Close()
+	defer st.Close()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		if _, err := io.Copy(st, c); err != nil {
+			st.Close()
+			return
+		}
+		_ = st.CloseWrite()
+	}()
+	if _, err := io.Copy(c, st); err != nil || c.CloseWrite() != nil {
+		c.Close()
+	}
+	<-sent
+}

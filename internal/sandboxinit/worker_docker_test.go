@@ -237,4 +237,3 @@ func (streamConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
 func (streamConn) RemoteAddr() net.Addr               { return &net.TCPAddr{} }
 func (c streamConn) SetDeadline(t time.Time) error    { return c.SetReadDeadline(t) }
 func (streamConn) SetWriteDeadline(_ time.Time) error { return nil }
-
