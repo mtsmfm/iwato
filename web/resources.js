@@ -223,8 +223,10 @@
 
     // The Resources tab.
     class Panel {
-      constructor(sandbox, store, limits) {
+      // onShow is called when the panel opens; parts go above the usage.
+      constructor(sandbox, store, parts, onShow) {
         this.sandbox = sandbox;
+        this.onShow = onShow;
         this.store = store;
         this.root = element('section', 'side-panel res-panel');
         this.root.setAttribute('aria-label', t('tab.resources'));
@@ -233,10 +235,10 @@
         this.body = element('div', 'res-detail');
         this.status = element('p', 'panel-meta');
         this.status.setAttribute('role', 'status');
-        this.root.append(panelHeader({ key: 'res.title' }, this.closeButton), limits, this.status, this.body);
+        this.root.append(panelHeader({ key: 'res.title' }, this.closeButton), ...parts, this.status, this.body);
       }
 
-      show() { this.root.hidden = false; this.render(); }
+      show() { this.root.hidden = false; this.render(); this.onShow?.(); }
       hide() { this.root.hidden = true; }
 
       section(title, note) {

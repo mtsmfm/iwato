@@ -281,6 +281,9 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	if ask.Kind == netd.AskReturn {
+		return w.giveBackOne(ctx, k, box, ask.Name)
+	}
 	of := k.Book.Of(box)
 	i := slices.IndexFunc(of, func(r rent.Rental) bool { return r.Name == ask.Name && !r.Ending })
 	if i < 0 {
@@ -288,17 +291,6 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	}
 	r := of[i]
 	switch ask.Kind {
-	case netd.AskReturn:
-		r.Ending = true
-		if err := w.ending(r.ID); err != nil {
-			return r, err
-		}
-		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
-			if err := s.End(ctx, r.Machine); err != nil {
-				log.Printf("workers: returning %s (it is tried again): %v", r.ID, err)
-			}
-		}
-		return r, nil
 	case netd.AskExtend:
 		ends := r.Ends.Add(hours(ask.Rent.Hours))
 		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
@@ -333,8 +325,32 @@ func budgeted(b rent.Book, box string, err error) error {
 	return err
 }
 
-func (w *workers) ending(id string) error {
-	return w.change(func(k *workersKept) error { return k.Book.Update(id, func(r *rent.Rental) { r.Ending = true }) })
+// giveBack is the owner's.
+func (w *workers) giveBack(ctx context.Context, box, name string) error {
+	k, err := w.get()
+	if err == nil {
+		_, err = w.giveBackOne(ctx, k, box, name)
+	}
+	return err
+}
+
+func (w *workers) giveBackOne(ctx context.Context, k workersKept, box, name string) (rent.Rental, error) {
+	of := k.Book.Of(box)
+	i := slices.IndexFunc(of, func(r rent.Rental) bool { return r.Name == name })
+	if i < 0 {
+		return rent.Rental{}, &workerRefusal{"no_such_worker", "there is no such worker (any more)"}
+	}
+	r := of[i]
+	r.Ending = true
+	if err := w.change(func(k *workersKept) error { return k.Book.Update(r.ID, func(r *rent.Rental) { r.Ending = true }) }); err != nil {
+		return r, err
+	}
+	if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
+		if err := s.End(ctx, r.Machine); err != nil {
+			log.Printf("workers: returning %s (it is tried again): %v", r.ID, err)
+		}
+	}
+	return r, nil
 }
 
 func (w *workers) sourceOf(k workersKept, r rent.Rental) rent.Source {

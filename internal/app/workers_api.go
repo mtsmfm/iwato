@@ -1,0 +1,201 @@
+package app
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"iwato/internal/rent"
+)
+
+// workersOwner is a runtime that rents workers (workers.go); id is what a
+// sandbox is called there.
+type workersOwner interface {
+	rentals() *workers
+	boxID(name string) (string, error)
+}
+
+// workerSources are the places to rent from, as the page lists them.
+var workerSources = []string{"runpod", "vast"}
+
+func (s *Server) workersOwner(w http.ResponseWriter) (workersOwner, bool) {
+	rt, ok := s.rt.(workersOwner)
+	if !ok || rt.rentals() == nil {
+		fail(w, 501, "workers unavailable")
+		return nil, false
+	}
+	return rt, true
+}
+
+// handleWorkerSources: GET /api/worker-sources, and POST {source, key}, which
+// tries the key ("": forget it). A key is never sent back.
+func (s *Server) handleWorkerSources(w http.ResponseWriter, r *http.Request) {
+	if !s.require(w, r, r.Method != http.MethodGet) {
+		return
+	}
+	rt, ok := s.workersOwner(w)
+	if !ok {
+		return
+	}
+	shop := rt.rentals()
+	switch r.Method {
+	case http.MethodGet:
+		k, err := shop.get()
+		if err != nil {
+			failErr(w, 500, err)
+			return
+		}
+		out := []map[string]any{}
+		for _, name := range workerSources {
+			out = append(out, map[string]any{"name": name, "set": k.Keys[name] != ""})
+		}
+		jsonResponse(w, 200, map[string]any{"sources": out})
+	case http.MethodPost:
+		var body struct{ Source, Key string }
+		if decode(w, r, &body) != nil || !slices.Contains(workerSources, body.Source) || strings.ContainsFunc(body.Key, func(c rune) bool { return c <= ' ' || c > '~' }) {
+			fail(w, 400, "invalid request")
+			return
+		}
+		if err := shop.setKey(r.Context(), body.Source, body.Key); err != nil {
+			failErr(w, 400, err)
+			return
+		}
+		jsonResponse(w, 200, map[string]bool{"ok": true})
+	default:
+		fail(w, 405, "method not allowed")
+	}
+}
+
+func (w *workers) setKey(ctx context.Context, source, key string) error {
+	k, err := w.get()
+	if err != nil {
+		return err
+	}
+	if key != "" {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if _, err := w.source(source, key).List(ctx, k.Prefix); err != nil {
+			return errCodeEn("worker_key_refused", map[string]any{"message": err.Error()}, "この API キーでは接続できませんでした: "+err.Error(), "the key was not accepted: "+err.Error(), err)
+		}
+	}
+	return w.change(func(k *workersKept) error {
+		if key != "" {
+			k.Keys[source] = key
+			return nil
+		}
+		for _, r := range k.Book.Rentals {
+			if r.Source == source {
+				return errCode("worker_source_used", nil, "ここから借りているマシンがあります。先に返却してください。")
+			}
+		}
+		delete(k.Keys, source)
+		return nil
+	})
+}
+
+type workerRow struct {
+	Name     string    `json:"name"`
+	State    string    `json:"state"`
+	Source   string    `json:"source"`
+	CPUs     int       `json:"cpus"`
+	Memory   int       `json:"memoryGiB"`
+	Disk     int       `json:"diskGiB"`
+	GPUs     int       `json:"gpus"`
+	GPU      string    `json:"gpu"`
+	Hourly   float64   `json:"hourly"`
+	Reserved float64   `json:"reserved"`
+	Since    time.Time `json:"since"`
+	Ends     time.Time `json:"ends"`
+}
+
+func dollars(m rent.Money) float64 { return float64(m) / 1e6 }
+
+// The owner's limits on a budget.
+const (
+	mostDollars = 10000
+	mostWorkers = 20
+	mostHours   = 24 * 30
+)
+
+// handleWorkers: GET /api/sandboxes/NAME/workers, POST .../workers/budget
+// {dollars, workers, hours} (dollars is the total; 0: no budget) and POST
+// .../workers/return {name}.
+func (s *Server) handleWorkers(w http.ResponseWriter, r *http.Request, parts []string) {
+	sb, ok := s.sandboxFor(w, parts[:min(len(parts), 2)], 2)
+	if !ok || !s.require(w, r, r.Method != http.MethodGet) {
+		return
+	}
+	rt, ok := s.workersOwner(w)
+	if !ok {
+		return
+	}
+	box, err := rt.boxID(sb.Name)
+	if err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	shop := rt.rentals()
+	what := strings.Join(parts[2:], "/")
+	switch {
+	case r.Method == http.MethodGet && what == "":
+	case r.Method == http.MethodPost && what == "budget":
+		var body struct {
+			Dollars float64 `json:"dollars"`
+			Workers int     `json:"workers"`
+			Hours   float64 `json:"hours"`
+		}
+		if decode(w, r, &body) != nil {
+			fail(w, 400, "invalid request")
+			return
+		}
+		if body.Dollars < 0 || body.Dollars > mostDollars || body.Dollars > 0 && (body.Workers < 1 || body.Workers > mostWorkers || body.Hours <= 0 || body.Hours > mostHours) {
+			failCode(w, 400, "worker_budget_invalid", map[string]any{"dollars": mostDollars, "workers": mostWorkers, "hours": mostHours}, "予算の値が範囲の外です。")
+			return
+		}
+		err = shop.change(func(k *workersKept) error {
+			if body.Dollars == 0 {
+				delete(k.Book.Budgets, box) // what is rented goes on to its end
+				return nil
+			}
+			k.Book.Budgets[box] = rent.Budget{Total: rent.Dollars(body.Dollars), Workers: body.Workers, Longest: hours(body.Hours)}
+			return nil
+		})
+	case r.Method == http.MethodPost && what == "return":
+		var body struct{ Name string }
+		if decode(w, r, &body) != nil {
+			fail(w, 400, "invalid request")
+			return
+		}
+		err = shop.giveBack(r.Context(), box, body.Name)
+	default:
+		fail(w, 404, "not found")
+		return
+	}
+	if err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if err := shop.runtime.Sync(context.WithoutCancel(r.Context()), true); err != nil {
+			log.Printf("workers: telling iwato-netd (it is tried again): %v", english(err))
+		}
+	}
+	k, err := shop.get()
+	if err != nil {
+		failErr(w, 500, err)
+		return
+	}
+	out := map[string]any{"sources": len(k.Keys) > 0, "spent": dollars(k.Book.Spent[box])}
+	if b, ok := k.Book.Budgets[box]; ok {
+		out["budget"] = map[string]any{"dollars": dollars(b.Total), "workers": b.Workers, "hours": b.Longest.Hours(), "left": dollars(max(k.Book.Left(box), 0))}
+	}
+	rows := []workerRow{}
+	for _, r := range k.Book.Of(box) {
+		rows = append(rows, workerRow{r.Name, shown(r).State, r.Source, r.Offer.CPUs, r.Offer.MemoryGiB, r.Offer.DiskGiB, r.Offer.GPUs, r.Offer.GPUModel, dollars(r.Offer.Rate), dollars(r.Reserved), r.Since, r.Ends})
+	}
+	out["workers"] = rows
+	jsonResponse(w, 200, out)
+}

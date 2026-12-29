@@ -35,6 +35,12 @@ func NewNative(e *Engine, configDir string, list func() []Sandbox, forbidden fun
 	return n
 }
 
+func (n *Native) rentals() *workers { return n.workers }
+func (n *Native) boxID(name string) (string, error) {
+	id, err := n.rec.of(name)
+	return id.ID, err
+}
+
 // nativeWorkers is what the workers need of Native.
 type nativeWorkers struct{ n *Native }
 
