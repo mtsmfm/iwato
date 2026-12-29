@@ -45,5 +45,5 @@ The mode is a rule with a reserved name in the policy (`iwato_read_network`), li
 - Page content of any public site reaches the agent, so instructions planted there do too. What they can make it send is what the mode limits
 - Some `GET` requests change things (an unsubscribe link)
 - Approving a rule for a host ends free reading of it: a rule for one `POST` has to include the reads that are needed. The agents' guide says so
-- Connections are inspected: a program that does not trust the sandbox's CA, or speaks something other than HTTP on 443, still needs a rule
+- Connections are inspected: a program that does not trust the sandbox's CA, or speaks something other than HTTP on 443, still needs a rule; the owner sees it among the blocked traffic
 - The count is in netd's memory: an update of Iwato starts it again

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"iwato/internal/policy"
@@ -114,6 +115,9 @@ func TestNetworkModeRules(t *testing.T) {
 		changed.Endpoints[0].AllowedIPs = []string{"10.0.0.0/8"}
 		if checkPolicyYAMLRule(name, changed) == nil {
 			t.Error(name, "is taken with another content")
+		}
+		if _, err := parsePresetYAML([]byte("id: x\nlabel: X\nnetwork_policies:\n  "+name+":\n    endpoints: [{host: a.example, port: 443}]\n    binaries: [\"/**\"]\n"), "x"); err == nil || !strings.Contains(err.Error(), "予約") {
+			t.Error(name, "is taken from a preset", err)
 		}
 		if checkPolicyYAMLRule("other", rule) == nil || freeRuleName(nil, name) == name {
 			t.Error(name, "is not reserved")

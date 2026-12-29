@@ -320,20 +320,15 @@ func (s *Server) handleNetworkMode(w http.ResponseWriter, r *http.Request, parts
 	ctx, cancel := timeout(s.ctx, 30*time.Second)
 	defer cancel()
 	defer s.lockPolicy(sb.Name)()
-	exists, err := rt.Exists(ctx, sb)
+	before, err := rt.PolicyRules(ctx, sb)
 	if err != nil {
-		fail(w, 409, safeCLIError(err))
+		failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
 		return
 	}
 	answer := map[string]any{"ok": true, "mode": body.Mode}
-	if !exists {
+	if before == nil { // no policy yet; one outlives the sandbox's container
 		answer["onCreate"] = true
 	} else {
-		before, err := rt.PolicyRules(ctx, sb)
-		if err != nil {
-			failCode(w, 409, "policy_unverifiable", map[string]any{"detail": safeCLIError(err)}, "ポリシーを確かめられません: "+safeCLIError(err))
-			return
-		}
 		want := networkRules[body.Mode]
 		add := want != ""
 		var ops []policy.MergeOperation // the removals first: a rule is added to one with the same endpoint

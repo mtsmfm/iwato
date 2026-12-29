@@ -4,8 +4,10 @@ package netd
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,6 +71,14 @@ func TestReads(t *testing.T) {
 	if h := got.Header; got.Host != "a.com" || h.Get("Cookie")+h.Get("X-Data")+h.Get("Referer") != "" || h.Get("Range") != "bytes=0-1" || got.URL.RawQuery != "q=1" {
 		t.Error(got.Host, got.URL, h)
 	}
+	r, _ := http.NewRequest("GET", url, nil)
+	r.Header.Set("Trailer", "X-Secret")
+	if res, err := client.Do(r); err != nil || res.StatusCode != 200 {
+		t.Fatal(res, err)
+	}
+	if got := seen.Load(); len(got.Trailer) != 0 {
+		t.Error("trailers' names are sent", got.Trailer)
+	}
 	for _, c := range [][]string{{"POST", "", "only_reads"}, {"GET", "body", "only_reads"}, {"DELETE", "", "only_reads"}, {"GET", "", "only_anonymous_reads", "Authorization", "Bearer x"}} {
 		if code, b := ask(c[0], url, c[1], c[3:]...); code != 403 || !strings.Contains(b, c[2]) || seen.Load() != nil {
 			t.Error(c, code, b, seen.Load() != nil)
@@ -85,6 +95,29 @@ func TestReads(t *testing.T) {
 	}
 	if code, _ := ask("GET", url, ""); code != 200 {
 		t.Error("what fits does not pass any more", code)
+	}
+	// A program that does not take the sandbox's certificate, and one that does
+	// not speak HTTP.
+	uninspectable := func() bool {
+		return slices.ContainsFunc(s.advisor.denials("box"), func(b Blocked) bool { return b.Host == "b.com" && b.Reason == "not_inspectable" })
+	}
+	dial := client.Transport.(*http.Transport).DialContext
+	for _, talk := range []func(net.Conn){
+		func(c net.Conn) { _ = tls.Client(c, &tls.Config{ServerName: "b.com"}).Handshake() },
+		func(c net.Conn) { _, _ = io.WriteString(c, "SSH-2.0-test\r\n\r\n"); _, _ = io.ReadAll(c) },
+	} {
+		s.advisor = newAdvisor("")
+		c, err := dial(t.Context(), "tcp", "b.com:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		talk(c)
+		c.Close()
+		for until := time.Now().Add(5 * time.Second); !uninspectable(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(until) {
+				t.Fatal("the owner is not told of a connection that cannot be inspected")
+			}
+		}
 	}
 	// The open network keeps the connection, a stricter policy does not.
 	mode(policy.OpenNetworkRuleName)

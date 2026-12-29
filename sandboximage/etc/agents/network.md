@@ -6,6 +6,7 @@ The owner may have chosen a mode in which a host that no rule names can be read 
 
 - `only_reads`, `only_anonymous_reads`: it sends something, or credentials. Propose a rule
 - `read_limit`: the sandbox has sent as much in URLs as it may in a day. Propose a rule for the hosts you still need
+- `not_inspectable` (in `/v1/denials`; the connection fails): the program does not accept the sandbox's certificate, or does not speak HTTP. Propose an endpoint without `protocol`
 - Once a rule names a host, only its rules hold: include the reads you need of it
 
 ## The API

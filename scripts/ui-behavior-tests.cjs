@@ -4549,6 +4549,10 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.equal(all(row).find(n => n.className.includes('policy-more')), undefined, 'nor to its methods');
   assert(!all(row).some(n => n.textContent.includes('1.0.0.0/8')), 'its rule is summed up');
   assert(all(env.policy()).some(n => n.className.includes('policy-denied-reason') && !n.textContent.includes('only_reads')), 'the reason is in words');
+  all(env.policy()).find(n => n.tagName === 'button' && n.textContent === '許可する…').click();
+  await flush();
+  const added = env.requests.filter(r => r.path.endsWith('/policy/add')).at(-1);
+  assert.deepEqual(JSON.parse(added.body).rules, [{method: 'GET', path: '/**'}, {method: 'HEAD', path: '/**'}, {method: 'POST', path: '/'}], 'allowing what was refused keeps the reads');
   ok('network mode: the create form, the policy tab and its rule');
   }
   console.log('\n' + tests + ' UI behavior tests passed. These are VM unit tests, not rendered-browser validation.');

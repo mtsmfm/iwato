@@ -2139,7 +2139,7 @@
   $('create-network').addEventListener('change', showNetworkNote);
   // Why traffic was refused, for the reasons that need words.
   function blockedReason(reason) {
-    const key = { only_reads: 'onlyReads', only_anonymous_reads: 'anonymous', read_limit: 'readLimit' }[reason];
+    const key = { only_reads: 'onlyReads', only_anonymous_reads: 'anonymous', read_limit: 'readLimit', not_inspectable: 'notInspectable' }[reason];
     return key ? t('policy.blocked.reason.' + key) : reason;
   }
   // The slider's limit: 0 (none) at all of them.
@@ -3799,9 +3799,14 @@
     async allowBlocked(items) {
       if (this.mutating || !state.authorized) return;
       const { host, port } = items[0], where = host + ':' + port;
-      const rules = items.filter((b) => b.method).slice(0, 16).map((b) => ({ method: b.method, path: b.path }));
+      let rules = items.filter((b) => b.method).map((b) => ({ method: b.method, path: b.path }));
+      // A rule ends the standard mode's free reading of its host, so it has that too.
+      if (this.snapshot?.network === 'read' && rules.length && !this.snapshot.policy?.rules.some((r) => r.endpoints.some((e) => e.host === host))) {
+        rules = [{ method: 'GET', path: '/**' }, { method: 'HEAD', path: '/**' }, ...rules.filter((r) => r.method !== 'GET' && r.method !== 'HEAD')];
+      }
+      rules = rules.slice(0, 16);
       const edit = await askPolicyAdd(t('policy.blocked.allow.confirm', { where, sandbox: JSON.stringify(this.sandbox.name) }), this.sandbox.name + '\nblocked\n' + where + '\n' + rules.map((r) => r.method + ' ' + r.path).join('\n'), '',
-        { host, ports: [port], rules, scope: rules.length ? 'rules' : port === 443 || port === 80 ? 'read' : 'all' });
+        { host, ports: [port], rules, scope: rules.length ? 'rules' : (port === 443 || port === 80) && !items.some((b) => b.reason === 'not_inspectable') ? 'read' : 'all' });
       if (edit) this.send('add', edit, t('policy.added'));
     }
 
