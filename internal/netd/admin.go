@@ -102,7 +102,7 @@ func (a *admin) apply(s State) error {
 		if len(d) > 0 {
 			dropped[b.ID] = d
 		}
-		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p, PolicyYAML: b.PolicyYAML, Workers: b.Workers}
+		box := Sandbox{ID: b.ID, Secret: b.Secret, Policy: p, PolicyYAML: b.PolicyYAML, Workers: b.Workers, WorkerView: b.WorkerView}
 		names := map[string]bool{}
 		for _, w := range b.Workers {
 			if !termd.ValidName(w.Name) || names[w.Name] || !w.Address.IsValid() {
@@ -147,7 +147,7 @@ func (a *admin) apply(s State) error {
 
 func (a *admin) do(q Request) error {
 	n := 0
-	for _, is := range []bool{q.Unlock != nil, q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != "", q.Asked != "", q.Decide != nil} {
+	for _, is := range []bool{q.Unlock != nil, q.Set != nil, q.Grant != nil, q.Refresh != "", q.Forget != "", q.Asked != "", q.Decide != nil, q.Desk, q.Done != nil} {
 		if is {
 			n++
 		}
@@ -169,6 +169,8 @@ func (a *admin) do(q Request) error {
 		return a.grants.forget(q.Forget)
 	case q.Decide != nil:
 		return a.server.advisor.decide(*q.Decide)
+	case q.Done != nil:
+		a.server.desk.answer(*q.Done)
 	}
 	return nil
 }
@@ -235,6 +237,9 @@ func (a *admin) serve(ln net.Listener) {
 						r.Error = err.Error()
 					}
 					r.Blocked = a.server.advisor.denials(q.Asked)
+				}
+				if q.Desk && r.Error == "" {
+					r.Desk = a.server.desk.take()
 				}
 				if out.Encode(r) != nil {
 					return

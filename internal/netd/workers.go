@@ -31,14 +31,6 @@ const (
 	workerRetry = 30 * time.Second // at most, between two tries
 )
 
-// WorkerState is a worker of a sandbox.
-type WorkerState struct {
-	Name    string         `json:"name"`
-	Address netip.AddrPort `json:"address"`
-	Owner   worker.Owner   `json:"owner"`
-	Ends    time.Time      `json:"ends"` // of the rental
-}
-
 func (w WorkerState) same(o WorkerState) bool {
 	return w.Name == o.Name && w.Address == o.Address && w.Owner.Key.Equal(o.Owner.Key) && w.Owner.Worker.Equal(o.Owner.Worker)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -42,8 +43,10 @@ type Rental struct {
 	Offer  Offer  `json:"offer"`
 	// Machine is the provider's id, "" while it is not known whether the
 	// machine was made.
-	Machine string       `json:"machine,omitempty"`
-	Owner   worker.Owner `json:"owner"`
+	Machine string         `json:"machine,omitempty"`
+	Address netip.AddrPort `json:"address,omitzero"`
+	Owner   worker.Owner   `json:"owner"`
+	Seen    bool           `json:"seen,omitempty"` // it was reached once
 
 	Since    time.Time `json:"since"`
 	Ends     time.Time `json:"ends"`

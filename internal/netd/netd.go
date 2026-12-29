@@ -49,6 +49,7 @@ type Sandbox struct {
 	creds      *policy.CredentialTable
 	PolicyYAML string // the policy, for http://policy.local
 	Workers    []WorkerState
+	WorkerView *WorkerView
 }
 
 // Server serves the relays of the sandboxes it was given.
@@ -64,6 +65,7 @@ type Server struct {
 	serving    sync.WaitGroup
 	advisor    *advisor
 	guard      *guard
+	desk       *desk
 }
 
 type box struct {
@@ -92,7 +94,7 @@ type stream struct {
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), dialWorker: dialWorker, advisor: newAdvisor(""), guard: newGuard(nil)}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), dialWorker: dialWorker, advisor: newAdvisor(""), guard: newGuard(nil), desk: newDesk()}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections

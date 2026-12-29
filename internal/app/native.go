@@ -34,6 +34,7 @@ type Native struct {
 	sandboxes func() []Sandbox // the configuration's
 	// forbidden are Iwato's own addresses, which no sandbox reaches.
 	forbidden func() []netip.AddrPort
+	workers   *workers // nil: none
 
 	mu     sync.Mutex  // one change of netd's state at a time
 	behind bool        // netd may not have what is stored
@@ -290,7 +291,13 @@ func (n *Native) state(changed *storedPolicy, k *kept) (*netd.State, error) {
 		if id.ID == "" {
 			id = ids[name]
 		}
-		s.Sandboxes = append(s.Sandboxes, netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: p.rules, PolicyYAML: string(text), Attachments: k.attachments(id)})
+		box := netd.SandboxState{ID: id.ID, Secret: id.Secret, CA: id.CA, CAKey: id.CAKey, Revision: uint64(p.version), Rules: p.rules, PolicyYAML: string(text), Attachments: k.attachments(id)}
+		if n.workers != nil {
+			if err := n.workers.tell(&box); err != nil {
+				return nil, err
+			}
+		}
+		s.Sandboxes = append(s.Sandboxes, box)
 	}
 	return s, nil
 }

@@ -41,6 +41,8 @@ type SandboxState struct {
 
 	Attachments []AttachmentState `json:"attachments,omitempty"`
 	Workers     []WorkerState     `json:"workers,omitempty"`
+	// WorkerView: nil without a budget.
+	WorkerView *WorkerView `json:"worker_view,omitempty"`
 }
 
 // Request and Answer are what Iwato and netd exchange over an `iwato-netd
@@ -57,6 +59,9 @@ type Request struct {
 	Forget  string    `json:"forget,omitempty"`  // the ID of one to delete
 	Asked   string    `json:"asked,omitempty"`   // the ID of the sandbox whose proposals to answer
 	Decide  *Decision `json:"decide,omitempty"`
+	// Desk asks what the agents want of the workers, Done answers one of them.
+	Desk bool        `json:"desk,omitempty"`
+	Done *WorkerDone `json:"done,omitempty"`
 }
 
 type Answer struct {
@@ -72,6 +77,7 @@ type Answer struct {
 	Connections map[string]int              `json:"connections"` // open, by sandbox
 	// Workers tells which are connected, by sandbox and name.
 	Workers map[string]map[string]bool `json:"workers,omitempty"`
+	Desk    map[string][]WorkerAsk     `json:"desk,omitempty"` // by sandbox
 	Grants  map[string]GrantStatus     `json:"grants,omitempty"`
 	// Waiting are the proposals the owner has not decided, by sandbox, and
 	// Proposals and Blocked those of the sandbox asked for.

@@ -1,0 +1,172 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"iwato/internal/netd"
+	"iwato/internal/rent"
+)
+
+// market is a provider with one offer at each price.
+type market struct {
+	prices []float64
+	there  map[string]rent.Machine // by id
+	kept   time.Time
+	rents  int
+	fail   func(n int) (made bool, err error) // of the nth Rent
+	down   error                              // of List
+}
+
+func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
+	for i, p := range m.prices {
+		out = append(out, rent.Offer{ID: fmt.Sprint(i), Rate: rent.Dollars(p)})
+	}
+	return out, nil
+}
+
+func (m *market) Rent(_ context.Context, o rent.Order) (string, error) {
+	m.rents++
+	made, err := true, error(nil)
+	if m.fail != nil {
+		made, err = m.fail(m.rents)
+	}
+	id := fmt.Sprintf("m%d", m.rents)
+	if made {
+		m.there[id] = rent.Machine{ID: id, Tag: o.Tag, State: rent.Running, Rate: o.Offer.Rate, Address: netip.MustParseAddrPort("203.0.113.5:4000")}
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (m *market) List(_ context.Context, prefix string) (out []rent.Machine, err error) {
+	for _, o := range m.there {
+		if strings.HasPrefix(o.Tag, prefix) {
+			out = append(out, o)
+		}
+	}
+	return out, m.down
+}
+func (m *market) Keep(_ context.Context, _ string, t time.Time) error { m.kept = t; return nil }
+func (m *market) End(_ context.Context, id string) error              { delete(m.there, id); return nil }
+
+type quietNetd map[string]bool
+
+func (quietNetd) Ask(context.Context, netd.Request) (netd.Answer, error) { return netd.Answer{}, nil }
+func (quietNetd) Sync(context.Context, bool) error                       { return nil }
+func (b quietNetd) boxes() (map[string]bool, error)                      { return b, nil }
+
+func TestWorkersRent(t *testing.T) {
+	boxes := quietNetd{"box": true}
+	m := &market{prices: []float64{2, 1}, there: map[string]rent.Machine{}}
+	w := newWorkers("", boxes, "image")
+	w.source = func(string, string) rent.Source { return m }
+	_ = w.change(func(k *workersKept) error {
+		k.Keys["runpod"] = "k"
+		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(10), Workers: 3, Longest: 5 * time.Hour}
+		return nil
+	})
+	rentFor := func(h float64) (rent.Rental, error) {
+		return w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: h}})
+	}
+	code := func(err error) string {
+		var r *workerRefusal
+		if errors.As(err, &r) {
+			return r.code
+		}
+		return fmt.Sprint(err)
+	}
+	left := func(want float64) {
+		t.Helper()
+		k, _ := w.get()
+		if got := k.Book.Left("box"); got != rent.Dollars(want) {
+			t.Errorf("%s is left, not %s", got, rent.Dollars(want))
+		}
+	}
+	compare := func(after time.Duration) {
+		t.Helper()
+		if err := w.compare(t.Context(), time.Now().Add(after)); err != nil && !errors.Is(err, m.down) {
+			t.Error(err)
+		}
+	}
+	told := func() netd.SandboxState {
+		s := netd.SandboxState{ID: "box"}
+		_ = w.tell(&s)
+		return s
+	}
+
+	if _, err := rentFor(6); code(err) != "too_long" {
+		t.Error(err)
+	}
+	// The cheapest was taken by another: the next one.
+	m.fail = func(n int) (bool, error) {
+		if n == 1 {
+			return false, &rent.Refused{Status: 400}
+		}
+		return true, nil
+	}
+	r, err := rentFor(2)
+	if err != nil || r.Offer.Rate != rent.Dollars(2) || r.Name != "worker-1" {
+		t.Fatal(r, err)
+	}
+	left(6)
+	compare(0)
+	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left != "$6.00" {
+		t.Errorf("%+v", s)
+	}
+
+	// An unclear outcome keeps the money until the machine is found or not.
+	m.fail = func(n int) (bool, error) { return n == 3, errors.New("cut") }
+	if _, err := rentFor(1); err != nil {
+		t.Error(err)
+	}
+	if _, err := rentFor(1); err != nil {
+		t.Error(err)
+	}
+	left(4)
+	if _, err := rentFor(1); code(err) != "too_many_workers" {
+		t.Error(err)
+	}
+	compare(0)
+	if s := told(); len(s.Workers) != 2 {
+		t.Errorf("the machine of an unclear answer: %+v", s.Workers)
+	}
+	left(4)
+	m.down = errors.New("down")
+	compare(11 * time.Minute)
+	left(4)
+	m.down = nil
+	compare(11 * time.Minute)
+	left(5)
+
+	// Extended, returned: what was not used is given back.
+	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: "worker-1", Rent: netd.WorkerWish{Hours: 2}}); err != nil || m.kept != r.Ends.Add(stopMargin) {
+		t.Error(r, err)
+	}
+	left(1)
+	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskReturn, Name: "worker-1"}); err != nil || len(m.there) != 1 {
+		t.Error(err, m.there)
+	}
+	left(1) // until the provider's list confirms it
+	compare(time.Hour)
+	k, _ := w.get()
+	if spent := k.Book.Spent["box"]; spent < rent.Dollars(2) || spent > rent.Dollars(2.01) {
+		t.Errorf("an hour at $2 cost %s", spent)
+	}
+
+	// What nobody knows is returned, and what a deleted sandbox had.
+	m.there["lost"] = rent.Machine{ID: "lost", Tag: k.Prefix + "lost"}
+	m.there["mine"] = rent.Machine{ID: "mine", Tag: "the owner's"}
+	delete(boxes, "box")
+	compare(0)
+	if len(m.there) != 1 || m.there["mine"].ID == "" {
+		t.Errorf("left at the provider: %v", m.there)
+	}
+}
