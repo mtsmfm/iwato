@@ -35,4 +35,7 @@ func TestLimitsFake(t *testing.T) {
 	set(fmt.Sprintf(`{"cpus":%d}`, fakeHostCPUs+1), 400, "cpus_invalid", 2, 1)
 	set(fmt.Sprintf(`{"memoryGiB":%d}`, fakeHostMemory>>30+1), 400, "memory_invalid", 2, 1)
 	set(`{"cpus":0,"memoryGiB":0}`, 200, now, 0, 0)
+	op, _, _ := s.beginOp("dev", "stop")
+	set(`{"cpus":3}`, 200, `"later":"failed"`, 3, 0)
+	s.endOp("dev", op, nil)
 }

@@ -28,15 +28,17 @@ import (
 // -fake, build tag uitest; fake_hooks.go): sandboxes and terminals in memory,
 // with no command and no sandbox run. Most server tests use it too.
 type Fake struct {
-	watchMu   sync.Mutex
-	watches   map[string]*fakeWatch // sandbox/terminal → its held screen
-	mu        sync.Mutex
-	started   map[string]bool
-	stopped   map[string]bool
-	history   map[string]string        // by sandbox/terminal
-	agents    map[string]*fakeAgentRun // fake_agents.go, by the same key
-	typedLine map[string]string
-	dirs      map[string]string // the working directories cd set, by sandbox/terminal
+	watchMu sync.Mutex
+	watches map[string]*fakeWatch // sandbox/terminal → its held screen
+	mu      sync.Mutex
+	started map[string]bool
+	// memoryLimit is what applies now, in GiB (ApplyLimits).
+	memoryLimit map[string]int
+	stopped     map[string]bool
+	history     map[string]string        // by sandbox/terminal
+	agents      map[string]*fakeAgentRun // fake_agents.go, by the same key
+	typedLine   map[string]string
+	dirs        map[string]string // the working directories cd set, by sandbox/terminal
 	// terms are each sandbox's running terminals and their attachments.
 	terms map[string]map[string][]*fakeTerm
 	// renewed are terminals restarted once; before that, "2" shows as one
@@ -100,6 +102,7 @@ func (d *Fake) Start(_ context.Context, w Sandbox) error {
 		// A new main process.
 		delete(d.terms, w.Name)
 		d.markStarted(w.Name, mainTerm)
+		d.setMemoryLimit(w)
 	}
 	d.started[w.Name] = true
 	delete(d.stopped, w.Name)

@@ -71,9 +71,14 @@ func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request, parts []st
 		failErr(w, 500, err)
 		return
 	}
+	answer := map[string]any{"ok": true}
+	if s.opKind(sb.Name) != "" { // a start can take minutes: do not wait for it
+		answer["later"] = "failed"
+		jsonResponse(w, 200, answer)
+		return
+	}
 	ctx, cancel := timeout(s.ctx, time.Minute) // also when the page is closed
 	defer cancel()
-	answer := map[string]any{"ok": true}
 	switch done, err := rt.ApplyLimits(ctx, sb); {
 	case err != nil:
 		log.Printf("sandbox %s: its limits are for the next start: %v", sb.Name, english(err))
