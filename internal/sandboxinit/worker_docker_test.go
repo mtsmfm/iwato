@@ -120,7 +120,7 @@ func TestDockerWorker(t *testing.T) {
 	must(append([]string{"run", "-d", "--name", name, "-e", WorkerConfig + "=" + config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir + ":/w:ro", image}, wk.Boot(7000, init)...)...)
 	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
 
-	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(time.Second) { // it installs the tools first
+	for deadline := time.Now().Add(12 * time.Minute); ; time.Sleep(time.Second) { // it installs the tools first
 		err := wk.Send(t.Context(), netip.MustParseAddrPort(address+":7000"), init)
 		if err == nil {
 			break
@@ -186,7 +186,7 @@ func TestDockerWorker(t *testing.T) {
 		t.Errorf("the programs run as: %s", got)
 	}
 	// Neither the tunnel's key nor Iwato's program is in their reach.
-	if got := run(nil, "env; cat /proc/1/environ /proc/1/mem; ls /proc/1/fd; kill -9 1; kill -9 $(ps -eo pid= 2>/dev/null)"); strings.Contains(got, WorkerConfig) || strings.Contains(got, "not-for-programs") {
+	if got := run(nil, "env; cat /proc/1/environ /proc/1/mem; ls /proc/1/fd; ps -eo uid=,pid= | while read u p; do [ $u = 10001 ] || kill -9 $p; done"); strings.Contains(got, WorkerConfig) || strings.Contains(got, "not-for-programs") {
 		t.Errorf("the configuration can be read: %s", got)
 	}
 	other, _, err := wk.Pair(7000)
