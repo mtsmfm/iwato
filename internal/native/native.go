@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -54,9 +55,16 @@ type Runtime struct {
 	netd    string   // the container new connections go to
 	old     []string // those that finish theirs
 	bridges map[bridgeKey]*bridge
+	lines   map[string][]*line // unused ones, by netd
+
+	dial func(id string) (io.ReadWriteCloser, error) // exec
 }
 
-func New(o Options) *Runtime { return &Runtime{Options: o, bridges: map[bridgeKey]*bridge{}} }
+func New(o Options) *Runtime {
+	r := &Runtime{Options: o, bridges: map[bridgeKey]*bridge{}, lines: map[string][]*line{}}
+	r.dial = r.exec
+	return r
+}
 
 func (r *Runtime) runtimeVolume() string { return r.Prefix + "-runtime" }
 func (r *Runtime) channelVolume() string { return r.Prefix + "-channel" }

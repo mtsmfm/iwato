@@ -36,7 +36,6 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for
 - Limit: RunPod does not tell a host's kernel; on one before Linux 5.14 the worker ends itself, and the next rental may get the same host
 - Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed
-- [ ] netd's desk is asked with a `docker exec` every 3 seconds while a sandbox has a budget: use the lasting connection to iwato-netd once there is one
 - [ ] `List` takes any published TCP port for the worker's, and `sshd` in termd counts `env` requests after keeping them
 - An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
 - Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
