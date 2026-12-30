@@ -46,6 +46,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	}
 	if n.WantsGPU() {
 		q["cuda_max_good"] = is("gte", json.Number(MinCUDA))
+		q["compute_cap"] = is("gte", 750) // Turing: PyTorch for CUDA 12.8 has nothing older
 		q["num_gpus"], q["gpu_ram"] = is("eq", max(n.GPUs, 1)), is("gte", n.GPUMemory*1000) // sold as 24 GB: 24564 MB
 	}
 	var l struct {
