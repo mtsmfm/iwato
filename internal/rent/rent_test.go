@@ -148,7 +148,7 @@ func TestVast(t *testing.T) {
 			{"id":7,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564},
 			{"id":8,"dph_total":0.1,"min_bid":0.05,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 3090","gpu_ram":24576}]}`,
 		"PUT /api/v0/asks/7": `{"success":true,"new_contract":42}`,
-		"GET /api/v1/instances": `{"instances":[{"id":41,"label":null},{"id":42,"label":"iwato-1","actual_status":"running","intended_status":"running","public_ipaddr":"63.135.50.11","ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"20000"}]}},
+		"GET /api/v1/instances/": `{"instances":[{"id":41,"label":null},{"id":42,"label":"iwato-1","actual_status":"running","intended_status":"running","public_ipaddr":"63.135.50.11","ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"20000"}]}},
 			{"id":43,"label":"iwato-2","actual_status":"exited","intended_status":"stopped"}],"next_token":null}`,
 		"DELETE /api/v0/instances/42": `{"success":true}`,
 	})

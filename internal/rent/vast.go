@@ -128,7 +128,7 @@ func (v *Vast) List(ctx context.Context, prefix string) ([]Machine, error) {
 			}
 			Next *string `json:"next_token"`
 		}
-		if err := v.do(ctx, "GET", "/api/v1/instances", q, nil, nil, &l); err != nil {
+		if err := v.do(ctx, "GET", "/api/v1/instances/", q, nil, nil, &l); err != nil {
 			return nil, err
 		}
 		for _, i := range l.Instances {
