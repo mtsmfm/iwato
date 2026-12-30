@@ -47,8 +47,9 @@ func (n Need) WantsGPU() bool { return n.GPUs > 0 || n.GPUMemory > 0 || n.GPUMod
 
 // Offer is a machine that can be rented.
 type Offer struct {
-	ID            string `json:"id"`   // the source's
-	Rate          Money  `json:"rate"` // the highest price of an hour, disk included
+	ID            string `json:"id"`             // the source's
+	Host          string `json:"host,omitempty"` // the machine it is on, where the source tells
+	Rate          Money  `json:"rate"`           // the highest price of an hour, disk included
 	CPUs          int    `json:"cpus"`
 	MemoryGiB     int    `json:"memory_gib"`
 	DiskGiB       int    `json:"disk_gib"`

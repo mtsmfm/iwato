@@ -265,3 +265,39 @@ func (streamConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
 func (streamConn) RemoteAddr() net.Addr               { return &net.TCPAddr{} }
 func (c streamConn) SetDeadline(t time.Time) error    { return c.SetReadDeadline(t) }
 func (streamConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+// TestDockerWorkerNeighbour: on a network of the user's, Docker's name server
+// listens on the container's loopback and asks the internet.
+func TestDockerWorkerNeighbour(t *testing.T) {
+	if os.Getenv("IWATO_INIT_DOCKER") == "" && os.Getenv("GITHUB_ACTIONS") == "" {
+		t.Skip("IWATO_INIT_DOCKER is not set")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "iwato-init"), "iwato/cmd/iwato-init")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_, config, err := wk.Pair(7000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("iwato-worker-neighbour-%d", os.Getpid())
+	if out, err := exec.Command("docker", "network", "create", name).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", name).Run()
+		_ = exec.Command("docker", "network", "rm", name).Run()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "run", "--name", name, "--network", name, "-e", WorkerConfig+"="+config.Text(), "-v", dir+":/w:ro",
+		"ubuntu:24.04", "/w/iwato-init", "worker", "-uid", "10001", "-gid", "10001").CombinedOutput()
+	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "the isolation is not in place: 127.0.0.11:") {
+		t.Errorf("the worker was not refused: %v\n%s", err, out)
+	}
+}

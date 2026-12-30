@@ -23,12 +23,13 @@ type market struct {
 	looked int
 	fail   func(n int) (made bool, err error) // of the nth Rent
 	down   error                              // of List
+	keep   func()                             // before Keep's end
 }
 
 func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
 	m.looked++
 	for i, p := range m.prices {
-		out = append(out, rent.Offer{ID: fmt.Sprint(i), Rate: rent.Dollars(p)})
+		out = append(out, rent.Offer{ID: fmt.Sprint(i), Host: fmt.Sprint("h", i), Rate: rent.Dollars(p)})
 	}
 	return out, nil
 }
@@ -57,8 +58,14 @@ func (m *market) List(_ context.Context, prefix string) (out []rent.Machine, err
 	}
 	return out, m.down
 }
-func (m *market) Keep(_ context.Context, _ string, t time.Time) error { m.kept = t; return nil }
-func (m *market) End(_ context.Context, id string) error              { delete(m.there, id); return nil }
+func (m *market) Keep(_ context.Context, _ string, t time.Time) error {
+	if m.keep != nil {
+		m.keep()
+	}
+	m.kept = t
+	return nil
+}
+func (m *market) End(_ context.Context, id string) error { delete(m.there, id); return nil }
 
 type quietNetd map[string]bool
 
@@ -244,5 +251,62 @@ func TestWorkersFlood(t *testing.T) {
 	}
 	if w.begin("box") || !w.begin("another") {
 		t.Error("the requests being answered are not counted by sandbox")
+	}
+}
+
+func TestWorkersFailedHost(t *testing.T) {
+	m := &market{prices: []float64{0.1, 0.2}, there: map[string]rent.Machine{}}
+	w := newWorkers("", quietNetd{"box": true}, []byte("init"))
+	w.source = func(string, string) rent.Source { return m }
+	w.send = func(context.Context, netip.AddrPort, []byte, ed25519.PublicKey) error { return nil }
+	_ = w.change(func(k *workersKept) error {
+		k.Keys["vast"] = "k"
+		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(9), Workers: 1, Longest: 4 * time.Hour}
+		return nil
+	})
+	do := func(kind, name string, hours float64) rent.Rental {
+		t.Helper()
+		r, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: kind, Name: name, Rent: netd.WorkerWish{Hours: hours}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	compare := func(after time.Duration) {
+		t.Helper()
+		if err := errors.Join(w.compare(t.Context(), time.Now().Add(after)), w.compare(t.Context(), time.Now().Add(after))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One returned before it was ready is no failure; one that stopped is.
+	if r := do(netd.AskRent, "", 1); r.Offer.Host != "h0" {
+		t.Fatal(r.Offer)
+	}
+	do(netd.AskReturn, "worker-1", 0)
+	compare(2 * time.Minute)
+	r := do(netd.AskRent, "", 1)
+	if r.Offer.Host != "h0" {
+		t.Error("a host was left out for a machine that was returned")
+	}
+	o := m.there[r.Machine]
+	o.State = rent.Stopped
+	m.there[r.Machine] = o
+	compare(2 * time.Minute)
+	if r = do(netd.AskRent, "", 1); r.Offer.Host != "h1" {
+		t.Error("the host that failed was rented from again")
+	}
+	// Two extensions at once: the machine's end is not before the book's.
+	asked, both := make(chan bool, 2), make(chan bool)
+	m.keep = func() { asked <- true; time.Sleep(50 * time.Millisecond) }
+	go func() {
+		defer close(both)
+		_, _ = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: r.Name, Rent: netd.WorkerWish{Hours: 2}})
+	}()
+	<-asked
+	_, _ = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: r.Name, Rent: netd.WorkerWish{Hours: 0.5}})
+	<-both
+	k, _ := w.get()
+	if got := k.Book.Rentals[r.ID].Ends; got.Sub(r.Ends) != 150*time.Minute || m.kept.Before(got) {
+		t.Errorf("booked until %v, the machine until %v", got.Sub(r.Ends), m.kept.Sub(r.Ends))
 	}
 }

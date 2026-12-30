@@ -3,12 +3,14 @@
 package sandboxinit
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -103,6 +105,10 @@ func worker(args []string) error {
 		return err
 	}
 	configW.Close()
+	others, err := listening()
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", ":"+strconv.Itoa(int(c.Port)))
 	if err != nil {
 		return err
@@ -113,7 +119,7 @@ func worker(args []string) error {
 	}
 	ln.Close()
 
-	o.outside = reachable(outsideProbes)
+	o.outside = append(reachable(outsideProbes), others...)
 	child := exec.Command(self, o.args("worker-box")...)
 	child.Dir = "/"
 	child.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
@@ -139,6 +145,48 @@ func worker(args []string) error {
 		}
 	}
 	return unix.Exec(self, []string{self, "worker-serve", "-child", strconv.Itoa(child.Process.Pid)}, []string{})
+}
+
+// listening are the container's TCP listeners, none of them Iwato's yet. The
+// worker's programs reach the loopback, and one there may pass on what it gets,
+// as Docker's name server does.
+func listening() ([]string, error) {
+	v4, err := os.ReadFile("/proc/net/tcp")
+	if err != nil {
+		return nil, err
+	}
+	v6, err := os.ReadFile("/proc/net/tcp6")
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // without IPv6
+		return nil, err
+	}
+	return listeners(string(v4) + string(v6)), nil
+}
+
+func listeners(proc string) (out []string) {
+	for line := range strings.Lines(proc) {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[3] != "0A" { // TCP_LISTEN
+			continue
+		}
+		host, port, _ := strings.Cut(f[1], ":")
+		ip, _ := hex.DecodeString(host)
+		n, err := strconv.ParseUint(port, 16, 16)
+		for i := 0; i+4 <= len(ip); i += 4 {
+			slices.Reverse(ip[i : i+4]) // words in the machine's order
+		}
+		a, ok := netip.AddrFromSlice(ip)
+		if err != nil || !ok {
+			continue
+		}
+		switch a = a.Unmap(); a {
+		case netip.IPv4Unspecified():
+			a = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+		case netip.IPv6Unspecified():
+			a = netip.IPv6Loopback()
+		}
+		out = append(out, netip.AddrPortFrom(a, uint16(n)).String())
+	}
+	return out
 }
 
 func reachable(addrs []string) []string {

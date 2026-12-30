@@ -27,6 +27,8 @@ const (
 	vastReliability = 0.98
 	// vastBid is over the lowest bid, not to be stopped by the next one.
 	vastBid = 1.2
+	// vastOS is the oldest Ubuntu of a host: the isolation needs Linux 5.14.
+	vastOS = "22.04"
 	// vastTraffic is the most a GB in or out may cost, in dollars: each host
 	// sets its price, and the budget does not count it.
 	vastTraffic = 0.005
@@ -39,7 +41,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 		"limit": 200, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
 		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk), "inet_up_cost": is("lte", vastTraffic), "inet_down_cost": is("lte", vastTraffic),
-		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024),
+		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024), "os_version": is("gte", vastOS),
 	}
 	if n.For > 0 {
 		q["duration"] = is("gte", int(n.For.Seconds()))
@@ -55,6 +57,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	var l struct {
 		Offers []struct {
 			ID      int64
+			Machine int64   `json:"machine_id"`
 			Total   float64 `json:"dph_total"`
 			MinBid  float64 `json:"min_bid"`
 			Storage float64 `json:"storage_total_cost"`
@@ -75,6 +78,9 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 		}
 		f := Offer{ID: strconv.FormatInt(o.ID, 10), Rate: Dollars(o.Total), CPUs: int(o.CPUs), MemoryGiB: int(o.RAM / 1024), DiskGiB: disk,
 			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible}
+		if o.Machine != 0 {
+			f.Host = strconv.FormatInt(o.Machine, 10)
+		}
 		if n.Interruptible {
 			f.Bid = Dollars(o.MinBid * vastBid)
 			f.Rate = f.Bid + Dollars(o.Storage)

@@ -126,6 +126,26 @@ func (o Owner) Client(ctx context.Context, c net.Conn) (*mux.Session, error) {
 	return mux.Client(t), nil
 }
 
+// crowd is the oldest connection of the address with the most of them: one that
+// opens many pushes out its own.
+func crowd(conns []net.Conn) int {
+	from := func(c net.Conn) string {
+		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		return host
+	}
+	count := map[string]int{}
+	for _, c := range conns {
+		count[from(c)]++
+	}
+	oldest, most := 0, 0
+	for i, c := range conns {
+		if n := count[from(c)]; n > most {
+			oldest, most = i, n
+		}
+	}
+	return oldest
+}
+
 // Serve hands each of the owner's connections to serve, until ln closes.
 func (c Config) Serve(ln net.Listener, serve func(io.ReadWriteCloser)) error {
 	config, err := keyed(c.Key, c.Owner)
@@ -151,8 +171,9 @@ func (c Config) Serve(ln net.Listener, serve func(io.ReadWriteCloser)) error {
 			continue
 		}
 		if open >= maxConns { // not the new one: strangers would keep the owner out
-			shaking[0].Close()
-			shaking = shaking[1:]
+			i := crowd(shaking)
+			shaking[i].Close()
+			shaking = slices.Delete(shaking, i, i+1)
 		}
 		open++
 		shaking = append(shaking, conn)

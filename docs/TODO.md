@@ -33,7 +33,11 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: Vast.ai bills traffic by the GB, which the budget does not count; only hosts that ask at most $0.005 are taken
 - Limit: a machine whose answer was lost and that ended before Iwato listed it costs nothing in the book
 - Limit: a worker whose own program is killed (out of memory) does not delete itself at Vast.ai; Iwato returns it when it runs
-- Limit: a large enough flood of a machine's public port can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 15 minutes, which are paid for
+- Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for
+- Limit: RunPod does not tell a host's kernel; on one before Linux 5.14 the worker ends itself, and the next rental may get the same host
+- Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed
+- [ ] netd's desk is asked with a `docker exec` every 3 seconds while a sandbox has a budget: use the lasting connection to iwato-netd once there is one
+- [ ] `List` takes any published TCP port for the worker's, and `sshd` in termd counts `env` requests after keeping them
 - An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
 - Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
 - Limit: a sandbox made from an image of your own needs `/etc/iwato/ssh-workers.conf` in its ssh configuration, which images based on the standard one have

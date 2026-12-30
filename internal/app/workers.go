@@ -42,6 +42,13 @@ type workers struct {
 	// answer is saved, so that a reset misses no machine.
 	renting sync.RWMutex
 
+	// extending is held from reading a rental's end until the new one is booked:
+	// the provider's must not go back.
+	extending sync.Mutex
+
+	// failed are the hosts, by source, whose machine did not become a worker.
+	failed map[string]time.Time // under mu
+
 	taken map[string]bool // step's: the requests at the desk that were taken
 	// By sandbox, under mu: the requests being answered, and when the last ones
 	// that ask a provider came.
@@ -72,7 +79,13 @@ const (
 	// rentWait is for the agent's request, within netd's wait.
 	rentWait = 80 * time.Second
 	// workerReady is how long a machine may take until it is reached.
-	workerReady = 15 * time.Minute
+	// The boot gives apt-get 10 minutes, after an image of some GB.
+	workerReady = 30 * time.Minute
+	// listWait bounds a provider's list, page after page.
+	listWait = 2 * time.Minute
+	// failedWait is how long a host whose machine did not become a worker is
+	// not rented from.
+	failedWait = 24 * time.Hour
 	// unclearWait is how long after an unclear answer a machine may still turn up.
 	unclearWait = 10 * time.Minute
 	// stopMargin is after a rental's end, by which the worker has ended itself.
@@ -86,7 +99,7 @@ const (
 )
 
 func newWorkers(dir string, rt workersRuntime, init []byte) *workers {
-	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, busy: map[string]int{}, asked: map[string][]time.Time{}, source: func(name, key string) rent.Source {
+	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, busy: map[string]int{}, asked: map[string][]time.Time{}, failed: map[string]time.Time{}, source: func(name, key string) rent.Source {
 		switch name {
 		case "runpod":
 			return rent.NewRunPod(key)
@@ -340,6 +353,10 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	if ask.Kind == netd.AskRent {
 		return w.rent(ctx, box, ask.Rent)
 	}
+	if ask.Kind == netd.AskExtend {
+		w.extending.Lock()
+		defer w.extending.Unlock()
+	}
 	k, err := w.get()
 	if err != nil {
 		return rent.Rental{}, err
@@ -495,6 +512,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	offers = slices.DeleteFunc(offers, func(o sourcedOffer) bool { return w.failing(o.source, o.Offer) })
 	w.renting.RLock()
 	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
@@ -538,6 +556,30 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	return rent.Rental{}, refusal
 }
 
+func list(ctx context.Context, s rent.Source, prefix string) ([]rent.Machine, error) {
+	ctx, cancel := context.WithTimeout(ctx, listWait)
+	defer cancel()
+	return s.List(ctx, prefix)
+}
+
+func (w *workers) failing(source string, o rent.Offer) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	at, ok := w.failed[source+"/"+o.Host]
+	return ok && time.Since(at) < failedWait
+}
+
+// fail remembers the host of a machine that did not become a worker.
+func (w *workers) fail(r rent.Rental) {
+	log.Printf("workers: a machine at %s did not become a worker (its host: %q)", r.Source, r.Offer.Host)
+	if r.Offer.Host == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.failed[r.Source+"/"+r.Offer.Host] = time.Now()
+}
+
 // reset returns the machines and forgets everything, the keys too, once remove
 // has deleted the files.
 func (w *workers) reset(ctx context.Context, remove func() error) (returning, removing error) {
@@ -547,7 +589,7 @@ func (w *workers) reset(ctx context.Context, remove func() error) (returning, re
 	failed := []error{err}
 	for name, key := range k.Keys {
 		s := w.source(name, key)
-		machines, err := s.List(ctx, k.Prefix) // the book may not know of one yet
+		machines, err := list(ctx, s, k.Prefix) // the book may not know of one yet
 		failed = append(failed, err)
 		for _, m := range machines {
 			failed = append(failed, s.End(ctx, m.ID))
@@ -597,7 +639,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		machines, err := s.List(ctx, before.Prefix)
+		machines, err := list(ctx, s, before.Prefix)
 		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", name, err)) // nothing is settled without a list
 			continue
@@ -625,11 +667,18 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 				if r.Machine == "" && now.Sub(r.Since) < unclearWait || r.Machine != "" && now.Sub(r.Since) < time.Minute {
 					continue // it may not be listed yet
 				}
+				if r.Machine != "" && !r.Seen && !r.Ending {
+					w.fail(r)
+				}
 				changed = true
 				failed = append(failed, w.change(func(k *workersKept) error { return k.Book.Settle(id, now, r.Machine != "") }))
 				continue
 			}
-			end := r.Ending || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || !r.Seen && now.Sub(r.Since) > workerReady || m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
+			lost := !r.Seen && (m.State == rent.Stopped || now.Sub(r.Since) > workerReady)
+			if lost && !r.Ending {
+				w.fail(r)
+			}
+			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
 			if r.Machine != m.ID || m.Address.IsValid() && r.Address != m.Address || end != r.Ending {
 				changed = true
 				failed = append(failed, w.change(func(k *workersKept) error {

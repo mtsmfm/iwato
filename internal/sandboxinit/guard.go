@@ -137,7 +137,8 @@ func loopbackSocket(family, kind, protocol int) (int, error) {
 }
 
 // checkGuarded makes sure that this process's sockets are such ones. outside
-// are addresses that answered without the isolation.
+// are addresses that must not answer: those that did without the isolation, and
+// the container's other listeners.
 func checkGuarded(outside []string) error {
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 		s, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)

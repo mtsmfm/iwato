@@ -85,3 +85,35 @@ func TestRenewStuck(t *testing.T) {
 		t.Fatal("it waits on")
 	}
 }
+
+// A stranger that keeps opening connections pushes out its own, not the owner's.
+func TestTunnelCrowd(t *testing.T) {
+	owner, config, err := Pair(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() { _ = config.Serve(ln, func(rw io.ReadWriteCloser) { _, _ = rw.Write([]byte("hi")) }) }()
+	slow, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}
+	for range maxConns + 50 {
+		c, err := stranger.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	time.Sleep(100 * time.Millisecond)
+	s, err := owner.Client(t.Context(), slow)
+	if err != nil {
+		t.Fatal("the owner was pushed out: ", err)
+	}
+	s.Close()
+}
