@@ -20,7 +20,7 @@ The agent, its conversation, the credentials and the home stay in the sandbox. I
 ### Budget
 
 - The owner sets, per sandbox: an amount, how many workers at once, the longest rental, and the network level (below). Within them, renting needs no approval. Anything beyond them is a proposal. The amount is a total: when it is spent, the owner adds to it.
-- **The cost is reserved before renting**: the highest price for the whole rental, disk included. What was not used goes back when the provider confirms the deletion. Extending reserves again.
+- **The cost is reserved before renting**: the highest price for the whole rental, disk included, and for the 30 minutes a machine may take to end itself after it. So a short rental is not cheaper in the book than in fact. What was not used goes back when the provider confirms the deletion. Extending reserves again.
 - The reservation is saved before the provider is called, with an id that makes the call repeatable. A rental whose outcome is unknown keeps its reservation until it is found or known not to exist.
 - Iwato's amount is an estimate (traffic, taxes and rounding differ): the docs recommend a limit at the provider as well.
 

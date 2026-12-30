@@ -243,13 +243,15 @@ func workerServe(args []string) error {
 	}()
 	go func() {
 		<-lease.Over
-		if c.InstanceKey != "" {
-			deleteInstance(c.Instance, c.InstanceKey)
-		}
-		failed <- nil // where the provider deletes a machine whose program ended
+		failed <- nil
 	}()
 	go func() { failed <- supervise(o.child, os.NewFile(relayFiles, "stop"), stopped, ended) }()
-	return <-failed
+	err = <-failed
+	// Whatever ended it: most providers delete a machine whose program ended.
+	if c.InstanceKey != "" {
+		deleteInstance(c.Instance, c.InstanceKey)
+	}
+	return err
 }
 
 // deleteInstance returns when Vast.ai has deleted this instance, which it does

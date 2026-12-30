@@ -30,7 +30,10 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
 - Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources
 - Limit: an extension can go past the time a Vast.ai host offers its machine, which then ends early
-- Limit: replacing an API key with one of another account loses sight of the machines rented with the old one; they end by their lease
+- Limit: Vast.ai bills traffic by the GB, which the budget does not count; only hosts that ask at most $0.005 are taken
+- Limit: a machine whose answer was lost and that ended before Iwato listed it costs nothing in the book
+- Limit: a worker whose own program is killed (out of memory) does not delete itself at Vast.ai; Iwato returns it when it runs
+- An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
 - Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
 - Limit: a sandbox made from an image of your own needs `/etc/iwato/ssh-workers.conf` in its ssh configuration, which images based on the standard one have
 - Limit: until `iwato-init` arrives, a Vast.ai machine deletes itself only when its image could install `curl`; Iwato returns it when it runs again

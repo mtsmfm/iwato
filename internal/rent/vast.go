@@ -27,6 +27,9 @@ const (
 	vastReliability = 0.98
 	// vastBid is over the lowest bid, not to be stopped by the next one.
 	vastBid = 1.2
+	// vastTraffic is the most a GB in or out may cost, in dollars: each host
+	// sets its price, and the budget does not count it.
+	vastTraffic = 0.005
 )
 
 func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
@@ -35,7 +38,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	q := map[string]any{
 		"limit": 200, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
-		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk),
+		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk), "inet_up_cost": is("lte", vastTraffic), "inet_down_cost": is("lte", vastTraffic),
 		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024),
 	}
 	if n.For > 0 {
@@ -46,7 +49,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	}
 	if n.WantsGPU() {
 		q["cuda_max_good"] = is("gte", json.Number(MinCUDA))
-		q["compute_cap"] = is("gte", 750) // Turing: PyTorch for CUDA 12.8 has nothing older
+		q["compute_cap"] = is("gte", 750)                                                   // Turing: PyTorch for CUDA 12.8 has nothing older
 		q["num_gpus"], q["gpu_ram"] = is("eq", max(n.GPUs, 1)), is("gte", n.GPUMemory*1000) // sold as 24 GB: 24564 MB
 	}
 	var l struct {

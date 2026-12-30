@@ -19,11 +19,13 @@ type market struct {
 	there  map[string]rent.Machine // by id
 	kept   time.Time
 	rents  int
+	looked int
 	fail   func(n int) (made bool, err error) // of the nth Rent
 	down   error                              // of List
 }
 
 func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
+	m.looked++
 	for i, p := range m.prices {
 		out = append(out, rent.Offer{ID: fmt.Sprint(i), Rate: rent.Dollars(p)})
 	}
@@ -71,7 +73,7 @@ func TestWorkersRent(t *testing.T) {
 	w.source = func(string, string) rent.Source { return m }
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["runpod"] = "k"
-		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(10), Workers: 3, Longest: 5 * time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(13), Workers: 3, Longest: 5 * time.Hour}
 		return nil
 	})
 	rentFor := func(h float64) (rent.Rental, error) {
@@ -117,9 +119,9 @@ func TestWorkersRent(t *testing.T) {
 	if err != nil || r.Offer.Rate != rent.Dollars(2) || r.Name != "worker-1" {
 		t.Fatal(r, err)
 	}
-	left(6)
+	left(8)
 	compare(0)
-	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left != "$6.00" {
+	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left != "$8.00" {
 		t.Errorf("%+v", s)
 	}
 
@@ -131,7 +133,7 @@ func TestWorkersRent(t *testing.T) {
 	if _, err := rentFor(1); err != nil {
 		t.Error(err)
 	}
-	left(4)
+	left(5)
 	if _, err := rentFor(1); code(err) != "too_many_workers" {
 		t.Error(err)
 	}
@@ -139,13 +141,13 @@ func TestWorkersRent(t *testing.T) {
 	if s := told(); len(s.Workers) != 2 {
 		t.Errorf("the machine of an unclear answer: %+v", s.Workers)
 	}
-	left(4)
+	left(5)
 	m.down = errors.New("down")
 	compare(11 * time.Minute)
-	left(4)
+	left(5)
 	m.down = nil
 	compare(11 * time.Minute)
-	left(5)
+	left(6.5)
 
 	// Extended, returned: what was not used is given back.
 	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: "worker-1", Rent: netd.WorkerWish{Hours: 2}}); err != nil || m.kept != r.Ends.Add(stopMargin) {
@@ -155,11 +157,11 @@ func TestWorkersRent(t *testing.T) {
 	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: "worker-1", Rent: netd.WorkerWish{Hours: 1e5}}); code(err) != "too_long" || m.kept != kept {
 		t.Error("a refused extension moved the machine's end", err)
 	}
-	left(1)
+	left(2.5)
 	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskReturn, Name: "worker-1"}); err != nil || len(m.there) != 1 {
 		t.Error(err, m.there)
 	}
-	left(1) // until the provider's list confirms it
+	left(2.5) // until the provider's list confirms it
 	compare(time.Hour)
 	k, _ := w.get()
 	if spent := k.Book.Spent["box"]; spent < rent.Dollars(2) || spent > rent.Dollars(2.01) {
@@ -179,5 +181,57 @@ func TestWorkersRent(t *testing.T) {
 	if k, _ := w.get(); returning != nil || removing != nil || len(m.there) != 1 || len(k.Keys) != 0 {
 		t.Errorf("after a reset: %v, %v, %v at the provider, %d keys", returning, removing, m.there, len(k.Keys))
 	}
+}
 
+// TestWorkersFlood: an agent cannot use up the provider's limits, which the
+// returns need, nor may a key be changed for one that has not the machines.
+func TestWorkersFlood(t *testing.T) {
+	m := &market{prices: []float64{1}, there: map[string]rent.Machine{}}
+	w := newWorkers("", quietNetd{"box": true}, []byte("init"))
+	w.source = func(_, key string) rent.Source {
+		if key == "other" {
+			return &market{}
+		}
+		return m
+	}
+	_ = w.change(func(k *workersKept) error {
+		k.Keys["vast"] = "k"
+		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(2), Workers: 1, Longest: time.Hour}
+		return nil
+	})
+	ask := func(q netd.WorkerWish) error {
+		_, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: q})
+		return err
+	}
+	for range 20 {
+		if ask(netd.WorkerWish{Hours: 2}) == nil || ask(netd.WorkerWish{Hours: 1, Need: rent.Need{DiskGiB: 1 << 60}}) == nil {
+			t.Fatal("rented")
+		}
+	}
+	if m.looked != 0 {
+		t.Errorf("%d searches for what is refused anyway", m.looked)
+	}
+	m.fail = func(int) (bool, error) { return false, &rent.Refused{Status: 400} }
+	for range 20 {
+		_ = ask(netd.WorkerWish{Hours: 1})
+	}
+	if m.looked != mostAsked {
+		t.Errorf("%d searches in a minute", m.looked)
+	}
+	m.fail, w.asked = nil, map[string][]time.Time{}
+	if err := ask(netd.WorkerWish{Hours: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if w.setKey(t.Context(), "vast", "other") == nil {
+		t.Error("the key was replaced by one that does not have the machine")
+	}
+	if err := w.setKey(t.Context(), "vast", "k2"); err != nil {
+		t.Error(err)
+	}
+	for range mostBusy {
+		w.begin("box")
+	}
+	if w.begin("box") || !w.begin("another") {
+		t.Error("the requests being answered are not counted by sandbox")
+	}
 }

@@ -37,7 +37,15 @@ type workers struct {
 	last *workersKept
 	sent map[string]bool // the rentals that got iwato-init, or are getting it
 
+	// renting is held for reading from a reservation until the provider's
+	// answer is saved, so that a reset misses no machine.
+	renting sync.RWMutex
+
 	taken map[string]bool // step's: the requests at the desk that were taken
+	// By sandbox, under mu: the requests being answered, and when the last ones
+	// that ask a provider came.
+	busy  map[string]int
+	asked map[string][]time.Time
 }
 
 type workersRuntime interface {
@@ -67,13 +75,17 @@ const (
 	// unclearWait is how long after an unclear answer a machine may still turn up.
 	unclearWait = 10 * time.Minute
 	// stopMargin is after a rental's end, by which the worker has ended itself.
-	stopMargin = time.Hour
+	stopMargin = rent.Grace
+	// mostBusy are a sandbox's requests answered at once, and mostAsked those in
+	// a minute that ask a provider, whose limits the returns need too.
+	mostBusy  = 4
+	mostAsked = 6
 	// rentTries is how many offers are tried: another may have taken one.
 	rentTries = 3
 )
 
 func newWorkers(dir string, rt workersRuntime, init []byte) *workers {
-	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, source: func(name, key string) rent.Source {
+	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, busy: map[string]int{}, asked: map[string][]time.Time{}, source: func(name, key string) rent.Source {
 		switch name {
 		case "runpod":
 			return rent.NewRunPod(key)
@@ -104,7 +116,7 @@ func (w *workers) load() (*workersKept, error) {
 	case err != nil:
 		return nil, fmt.Errorf("the workers' records: %w", err)
 	default:
-		if json.Unmarshal(b, k) != nil {
+		if json.Unmarshal(b, k) != nil || k.Prefix == "" { // without one every machine would be Iwato's
 			return nil, errors.New("the workers' records are damaged") // the error could quote a key
 		}
 	}
@@ -221,14 +233,52 @@ func (w *workers) step(ctx context.Context) error {
 		taken := map[string]bool{}
 		for box, asks := range a.Desk {
 			for _, ask := range asks {
-				taken[ask.ID] = true
-				if !w.taken[ask.ID] {
-					go w.answer(ctx, box, ask)
+				if w.taken[ask.ID] {
+					taken[ask.ID] = true
+				} else if w.begin(box) {
+					taken[ask.ID] = true
+					go func() {
+						defer w.finish(box)
+						w.answer(ctx, box, ask)
+					}()
 				}
 			}
 		}
 		w.taken = taken
 	}
+	return nil
+}
+
+// begin and finish count the requests of a sandbox being answered: one that
+// hangs up and asks again gets no more of them.
+func (w *workers) begin(box string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy[box] >= mostBusy {
+		return false
+	}
+	w.busy[box]++
+	return true
+}
+
+func (w *workers) finish(box string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy[box]--; w.busy[box] == 0 {
+		delete(w.busy, box)
+	}
+}
+
+// often refuses a sandbox that has a provider asked too often.
+func (w *workers) often(box string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := time.Now()
+	last := slices.DeleteFunc(slices.Clone(w.asked[box]), func(t time.Time) bool { return now.Sub(t) > time.Minute })
+	if len(last) >= mostAsked {
+		return &workerRefusal{"try_again", "too many requests: wait a minute"}
+	}
+	w.asked[box] = append(last, now)
 	return nil
 }
 
@@ -262,8 +312,10 @@ func (w *workers) answer(ctx context.Context, box string, ask netd.WorkerAsk) {
 		d.Code, d.Detail = "failed", "Iwato could not do it; its log says why"
 	}
 	late := context.WithoutCancel(ctx)
-	if err := w.runtime.Sync(late, true); err != nil {
-		log.Printf("workers: telling iwato-netd: %v", english(err))
+	if refused == nil || refused.code == "nothing_fits" { // else the book is as it was
+		if err := w.runtime.Sync(late, true); err != nil {
+			log.Printf("workers: telling iwato-netd: %v", english(err))
+		}
 	}
 	if _, err := w.runtime.Ask(late, netd.Request{Done: &d}); err != nil {
 		log.Printf("workers: answering: %v", english(err))
@@ -296,6 +348,9 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	case netd.AskExtend:
 		ends := r.Ends.Add(hours(ask.Rent.Hours))
 		if err := budgeted(k.Book, box, k.Book.Copy().Extend(r.ID, ends)); err != nil {
+			return r, err
+		}
+		if err := w.often(box); err != nil {
 			return r, err
 		}
 		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
@@ -346,6 +401,9 @@ func (w *workers) giveBackOne(ctx context.Context, k workersKept, box, name stri
 		return rent.Rental{}, &workerRefusal{"no_such_worker", "there is no such worker (any more)"}
 	}
 	r := of[i]
+	if r.Ending {
+		return r, nil // compare goes on until it is gone
+	}
 	r.Ending = true
 	if err := w.change(func(k *workersKept) error { return k.Book.Update(r.ID, func(r *rent.Rental) { r.Ending = true }) }); err != nil {
 		return r, err
@@ -414,11 +472,22 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	if !wish.Need.Sound() {
+		return rent.Rental{}, &workerRefusal{"nothing_fits", "no machine is like that"}
+	}
 	wish.For = hours(wish.Hours)
+	if err := budgeted(k.Book, box, k.Book.Allows(box, wish.For)); err != nil {
+		return rent.Rental{}, err
+	}
+	if err := w.often(box); err != nil {
+		return rent.Rental{}, err
+	}
 	offers, err := w.offers(ctx, k, wish.Need)
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	w.renting.RLock()
+	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
 	for _, o := range offers[:min(len(offers), rentTries)] {
 		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
@@ -426,13 +495,17 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {
 			return r, err
 		}
+		key := k.Keys[o.source]
 		if err := w.change(func(k *workersKept) (err error) {
+			if k.Keys[o.source] != key {
+				return errors.New("the place to rent from was changed meanwhile")
+			}
 			r, err = k.Book.Reserve(r, hours(wish.Hours))
 			return budgeted(k.Book, box, err)
 		}); err != nil {
 			return r, err // the next is not cheaper
 		}
-		machine, err := w.source(o.source, k.Keys[o.source]).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
+		machine, err := w.source(o.source, key).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
 			Args: worker.Boot(workerPort, w.init), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
 		if errors.As(err, &no) {
@@ -459,6 +532,8 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 // reset returns the machines and forgets everything, the keys too, once remove
 // has deleted the files.
 func (w *workers) reset(ctx context.Context, remove func() error) (returning, removing error) {
+	w.renting.Lock()
+	defer w.renting.Unlock()
 	k, err := w.get()
 	failed := []error{err}
 	for name, key := range k.Keys {
@@ -545,7 +620,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 				failed = append(failed, w.change(func(k *workersKept) error { return k.Book.Settle(id, now, r.Machine != "") }))
 				continue
 			}
-			end := r.Ending || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || !r.Seen && now.Sub(r.Since) > workerReady || m.Rate > r.Offer.Rate+r.Offer.Rate/10
+			end := r.Ending || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || !r.Seen && now.Sub(r.Since) > workerReady || m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
 			if r.Machine != m.ID || m.Address.IsValid() && r.Address != m.Address || end != r.Ending {
 				changed = true
 				failed = append(failed, w.change(func(k *workersKept) error {

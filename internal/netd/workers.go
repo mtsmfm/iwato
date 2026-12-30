@@ -29,6 +29,8 @@ const (
 	workerCheck = 30 * time.Second
 	workerWait  = 20 * time.Second // for an answer
 	workerRetry = 30 * time.Second // at most, between two tries
+	// workerConns are a worker's connections at once, as many as its daemon takes.
+	workerConns = 64
 )
 
 func (w WorkerState) same(o WorkerState) bool {
@@ -45,6 +47,7 @@ type tunnel struct {
 	mu      sync.Mutex
 	session *mux.Session  // nil: not connected
 	changed chan struct{} // closed when session is set
+	conns   int
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
@@ -64,7 +67,8 @@ func (t *tunnel) keep() {
 	for t.ctx.Err() == nil {
 		s, err := t.connect()
 		if err == nil {
-			wait, told = time.Second, false
+			since := time.Now()
+			told = false
 			t.mu.Lock()
 			t.session = s
 			close(t.changed)
@@ -74,11 +78,12 @@ func (t *tunnel) keep() {
 			t.mu.Lock()
 			t.session, t.changed = nil, make(chan struct{})
 			t.mu.Unlock()
-			continue
-		}
-		if !told && t.ctx.Err() == nil {
+			if time.Since(since) > time.Minute {
+				wait = time.Second
+			}
+		} else if !told && t.ctx.Err() == nil {
 			told = true
-			log.Printf("the worker %s: %v", t.Name, err)
+			log.Printf("the worker %s: %q", t.Name, err.Error()) // the other side has a say in it
 		}
 		select {
 		case <-t.ctx.Done():
@@ -128,6 +133,21 @@ func (t *tunnel) renew(s *mux.Session) error {
 	left := time.Until(t.Ends)
 	t.mu.Unlock()
 	return worker.Renew(s, left, workerWait)
+}
+
+// take counts a connection to the worker, until done.
+func (t *tunnel) take() (done func(), err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conns >= workerConns {
+		return nil, fmt.Errorf("too many connections to %s", t.Name)
+	}
+	t.conns++
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.conns--
+	}, nil
 }
 
 // ssh opens an SSH connection, waiting for the tunnel if need be.

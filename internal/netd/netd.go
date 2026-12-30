@@ -187,9 +187,13 @@ func (s *Server) serve(c *net.UnixConn) {
 	switch {
 	case err != nil:
 	case st.worker != nil:
-		wait, done := context.WithTimeout(ctx, reachWait)
-		ssh, err = st.worker.ssh(wait)
-		done()
+		var leave func()
+		if leave, err = st.worker.take(); err == nil {
+			defer leave()
+			wait, done := context.WithTimeout(ctx, reachWait)
+			ssh, err = st.worker.ssh(wait)
+			done()
+		}
 	case !d.TerminateTLS && !st.local:
 		server, err = s.connect(ctx, q, st, sb.Policy, d)
 	}

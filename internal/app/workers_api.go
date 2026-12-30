@@ -77,8 +77,14 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 	if key != "" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if _, err := w.source(source, key).List(ctx, k.Prefix); err != nil {
+		machines, err := w.source(source, key).List(ctx, k.Prefix)
+		if err != nil {
 			return errCodeEn("worker_key_refused", map[string]any{"message": err.Error()}, "この API キーでは接続できませんでした: "+err.Error(), "the key was not accepted: "+err.Error(), err)
+		}
+		for _, r := range k.Book.Rentals { // a key of another account would lose them
+			if r.Source == source && !slices.ContainsFunc(machines, func(m rent.Machine) bool { return m.Tag == r.ID }) {
+				return errCode("worker_source_used", nil, "ここから借りているマシンがあります。先に返却してください。")
+			}
 		}
 	}
 	return w.change(func(k *workersKept) error {

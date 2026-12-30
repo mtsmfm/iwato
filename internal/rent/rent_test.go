@@ -15,7 +15,7 @@ import (
 func TestBook(t *testing.T) {
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	b := Book{}.Copy()
-	b.Budgets["box"] = Budget{Total: Dollars(10), Workers: 2, Longest: 8 * time.Hour}
+	b.Budgets["box"] = Budget{Total: Dollars(12), Workers: 2, Longest: 8 * time.Hour}
 	take := func(id string, rate float64, long time.Duration) (Rental, error) {
 		return b.Reserve(Rental{ID: id, Box: "box", Since: now, Offer: Offer{Rate: Dollars(rate)}}, long)
 	}
@@ -38,11 +38,11 @@ func TestBook(t *testing.T) {
 	if r, err := take("a", 1, 4*time.Hour); err != nil || r.Name != "worker-1" {
 		t.Fatal(r, err)
 	}
-	left(6)
+	left(7.5) // half an hour more is reserved
 	if r, err := take("b", 2, 2*time.Hour); err != nil || r.Name != "worker-2" {
 		t.Fatal(r, err)
 	}
-	left(2)
+	left(2.5)
 	if err := refused(take("c", 0.1, time.Hour)); err != ErrTooMany {
 		t.Error(err)
 	}
@@ -52,23 +52,35 @@ func TestBook(t *testing.T) {
 	if err := b.Extend("a", now.Add(5*time.Hour)); err != nil {
 		t.Error(err)
 	}
-	left(1)
+	left(1.5)
 	// Returned early: the rest of the reservation is free again.
 	if err := b.Settle("a", now.Add(90*time.Minute), true); err != nil {
 		t.Error(err)
 	}
-	left(4.5)
+	left(5.5)
 	if err := b.Settle("b", now, false); err != nil {
 		t.Error(err)
 	}
-	left(8.5)
+	left(10.5)
 	// Found gone long after its end.
 	if _, err := take("e", 1, time.Hour); err != nil || b.Settle("e", now.Add(72*time.Hour), true) != nil {
 		t.Error(err)
 	}
-	left(7.5)
+	left(9)
 	if r, err := take("d", 1, time.Hour); err != nil || r.Name != "worker-1" {
 		t.Error(r, err)
+	}
+	// However short, what it can cost is reserved, and what it did is spent.
+	b.Rentals = map[string]Rental{}
+	if err := refused(take("f", 30, time.Millisecond)); err != ErrOverBudget {
+		t.Error(err)
+	}
+	if _, err := take("g", 12, time.Millisecond); err != nil || b.Settle("g", now.Add(2*time.Minute), true) != nil {
+		t.Error(err)
+	}
+	left(8.6)
+	if err := refused(take("h", 1e13, 8*time.Hour)); err == nil {
+		t.Error("a price past what fits was reserved")
 	}
 }
 

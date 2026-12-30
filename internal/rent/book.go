@@ -26,6 +26,11 @@ func (m Money) For(d time.Duration) Money {
 	return Money(math.Ceil(float64(m) * d.Hours()))
 }
 
+// Grace is how long a machine may go on after its rental's end until it has
+// ended itself. It is reserved too, so that what a rental really costs is
+// covered, however short it is.
+const Grace = 30 * time.Minute
+
 // Budget is what the owner allows a sandbox.
 type Budget struct {
 	Total   Money         `json:"total"`   // of all its rentals together
@@ -100,22 +105,33 @@ var (
 	errUnknown    = errors.New("no such rental")
 )
 
-// Reserve adds r for a time, named, or changes nothing.
-func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
-	budget := b.Budgets[r.Box]
-	of := b.Of(r.Box)
+// Allows refuses what no offer could be reserved for.
+func (b Book) Allows(box string, long time.Duration) error {
+	budget := b.Budgets[box]
 	switch {
 	case long <= 0 || long > budget.Longest:
-		return r, ErrTooLong
-	case len(of) >= budget.Workers:
-		return r, ErrTooMany
-	case r.Offer.Rate <= 0:
-		return r, errors.New("the offer has no price")
+		return ErrTooLong
+	case len(b.Of(box)) >= budget.Workers:
+		return ErrTooMany
+	case b.Left(box) <= 0:
+		return ErrOverBudget
 	}
+	return nil
+}
+
+// Reserve adds r for a time, named, or changes nothing.
+func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
+	if err := b.Allows(r.Box, long); err != nil {
+		return r, err
+	}
+	of := b.Of(r.Box)
 	if _, there := b.Rentals[r.ID]; there || r.ID == "" {
 		return r, errors.New("a rental needs an id of its own")
 	}
-	r.Ends, r.Reserved = r.Since.Add(long), r.Offer.Rate.For(long)
+	r.Ends, r.Reserved = r.Since.Add(long), r.Offer.Rate.For(long+Grace)
+	if r.Reserved <= 0 { // no price, or one past what Money holds
+		return r, errors.New("the offer has no price")
+	}
 	if r.Reserved > b.Left(r.Box) {
 		return r, ErrOverBudget
 	}
@@ -139,7 +155,7 @@ func (b Book) Extend(id string, ends time.Time) error {
 	if long > b.Budgets[r.Box].Longest {
 		return ErrTooLong
 	}
-	more := r.Offer.Rate.For(long) - r.Reserved
+	more := r.Offer.Rate.For(long+Grace) - r.Reserved
 	if more <= 0 {
 		return errors.New("not later than its end")
 	}

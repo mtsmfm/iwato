@@ -135,7 +135,12 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 		return &v
 	}
 	pass := func(w http.ResponseWriter, r *http.Request, a WorkerAsk) {
-		if view(w) == nil {
+		v := view(w)
+		if v == nil {
+			return
+		}
+		if a.Name != "" && !slices.ContainsFunc(v.Workers, func(o WorkerShown) bool { return o.Name == a.Name }) {
+			refuse(w, http.StatusNotFound, "no_such_worker", "there is no such worker (any more)")
 			return
 		}
 		d, err := s.desk.ask(r.Context(), box, a)

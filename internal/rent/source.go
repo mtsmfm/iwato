@@ -31,6 +31,12 @@ type Need struct {
 	For time.Duration `json:"-"`
 }
 
+// Sound is whether the numbers are ones a machine could have.
+func (n Need) Sound() bool {
+	in := func(v, most int) bool { return v >= 0 && v <= most }
+	return in(n.CPUs, 1024) && in(n.MemoryGiB, 1<<14) && in(n.DiskGiB, 1<<14) && in(n.GPUs, 64) && in(n.GPUMemory, 1<<10)
+}
+
 // disk has room for the tools a worker starts with.
 func (n Need) disk() int { return max(n.DiskGiB, 20) }
 
