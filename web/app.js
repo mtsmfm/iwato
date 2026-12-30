@@ -2481,8 +2481,8 @@
   // Android Firefox PWAs hand intent:// URIs off to Android's default browser
   // (a real tab); Chrome PWAs treat intent:// to themselves as internal and
   // open a Custom Tab (Chromium issue 40745354), so they keep the share sheet.
-  const androidIntent = () => androidStandalone() && /Firefox\//.test(navigator.userAgent || '');
-  const androidApp = () => androidStandalone() && !androidIntent() && typeof navigator.share === 'function';
+  const firefoxApp = () => androidStandalone() && /Firefox\//.test(navigator.userAgent || '');
+  const androidApp = () => androidStandalone() && !firefoxApp() && typeof navigator.share === 'function';
 
   // The last link opened, so that a program's open of the same link right
   // after (OSC 6464 from a click it also saw) opens nothing more.
@@ -2492,7 +2492,7 @@
     if (!url) return;
     lastOpened = { url, at: Date.now() };
     const open = () => window.open(url, '_blank', 'noopener,noreferrer');
-    if (androidIntent()) {
+    if (firefoxApp()) {
       const intent = window.IwatoLinks.androidIntentURL(url);
       if (!intent) return open();
       // target="_blank" avoids triggering the connected terminal's beforeunload prompt.
@@ -2519,7 +2519,7 @@
     link.rel = 'noopener noreferrer';
     link.referrerPolicy = 'no-referrer';
     link.addEventListener('click', (event) => {
-      if ((androidIntent() || (share && androidApp())) && window.IwatoLinks?.safeURL(url)) {
+      if ((firefoxApp() || (share && androidApp())) && window.IwatoLinks?.safeURL(url)) {
         event.preventDefault();
         openLink(url);
       }
@@ -5427,6 +5427,8 @@
       this.resizeFrame = null;
       this.revealFrame = null;
       this.heldHeight = 0;
+      this.fitHeight = 0;
+      this.fitWidth = 0;
       this.terminal = null;
       this.size = null;
       this.lastSize = '';
@@ -6715,7 +6717,8 @@
     // redraw.
     holdRows(on) {
       if (on && !this.heldHeight && this.terminal && this.host.clientHeight >= 20) {
-        this.heldHeight = this.host.getBoundingClientRect().height; // what fit() counts rows from
+        // The page may have shrunk already.
+        this.heldHeight = this.fitWidth === this.host.clientWidth ? this.fitHeight : this.host.getBoundingClientRect().height;
         this.host.style.height = this.heldHeight + 'px';
       } else if (!on && this.heldHeight) {
         this.heldHeight = 0;
@@ -6751,6 +6754,10 @@
     fit() {
       if (!this.terminal || this.disposed || this.host.clientWidth < 20 || this.host.clientHeight < 20) return;
       this.size = this.terminal.fit();
+      if (!this.heldHeight) {
+        this.fitHeight = this.host.getBoundingClientRect().height;
+        this.fitWidth = this.host.clientWidth;
+      }
       const { cols, rows } = this.termSize();
       const dims = cols + ' × ' + rows;
       if (this.dimensions.textContent !== dims) {
@@ -7339,17 +7346,30 @@
   // An on-screen keyboard covers the page instead of shrinking it, hiding the
   // prompt and the key bar. While typing in a terminal, the page fits the
   // visible area above the keyboard and shows only the terminal and its keys.
-  // The keyboard is open when the visible area is much shorter than the
-  // layout viewport (not merely pinch-zoomed).
+  // The keyboard is open when the visible area is much shorter than the page
+  // (not merely pinch-zoomed). Firefox's installed app on Android shrinks the
+  // page itself, and gives the height back only after the field lost the focus:
+  // there the page's height is the one before a field got it. Not on wide
+  // screens, where the keyboard's layout would change the columns.
+  const pageShrinks = () => firefoxApp() && matchMedia('(max-width:720px)').matches;
+  const KEYBOARD_CLOSES = 600;
+  let pageHeight = 0, pageWidth = 0, fieldLeft = 0;
   const updateKeyboardLayout = () => {
     const viewport = window.visualViewport;
-    const open = viewport && viewport.scale < 1.05 && window.innerHeight - viewport.height > 120 ? viewport : null;
     const active = document.activeElement;
+    const typing = active?.matches?.('input,textarea,[contenteditable]') || Date.now() - fieldLeft < KEYBOARD_CLOSES;
+    if (!typing || !pageShrinks() || window.innerWidth !== pageWidth || window.innerHeight > pageHeight) {
+      pageWidth = window.innerWidth;
+      pageHeight = window.innerHeight;
+    }
+    const pageShrank = pageHeight - window.innerHeight > 120;
+    const open = viewport && viewport.scale < 1.05 && pageHeight - viewport.height > 120 ? viewport : null;
     const card = open && [...cards.values()].find((c) => c.surface.contains(active) || c.footer.contains(active)) || null;
     const wasOpen = keyboardOpen;
     keyboardOpen = Boolean(card);
-    // Before the page shrinks: the terminal keeps the height it has now.
-    for (const other of cards.values()) other.holdRows(other === card);
+    // Before the terminals are fitted again. A page that shrank takes the
+    // height from all of them, whichever field has the focus.
+    for (const other of cards.values()) other.holdRows(other === card || pageShrank);
     const shell = $('app-shell');
     if (card) shell.classList.add('keyboard-open'); else shell.classList.remove('keyboard-open');
     if (wasOpen && !keyboardOpen) {
@@ -7371,7 +7391,11 @@
   window.visualViewport?.addEventListener('resize', updateKeyboardLayout);
   window.visualViewport?.addEventListener('scroll', updateKeyboardLayout);
   document.addEventListener('focusin', updateKeyboardLayout);
-  document.addEventListener('focusout', () => setTimeout(updateKeyboardLayout, 0));
+  document.addEventListener('focusout', () => {
+    fieldLeft = Date.now();
+    setTimeout(updateKeyboardLayout, 0);
+    setTimeout(updateKeyboardLayout, KEYBOARD_CLOSES);
+  });
   document.addEventListener('fullscreenchange', () => {
     if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
     for (const card of cards.values()) card.scheduleFit();
