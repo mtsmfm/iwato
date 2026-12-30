@@ -1063,9 +1063,11 @@ func (t *Term) Resize(cols, rows int) {
 	was := t.redraw
 	t.redraw = nil
 	if u := t.undo; u != nil && cols == t.cols && cols == u.cols && rows > t.rows && !t.altActive && !u.altActive {
-		t.redraw = &redraw{from: u.hist - uint64(u.mainTop)}
-		if was != nil { // a grow in steps
-			t.redraw.from = was.from
+		next := t.histFirst + uint64(len(t.hist))
+		if u.rows > t.rows {
+			t.redraw = &redraw{from: u.hist - uint64(u.mainTop), next: next}
+		} else if was != nil && was.next == next { // it grows in steps
+			t.redraw = &redraw{from: was.from, next: next}
 		}
 	}
 	u := &resizeUndo{cols: t.cols, rows: t.rows, redraw: was, main: cloneGrid(t.main), alt: cloneGrid(t.alt), altActive: t.altActive}
@@ -1120,7 +1122,7 @@ func (t *Term) restore(u *resizeUndo, rows int) bool {
 type redraw struct {
 	from  uint64 // the history's first line the shrink took
 	drawn bool   // the program went to the top before it wrote anything
-	next  uint64 // the history's next line then
+	next  uint64 // the history's next line then, at the resize before that
 	over  bool   // what comes is not the redraw
 }
 
@@ -1157,7 +1159,7 @@ func (t *Term) dropRedrawn() {
 	for i := range lines {
 		if text[i] == rows[0] && onScreen(lines[i:], text[i:], rows) {
 			t.dropHistoryEnd(len(lines) - i)
-			r.over = true
+			r.over, r.next = true, t.histFirst+uint64(len(t.hist))
 			return
 		}
 	}

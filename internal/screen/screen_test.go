@@ -325,6 +325,16 @@ func TestResizeBackRedrawnLater(t *testing.T) {
 			t.Errorf("%s: history %q", name, got)
 		}
 	}
+	// Another resize to more rows, once other output has scrolled.
+	tm := shrunk()
+	tm.Resize(10, 6)
+	tm.Write([]byte(redrawn + strings.Repeat("\r\n", 6) + "$ ls\r\na\r\nb" + strings.Repeat("\r\n", 6)))
+	before := len(histText(tm))
+	tm.Resize(10, 8)
+	tm.Write([]byte("\x1b[H\x1b[2J$ ls\r\na\r\nb"))
+	if got := len(histText(tm)); got != before {
+		t.Errorf("a later resize: %d history lines, want %d", got, before)
+	}
 	for name, first := range map[string]string{"a changed row": "\x1b[H\x1b[Jx\r\n", "a scroll region": "\x1b[1;6r\x1b[6;1H"} {
 		tm := shrunk()
 		tm.Resize(10, 6)
