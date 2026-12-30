@@ -148,10 +148,7 @@ func (p *RunPod) List(ctx context.Context, prefix string) ([]Machine, error) {
 				m.State = Running
 			}
 			if m.State == Running {
-				var err error
-				if m.Address, err = p.address(ctx, d.ID); err != nil && !gone(err) {
-					return nil, err
-				}
+				m.Address = p.address(ctx, d.ID)
 			}
 			out = append(out, m)
 		}
@@ -161,8 +158,9 @@ func (p *RunPod) List(ctx context.Context, prefix string) ([]Machine, error) {
 	}
 }
 
-// address is a pod's published port, which the list leaves out.
-func (p *RunPod) address(ctx context.Context, id string) (a netip.AddrPort, err error) {
+// address is a pod's published port, which the list leaves out: none while it
+// is not known. The next list asks again.
+func (p *RunPod) address(ctx context.Context, id string) (a netip.AddrPort) {
 	var pod struct {
 		Runtime *struct {
 			Ports []struct {
@@ -173,14 +171,14 @@ func (p *RunPod) address(ctx context.Context, id string) (a netip.AddrPort, err 
 		}
 	}
 	if err := p.do(ctx, "GET", "/pods/"+url.PathEscape(id), nil, nil, nil, &pod); err != nil || pod.Runtime == nil {
-		return a, err
+		return a
 	}
 	for _, t := range pod.Runtime.Ports {
 		if t.Type == "tcp" && t.Public != nil && t.IP != nil {
 			a = address(*t.IP, *t.Public)
 		}
 	}
-	return a, nil
+	return a
 }
 
 // address is the published port, when it is on a public address.

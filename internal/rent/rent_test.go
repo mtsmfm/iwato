@@ -111,7 +111,7 @@ func TestRunPod(t *testing.T) {
 		"GET /catalog/cpus":  `{"cpus":[{"id":"cpu3c","vcpu":{"min":2,"max":32},"ramGbPerVcpu":2,"maxContainerDiskGbPerVcpu":10,"price":{"securePerVcpu":0.04},"availability":"LOW"}]}`,
 		"POST /pods":         `{"id":"p1","status":"PROVISIONING"}`,
 		"GET /pods":          `{"pods":[{"id":"p0","name":"mine","status":"RUNNING"}],"pagination":{"nextCursor":"n","hasNextPage":true}}`,
-		"GET /pods?cursor=n": `{"pods":[{"id":"p1","name":"iwato-1","status":"RUNNING","cost":0.31,"runtime":null}],"pagination":{"nextCursor":null,"hasNextPage":false}}`,
+		"GET /pods?cursor=n": `{"pods":[{"id":"p1","name":"iwato-1","status":"RUNNING","cost":0.31,"runtime":null},{"id":"p2","name":"iwato-2","status":"RUNNING"}],"pagination":{"nextCursor":null,"hasNextPage":false}}`,
 		"GET /pods/p1":       `{"id":"p1","runtime":{"ports":[{"private":7000,"public":43210,"type":"tcp","ip":"45.23.12.1"}]}}`,
 	})
 	p := &RunPod{a}
@@ -130,7 +130,7 @@ func TestRunPod(t *testing.T) {
 		t.Error(offers, err)
 	}
 	ms, err := p.List(t.Context(), "iwato-")
-	if err != nil || len(ms) != 1 || ms[0].State != Running || ms[0].Address.String() != "45.23.12.1:43210" {
+	if err != nil || len(ms) != 2 || ms[0].State != Running || ms[0].Address.String() != "45.23.12.1:43210" || ms[1].Address.IsValid() {
 		t.Error(ms, err)
 	}
 	if err := p.End(t.Context(), "gone"); err != nil {
