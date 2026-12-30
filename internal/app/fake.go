@@ -444,9 +444,9 @@ func (t *fakeTerm) Write(b []byte) (int, error) {
 			case line == "ccwrap":
 				// Claude Code's own wrap of a long URL, broken inside its
 				// scheme at the edge, the rest on rows indented by two.
-				const u = "https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html"
+				const u = "https://example-box.tail0000aa.ts.net:8150/report/pages/index.html"
 				width := max(t.cols-2, 40)
-				words := "レポートの一番上に並べました: "
+				words := "サンプルの一番下に足しました: "
 				lead := width - 7 - 30
 				if lead < 0 {
 					words, lead = "", width-7
@@ -874,7 +874,7 @@ func fakeTables(cols int, which string) string {
 	const u = "https://example.com/iwato/table/"
 	tables := []string{
 		table([]int{6, min(max(cols-15, 20), 28)}, []string{"Name", "URL"},
-			[]string{"report", "https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html"},
+			[]string{"report", "https://example-box.tail0000aa.ts.net:8150/report/pages/index.html"},
 			[]string{"docs", u + "docs"}),
 		table([]int{3, min(max(cols-23, 16), 24), 8}, []string{"#", "URL", "メモ"},
 			[]string{"1", u + "middle-column", "中央の列"}),
@@ -884,8 +884,8 @@ func fakeTables(cols int, which string) string {
 			[]string{u + "left", u + "right"}),
 		// The same rows pasted into a code block of an assistant message.
 		"⏺ コードブロックの表:\r\n\r\n" +
-			"  │ report │ https://iwato-afp-2.tail9610 │\r\n" +
-			"  │        │ ad.ts.net:8150/report/faces/ │\r\n" +
+			"  │ report │ https://example-box.tail0000 │\r\n" +
+			"  │        │ aa.ts.net:8150/report/pages/ │\r\n" +
 			"  │        │ index.html                   │\r\n",
 	}
 	var b strings.Builder

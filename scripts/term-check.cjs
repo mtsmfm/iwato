@@ -240,7 +240,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.waitForTimeout(400);
     {
       const grid = await layout();
-      const url = 'https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html';
+      const url = 'https://example-box.tail0000aa.ts.net:8150/report/pages/index.html';
       const y0 = grid.rows.findLastIndex((r) => r.trimEnd().endsWith('https:/'));
       const first = grid.rows[y0]?.trimEnd() || '';
       const cells = Array.from('https:/', (_, k) => [y0, width(first) - 7 + k]);
@@ -290,7 +290,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
         return null;
       };
       const u = 'https://example.com/iwato/table/';
-      for (const [n, urls] of [['1', ['https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html', u + 'docs']], ['2', [u + 'middle-column']], ['3', [u + 'scheme']], ['4', [u + 'left', u + 'right']], ['5', ['https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html']]]) {
+      for (const [n, urls] of [['1', ['https://example-box.tail0000aa.ts.net:8150/report/pages/index.html', u + 'docs']], ['2', [u + 'middle-column']], ['3', [u + 'scheme']], ['4', [u + 'left', u + 'right']], ['5', ['https://example-box.tail0000aa.ts.net:8150/report/pages/index.html']]]) {
         await input.focus();
         await page.keyboard.type('cctable ' + n);
         await page.keyboard.press('Enter');

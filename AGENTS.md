@@ -13,6 +13,7 @@ The network policy's format and meaning are OpenShell's (ADR 0052). New resource
 
 - Never write a string in the shape of an OpenShell placeholder (`openshell:` followed by `resolve:env`) into the repository: once it reaches an agent's conversation, the API refuses every later request. Build it instead (Go: `placeholderPrefix`). `TestNoPlaceholderLiterals` checks this
 - Fake secrets in tests are assembled too when they look real (`"tskey" + "-auth-…"`): GitHub's secret scanning reports a whole Tailscale key. The same test checks it
+- Test data is made up: never copy text, host names or addresses from a real terminal, recording or conversation, not even one line. `TestNoPlaceholderLiterals` also checks tailnet names
 
 ## Comments and docs
 
