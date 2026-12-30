@@ -160,7 +160,8 @@ type Term struct {
 	events   []Event
 	version  uint64
 	// undo is the screens before the last resize, until output comes.
-	undo *resizeUndo
+	undo   *resizeUndo
+	redraw *redraw
 
 	images         map[uint32]*storedImage
 	imageKeys      map[uint32]uint32 // the program's image id → key
@@ -479,6 +480,7 @@ func (t *Term) Write(b []byte) (int, error) {
 	for _, c := range b {
 		t.p.feed(t, c)
 	}
+	t.dropRedrawn()
 	return len(b), nil
 }
 
@@ -494,6 +496,9 @@ var decGraphics = map[rune]rune{'`': '◆', 'a': '▒', 'b': '␉', 'c': '␌', 
 	'|': '≠', '}': '£', '~': '·'}
 
 func (t *Term) print(r rune) {
+	if t.redraw != nil && !t.redraw.drawn {
+		t.redraw = nil // it goes on where it was
+	}
 	if t.g[t.gl] {
 		if m, ok := decGraphics[r]; ok {
 			r = m
@@ -690,12 +695,15 @@ func (t *Term) dropHistoryEnd(n int) {
 }
 
 func (t *Term) clearHistory() {
-	t.undo = nil // its rows are cleared too
+	t.undo, t.redraw = nil, nil // their rows are cleared too
 	t.histFirst += uint64(len(t.hist))
 	t.hist, t.histBytes = nil, 0
 }
 
 func (t *Term) moveTo(y, x int) {
+	if t.redraw != nil && y == 0 && x == 0 {
+		t.redraw.drawn = true
+	}
 	s := t.scr()
 	if t.origin {
 		y += s.top
@@ -1055,6 +1063,11 @@ func (t *Term) Resize(cols, rows int) {
 		t.resetTabs()
 		return
 	}
+	if u := t.undo; u != nil && cols == t.cols && cols == u.cols && rows > t.rows && !t.altActive && !u.altActive {
+		t.redraw = &redraw{from: u.hist - uint64(u.mainTop)}
+	} else {
+		t.redraw = nil
+	}
 	u := &resizeUndo{cols: t.cols, rows: t.rows, main: cloneGrid(t.main), alt: cloneGrid(t.alt), altActive: t.altActive}
 	t.version++
 	u.mainTop = t.resizeGrid(&t.main, cols, rows, true)
@@ -1097,6 +1110,66 @@ func (t *Term) restore(u *resizeUndo, rows int) bool {
 	u.hist -= uint64(n)
 	u.altTop -= giveBack(&t.alt, u.alt, u.altTop, rows)
 	return true
+}
+
+// redraw is set by a resize to more rows that could not give back what the
+// shrink before it took, as the output had scrolled. A program that then draws
+// its last rows from the top (Claude Code) writes rows again that are in the
+// history already.
+type redraw struct {
+	from  uint64 // the history's first line the shrink took
+	drawn bool   // the program went to the top before it wrote anything
+}
+
+// dropRedrawn takes the history's last lines out when the screen has them
+// again, all of them and in order, from its first row on. The screen may have
+// more: a redraw for fewer rows writes over some that never got to the history.
+// A program that redraws in several writes is compared after each.
+func (t *Term) dropRedrawn() {
+	r := t.redraw
+	if r == nil || !r.drawn || t.altActive {
+		return
+	}
+	next := t.histFirst + uint64(len(t.hist))
+	if next <= r.from {
+		t.redraw = nil
+		return
+	}
+	rows := make([]string, t.rows)
+	for y, row := range t.main.rows {
+		rows[y] = strings.TrimRight(Text(AppendRow(nil, row.C, true)), " ")
+	}
+	lines := t.hist[len(t.hist)-min(len(t.hist), int(next-r.from), t.rows):]
+	text := make([]string, len(lines))
+	for i, l := range lines {
+		text[i] = strings.TrimRight(Text(l.Data), " ")
+	}
+	for i := range lines {
+		if text[i] == rows[0] && onScreen(lines[i:], text[i:], rows) {
+			t.dropHistoryEnd(len(lines) - i)
+			t.redraw = nil
+			return
+		}
+	}
+}
+
+// onScreen is whether rows has the lines in order, most of its rows down to
+// the last of them being theirs.
+func onScreen(lines []HistLine, text, rows []string) bool {
+	y, words := 0, 0
+	for i, s := range text {
+		for y < len(rows) && rows[y] != s {
+			y++
+		}
+		if y == len(rows) || len(lines[i].Img) > 0 {
+			return false
+		}
+		y++
+		if s != "" {
+			words++
+		}
+	}
+	return words > 1 && y < 2*len(text)
 }
 
 // giveBack puts the rows of before that a shrink took back around g's, until

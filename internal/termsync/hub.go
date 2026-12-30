@@ -176,7 +176,9 @@ func (h *Hub) Feed(b []byte) {
 			}
 		}
 		h.term.NoReplies = h.fed < h.replay
+		_, before := h.term.History()
 		h.term.Write(b[:n])
+		h.cutHistory(before)
 		b, h.fed = b[n:], h.fed+int64(n)
 		if h.fed == h.goneAt {
 			h.term.ClearStatus()
@@ -327,19 +329,30 @@ func (h *Hub) setSize(sz Size) error {
 	_, before := h.term.History()
 	h.term.Resize(sz.Cols, sz.Rows)
 	h.term.SetPixels(sz.Width, sz.Height)
-	_, next := h.term.History()
+	h.cutHistory(before)
 	for c := range h.clients {
-		if next < before && next < c.histNext {
-			c.histNext, c.histCut = next, true
-		}
 		c.wakeUp()
 	}
+	return nil
+}
+
+// cutHistory has the clients drop the lines the screen took back out of the
+// history, which went up to before.
+func (h *Hub) cutHistory(before uint64) {
+	_, next := h.term.History()
+	if next >= before {
+		return
+	}
+	for c := range h.clients {
+		if next < c.histNext {
+			c.histNext, c.histCut = next, true
+		}
+	}
 	for _, r := range h.resumes {
-		if next < before && next < r.histNext {
+		if next < r.histNext {
 			r.histNext, r.histCut = next, true
 		}
 	}
-	return nil
 }
 
 // Close ends the hub: the program ended. Clients get what is left and are
