@@ -85,7 +85,7 @@ const (
 	listWait = 2 * time.Minute
 	// failedWait is how long a host whose machine did not become a worker is
 	// not rented from.
-	failedWait = 24 * time.Hour
+	failedWait = time.Hour
 	// unclearWait is how long after an unclear answer a machine may still turn up.
 	unclearWait = 10 * time.Minute
 	// stopMargin is after a rental's end, by which the worker has ended itself.
@@ -569,11 +569,11 @@ func (w *workers) failing(source string, o rent.Offer) bool {
 	return ok && time.Since(at) < failedWait
 }
 
-// fail remembers the host of a machine that did not become a worker. An
-// interruptible one may only have been outbid.
+// fail remembers the host of a machine that did not become a worker, whatever
+// the reason: for an hour, another host does as well.
 func (w *workers) fail(r rent.Rental) {
 	log.Printf("workers: a machine at %s did not become a worker (its host: %q)", r.Source, r.Offer.Host)
-	if r.Offer.Host == "" || r.Offer.Interruptible {
+	if r.Offer.Host == "" {
 		return
 	}
 	w.mu.Lock()
