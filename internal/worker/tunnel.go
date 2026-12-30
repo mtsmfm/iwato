@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -68,31 +69,40 @@ const (
 	maxConns = 64
 )
 
-// keyed is TLS that knows the peer by its key alone: the certificates only
-// carry the keys.
+// tunnelName is in every tunnel's certificates; the keys tell who it is.
+const tunnelName = "worker.iwato.internal"
+
+// keyed is TLS that knows the peer by its key alone: the only authority is one
+// with that key, which signed the peer's own certificate.
 func keyed(key ed25519.PrivateKey, peer ed25519.PublicKey) (*tls.Config, error) {
 	if len(key) != ed25519.PrivateKeySize || len(peer) != ed25519.PublicKeySize {
 		return nil, errors.New("invalid tunnel keys")
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<34, 0)}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	template := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: tunnelName}, DNSNames: []string{tunnelName}, NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<34, 0)}
+	own, err := x509.CreateCertificate(rand.Reader, &template, &template, key.Public(), key)
 	if err != nil {
 		return nil, err
 	}
+	template.DNSNames = nil // Verify takes one with the same names and key for the peer's own
+	template.IsCA, template.BasicConstraintsValid, template.KeyUsage = true, true, x509.KeyUsageCertSign
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, peer, key) // who signed an authority is not looked at
+	if err != nil {
+		return nil, err
+	}
+	authority, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	known := x509.NewCertPool()
+	known.AddCert(authority)
 	return &tls.Config{
 		MinVersion:             tls.VersionTLS13,
-		Certificates:           []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		ClientAuth:             tls.RequireAnyClientCert,
-		InsecureSkipVerify:     true, // VerifyConnection does it
+		Certificates:           []tls.Certificate{{Certificate: [][]byte{own}, PrivateKey: key}},
+		ServerName:             tunnelName,
+		RootCAs:                known,
+		ClientCAs:              known,
+		ClientAuth:             tls.RequireAndVerifyClientCert,
 		SessionTicketsDisabled: true,
-		VerifyConnection: func(s tls.ConnectionState) error {
-			if len(s.PeerCertificates) == 1 {
-				if pub, ok := s.PeerCertificates[0].PublicKey.(ed25519.PublicKey); ok && pub.Equal(peer) {
-					return nil
-				}
-			}
-			return errors.New("not the peer of this rental")
-		},
 	}, nil
 }
 
