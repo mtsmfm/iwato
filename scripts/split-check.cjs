@@ -153,6 +153,8 @@ function resizeCols(m) {
     // Choosing a tab gives its pane the keyboard, even where a click does
     // not focus the button (Safari, Firefox on macOS: a plain click()).
     const tabClick = (name) => page.evaluate((name) => [...document.querySelectorAll('.terminal-card.selected .card-tab')].find((b) => b.textContent.startsWith(name)).click(), name);
+    const text = await box(editor.locator('.cm-editor'));
+    check(text.width > 100, 'the folder list leaves room for the text in a narrow pane (' + Math.round(text.width) + ' px)');
     await editor.locator('.cm-content').click();
     await tabClick('ターミナル');
     await page.waitForTimeout(200);
