@@ -381,6 +381,9 @@ func (t *Term) csi(p *parser, c byte) {
 		s.x, s.wrapNext = min(n-1, t.cols-1), false
 	case 'H', 'f':
 		t.moveTo(p.param(0, 1)-1, p.param(1, 1)-1)
+		if p.param(0, 1) == 1 && p.param(1, 1) == 1 {
+			t.atTop()
+		}
 	case 'I':
 		t.tab(n)
 	case 'Z':

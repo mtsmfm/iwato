@@ -497,7 +497,7 @@ var decGraphics = map[rune]rune{'`': '◆', 'a': '▒', 'b': '␉', 'c': '␌', 
 
 func (t *Term) print(r rune) {
 	if t.redraw != nil && !t.redraw.drawn {
-		t.redraw = nil // it goes on where it was
+		t.redraw.over = true // it goes on where it was
 	}
 	if t.g[t.gl] {
 		if m, ok := decGraphics[r]; ok {
@@ -701,9 +701,6 @@ func (t *Term) clearHistory() {
 }
 
 func (t *Term) moveTo(y, x int) {
-	if t.redraw != nil && y == 0 && x == 0 {
-		t.redraw.drawn = true
-	}
 	s := t.scr()
 	if t.origin {
 		y += s.top
@@ -1063,12 +1060,15 @@ func (t *Term) Resize(cols, rows int) {
 		t.resetTabs()
 		return
 	}
+	was := t.redraw
+	t.redraw = nil
 	if u := t.undo; u != nil && cols == t.cols && cols == u.cols && rows > t.rows && !t.altActive && !u.altActive {
 		t.redraw = &redraw{from: u.hist - uint64(u.mainTop)}
-	} else {
-		t.redraw = nil
+		if was != nil { // a grow in steps
+			t.redraw.from = was.from
+		}
 	}
-	u := &resizeUndo{cols: t.cols, rows: t.rows, main: cloneGrid(t.main), alt: cloneGrid(t.alt), altActive: t.altActive}
+	u := &resizeUndo{cols: t.cols, rows: t.rows, redraw: was, main: cloneGrid(t.main), alt: cloneGrid(t.alt), altActive: t.altActive}
 	t.version++
 	u.mainTop = t.resizeGrid(&t.main, cols, rows, true)
 	u.altTop = t.resizeGrid(&t.alt, cols, rows, false)
@@ -1087,6 +1087,7 @@ type resizeUndo struct {
 	// back, and the history's next id after it.
 	mainTop, altTop int
 	hist            uint64
+	redraw          *redraw
 }
 
 // restore puts back the screens of before the resize u undoes, up to rows
@@ -1094,7 +1095,7 @@ type resizeUndo struct {
 // terminals do: a program that redraws for the larger size writes them again.
 func (t *Term) restore(u *resizeUndo, rows int) bool {
 	if rows == u.rows && u.version == t.version {
-		t.main, t.alt = u.main, u.alt
+		t.main, t.alt, t.redraw = u.main, u.alt, u.redraw
 		t.dropHistoryEnd(u.mainTop)
 		return true
 	}
@@ -1119,6 +1120,15 @@ func (t *Term) restore(u *resizeUndo, rows int) bool {
 type redraw struct {
 	from  uint64 // the history's first line the shrink took
 	drawn bool   // the program went to the top before it wrote anything
+	next  uint64 // the history's next line then
+	over  bool   // what comes is not the redraw
+}
+
+// atTop notes that the program put the cursor in the top left corner.
+func (t *Term) atTop() {
+	if r := t.redraw; r != nil && !r.drawn {
+		r.drawn, r.next = true, t.histFirst+uint64(len(t.hist))
+	}
 }
 
 // dropRedrawn takes the history's last lines out when the screen has them
@@ -1127,12 +1137,12 @@ type redraw struct {
 // A program that redraws in several writes is compared after each.
 func (t *Term) dropRedrawn() {
 	r := t.redraw
-	if r == nil || !r.drawn || t.altActive {
+	if r == nil || r.over || !r.drawn {
 		return
 	}
 	next := t.histFirst + uint64(len(t.hist))
-	if next <= r.from {
-		t.redraw = nil
+	if t.altActive || next <= r.from || next != r.next { // scrolled: later output
+		r.over = true
 		return
 	}
 	rows := make([]string, t.rows)
@@ -1147,7 +1157,7 @@ func (t *Term) dropRedrawn() {
 	for i := range lines {
 		if text[i] == rows[0] && onScreen(lines[i:], text[i:], rows) {
 			t.dropHistoryEnd(len(lines) - i)
-			t.redraw = nil
+			r.over = true
 			return
 		}
 	}
