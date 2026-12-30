@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
@@ -70,6 +71,8 @@ func (s *Server) handleWorkerSources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (w *workers) setKey(ctx context.Context, source, key string) error {
+	w.renting.Lock() // no machine is rented with the old key meanwhile
+	defer w.renting.Unlock()
 	k, err := w.get()
 	if err != nil {
 		return err
@@ -81,10 +84,8 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 		if err != nil {
 			return errCodeEn("worker_key_refused", map[string]any{"message": err.Error()}, "この API キーでは接続できませんでした: "+err.Error(), "the key was not accepted: "+err.Error(), err)
 		}
-		for _, r := range k.Book.Rentals { // a key of another account would lose them
-			if r.Source == source && !slices.ContainsFunc(machines, func(m rent.Machine) bool { return m.Tag == r.ID }) {
-				return errCode("worker_source_used", nil, "ここから借りているマシンがあります。先に返却してください。")
-			}
+		if err := w.loses(ctx, k, source, machines); err != nil {
+			return err
 		}
 	}
 	return w.change(func(k *workersKept) error {
@@ -100,6 +101,33 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 		delete(k.Keys, source)
 		return nil
 	})
+}
+
+// loses refuses a key whose list, machines, lacks one that the present key
+// shows: it is another account's. A present key that is no longer accepted
+// shows nothing, and can be replaced.
+func (w *workers) loses(ctx context.Context, k workersKept, source string, machines []rent.Machine) error {
+	missing := map[string]bool{}
+	for id, r := range k.Book.Rentals {
+		if r.Source == source && !slices.ContainsFunc(machines, func(m rent.Machine) bool { return m.Tag == id }) {
+			missing[id] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	present, err := w.source(source, k.Keys[source]).List(ctx, k.Prefix)
+	var no *rent.Refused
+	if errors.As(err, &no) && (no.Status == http.StatusUnauthorized || no.Status == http.StatusForbidden) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(present, func(m rent.Machine) bool { return missing[m.Tag] }) {
+		return errCode("worker_source_used", nil, "ここから借りているマシンがあります。先に返却してください。")
+	}
+	return nil
 }
 
 type workerRow struct {

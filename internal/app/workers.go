@@ -35,7 +35,7 @@ type workers struct {
 	send    func(ctx context.Context, to netip.AddrPort, init []byte, key ed25519.PublicKey) error
 
 	mu   sync.Mutex
-	last *workersKept
+	last *workersKept    // another one after each change
 	sent map[string]bool // the rentals that got iwato-init, or are getting it
 
 	// renting is held for reading from a reservation until the provider's
@@ -134,6 +134,12 @@ func (w *workers) get() (workersKept, error) {
 		return workersKept{}, err
 	}
 	return *k, nil // replaced, not changed
+}
+
+func (w *workers) kept() *workersKept {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last
 }
 
 // change saves what f makes of a copy.
@@ -301,6 +307,7 @@ func (w *workers) answer(ctx context.Context, box string, ask netd.WorkerAsk) {
 	ctx, cancel := context.WithTimeout(ctx, rentWait)
 	defer cancel()
 	d := netd.WorkerDone{Sandbox: box, ID: ask.ID}
+	before := w.kept()
 	r, err := w.do(ctx, box, ask)
 	var refused *workerRefusal
 	switch {
@@ -313,7 +320,8 @@ func (w *workers) answer(ctx context.Context, box string, ask netd.WorkerAsk) {
 		d.Code, d.Detail = "failed", "Iwato could not do it; its log says why"
 	}
 	late := context.WithoutCancel(ctx)
-	if refused == nil || refused.code == "nothing_fits" { // else the book is as it was
+	// "no_such_worker": netd still shows one that is gone.
+	if w.kept() != before || refused != nil && refused.code == "no_such_worker" {
 		if err := w.runtime.Sync(late, true); err != nil {
 			log.Printf("workers: telling iwato-netd: %v", english(err))
 		}

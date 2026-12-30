@@ -229,6 +229,10 @@ func TestWorkersFlood(t *testing.T) {
 	if err := w.setKey(t.Context(), "vast", "k2"); err != nil {
 		t.Error(err)
 	}
+	m.down = &rent.Refused{Status: 401} // revoked at the provider
+	if err := w.setKey(t.Context(), "vast", "other"); err != nil {
+		t.Error("a key that no longer works cannot be replaced:", err)
+	}
 	for range mostBusy {
 		w.begin("box")
 	}
