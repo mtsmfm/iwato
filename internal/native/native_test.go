@@ -387,16 +387,16 @@ func TestLines(t *testing.T) {
 		if _, err := r.Ask(ctx, netd.Request{Refresh: "slow"}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Error(err)
 		}
-		dials(1, netd.Request{})
-		time.Sleep(time.Minute)
-		n := e.dials
+		dials(1, netd.Request{}) // what was given up is not used again
 		var both sync.WaitGroup
-		for range 2 { // the one whose caller left is used again
+		n := e.dials
+		for range 2 {
 			both.Go(func() { _, _ = r.Ask(t.Context(), netd.Request{Refresh: "slow"}) })
 		}
-		if both.Wait(); e.dials != n {
-			t.Error("the slow one's exec is lost")
+		if both.Wait(); e.dials != n+1 {
+			t.Error("one waits for the other")
 		}
+		dials(0, netd.Request{})
 
 		e.hangUp()
 		sets := c.sets
