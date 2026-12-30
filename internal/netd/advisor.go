@@ -414,6 +414,7 @@ func (s *Server) adviceFor(box string) http.Handler {
 		}
 		status(w, r, wait)
 	})
+	s.workerRoutes(mux, box, answer)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "not_found", "policy.local route not found: "+r.Method+" "+r.URL.Path)
 	})

@@ -20,6 +20,29 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a mode changed while a new sandbox starts for the first time (its image is being pulled) may not apply. The Policy tab then shows the mode it has
 - Limit: a proposal for one write, once approved, ends the free reading of its host. Only `network.md` tells agents to include the reads
 
+## Workers (ADR 0053)
+
+- [ ] Try at RunPod (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU. Tried at Vast.ai on 2026-12-30
+- [ ] The images in `internal/app/worker_images.go` are pinned by hand: renew them now and then
+- [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
+- The cheapest offer is taken whatever its processor: CPU-only work often lands on an old Xeon
+- Limit: RunPod may offer a GPU older than Turing, which the `pytorch` image cannot use; at Vast.ai they are left out
+- Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
+- Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources
+- Limit: an extension can go past the time a Vast.ai host offers its machine, which then ends early
+- Limit: Vast.ai bills traffic by the GB, which the budget does not count; only hosts that ask at most $0.005 are taken
+- Limit: a machine whose answer was lost and that ended before Iwato listed it costs nothing in the book
+- Limit: a worker whose own program is killed (out of memory) does not delete itself at Vast.ai; Iwato returns it when it runs
+- Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for
+- Limit: RunPod does not tell a host's kernel; on one before Linux 5.14 the worker ends itself, and the next rental may get the same host
+- Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed
+- [ ] netd's desk is asked with a `docker exec` every 3 seconds while a sandbox has a budget: use the lasting connection to iwato-netd once there is one
+- [ ] `List` takes any published TCP port for the worker's, and `sshd` in termd counts `env` requests after keeping them
+- An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
+- Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
+- Limit: a sandbox made from an image of your own needs `/etc/iwato/ssh-workers.conf` in its ssh configuration, which images based on the standard one have
+- Limit: until `iwato-init` arrives, a Vast.ai machine deletes itself only when its image could install `curl`; Iwato returns it when it runs again
+
 ## Subscription usage (ADR 0050)
 
 - [ ] The Antigravity CLI's sign-in provider was removed since Google was reported (Nov 2026) to suspend Antigravity access used through third-party software (in git history: `antigravity.go`, `iwato-antigravity-subscription`, PR #150; ADR 0030's client secret support stays in `code_flow.go`/`oauth_grant.go`). Bring it back only if Google allows Iwato's sign-in and the refresh

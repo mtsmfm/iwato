@@ -235,7 +235,9 @@ func TestNativeSandbox(t *testing.T) {
 	w, ctx := newSandbox("dev"), t.Context()
 	w.Providers, w.CPUs = []string{"gh", "gone"}, 3
 	open := func() *Native {
-		return &Native{rt: l, e: e, dir: filepath.Dir(n.rec.path), store: n.store, rec: newRecords(filepath.Dir(n.rec.path)), sandboxes: func() []Sandbox { return []Sandbox{w} }, ready: make(chan struct{})}
+		n := &Native{rt: l, e: e, dir: filepath.Dir(n.rec.path), store: n.store, rec: newRecords(filepath.Dir(n.rec.path)), sandboxes: func() []Sandbox { return []Sandbox{w} }, ready: make(chan struct{})}
+		n.workers = newWorkers(n.dir, nativeWorkers{n}, nil)
+		return n
 	}
 	eventually := func(what string, ok func() bool) {
 		t.Helper()

@@ -357,6 +357,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/usage/history", s.handleUsageHistory)
 	mux.HandleFunc("/api/hostcheck", s.handleHostCheck)
 	mux.HandleFunc("/api/resources", s.handleResources)
+	mux.HandleFunc("/api/worker-sources", s.handleWorkerSources)
 	mux.HandleFunc("/api/resources/", s.handleResources)
 	mux.HandleFunc("/ws/", s.handleWS)
 	mux.HandleFunc("/api/terminals", s.handleTerminalStates)

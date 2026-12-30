@@ -1,0 +1,96 @@
+'use strict';
+// The rented workers in a real browser against `serve -fake` (fake_workers.go):
+// a provider's key in the settings (a refused one, then a good one), a budget in
+// the Resources tab, and returning the worker the fake's agent rents. Saves
+// screenshots in a temporary directory (printed at the end). Usage (AGENTS.md):
+//   cd ~/.cache/iwato-browser && NODE_PATH=$PWD/node_modules mise exec node@24 -- node <repo>/scripts/workers-check.cjs [--phone]
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const repo = path.join(__dirname, '..');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iwato-workers-'));
+const phone = process.argv.includes('--phone');
+const failures = [];
+const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (!ok) failures.push(what); };
+
+(async () => {
+  execFileSync('go', ['build', '-tags', 'uitest', '-o', path.join(dir, 'iwato'), '.'], { cwd: repo, stdio: 'inherit' });
+  const server = spawn(path.join(dir, 'iwato'), ['serve', '-fake', '-listen', '127.0.0.1:0'], { cwd: dir });
+  const url = await new Promise((resolve, reject) => {
+    let out = '';
+    server.stdout.on('data', (d) => { out += d; const m = out.match(/(http:\/\/127\.0\.0\.1:\d+\/)(#token=[0-9a-f]+)/); if (m) resolve(m[1] + m[2]); });
+    server.on('exit', () => reject(new Error('serve -fake exited: ' + out)));
+  });
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext(phone
+      ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'ja-JP' }
+      : { viewport: { width: 1280, height: 860 }, locale: 'ja-JP' });
+    const page = await context.newPage();
+    page.on('pageerror', (e) => failures.push('page error: ' + e.message));
+    const shot = (name) => page.screenshot({ path: path.join(dir, name) });
+    const noSideScroll = (loc) => loc.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+    await page.goto(url);
+    const nav = (name) => page.locator('#sandbox-nav .nav-sandbox', { has: page.locator('.nav-name', { hasText: new RegExp('^' + name + '$') }) });
+    const card = page.locator('.terminal-card.selected');
+    // On a phone the bar opens the list.
+    const openList = async () => { if (phone) await page.click('#nav-current'); };
+    const start = async (name) => {
+      await openList();
+      await nav(name).click();
+      await card.locator('.card-title', { hasText: name }).waitFor({ state: 'attached' });
+      await card.getByRole('button', { name: '起動' }).click();
+      await card.locator('.badge[data-state=running]').waitFor({ timeout: 20000 });
+    };
+    const settings = async (open) => {
+      if (open) { if (phone) await page.click('#menu-button'); await page.click('#settings-button'); } else await page.click('#settings-close');
+    };
+    await start('dev');
+    await card.locator('.res-row').click();
+    const budget = card.locator('.worker-budget');
+    await budget.getByText('借り先がありません').waitFor();
+    check(await budget.locator('form').isHidden(), 'no budget to set before there is a place to rent from');
+
+    await settings(true);
+    const sources = page.locator('.worker-settings');
+    const key = sources.getByLabel('RunPod の API キー');
+    await sources.scrollIntoViewIfNeeded();
+    await key.fill('key-bad');
+    await sources.getByRole('button', { name: '保存' }).first().click();
+    await sources.getByText('この API キーでは接続できませんでした').waitFor();
+    check(await key.inputValue() === 'key-bad', 'a refused key is told and stays to be corrected');
+    await key.fill('key-good');
+    await sources.getByRole('button', { name: '保存' }).first().click();
+    await sources.getByText('設定済み').waitFor();
+    check(await noSideScroll(sources), 'the settings do not scroll sideways');
+    await shot('sources.png');
+    await settings(false);
+
+    await openList();
+    await nav('dev').click();
+    if (await budget.isHidden()) await card.locator('.res-row').click();
+    else { await card.locator('.res-panel').getByRole('button', { name: '閉じる' }).click(); await card.locator('.res-row').click(); }
+    await budget.locator('form').waitFor();
+    await budget.getByLabel('合計').fill('5');
+    await budget.getByLabel('同時に借りる台数').fill('2');
+    await budget.getByRole('button', { name: '予算を保存' }).click();
+    await budget.getByText('残り $4.49').waitFor();
+    const row = budget.locator('.volume-row');
+    check(/worker-1/.test(await row.innerText()) && /RTX 4090/.test(await row.innerText()) && /\$0\.34/.test(await row.innerText()), 'the worker, its machine and its price (' + (await row.innerText()).replace(/\n/g, ' ') + ')');
+    check(await noSideScroll(budget), 'the budget does not scroll sideways');
+    await budget.scrollIntoViewIfNeeded();
+    await shot('budget.png');
+    await row.getByRole('button', { name: '返却' }).click();
+    await page.click('#confirm-ok');
+    await row.getByText('返却中').waitFor();
+    check(await row.getByRole('button').count() === 0, 'a returned worker cannot be returned again');
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+  console.log('screenshots in ' + dir);
+  if (failures.length) { console.log(failures.length + ' failed'); process.exit(1); }
+})().catch((e) => { console.error(e); process.exit(1); });

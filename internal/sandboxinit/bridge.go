@@ -50,36 +50,38 @@ func (stdio) Close() error                { return errors.Join(os.Stdin.Close(),
 const goneGrace = 10 * time.Second
 
 func serveBridge(rw io.ReadWriteCloser, socket string, owner int) error {
-	return mux.Serve(rw, func(st *mux.Stream) {
-		c, err := termd.DialSocket(socket, owner)
-		if err != nil {
-			_ = termd.WriteJSON(st, termd.KindError, termd.Error{Code: termd.ErrUnavailable, Message: err.Error()})
-			_ = st.CloseWrite()
-			_, _ = io.Copy(io.Discard, st) // the client closes once it read that
-			return
-		}
-		defer c.Close()
-		ended := make(chan struct{})
-		defer close(ended)
-		go func() {
-			select {
-			case <-st.Done():
-				_ = c.SetDeadline(time.Now().Add(goneGrace))
-			case <-ended:
-			}
-		}()
-		sent := make(chan struct{})
-		go func() {
-			defer close(sent)
-			_, err := io.Copy(c, st)
-			if errors.Is(err, mux.ErrClosed) {
-				c.Close()
-			} else if err == nil {
-				_ = c.CloseWrite()
-			} // else termd closed: its last bytes are still to be read
-		}()
-		_, _ = io.Copy(st, c)
+	return mux.Serve(rw, func(st *mux.Stream) { toDaemon(st, socket, owner) })
+}
+
+func toDaemon(st *mux.Stream, socket string, owner int) {
+	c, err := termd.DialSocket(socket, owner)
+	if err != nil {
+		_ = termd.WriteJSON(st, termd.KindError, termd.Error{Code: termd.ErrUnavailable, Message: err.Error()})
 		_ = st.CloseWrite()
-		<-sent
-	})
+		_, _ = io.Copy(io.Discard, st) // the client closes once it read that
+		return
+	}
+	defer c.Close()
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		select {
+		case <-st.Done():
+			_ = c.SetDeadline(time.Now().Add(goneGrace))
+		case <-ended:
+		}
+	}()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_, err := io.Copy(c, st)
+		if errors.Is(err, mux.ErrClosed) {
+			c.Close()
+		} else if err == nil {
+			_ = c.CloseWrite()
+		} // else termd closed: its last bytes are still to be read
+	}()
+	_, _ = io.Copy(st, c)
+	_ = st.CloseWrite()
+	<-sent
 }

@@ -14,6 +14,7 @@ const i18nSource = fs.readFileSync(root + 'i18n.js', 'utf8');
 const resetSource = fs.readFileSync(root + 'reset.js', 'utf8');
 const guideSource = fs.readFileSync(root + 'guide.js', 'utf8');
 const sessionsSource = fs.readFileSync(root + 'sessions.js', 'utf8');
+const workersSource = fs.readFileSync(root + 'workers.js', 'utf8');
 const updateSource = fs.readFileSync(root + 'update.js', 'utf8');
 const agentsSource = fs.readFileSync(root + 'agents.js', 'utf8');
 const refusalsSource = fs.readFileSync(root + 'refusals.js', 'utf8');
@@ -188,7 +189,7 @@ async function environment({touch = false, fullscreen = true, noSandboxes = fals
       throw Error('unexpected API ' + path);
     }
   });
-  vm.runInContext(bootstrap, context); assert.equal(location.hash, ''); vm.runInContext(linksSource, context); vm.runInContext(approveSource, context); vm.runInContext(refusalsSource, context); vm.runInContext(agentsSource, context); vm.runInContext(filesSource, context); vm.runInContext(editorSource, context); vm.runInContext(guideSource, context); vm.runInContext(ingressSource, context); vm.runInContext(resetSource, context); vm.runInContext(sessionsSource, context); vm.runInContext(updateSource, context); vm.runInContext(resourcesSource, context); vm.runInContext(i18nSource, context); vm.runInContext(source, context); await flush();
+  vm.runInContext(bootstrap, context); assert.equal(location.hash, ''); vm.runInContext(linksSource, context); vm.runInContext(approveSource, context); vm.runInContext(refusalsSource, context); vm.runInContext(agentsSource, context); vm.runInContext(filesSource, context); vm.runInContext(editorSource, context); vm.runInContext(guideSource, context); vm.runInContext(ingressSource, context); vm.runInContext(resetSource, context); vm.runInContext(sessionsSource, context); vm.runInContext(workersSource, context); vm.runInContext(updateSource, context); vm.runInContext(resourcesSource, context); vm.runInContext(i18nSource, context); vm.runInContext(source, context); await flush();
   const card = () => els['terminal-grid'].children.find(node => node.className.split(' ').includes('terminal-card'));
   return {
     shared, clickedLinks, swRegistrations, els, requests, sockets, stored, swListeners, terminals, timeouts, intervals, confirmations, sandbox, context, win, location, document, card, copied,

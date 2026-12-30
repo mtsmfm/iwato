@@ -32,6 +32,7 @@ type Fake struct {
 	watches map[string]*fakeWatch // sandbox/terminal → its held screen
 	mu      sync.Mutex
 	started map[string]bool
+	workers *workers
 	// memoryLimit is what applies now, in GiB (ApplyLimits).
 	memoryLimit map[string]int
 	stopped     map[string]bool
@@ -73,7 +74,7 @@ type Fake struct {
 }
 
 func NewFake() *Fake {
-	d := &Fake{started: map[string]bool{}, stopped: map[string]bool{}, history: map[string]string{}, terms: map[string]map[string][]*fakeTerm{}, renewed: map[string]bool{}}
+	d := &Fake{workers: newFakeWorkers(), started: map[string]bool{}, stopped: map[string]bool{}, history: map[string]string{}, terms: map[string]map[string][]*fakeTerm{}, renewed: map[string]bool{}}
 	d.keepNothing()
 	return d
 }

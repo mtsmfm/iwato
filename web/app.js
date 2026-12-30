@@ -4880,6 +4880,8 @@
   let timezoneSettings = null;
   let autostartSettings = null;
   let agentLogoSettings = null;
+  let workerSettings = null;
+  const workersUI = window.IwatoWorkers.make({ element, button, api, askConfirm, onAuth: () => invalidateSession() });
   function openSettings() {
     if (!settingsPanel) {
       imageSettings = new ImageSettings();
@@ -4896,6 +4898,8 @@
       // The files' credentials (web/files.js), every one with its revoke.
       keysSettings = new filesUI.KeysSection();
       $('settings-body').append(keysSettings.root);
+      workerSettings = new workersUI.SourceSection();
+      $('settings-body').append(workerSettings.root);
       // The logins (web/sessions.js), then delete everything at the bottom (web/reset.js).
       sessionSettings = new (window.IwatoSessions.make({ element, button, api, askConfirm, onEnded: invalidateSession, onAuth: invalidateSession }).SessionSection)();
       $('settings-body').append(sessionSettings.root);
@@ -4912,6 +4916,7 @@
     imageSettings.refresh();
     settingsPanel.refresh();
     keysSettings.refresh();
+    workerSettings.refresh();
     sessionSettings.refresh();
     closeMenu();
     $('settings-panel').scrollIntoView?.({ block: 'nearest' });
@@ -5668,7 +5673,8 @@
       this.editor = new EditorPanel(this.sandbox, () => state.selected === this.sandbox.name);
       this.ports = new ingressUI.PortsPanel(this.sandbox, openSettings);
       this.limits = new LimitsForm(this.sandbox);
-      this.resources = new resUI.Panel(this.sandbox, resStore, this.limits.root);
+      this.workers = new workersUI.BudgetSection(this.sandbox);
+      this.resources = new resUI.Panel(this.sandbox, resStore, [this.limits.root, this.workers.root], () => this.workers.refresh());
       for (const panel of [this.links, this.text, this.files, this.editor, this.ports, this.resources]) panel.onClose = () => this.selectTab('terminal');
       // Closing the editor side by side leaves the terminal alone.
       this.editor.onClose = () => { if (this.root.dataset.split === 'true') this.toggleSplit(false, 'terminal'); else this.selectTab('terminal'); };

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"iwato/internal/native"
+	"iwato/internal/netd"
 	"iwato/internal/policy"
 	"iwato/internal/sandboxinit"
 	"iwato/internal/termbin"
@@ -24,12 +25,39 @@ import (
 // iwato.json; forbidden are Iwato's own addresses.
 func NewNative(e *Engine, configDir string, list func() []Sandbox, forbidden func() []netip.AddrPort) *Native {
 	dir := filepath.Join(configDir, "native")
-	return &Native{
+	n := &Native{
 		rt: native.New(native.Options{Run: engineRunner{e}, Command: e.command, Docker: e.docker, Prefix: e.config.prefix(), Owner: e.config.Instance, Image: sandboxImage(), Dir: dir,
 			InitBinary: termbin.Init(), NetdBinary: termbin.Netd()}),
 		e: e, dir: dir, store: &policyStore{dir: filepath.Join(configDir, "policies")}, rec: newRecords(dir), sandboxes: list, forbidden: forbidden,
 		timezone: e.config.Timezone, ready: make(chan struct{}),
 	}
+	n.workers = newWorkers(dir, nativeWorkers{n}, termbin.WorkerInit())
+	return n
+}
+
+func (n *Native) rentals() *workers { return n.workers }
+func (n *Native) boxID(name string) (string, error) {
+	id, err := n.rec.of(name)
+	return id.ID, err
+}
+
+// nativeWorkers is what the workers need of Native.
+type nativeWorkers struct{ n *Native }
+
+func (w nativeWorkers) Ask(ctx context.Context, q netd.Request) (netd.Answer, error) {
+	return w.n.rt.Ask(ctx, q)
+}
+func (w nativeWorkers) Sync(ctx context.Context, again bool) error { return w.n.syncNetd(ctx, again) }
+func (w nativeWorkers) boxes() (map[string]bool, error) {
+	ids := map[string]bool{}
+	for _, s := range w.n.sandboxes() {
+		id, err := w.n.rec.of(s.Name)
+		if err != nil {
+			return nil, err
+		}
+		ids[id.ID] = true
+	}
+	return ids, nil
 }
 
 type engineRunner struct{ e *Engine }
@@ -168,6 +196,18 @@ func (n *Native) prepared(ctx context.Context) error {
 // Watch keeps netd running and told until ctx ends. A netd that is new, as after
 // a restart of the engine, gets everything, and the sandboxes start again.
 func (n *Native) Watch(ctx context.Context) {
+	if n.workers != nil {
+		go func() {
+			n.prepMu.Lock()
+			ready := n.ready
+			n.prepMu.Unlock()
+			select {
+			case <-ready:
+				n.workers.Run(ctx)
+			case <-ctx.Done():
+			}
+		}()
+	}
 	failing := false
 	for sleepCtx(ctx, watchEvery) {
 		err := n.keep(ctx)
@@ -603,8 +643,9 @@ func (n *Native) Reset(ctx context.Context, sandboxes []Sandbox, step func(code 
 	defer n.mu.Unlock()
 	n.rec.mu.Lock()
 	n.rec.last = nil
-	err := os.RemoveAll(n.dir)
+	returning, err := n.workers.reset(ctx, func() error { return os.RemoveAll(n.dir) })
 	n.rec.mu.Unlock()
+	warnTo("workers", nil, "could not return the rented workers", returning)
 	warnTo("folder", map[string]any{"folder": filepath.Base(n.dir)}, "could not delete "+n.dir, err)
 	n.readMu.Lock()
 	n.read = nil

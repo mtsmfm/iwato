@@ -24,7 +24,8 @@ import (
 
 // listen serves the clients of user peer until ctx ends, then ends the terminals.
 func (d *daemon) listen(ctx context.Context, ln *net.UnixListener, peer int) {
-	signal.Ignore(syscall.SIGHUP)
+	// Not signal.Ignore, which the programs it starts would inherit.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 	defer context.AfterFunc(ctx, func() { ln.Close() })()
 	for {
 		c, err := ln.AcceptUnix()
@@ -163,7 +164,7 @@ func (d *daemon) serve(c *net.UnixConn) {
 			return
 		}
 		d.attach(c, r, o)
-	case KindSFTP, KindDial, KindEnv, KindRun:
+	case KindSFTP, KindDial, KindEnv, KindRun, KindSSH:
 		d.native.serve(c, r, kind, p)
 	default:
 		_ = WriteJSON(c, KindError, Error{ErrInvalid, "unknown request"})

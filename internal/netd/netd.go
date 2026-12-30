@@ -22,6 +22,7 @@ import (
 	_ "golang.org/x/crypto/x509roots/fallback" // for images without CAs
 	"golang.org/x/sys/unix"
 
+	"iwato/internal/mux"
 	"iwato/internal/netproto"
 	"iwato/internal/policy"
 )
@@ -47,6 +48,8 @@ type Sandbox struct {
 	ca         *authority // nil: nothing is inspected
 	creds      *policy.CredentialTable
 	PolicyYAML string // the policy, for http://policy.local
+	Workers    []WorkerState
+	WorkerView *WorkerView
 }
 
 // Server serves the relays of the sandboxes it was given.
@@ -56,16 +59,20 @@ type Server struct {
 
 	resolve func(context.Context, string) ([]netip.Addr, error)
 	dial    func(context.Context, netip.AddrPort) (*net.TCPConn, error)
-	roots   *x509.CertPool // nil: the system's, or else Mozilla's
-	serving sync.WaitGroup
-	advisor *advisor
-	guard   *guard
+	// dialWorker reaches a worker's public port.
+	dialWorker func(context.Context, netip.AddrPort) (net.Conn, error)
+	roots      *x509.CertPool // nil: the system's, or else Mozilla's
+	serving    sync.WaitGroup
+	advisor    *advisor
+	guard      *guard
+	desk       *desk
 }
 
 type box struct {
 	Sandbox
 	streams map[*stream]bool
-	lookups chan struct{} // the guard's slots
+	workers map[string]*tunnel // by name
+	lookups chan struct{}      // the guard's slots
 	sent    sent
 	// requests is how many are being served: HTTP/2 has many on a connection.
 	requests int
@@ -78,7 +85,8 @@ type stream struct {
 	ip     netip.Addr // once connected; not when inspected
 	cancel context.CancelCauseFunc
 
-	local     bool // to http://policy.local
+	local     bool    // to http://policy.local
+	worker    *tunnel // to a worker
 	inspected bool
 	guarded   bool // the guard has passed it, or is asked before it connects
 	requests  map[*inflight]bool
@@ -87,7 +95,7 @@ type stream struct {
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), advisor: newAdvisor(""), guard: newGuard(nil)}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), dialWorker: dialWorker, advisor: newAdvisor(""), guard: newGuard(nil), desk: newDesk()}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections
@@ -101,8 +109,9 @@ func (s *Server) Set(sb Sandbox) {
 		s.boxes[sb.ID] = b
 	}
 	b.Sandbox = sb
+	s.setWorkers(b, sb.Workers)
 	for st := range b.streams {
-		if st.local {
+		if st.local || st.worker != nil {
 			continue
 		}
 		d, err := decide(b.Sandbox, st.host, st.port)
@@ -124,6 +133,7 @@ func (s *Server) Remove(id string) {
 	defer s.mu.Unlock()
 	if b := s.boxes[id]; b != nil {
 		delete(s.boxes, id)
+		s.setWorkers(b, nil)
 		for st := range b.streams {
 			st.cancel(errRevoked)
 		}
@@ -173,7 +183,18 @@ func (s *Server) serve(c *net.UnixConn) {
 	sb, d, err := s.admit(q, st)
 	defer s.forget(q.Sandbox, st)
 	var server *net.TCPConn
-	if err == nil && !d.TerminateTLS && !st.local {
+	var ssh *mux.Stream
+	switch {
+	case err != nil:
+	case st.worker != nil:
+		var leave func()
+		if leave, err = st.worker.take(); err == nil {
+			defer leave()
+			wait, done := context.WithTimeout(ctx, reachWait)
+			ssh, err = st.worker.ssh(wait)
+			done()
+		}
+	case !d.TerminateTLS && !st.local:
 		server, err = s.connect(ctx, q, st, sb.Policy, d)
 	}
 	var r *netproto.Reply
@@ -193,9 +214,12 @@ func (s *Server) serve(c *net.UnixConn) {
 		if netproto.Write(c, netproto.Reply{}) != nil {
 			return
 		}
-		if st.local {
+		switch {
+		case ssh != nil:
+			joinWorker(netproto.NewStream(c), ssh)
+		case st.local:
 			s.advise(netproto.NewStream(c), q.Sandbox)
-		} else {
+		default:
 			s.inspect(netproto.NewStream(c), q.Sandbox, st, sb.ca)
 		}
 		return
@@ -357,7 +381,14 @@ func (s *Server) admit(q netproto.Request, st *stream) (Sandbox, policy.ConnectD
 		return Sandbox{}, policy.ConnectDecision{}, &netproto.Reply{Code: netproto.CodeInvalid, Message: "unknown kind of request"}
 	}
 	var d policy.ConnectDecision
-	if !st.local {
+	if name := workerName(q.Host); name != "" && !st.local {
+		if st.worker = b.workers[name]; st.worker == nil {
+			return Sandbox{}, d, denied("no_such_worker")
+		}
+		if q.Port != 22 {
+			return Sandbox{}, d, denied("workers_have_only_ssh")
+		}
+	} else if !st.local {
 		var err error
 		if d, err = decide(b.Sandbox, q.Host, q.Port); err != nil {
 			return Sandbox{}, d, err
