@@ -22,7 +22,7 @@ const placeholderPrefix = "openshell:" + "resolve:env"
 func TestNoPlaceholderLiterals(t *testing.T) {
 	needle := []byte(placeholderPrefix)
 	tskey := regexp.MustCompile(`tskey-(auth|client|api)-[A-Za-z0-9]`)
-	tailnet := regexp.MustCompile(`tail[0-9a-f]{4,}\.ts\.net`)
+	tailnet := regexp.MustCompile(`\btail[0-9a-f]{4,}\b`)
 	root := repoRoot()
 	var files []string
 	cmd := exec.Command("git", "ls-files", "-z")
@@ -68,7 +68,7 @@ func TestNoPlaceholderLiterals(t *testing.T) {
 		}
 		for _, name := range tailnet.FindAllString(string(b), -1) {
 			if !strings.HasPrefix(name, "tail0000") && !strings.HasPrefix(name, "tail1234") {
-				t.Errorf("%s contains what looks like a real tailnet's name, %s; use tail0000.ts.net", f, name)
+				t.Errorf("%s contains what looks like a real tailnet's name, %s; use tail0000", f, name)
 			}
 		}
 		if bytes.Contains(b, needle) {
