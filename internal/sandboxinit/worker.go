@@ -178,13 +178,13 @@ func listeners(proc string) (out []string) {
 		if err != nil || !ok {
 			continue
 		}
-		switch a = a.Unmap(); a {
-		case netip.IPv4Unspecified():
-			a = netip.AddrFrom4([4]byte{127, 0, 0, 1})
-		case netip.IPv6Unspecified():
-			a = netip.IPv6Loopback()
+		at := []netip.Addr{a.Unmap()}
+		if a.Unmap().IsUnspecified() { // IPv6's hears IPv4 too
+			at = []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1}), netip.IPv6Loopback()}
 		}
-		out = append(out, netip.AddrPortFrom(a, uint16(n)).String())
+		for _, a := range at {
+			out = append(out, netip.AddrPortFrom(a, uint16(n)).String())
+		}
 	}
 	return out
 }

@@ -569,10 +569,11 @@ func (w *workers) failing(source string, o rent.Offer) bool {
 	return ok && time.Since(at) < failedWait
 }
 
-// fail remembers the host of a machine that did not become a worker.
+// fail remembers the host of a machine that did not become a worker. An
+// interruptible one may only have been outbid.
 func (w *workers) fail(r rent.Rental) {
 	log.Printf("workers: a machine at %s did not become a worker (its host: %q)", r.Source, r.Offer.Host)
-	if r.Offer.Host == "" {
+	if r.Offer.Host == "" || r.Offer.Interruptible {
 		return
 	}
 	w.mu.Lock()
