@@ -117,11 +117,11 @@ func TestDockerWorker(t *testing.T) {
 		}
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 	})
-	must(append([]string{"run", "-d", "--name", name, "-e", WorkerConfig + "=" + config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir + ":/w:ro", image}, wk.Boot(7000, init)...)...)
+	must(append([]string{"run", "-d", "--name", name, "-e", WorkerConfig + "=" + config.Text(), "-e", "RUNPOD_API_KEY=not-for-programs", "-v", dir + ":/w:ro", image}, wk.Boot(7000, init, owner.Worker)...)...)
 	address := must("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
 
 	for deadline := time.Now().Add(12 * time.Minute); ; time.Sleep(time.Second) { // it installs the tools first
-		err := wk.Send(t.Context(), netip.MustParseAddrPort(address+":7000"), init)
+		err := wk.Send(t.Context(), netip.MustParseAddrPort(address+":7000"), init, owner.Worker)
 		if err == nil {
 			break
 		}

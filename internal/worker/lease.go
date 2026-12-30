@@ -16,6 +16,10 @@ const (
 
 	// Lease is how long a worker goes on without hearing from its owner.
 	Lease = 30 * time.Minute
+
+	// quiet is how long the worker keeps a session without a renewal. One held
+	// back on the way is worth nothing later.
+	quiet = 90 * time.Second
 )
 
 // Daemon opens a stream to the worker's daemon.
@@ -67,22 +71,26 @@ func NewLeased() *Leased {
 	return &Leased{timer: t, Over: t.C}
 }
 
-// Handle serves a stream, handing one to the daemon to daemon.
-func (l *Leased) Handle(st *mux.Stream, daemon func(*mux.Stream)) {
-	b := make([]byte, 5)
-	if _, err := io.ReadFull(st, b[:1]); err != nil {
-		return
-	}
-	switch b[0] {
-	case kindDaemon:
-		daemon(st)
-	case kindLease:
-		if _, err := io.ReadFull(st, b[1:]); err != nil {
+// Serve serves a session of the owner's, handing the streams to the daemon to daemon.
+func (l *Leased) Serve(rw io.ReadWriteCloser, daemon func(*mux.Stream)) {
+	heard := time.AfterFunc(quiet, func() { rw.Close() })
+	defer heard.Stop()
+	_ = mux.Serve(rw, func(st *mux.Stream) {
+		b := make([]byte, 5)
+		if _, err := io.ReadFull(st, b[:1]); err != nil {
 			return
 		}
-		_, _ = st.Write(b[:1])
-		l.mu.Lock()
-		l.timer.Reset(min(time.Duration(binary.BigEndian.Uint32(b[1:]))*time.Second, Lease))
-		l.mu.Unlock()
-	}
+		switch b[0] {
+		case kindDaemon:
+			daemon(st)
+		case kindLease:
+			if _, err := io.ReadFull(st, b[1:]); err != nil || !heard.Reset(quiet) {
+				return
+			}
+			_, _ = st.Write(b[:1])
+			l.mu.Lock()
+			l.timer.Reset(min(time.Duration(binary.BigEndian.Uint32(b[1:]))*time.Second, Lease))
+			l.mu.Unlock()
+		}
+	})
 }

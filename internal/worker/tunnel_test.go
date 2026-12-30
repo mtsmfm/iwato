@@ -44,6 +44,14 @@ func TestTunnelKnowsItsPeer(t *testing.T) {
 		b, err := io.ReadAll(st)
 		return string(b), err
 	}
+	// Strangers that say nothing do not keep the owner out.
+	for range maxConns + 10 {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
 	if got, err := echo(owner); got != "hi" || err != nil {
 		t.Fatalf("%q %v", got, err)
 	}

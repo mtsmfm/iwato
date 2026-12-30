@@ -154,6 +154,17 @@ func TestRunPod(t *testing.T) {
 	}
 }
 
+func TestAddress(t *testing.T) {
+	for _, ip := range []string{"100.100.1.1", "::ffff:100.100.1.1", "::ffff:192.168.1.1", "127.0.0.1", "169.254.169.254", "x"} {
+		if a := address(ip, 22); a.IsValid() {
+			t.Errorf("%s is taken", a)
+		}
+	}
+	if !address("203.0.113.5", 22).IsValid() {
+		t.Error("a public address is refused")
+	}
+}
+
 func TestVast(t *testing.T) {
 	a, calls := provider(t, map[string]string{
 		"POST /api/v0/bundles": `{"offers":[

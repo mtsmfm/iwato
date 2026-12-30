@@ -184,6 +184,7 @@ func (p *RunPod) address(ctx context.Context, id string) (a netip.AddrPort) {
 // address is the published port, when it is on a public address.
 func address(ip string, port uint16) netip.AddrPort {
 	a, err := netip.ParseAddr(ip)
+	a = a.Unmap()
 	if err != nil || port == 0 || !a.IsGlobalUnicast() || a.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(a) {
 		return netip.AddrPort{}
 	}

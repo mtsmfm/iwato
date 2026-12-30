@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -69,7 +70,7 @@ func TestWorkersRent(t *testing.T) {
 	boxes := quietNetd{"box": true}
 	m := &market{prices: []float64{2, 1}, there: map[string]rent.Machine{}}
 	w := newWorkers("", boxes, []byte("init"))
-	w.send = func(context.Context, netip.AddrPort, []byte) error { return nil }
+	w.send = func(context.Context, netip.AddrPort, []byte, ed25519.PublicKey) error { return nil }
 	w.source = func(string, string) rent.Source { return m }
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["runpod"] = "k"

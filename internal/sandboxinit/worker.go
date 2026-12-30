@@ -236,9 +236,7 @@ func workerServe(args []string) error {
 	lease := wk.NewLeased()
 	go func() {
 		failed <- c.Config.Serve(ln, func(rw io.ReadWriteCloser) {
-			_ = mux.Serve(rw, func(st *mux.Stream) {
-				lease.Handle(st, func(st *mux.Stream) { toDaemon(st, socketPath, 0) })
-			})
+			lease.Serve(rw, func(st *mux.Stream) { toDaemon(st, socketPath, 0) })
 		})
 	}()
 	go func() {

@@ -35,14 +35,12 @@ func TestWorkers(t *testing.T) {
 	go func() {
 		_ = config.Serve(ln, func(rw io.ReadWriteCloser) {
 			last.Store(&rw)
-			_ = mux.Serve(rw, func(st *mux.Stream) {
-				lease.Handle(st, func(st *mux.Stream) {
-					r := bufio.NewReader(st)
-					if kind, _, _ := termd.ReadMessage(r); kind == termd.KindSSH {
-						_ = termd.WriteMessage(st, termd.KindReady, nil)
-						_, _ = io.Copy(st, r)
-					}
-				})
+			lease.Serve(rw, func(st *mux.Stream) {
+				r := bufio.NewReader(st)
+				if kind, _, _ := termd.ReadMessage(r); kind == termd.KindSSH {
+					_ = termd.WriteMessage(st, termd.KindReady, nil)
+					_, _ = io.Copy(st, r)
+				}
 				_ = st.CloseWrite()
 			})
 		})

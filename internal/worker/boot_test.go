@@ -25,9 +25,13 @@ func TestBootReceive(t *testing.T) {
 	}
 	to := netip.MustParseAddrPort(ln.Addr().String())
 	ln.Close()
+	owner, _, err := Pair(to.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
 	init := append([]byte("\x1f\x8b"), bytes.Repeat([]byte("iwato"), 500_000)...)
 	file := t.TempDir() + "/init.gz"
-	args := Boot(to.Port(), init)[3:]
+	args := Boot(to.Port(), init, owner.Worker)[3:]
 	args[0] = strings.ReplaceAll(args[0], "/tmp/iwato-init.gz", file)
 	cmd := exec.Command("perl", append([]string{"-e"}, args...)...)
 	cmd.Stderr = os.Stderr
@@ -35,10 +39,6 @@ func TestBootReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cmd.Process.Kill()
-	owner, _, err := Pair(to.Port())
-	if err != nil {
-		t.Fatal(err)
-	}
 	var c net.Conn
 	for range 100 {
 		if c, err = net.Dial("tcp", to.String()); err == nil {
@@ -53,13 +53,26 @@ func TestBootReceive(t *testing.T) {
 	if _, err := owner.Client(t.Context(), c); err == nil || time.Since(start) > 5*time.Second {
 		t.Errorf("the tunnel's try: %v after %s", err, time.Since(start))
 	}
+	// Slow strangers in front of the owner hold it up for seconds only.
+	for range 3 {
+		if c, err := net.Dial("tcp", to.String()); err == nil {
+			defer c.Close()
+			_, _ = c.Write([]byte("\x1f\x8b"))
+		}
+	}
+	idle, err := net.Dial("tcp", to.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	start = time.Now()
 	other := bytes.Clone(init)
 	other[len(other)-1] ^= 1
-	if Send(t.Context(), to, other) == nil {
+	if Send(t.Context(), to, other, owner.Worker) == nil {
 		t.Error("other bytes were taken")
 	}
-	if err := Send(t.Context(), to, init); err != nil {
-		t.Fatal(err)
+	if err := Send(t.Context(), to, init, owner.Worker); err != nil || time.Since(start) > 15*time.Second {
+		t.Fatal(err, time.Since(start))
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Error(err)

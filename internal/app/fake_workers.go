@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -27,7 +28,7 @@ type fakeShop struct {
 func newFakeWorkers() *workers {
 	shop := &fakeShop{there: map[string]rent.Machine{}}
 	w := newWorkers("", shop, []byte("init"))
-	w.send = func(context.Context, netip.AddrPort, []byte) error { return nil }
+	w.send = func(context.Context, netip.AddrPort, []byte, ed25519.PublicKey) error { return nil }
 	shop.workers = w
 	w.source = func(_, key string) rent.Source { return fakeSource{shop, key} }
 	return w

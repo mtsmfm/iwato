@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,7 @@ type workers struct {
 	init    []byte // iwato-init for the machines, gzip; nil: nothing is rented
 	runtime workersRuntime
 	source  func(name, key string) rent.Source
-	send    func(ctx context.Context, to netip.AddrPort, init []byte) error
+	send    func(ctx context.Context, to netip.AddrPort, init []byte, key ed25519.PublicKey) error
 
 	mu   sync.Mutex
 	last *workersKept
@@ -506,7 +507,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 			return r, err // the next is not cheaper
 		}
 		machine, err := w.source(o.source, key).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
-			Args: worker.Boot(workerPort, w.init), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
+			Args: worker.Boot(workerPort, w.init, r.Owner.Worker), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
 		if errors.As(err, &no) {
 			log.Printf("workers: %s: %v", o.source, err)
@@ -552,7 +553,7 @@ func (w *workers) reset(ctx context.Context, remove func() error) (returning, re
 
 // start gives a rental's machine its iwato-init, unless that is under way. The
 // next comparison tries again.
-func (w *workers) start(ctx context.Context, id string, to netip.AddrPort) {
+func (w *workers) start(ctx context.Context, id string, to netip.AddrPort, key ed25519.PublicKey) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sent[id] {
@@ -560,7 +561,7 @@ func (w *workers) start(ctx context.Context, id string, to netip.AddrPort) {
 	}
 	w.sent[id] = true
 	go func() {
-		if w.send(ctx, to, w.init) != nil { // most often the machine is still preparing
+		if w.send(ctx, to, w.init, key) != nil { // most often the machine is still preparing
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			delete(w.sent, id)
@@ -635,7 +636,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			if end {
 				failed = append(failed, s.End(ctx, m.ID))
 			} else if m.Address.IsValid() && !r.Seen {
-				w.start(ctx, id, m.Address)
+				w.start(ctx, id, m.Address, r.Owner.Worker)
 			}
 		}
 	}

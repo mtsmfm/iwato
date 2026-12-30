@@ -19,6 +19,8 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"slices"
+	"sync"
 	"time"
 
 	"iwato/internal/mux"
@@ -66,7 +68,7 @@ func Pair(port uint16) (Owner, Config, error) {
 const (
 	handshakeWait = 10 * time.Second
 	// maxConns bounds the connections, those of strangers included.
-	maxConns = 64
+	maxConns = 256
 )
 
 // tunnelName is in every tunnel's certificates; the keys tell who it is.
@@ -130,7 +132,8 @@ func (c Config) Serve(ln net.Listener, serve func(io.ReadWriteCloser)) error {
 	if err != nil {
 		return err
 	}
-	slots := make(chan struct{}, maxConns)
+	var mu sync.Mutex
+	open, shaking := 0, []net.Conn(nil) // the oldest first
 	for {
 		conn, err := ln.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -141,19 +144,37 @@ func (c Config) Serve(ln net.Listener, serve func(io.ReadWriteCloser)) error {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
+		mu.Lock()
+		if open >= maxConns && len(shaking) == 0 {
+			mu.Unlock()
 			conn.Close()
 			continue
 		}
+		if open >= maxConns { // not the new one: strangers would keep the owner out
+			shaking[0].Close()
+			shaking = shaking[1:]
+		}
+		open++
+		shaking = append(shaking, conn)
+		mu.Unlock()
 		go func() {
-			defer func() { <-slots }()
-			defer conn.Close()
+			defer func() {
+				conn.Close()
+				mu.Lock()
+				defer mu.Unlock()
+				open--
+			}()
 			ctx, cancel := context.WithTimeout(context.Background(), handshakeWait)
 			defer cancel()
 			t := tls.Server(conn, config)
-			if t.HandshakeContext(ctx) == nil {
+			err := t.HandshakeContext(ctx)
+			mu.Lock()
+			i := slices.Index(shaking, conn)
+			if i >= 0 {
+				shaking = slices.Delete(shaking, i, i+1)
+			}
+			mu.Unlock()
+			if err == nil && i >= 0 {
 				serve(t)
 			}
 		}()
