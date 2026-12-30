@@ -2481,8 +2481,8 @@
   // Android Firefox PWAs hand intent:// URIs off to Android's default browser
   // (a real tab); Chrome PWAs treat intent:// to themselves as internal and
   // open a Custom Tab (Chromium issue 40745354), so they keep the share sheet.
-  const androidIntent = () => androidStandalone() && /Firefox\//.test(navigator.userAgent || '');
-  const androidApp = () => androidStandalone() && !androidIntent() && typeof navigator.share === 'function';
+  const firefoxApp = () => androidStandalone() && /Firefox\//.test(navigator.userAgent || '');
+  const androidApp = () => androidStandalone() && !firefoxApp() && typeof navigator.share === 'function';
 
   // The last link opened, so that a program's open of the same link right
   // after (OSC 6464 from a click it also saw) opens nothing more.
@@ -2492,7 +2492,7 @@
     if (!url) return;
     lastOpened = { url, at: Date.now() };
     const open = () => window.open(url, '_blank', 'noopener,noreferrer');
-    if (androidIntent()) {
+    if (firefoxApp()) {
       const intent = window.IwatoLinks.androidIntentURL(url);
       if (!intent) return open();
       // target="_blank" avoids triggering the connected terminal's beforeunload prompt.
@@ -2519,7 +2519,7 @@
     link.rel = 'noopener noreferrer';
     link.referrerPolicy = 'no-referrer';
     link.addEventListener('click', (event) => {
-      if ((androidIntent() || (share && androidApp())) && window.IwatoLinks?.safeURL(url)) {
+      if ((firefoxApp() || (share && androidApp())) && window.IwatoLinks?.safeURL(url)) {
         event.preventDefault();
         openLink(url);
       }
@@ -5428,6 +5428,7 @@
       this.revealFrame = null;
       this.heldHeight = 0;
       this.fitHeight = 0;
+      this.fitWidth = 0;
       this.terminal = null;
       this.size = null;
       this.lastSize = '';
@@ -6716,7 +6717,8 @@
     // redraw.
     holdRows(on) {
       if (on && !this.heldHeight && this.terminal && this.host.clientHeight >= 20) {
-        this.heldHeight = this.fitHeight || this.host.getBoundingClientRect().height; // the page may have shrunk already
+        // The page may have shrunk already.
+        this.heldHeight = this.fitWidth === this.host.clientWidth ? this.fitHeight : this.host.getBoundingClientRect().height;
         this.host.style.height = this.heldHeight + 'px';
       } else if (!on && this.heldHeight) {
         this.heldHeight = 0;
@@ -6752,7 +6754,10 @@
     fit() {
       if (!this.terminal || this.disposed || this.host.clientWidth < 20 || this.host.clientHeight < 20) return;
       this.size = this.terminal.fit();
-      if (!this.heldHeight) this.fitHeight = this.host.getBoundingClientRect().height;
+      if (!this.heldHeight) {
+        this.fitHeight = this.host.getBoundingClientRect().height;
+        this.fitWidth = this.host.clientWidth;
+      }
       const { cols, rows } = this.termSize();
       const dims = cols + ' × ' + rows;
       if (this.dimensions.textContent !== dims) {
@@ -7342,16 +7347,18 @@
   // prompt and the key bar. While typing in a terminal, the page fits the
   // visible area above the keyboard and shows only the terminal and its keys.
   // The keyboard is open when the visible area is much shorter than the page
-  // was before a field got the focus (not merely pinch-zoomed). Firefox's
-  // installed app on Android shrinks the page itself, and gives the height
-  // back only after the field lost the focus.
+  // (not merely pinch-zoomed). Firefox's installed app on Android shrinks the
+  // page itself, and gives the height back only after the field lost the focus:
+  // there the page's height is the one before a field got it. Not on wide
+  // screens, where the keyboard's layout would change the columns.
+  const pageShrinks = () => firefoxApp() && matchMedia('(max-width:720px)').matches;
   const KEYBOARD_CLOSES = 600;
   let pageHeight = 0, pageWidth = 0, fieldLeft = 0;
   const updateKeyboardLayout = () => {
     const viewport = window.visualViewport;
     const active = document.activeElement;
     const typing = active?.matches?.('input,textarea,[contenteditable]') || Date.now() - fieldLeft < KEYBOARD_CLOSES;
-    if (!typing || !touchScreen() || window.innerWidth !== pageWidth || window.innerHeight > pageHeight) {
+    if (!typing || !pageShrinks() || window.innerWidth !== pageWidth || window.innerHeight > pageHeight) {
       pageWidth = window.innerWidth;
       pageHeight = window.innerHeight;
     }

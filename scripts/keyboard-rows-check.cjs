@@ -28,7 +28,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
   });
   const browser = await chromium.launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'ja-JP' });
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (Android 17; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0', deviceScaleFactor: 2, locale: 'ja-JP' });
     // A visual viewport the test moves: the keyboard covers the page's bottom.
     await context.addInitScript(() => {
       const listeners = {};
@@ -37,6 +37,8 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       Object.defineProperty(window, 'visualViewport', { value: vv });
       window.setKeyboard = (px) => { vv.height = innerHeight - px; for (const fn of listeners.resize || []) fn(); };
       window.addEventListener('resize', () => setKeyboard(0));
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (q) => (q === '(display-mode: standalone)' ? { matches: Boolean(window.installedApp) } : match(q));
     });
     // To drop the connection, as a phone that slept does.
     await context.addInitScript(() => { const WS = window.WebSocket; window.sockets = []; window.WebSocket = class extends WS { constructor(...a) { super(...a); window.sockets.push(this); } }; });
@@ -94,7 +96,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     // Firefox's installed app shrinks the page itself; on closing, the field
     // loses the focus first and the page shrinks a little more before it grows.
     const pageHeight = (height) => page.setViewportSize({ width: 390, height });
-    await page.evaluate(() => { const other = document.createElement('input'); other.id = 'other-field'; other.style.cssText = 'position:fixed;top:0;left:0'; document.body.append(other); });
+    await page.evaluate(() => { window.installedApp = true; const other = document.createElement('input'); other.id = 'other-field'; other.style.cssText = 'position:fixed;top:0;left:0'; document.body.append(other); });
     for (const [label, field] of [['the page shrinks', textarea], ['the page shrinks for another field', page.locator('#other-field')]]) {
       await page.evaluate(() => document.activeElement.blur()); await page.waitForTimeout(800);
       await field.focus(); await pageHeight(520); await page.waitForTimeout(2000); // a lasting shrink is sent after 1.5 s
@@ -120,9 +122,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.waitForTimeout(500);
     check(hellos.length > hellosBefore && hellos[hellos.length - 1] === shown, 'reconnecting attaches at the size shown (' + shown + ', hello ' + hellos.slice(hellosBefore).join(', ') + ')');
     check(resizes.length === sentBefore, 'no resize follows the reconnect (sent: ' + (resizes.slice(sentBefore).join(', ') || 'none') + ')');
-    await page.evaluate(() => document.activeElement.blur()); await page.waitForTimeout(800);
+    await page.evaluate(() => { document.activeElement.blur(); }); await page.waitForTimeout(800);
     await pageHeight(520); await settle();
     check(await size() !== before, 'a shorter window without a keyboard gets fewer rows (' + await size() + ')');
+    await pageHeight(844); await page.evaluate(() => { window.installedApp = false; }); await textarea.focus(); await settle();
+    await pageHeight(520); await settle();
+    check(await size() !== before && !await page.evaluate(() => document.getElementById('app-shell').classList.contains('keyboard-open')), 'other browsers: a shorter page is no keyboard (' + await size() + ')');
     await page.screenshot({ path: path.join(dir, 'after.png') });
   } finally {
     await browser.close();
