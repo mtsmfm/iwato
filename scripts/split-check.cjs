@@ -106,6 +106,8 @@ function resizeCols(m) {
     await page.waitForTimeout(600);
     check((await editorAt(page, 'web/editor.js')).text.startsWith("'use strict'") && !/開け/.test(await card.locator('.card-message-text').allInnerTexts().then((a) => a.join(' '))), 'a missing file\'s path does nothing');
 
+    check(await editor.locator('.editor-download').first().isVisible(), 'the split at its first width keeps the rows\' buttons');
+
     // The divider: the terminal follows it once it rests.
     await page.waitForTimeout(400);
     const before = resizes.length ? resizes[resizes.length - 1] : 0;
