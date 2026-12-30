@@ -22,7 +22,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 
 ## Workers (ADR 0053)
 
-- [ ] Try at RunPod and Vast.ai (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU
+- [ ] Try at RunPod (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU. Tried at Vast.ai on 2026-12-30
 - [ ] The images in `internal/app/worker_images.go` are pinned by hand: renew them now and then
 - [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
 - The cheapest offer is taken whatever its processor: CPU-only work often lands on an old Xeon
