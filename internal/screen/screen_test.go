@@ -268,6 +268,94 @@ func TestResizeBackRestores(t *testing.T) {
 	}
 }
 
+// Output that scrolled between a shrink and the resize back: what a program
+// then draws again from the top leaves the history. Nothing else does.
+func TestResizeBackRedrawn(t *testing.T) {
+	lines := func(from, to int) string {
+		var s []string
+		for i := from; i <= to; i++ {
+			s = append(s, fmt.Sprintf("\x1b[2K%d", i))
+		}
+		return strings.Join(s, "\r\n")
+	}
+	for _, c := range []struct {
+		name          string
+		writes        []string
+		history, from int
+	}{
+		{"redrawn", []string{"\x1b[H" + lines(2, 7)}, 1, 2},
+		{"redrawn in pieces", []string{"\r\n\x1b[H" + lines(2, 3), "\r\n" + lines(4, 7)}, 1, 2},
+		{"a line the history lacks", []string{"\x1b[H" + lines(2, 3) + "\r\nx\r\n" + lines(4, 6)}, 1, 2},
+		{"one line changed", []string{"\x1b[H" + lines(2, 2) + "\r\nx\r\n" + lines(4, 7)}, 4, 2},
+		{"something written first", []string{"\x1b[6;1Hx\x1b[H" + lines(2, 7)}, 4, 2},
+		{"other lines", []string{"\x1b[H" + lines(12, 17)}, 4, 12},
+	} {
+		tm := New(10, 6)
+		tm.Write([]byte("\x1b[H" + lines(1, 6)))
+		tm.Resize(10, 3)
+		tm.Write([]byte("\x1b[H" + lines(4, 6) + "\r\n7"))
+		tm.Resize(10, 6)
+		for _, w := range c.writes {
+			tm.Write([]byte(w))
+		}
+		if got := histText(tm); len(got) != c.history || rowText(tm, 0) != fmt.Sprint(c.from) || rowText(tm, 5) == "" {
+			t.Errorf("%s: history %q, screen %q … %q", c.name, got, rowText(tm, 0), rowText(tm, 5))
+		}
+	}
+}
+
+// The resize back in steps, or with a reconnecting phone's row less and back
+// in between, and output that repeats after the redraw.
+func TestResizeBackRedrawnLater(t *testing.T) {
+	shrunk := func() *Term {
+		tm := New(10, 6)
+		tm.Write([]byte("1\r\n2\r\n3\r\n4\r\n5\r\n6"))
+		tm.Resize(10, 3)
+		tm.Write([]byte("\r\n7"))
+		return tm
+	}
+	redrawn := "\x1b[H\x1b[J2\r\n3\r\n4\r\n5\r\n6\r\n7"
+	for name, rows := range map[string][]int{"in steps": {5, 6}, "reconnected": {6, 5, 6}} {
+		tm := shrunk()
+		for _, r := range rows {
+			tm.Resize(10, r)
+		}
+		tm.Write([]byte(redrawn))
+		if got := histText(tm); len(got) != 1 {
+			t.Errorf("%s: history %q", name, got)
+		}
+	}
+	// Another resize to more rows, once other output has scrolled.
+	tm := shrunk()
+	tm.Resize(10, 6)
+	tm.Write([]byte(redrawn + strings.Repeat("\r\n", 6) + "$ ls\r\na\r\nb" + strings.Repeat("\r\n", 6)))
+	before := len(histText(tm))
+	tm.Resize(10, 8)
+	tm.Write([]byte("\x1b[H\x1b[2J$ ls\r\na\r\nb"))
+	if got := len(histText(tm)); got != before {
+		t.Errorf("a later resize: %d history lines, want %d", got, before)
+	}
+	for name, first := range map[string]string{"a changed row": "\x1b[H\x1b[Jx\r\n", "a scroll region": "\x1b[1;6r\x1b[6;1H"} {
+		tm := shrunk()
+		tm.Resize(10, 6)
+		tm.Write([]byte(first))
+		for range 20 {
+			tm.Write([]byte("a\r\nb\r\n"))
+		}
+		all := len(histText(tm))
+		tm = shrunk()
+		tm.Resize(10, 6)
+		tm.redraw = nil
+		tm.Write([]byte(first))
+		for range 20 {
+			tm.Write([]byte("a\r\nb\r\n"))
+		}
+		if want := len(histText(tm)); all != want {
+			t.Errorf("%s: %d history lines, want %d", name, all, want)
+		}
+	}
+}
+
 // A phone's keyboard closing in two steps: each gives back as many rows as
 // it adds, so what the program redraws is not in the history too.
 func TestResizeBackInSteps(t *testing.T) {
