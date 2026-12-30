@@ -106,6 +106,8 @@ function resizeCols(m) {
     await page.waitForTimeout(600);
     check((await editorAt(page, 'web/editor.js')).text.startsWith("'use strict'") && !/開け/.test(await card.locator('.card-message-text').allInnerTexts().then((a) => a.join(' '))), 'a missing file\'s path does nothing');
 
+    check(await editor.locator('.editor-download').first().isVisible(), 'the split at its first width keeps the rows\' buttons');
+
     // The divider: the terminal follows it once it rests.
     await page.waitForTimeout(400);
     const before = resizes.length ? resizes[resizes.length - 1] : 0;
@@ -153,6 +155,8 @@ function resizeCols(m) {
     // Choosing a tab gives its pane the keyboard, even where a click does
     // not focus the button (Safari, Firefox on macOS: a plain click()).
     const tabClick = (name) => page.evaluate((name) => [...document.querySelectorAll('.terminal-card.selected .card-tab')].find((b) => b.textContent.startsWith(name)).click(), name);
+    const text = await box(editor.locator('.cm-editor'));
+    check(text.width > 100, 'the folder list leaves room for the text in a narrow pane (' + Math.round(text.width) + ' px)');
     await editor.locator('.cm-content').click();
     await tabClick('ターミナル');
     await page.waitForTimeout(200);
