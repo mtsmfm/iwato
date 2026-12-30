@@ -868,8 +868,8 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
   assert.deepEqual(linked([row2('| https://a.example/aaaaaaa |'), row2('| bbb rest                  |')], 29), ['https://a.example/aaaaaaabbb'], 'app-wrapped inside | frames');
   assert.deepEqual(linked([row2('https://x.example/eval?vs=1500|'), row2('0.8 x', true)], 31), ['https://x.example/eval?vs=1500|0.8'], 'a | where the terminal wraps is not a border');
   { // Claude Code may break a URL inside its scheme, indenting the next row.
-    const cc = wrappedLinks([row2('⏺ 顔の一覧を作り直して、レポートの一番上に並べました: https:/'), row2('  /iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html')], 61, 1);
-    assert.deepEqual(JSON.parse(JSON.stringify(cc)), [{url: 'https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html', start: {x: 55, y: 1}, end: {x: 61, y: 2}}]);
+    const cc = wrappedLinks([row2('⏺ 例の文章を書き直して、サンプルの一番下に足しました: https:/'), row2('  /example-box.tail0000aa.ts.net:8150/report/pages/index.html')], 61, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(cc)), [{url: 'https://example-box.tail0000aa.ts.net:8150/report/pages/index.html', start: {x: 55, y: 1}, end: {x: 61, y: 2}}]);
     const u = 'https://a.example/x';
     for (const at of [1, 4, 6, 8]) assert.deepEqual(linked([row2('see ' + u.slice(0, at)), row2('  ' + u.slice(at) + ' done')], 4 + at), [u], 'broken after ' + u.slice(0, at));
     assert.deepEqual(linked([row2('│ see https:/ │'), row2('│ /a.example/x │')], 15), [u], 'in a frame');
@@ -878,11 +878,11 @@ const findNode = (node, test) => test(node) ? node : node.children.map((child) =
     assert.deepEqual(linked([row2('docs say http'), row2('  is old, https://b.example/')], 13), ['https://b.example/']); }
   { // Claude Code's tables: a cell wraps inside its column.
     const table = (...rows) => linked(rows.map((r) => row2(r)), 60);
-    const afp = 'https://iwato-afp-2.tail9610ad.ts.net:8150/report/faces/index.html';
-    const rows = ['│        │ https://iwato-afp-2.tail9610 │', '│ report │ ad.ts.net:8150/report/faces/ │', '│        │ index.html                   │'];
-    assert.deepEqual(table(...rows), [afp], 'three rows in the last column');
-    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: afp}]])}], 'only the column\'s cells');
-    assert.deepEqual(table('⏺ コードブロックの表:', '', '  │ report │ https://iwato-afp-2.tail9610 │', '  │        │ ad.ts.net:8150/report/faces/ │', '  │        │ index.html                   │', '', '> '), [afp], 'rows in a code block, indented by the message');
+    const report = 'https://example-box.tail0000aa.ts.net:8150/report/pages/index.html';
+    const rows = ['│        │ https://example-box.tail0000 │', '│ report │ aa.ts.net:8150/report/pages/ │', '│        │ index.html                   │'];
+    assert.deepEqual(table(...rows), [report], 'three rows in the last column');
+    assert.deepEqual(JSON.parse(JSON.stringify(side.win.IwatoLinks.screenLines((y) => rows[y] && row2(rows[y]), 3, 60, null, new Set()))), [{start: 0, end: 3, pieces: [0, 1, 2].map((y) => [y, [{from: 11, to: y === 2 ? 20 : 38, url: report}]])}], 'only the column\'s cells');
+    assert.deepEqual(table('⏺ コードブロックの表:', '', '  │ report │ https://example-box.tail0000 │', '  │        │ aa.ts.net:8150/report/pages/ │', '  │        │ index.html                   │', '', '> '), [report], 'rows in a code block, indented by the message');
     assert.deepEqual(table('│ 1 │ https://a.example/iw │ 中央 │', '│   │ ato/middle           │      │'), ['https://a.example/iwato/middle'], 'a middle column');
     assert.deepEqual(table('│ 表 │ 開く https:/ │', '│    │ /a.example/x │', '│    │ /scheme      │'), ['https://a.example/x/scheme'], 'broken inside the scheme');
     assert.deepEqual(table('│ https://a.example/ │ https://b.example/ │', '│ left               │ right              │'), ['https://a.example/left', 'https://b.example/right'], 'two columns');
