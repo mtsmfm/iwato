@@ -51,7 +51,7 @@ type EndpointAmbiguity struct {
 
 // String names the pair in English.
 func (a EndpointAmbiguity) String() string {
-	return fmt.Sprintf("network policies '%s' endpoint[%d] (%s) and '%s' endpoint[%d] (%s) overlap on port(s) %s with conflicting metadata: %s",
+	return fmt.Sprintf("network policies %q endpoint[%d] (%s) and %q endpoint[%d] (%s) overlap on port(s) %s with conflicting metadata: %s",
 		a.LeftRule, a.LeftIndex, a.LeftSelector, a.RightRule, a.RightIndex, a.RightSelector, joinPorts(a.Ports), strings.Join(a.Conflicts, "; "))
 }
 
