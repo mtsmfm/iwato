@@ -226,6 +226,12 @@ func TestWorkersFlood(t *testing.T) {
 	if w.setKey(t.Context(), "vast", "other") == nil {
 		t.Error("the key was replaced by one that does not have the machine")
 	}
+	there := m.there
+	m.there = map[string]rent.Machine{} // just rented, so not listed yet
+	if w.setKey(t.Context(), "vast", "other") == nil {
+		t.Error("the key was replaced while a machine may still show up")
+	}
+	m.there = there
 	if err := w.setKey(t.Context(), "vast", "k2"); err != nil {
 		t.Error(err)
 	}

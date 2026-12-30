@@ -103,28 +103,21 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 	})
 }
 
-// loses refuses a key whose list, machines, lacks one that the present key
-// shows: it is another account's. A present key that is no longer accepted
-// shows nothing, and can be replaced.
+// loses refuses a key whose list, machines, lacks a rental: it may be another
+// account's. A present key that is no longer accepted can be replaced anyway.
 func (w *workers) loses(ctx context.Context, k workersKept, source string, machines []rent.Machine) error {
-	missing := map[string]bool{}
 	for id, r := range k.Book.Rentals {
-		if r.Source == source && !slices.ContainsFunc(machines, func(m rent.Machine) bool { return m.Tag == id }) {
-			missing[id] = true
+		if r.Source != source || slices.ContainsFunc(machines, func(m rent.Machine) bool { return m.Tag == id }) {
+			continue
 		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	present, err := w.source(source, k.Keys[source]).List(ctx, k.Prefix)
-	var no *rent.Refused
-	if errors.As(err, &no) && (no.Status == http.StatusUnauthorized || no.Status == http.StatusForbidden) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(present, func(m rent.Machine) bool { return missing[m.Tag] }) {
+		_, err := w.source(source, k.Keys[source]).List(ctx, k.Prefix)
+		var no *rent.Refused
+		if errors.As(err, &no) && (no.Status == http.StatusUnauthorized || no.Status == http.StatusForbidden) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		return errCode("worker_source_used", nil, "ここから借りているマシンがあります。先に返却してください。")
 	}
 	return nil
