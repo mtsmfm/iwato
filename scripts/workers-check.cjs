@@ -73,7 +73,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await nav('dev').click();
     if (await budget.isHidden()) await card.locator('.res-row').click();
     else { await card.locator('.res-panel').getByRole('button', { name: '閉じる' }).click(); await card.locator('.res-row').click(); }
+    await budget.getByText('予算は未設定です').waitFor();
+    check(await budget.locator('form').isHidden(), 'without a budget no numbers look like one');
+    await shot('unset.png');
+    await budget.getByRole('button', { name: '予算を設定' }).click();
     await budget.locator('form').waitFor();
+    check(await budget.getByText('予算は未設定です').isHidden(), 'the form takes its place');
     await budget.getByLabel('合計').fill('5');
     await budget.getByLabel('同時に借りる台数').fill('2');
     await budget.getByRole('button', { name: '予算を保存' }).click();

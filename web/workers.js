@@ -110,10 +110,17 @@
         this.form.append(this.submit);
         this.form.addEventListener('submit', (event) => { event.preventDefault(); this.save(); });
         this.noSource = bind(element('p', 'panel-meta'), 'workers.budget.noSource');
+        // The form's first numbers would look like a budget that is set.
+        this.unset = element('div', 'worker-unset');
+        this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), bind(button('button button-subtle', '', () => {
+          this.asked = true;
+          this.show();
+          this.inputs.dollars.focus();
+        }), 'workers.budget.set'));
         this.left = element('p', 'worker-left');
         this.list = element('div', 'volume-list');
         this.status = statusLine();
-        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.form, this.left, this.list, this.status);
+        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.unset, this.form, this.left, this.list, this.status);
       }
 
       // Goes on while the section is shown: a worker takes minutes to be ready.
@@ -133,11 +140,18 @@
         const b = data?.budget;
         this.root.hidden = false;
         this.noSource.hidden = data?.sources === true;
-        this.form.hidden = data?.sources !== true && !b;
+        this.sources = data?.sources === true;
+        this.budget = Boolean(b);
+        this.show();
         // What is being typed stays.
         if (b && !this.form.contains(document.activeElement)) for (const [key, input] of Object.entries(this.inputs)) input.value = String(num(b[key]));
         this.left.textContent = b ? t('workers.budget.left', { left: num(b.left).toFixed(2), spent: num(data.spent).toFixed(2) }) : '';
         this.list.replaceChildren(...(Array.isArray(data?.workers) ? data.workers : []).slice(0, 50).map((w) => this.row(w)));
+      }
+
+      show() {
+        this.unset.hidden = this.budget || this.asked || !this.sources;
+        this.form.hidden = !this.budget && !(this.asked && this.sources);
       }
 
       row(w) {
