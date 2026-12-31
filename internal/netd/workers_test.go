@@ -78,6 +78,16 @@ func TestWorkers(t *testing.T) {
 	if !s.workers()["box"]["worker-1"] {
 		t.Error("the worker is not told as connected")
 	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		s.mu.Lock()
+		sp := s.boxes["box"].workers["worker-1"].measured()
+		s.mu.Unlock()
+		if sp != nil && sp.Upload > 0 {
+			break
+		} else if sp != nil || time.Now().After(end) {
+			t.Fatal("its speed was not measured", sp)
+		}
+	}
 	// Only the sandbox that has it, and only SSH; a rule changes nothing.
 	for _, q := range []struct {
 		box, host string

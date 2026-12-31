@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"iwato/internal/worker"
 )
 
 // The agents' side of the workers (ADR 0053): http://policy.local/v1/workers.
@@ -126,7 +129,15 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 		for i := range v.Workers {
 			n := &v.Workers[i]
 			n.Host = n.Name + workerDomain
-			if t := b.workers[n.Name]; n.State == WorkerPreparing && t != nil && t.connected() {
+			t := b.workers[n.Name]
+			var sp *worker.Speed
+			if t != nil {
+				sp = t.measured()
+			}
+			if sp != nil {
+				n.RoundTrip, n.Upload = int(sp.RoundTrip.Milliseconds()), math.Round(sp.Upload/1e4)/100
+			}
+			if n.State == WorkerPreparing && sp != nil && t.connected() {
 				n.State = WorkerReady
 			} else if n.State == WorkerReady && (t == nil || !t.connected()) {
 				n.State = WorkerUnreachable
@@ -151,6 +162,8 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			refuse(w, http.StatusServiceUnavailable, "try_again", err.Error())
 		case d.Code != "":
 			refuse(w, http.StatusConflict, d.Code, d.Detail)
+		case a.Kind == AskOffers:
+			answer(w, http.StatusOK, map[string]any{"offers": slices.Concat([]WorkerOffer{}, d.Offers)})
 		default:
 			answer(w, http.StatusOK, d.Worker)
 		}
@@ -182,6 +195,10 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 				return
 			}
 			i := slices.IndexFunc(v.Workers, func(o WorkerShown) bool { return o.Name == r.PathValue("name") })
+			if e := slices.IndexFunc(v.Ended, func(o WorkerEnded) bool { return o.Name == r.PathValue("name") }); i < 0 && e >= 0 {
+				refuse(w, http.StatusNotFound, "ended", v.Ended[e].Why)
+				return
+			}
 			if i < 0 {
 				refuse(w, http.StatusNotFound, "no_such_worker", "there is no such worker (any more)")
 				return
@@ -196,6 +213,17 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			case <-time.After(time.Second):
 			}
 		}
+	})
+	mux.HandleFunc("POST /v1/workers/offers", func(w http.ResponseWriter, r *http.Request) {
+		a := WorkerAsk{Kind: AskOffers}
+		if !read(w, r, &a.Rent) {
+			return
+		}
+		if a.Rent.Hours <= 0 {
+			refuse(w, http.StatusBadRequest, "invalid_request", "hours is needed: how long the machine is for")
+			return
+		}
+		pass(w, r, a)
 	})
 	mux.HandleFunc("POST /v1/workers", func(w http.ResponseWriter, r *http.Request) {
 		a := WorkerAsk{Kind: AskRent}

@@ -3,6 +3,7 @@
 package netd
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestDesk(t *testing.T) {
 	s.mu.Lock()
 	b := s.boxes["box"].Sandbox
 	s.mu.Unlock()
-	b.WorkerView = &WorkerView{Left: "$5.00", MostAtOnce: 1, MostHours: 8, Workers: []WorkerShown{{Name: "worker-1", State: WorkerPreparing}}}
+	b.WorkerView = &WorkerView{Left: "$5.00", MostAtOnce: 1, MostHours: 8, Workers: []WorkerShown{{Name: "worker-1", State: WorkerPreparing}}, Ended: []WorkerEnded{{Name: "worker-3", Why: "it stopped"}}}
 	s.Set(b)
 	refused(503, "try_again", "POST", "/v1/workers", wish) // Iwato does not run
 	s.desk.take()
@@ -38,7 +39,10 @@ func TestDesk(t *testing.T) {
 			for box, asks := range s.desk.take() {
 				for _, a := range asks {
 					d := WorkerDone{Sandbox: box, ID: a.ID, Code: "over_budget", Detail: "no"}
-					if a.Kind == AskRent && a.Rent.Need == (rent.Need{GPUs: 1, GPUMemory: 24}) && a.Rent.Hours == 2 {
+					if a.Kind == AskOffers && a.Rent.NotCountries[0] == "US" {
+						d = WorkerDone{Sandbox: box, ID: a.ID, Offers: []WorkerOffer{{Offer: "k3"}}}
+					}
+					if a.Kind == AskRent && reflect.DeepEqual(a.Rent.Need, rent.Need{GPUs: 1, GPUMemory: 24}) && a.Rent.Hours == 2 {
 						d = WorkerDone{Sandbox: box, ID: a.ID, Worker: &WorkerShown{Name: "worker-2"}}
 					}
 					s.desk.answer(d)
@@ -49,6 +53,10 @@ func TestDesk(t *testing.T) {
 	if got, v := call("POST", "/v1/workers", wish); got != 200 || v["name"] != "worker-2" {
 		t.Error(got, v)
 	}
+	if got, v := call("POST", "/v1/workers/offers", `{"hours":1,"not_countries":["US"]}`); got != 200 || v["offers"].([]any)[0].(map[string]any)["offer"] != "k3" {
+		t.Error(got, v)
+	}
 	refused(409, "over_budget", "POST", "/v1/workers/worker-1/extend", `{"hours":100}`)
 	refused(404, "no_such_worker", "GET", "/v1/workers/worker-9", "")
+	refused(404, "ended", "GET", "/v1/workers/worker-3", "")
 }

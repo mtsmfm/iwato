@@ -48,6 +48,7 @@ type tunnel struct {
 	session *mux.Session  // nil: not connected
 	changed chan struct{} // closed when session is set
 	conns   int
+	speed   *worker.Speed // nil until it was measured, once
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
@@ -72,7 +73,11 @@ func (t *tunnel) keep() {
 			t.mu.Lock()
 			t.session = s
 			close(t.changed)
+			first := t.speed == nil
 			t.mu.Unlock()
+			if first {
+				go t.measure(s)
+			}
 			t.watch(s)
 			s.Close()
 			t.mu.Lock()
@@ -108,6 +113,20 @@ func (t *tunnel) connect() (*mux.Session, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (t *tunnel) measure(s *mux.Session) {
+	sp := worker.Measure(s)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.speed = &sp
+}
+
+// measured is nil until the speed is known, or known not to be.
+func (t *tunnel) measured() *worker.Speed {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.speed
 }
 
 // watch returns when the session no longer answers.

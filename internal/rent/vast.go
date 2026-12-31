@@ -49,6 +49,16 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	if n.Interruptible {
 		q["type"] = "bid"
 	}
+	where := map[string]any{}
+	if len(n.Countries) > 0 {
+		where["in"] = n.Countries
+	}
+	if len(n.NotCountries) > 0 {
+		where["notin"] = n.NotCountries
+	}
+	if len(where) > 0 {
+		q["geolocation"] = where
+	}
 	if n.WantsGPU() {
 		q["cuda_max_good"] = is("gte", json.Number(MinCUDA))
 		q["compute_cap"] = is("gte", 750)                                                   // Turing: PyTorch for CUDA 12.8 has nothing older
@@ -66,6 +76,9 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			GPUs    int     `json:"num_gpus"`
 			GPU     string  `json:"gpu_name"`
 			GPURAM  float64 `json:"gpu_ram"`
+			Where   string  `json:"geolocation"` // "Japan, JP"
+			Up      float64 `json:"inet_up_cost"`
+			Down    float64 `json:"inet_down_cost"`
 		}
 	}
 	if err := v.do(ctx, "POST", "/api/v0/bundles", nil, nil, q, &l); err != nil {
@@ -77,7 +90,10 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			continue
 		}
 		f := Offer{ID: strconv.FormatInt(o.ID, 10), Rate: Dollars(o.Total), CPUs: int(o.CPUs), MemoryGiB: int(o.RAM / 1024), DiskGiB: disk,
-			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible}
+			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible, Traffic: Dollars(max(o.Up, o.Down))}
+		if _, c, _ := strings.Cut(o.Where, ", "); isCountry(c) {
+			f.Country = c
+		}
 		if o.Machine != 0 {
 			f.Host = strconv.FormatInt(o.Machine, 10)
 		}
@@ -85,11 +101,9 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			f.Bid = Dollars(o.MinBid * vastBid)
 			f.Rate = f.Bid + Dollars(o.Storage)
 		}
-		if f.Rate > 0 {
-			out = append(out, f)
-		}
+		out = append(out, f)
 	}
-	return cheapest(out), nil
+	return cheapest(n, out), nil
 }
 
 // Rent has no key against a second machine: an unclear outcome is looked up by

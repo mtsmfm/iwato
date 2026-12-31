@@ -1,6 +1,6 @@
 # 0053. Rented workers within a budget
 
-- Status: Proposed
+- Status: Accepted; hiding the source and the regions from the agent superseded by 0055
 - Date: 2026-12-29
 
 ## Context

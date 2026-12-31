@@ -117,9 +117,11 @@ func provider(t *testing.T, answers map[string]string) (api, *[]call) {
 func TestRunPod(t *testing.T) {
 	a, calls := provider(t, map[string]string{
 		"GET /catalog/gpus": `{"gpus":[
-			{"id":"NVIDIA GeForce RTX 4090","name":"RTX 4090","memory":24,"price":{"secure":0.44,"community":0.31},"availability":"HIGH"},
-			{"id":"NVIDIA RTX A4000","name":"RTX A4000","memory":16,"price":{"secure":0.2,"community":0.1},"availability":"HIGH"},
-			{"id":"NVIDIA L4","name":"L4","memory":24,"price":{"secure":0.1,"community":null},"availability":"NONE"}]}`,
+			{"id":"NVIDIA GeForce RTX 4090","name":"RTX 4090","manufacturer":"NVIDIA","memory":24,"price":{"secure":0.44,"community":0.31},"availability":"HIGH","minVcpuCount":12,"minRam":40,
+				"dataCenters":[{"id":"US-KS-2","availability":"HIGH"},{"id":"EU-RO-1","availability":"LOW"},{"id":"US-TX-3","availability":"HIGH"},{"id":"CA-MTL-1","availability":"NONE"}]},
+			{"id":"NVIDIA RTX A4000","name":"RTX A4000","manufacturer":"NVIDIA","memory":16,"price":{"secure":0.2,"community":0.1},"availability":"HIGH"},
+			{"id":"NVIDIA L4","name":"L4","manufacturer":"NVIDIA","memory":24,"price":{"secure":0.1,"community":null},"availability":"NONE"},
+			{"id":"AMD Instinct","name":"MI350X","manufacturer":"AMD","memory":294,"price":{"secure":0.1,"community":0.1},"availability":"HIGH"}]}`,
 		"GET /catalog/cpus":  `{"cpus":[{"id":"cpu3c","vcpu":{"min":2,"max":32},"ramGbPerVcpu":2,"maxContainerDiskGbPerVcpu":10,"price":{"securePerVcpu":0.04},"availability":"LOW"}]}`,
 		"POST /pods":         `{"id":"p1","status":"PROVISIONING"}`,
 		"GET /pods":          `{"pods":[{"id":"p0","name":"mine","status":"RUNNING"}],"pagination":{"nextCursor":"n","hasNextPage":true}}`,
@@ -128,14 +130,18 @@ func TestRunPod(t *testing.T) {
 	})
 	p := &RunPod{a}
 	offers, err := p.Offers(t.Context(), Need{CPUs: 8, MemoryGiB: 30, DiskGiB: 72, GPUs: 2, GPUMemory: 20})
-	if err != nil || len(offers) != 2 || offers[0].ID != "COMMUNITY/NVIDIA GeForce RTX 4090" || offers[0].Rate != Dollars(0.63) || offers[1].Rate != Dollars(0.89) {
+	if err != nil || len(offers) != 4 || offers[0].ID != "COMMUNITY/NVIDIA GeForce RTX 4090" || offers[0].Rate != Dollars(0.63) || offers[2].Rate != Dollars(0.89) ||
+		offers[0].Country != "US" || len(offers[0].Places) != 2 || offers[1].Country != "RO" || offers[0].CPUs != 12 || offers[0].MemoryGiB != 40 {
 		t.Fatal(offers, err)
 	}
 	id, err := p.Rent(t.Context(), Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Lease: time.Unix(0, 0)})
 	last := (*calls)[len(*calls)-1]
 	if err != nil || id != "p1" || last.key != "iwato-1" || last.body["cloud"] != "COMMUNITY" || last.body["stopAt"] != "1970-01-01T00:00:00Z" ||
-		last.body["gpu"].(map[string]any)["minRamPerGpu"] != 15.0 || last.body["restarts"].(map[string]any)["terminateOnExit"] != true {
+		last.body["gpu"].(map[string]any)["minRamPerGpu"] != 20.0 || len(last.body["dataCenterIds"].([]any)) != 2 || last.body["restarts"].(map[string]any)["terminateOnExit"] != true {
 		t.Error(id, err, last)
+	}
+	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, NotCountries: []string{"US"}, MostHourly: 0.7}); err != nil || len(offers) != 1 || offers[0].Country != "RO" {
+		t.Error(offers, err)
 	}
 	// 16 CPUs give the disk room, not 8.
 	if offers, err = p.Offers(t.Context(), Need{CPUs: 3, MemoryGiB: 8, DiskGiB: 100}); err != nil || len(offers) != 1 || offers[0].CPUs != 16 {
@@ -168,7 +174,7 @@ func TestAddress(t *testing.T) {
 func TestVast(t *testing.T) {
 	a, calls := provider(t, map[string]string{
 		"POST /api/v0/bundles": `{"offers":[
-			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564},
+			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564,"geolocation":"Japan, JP","inet_up_cost":0.004,"inet_down_cost":0.001},
 			{"id":8,"dph_total":0.1,"min_bid":0.05,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 3090","gpu_ram":24576}]}`,
 		"PUT /api/v0/asks/7": `{"success":true,"new_contract":42}`,
 		"GET /api/v1/instances/": `{"instances":[{"id":41,"label":null},{"id":42,"label":"iwato-1","actual_status":"running","intended_status":"running","public_ipaddr":"63.135.50.11","ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"20000"}]}},
@@ -179,6 +185,17 @@ func TestVast(t *testing.T) {
 	offers, err := v.Offers(t.Context(), Need{GPUs: 1, GPUModel: "rtx4090", GPUMemory: 24, Interruptible: true})
 	if err != nil || len(offers) != 1 || offers[0].Rate != Dollars(0.25) || offers[0].Bid != Dollars(0.24) || offers[0].GPUMemory != 24 || offers[0].Host != "70" {
 		t.Fatal(offers, err)
+	}
+	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) {
+		t.Error(offers[0])
+	}
+	// One whose country is not told is in none, and may be in one left out.
+	for _, n := range []Need{{Countries: []string{"US"}}, {NotCountries: []string{"US"}}} {
+		got, err := v.Offers(t.Context(), n)
+		where := (*calls)[len(*calls)-1].body["geolocation"]
+		if err != nil || len(got) != len(n.NotCountries) || where == nil {
+			t.Error(n, got, where, err)
+		}
 	}
 	o := Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Env: map[string]string{"A": "b"}}
 	id, err := v.Rent(t.Context(), o)

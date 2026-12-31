@@ -25,7 +25,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Try at RunPod (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU. Tried at Vast.ai on 2026-12-30
 - [ ] The images in `internal/app/worker_images.go` are pinned by hand: renew them now and then
 - [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
-- The cheapest offer is taken whatever its processor: CPU-only work often lands on an old Xeon
+- Without a chosen offer the cheapest is taken whatever its processor, and the list does not tell the processor: CPU-only work often lands on an old Xeon
 - Limit: RunPod may offer a GPU older than Turing, which the `pytorch` image cannot use; at Vast.ai they are left out
 - Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
 - Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources
@@ -38,7 +38,8 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed
 - Limit: the lease's renewal waits behind two frames of each upload to a worker: dozens of uploads over a line of some 50 KB/s can make it miss its minute, and all are cut
 - Limit: SSH connections whose line went away without a word count toward a worker's 64 for up to 3 minutes
-- [ ] The agent cannot choose a machine by country, distance or speed, nor is it told why one ended while preparing; some hosts take only 50 KB/s from here
+- Limit: at RunPod a country is asked for as preferred data centers; whether a pod is ever put elsewhere is not tried. Its community machines tell no country
+- Limit: a worker is measured once, with one upload of 3 seconds; what others do on its line changes
 - [ ] `List` takes any published TCP port for the worker's, and `sshd` in termd counts `env` requests after keeping them
 - An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
 - Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned

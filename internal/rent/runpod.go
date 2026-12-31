@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,9 +34,10 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			CPUs []struct {
 				ID        string
 				VCPU      struct{ Min, Max int }
-				RAM       float64 `json:"ramGbPerVcpu"`
-				Disk      int     `json:"maxContainerDiskGbPerVcpu"`
-				Available string  `json:"availability"`
+				RAM       float64        `json:"ramGbPerVcpu"`
+				Disk      int            `json:"maxContainerDiskGbPerVcpu"`
+				Available string         `json:"availability"`
+				Centers   []runPodCenter `json:"dataCenters"`
 				Price     struct {
 					Secure float64 `json:"securePerVcpu"`
 				}
@@ -52,11 +54,11 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 				if v < max(c.VCPU.Min, n.CPUs) || float64(v)*c.RAM < float64(n.MemoryGiB) || v*c.Disk < disk {
 					continue
 				}
-				out = append(out, Offer{ID: "cpu/" + c.ID, Rate: Dollars(c.Price.Secure*float64(v) + runPodDisk*float64(disk)), CPUs: v, MemoryGiB: int(float64(v) * c.RAM), DiskGiB: disk})
+				out = append(out, byCountry(c.Centers, Offer{ID: "cpu/" + c.ID, Rate: Dollars(c.Price.Secure*float64(v) + runPodDisk*float64(disk)), CPUs: v, MemoryGiB: int(float64(v) * c.RAM), DiskGiB: disk})...)
 				break
 			}
 		}
-		return cheapest(out), nil
+		return cheapest(n, out), nil
 	}
 	count := max(n.GPUs, 1)
 	available.Set("count", strconv.Itoa(count))
@@ -66,9 +68,13 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 		available.Set("cloud", cloud)
 		var l struct {
 			GPUs []struct {
-				ID, Name  string
+				ID, Name, Manufacturer string
+				// The least of the machines that have it, for all GPUs together.
+				CPUs      int `json:"minVcpuCount"`
+				RAM       int `json:"minRam"`
 				Memory    int
-				Available string `json:"availability"`
+				Available string         `json:"availability"`
+				Centers   []runPodCenter `json:"dataCenters"`
 				Price     struct{ Secure, Community float64 }
 			}
 		}
@@ -80,13 +86,51 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			if cloud == "COMMUNITY" {
 				price = g.Price.Community
 			}
-			if price > 0 && stocked(g.Available) && g.Memory >= n.GPUMemory && isModel(g.Name, n.GPUModel) {
-				out = append(out, Offer{ID: cloud + "/" + g.ID, Rate: Dollars(price*float64(count) + runPodDisk*float64(disk)),
-					CPUs: n.CPUs, MemoryGiB: n.MemoryGiB, DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name})
+			if price > 0 && g.Manufacturer == "NVIDIA" && stocked(g.Available) && g.Memory >= n.GPUMemory && isModel(g.Name, n.GPUModel) {
+				out = append(out, byCountry(g.Centers, Offer{ID: cloud + "/" + g.ID, Rate: Dollars(price*float64(count) + runPodDisk*float64(disk)),
+					CPUs: max(n.CPUs, g.CPUs), MemoryGiB: max(n.MemoryGiB, g.RAM), DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name})...)
 			}
 		}
 	}
-	return cheapest(out), nil
+	return cheapest(n, out), nil
+}
+
+type runPodCenter struct {
+	ID        string
+	Available string `json:"availability"`
+}
+
+// country reads the ids: US-KS-2, CA-MTL-1, but EU-RO-1 and AP-JP-1.
+func (c runPodCenter) country() string {
+	parts := strings.Split(c.ID, "-")
+	if slices.Contains([]string{"EU", "EUR", "AP", "OC", "SEA", "SA", "AF", "ME"}, parts[0]) && len(parts) > 1 {
+		parts = parts[1:]
+	}
+	if isCountry(parts[0]) {
+		return parts[0]
+	}
+	return ""
+}
+
+// byCountry is the offer in each country that has it, or o where none is told.
+func byCountry(centers []runPodCenter, o Offer) (out []Offer) {
+	o.Kind = true
+	for _, c := range centers {
+		if !stocked(c.Available) || c.country() == "" {
+			continue
+		}
+		i := slices.IndexFunc(out, func(o Offer) bool { return o.Country == c.country() })
+		if i < 0 {
+			i = len(out)
+			o.Country = c.country()
+			out = append(out, o)
+		}
+		out[i].Places = append(out[i].Places, c.ID)
+	}
+	if len(out) == 0 {
+		return []Offer{o}
+	}
+	return out
 }
 
 // each is what one of the GPUs' share must be.
@@ -101,6 +145,9 @@ func (p *RunPod) Rent(ctx context.Context, o Order) (string, error) {
 		"ports":    []string{fmt.Sprintf("%d/tcp", o.Port)},
 		"stopAt":   o.Lease.UTC().Format(time.RFC3339),
 		"restarts": map[string]any{"policy": "NEVER", "terminateOnExit": true},
+	}
+	if len(o.Offer.Places) > 0 {
+		q["dataCenterIds"] = o.Offer.Places
 	}
 	if cloud == "cpu" {
 		q["cpu"] = map[string]any{"id": id, "vcpuCount": o.Offer.CPUs}
