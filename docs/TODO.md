@@ -36,7 +36,8 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for
 - Limit: RunPod does not tell a host's kernel; on one before Linux 5.14 the worker ends itself, and the next rental may get the same host
 - Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed
-- Limit: the lease's renewal waits behind two frames of each upload to a worker: dozens of uploads over a line of some 50 KB/s can make it miss its minute, and all are cut
+- Limit: one SSH connection to a worker sends at most 2 MiB per round trip (`x/crypto/ssh`'s window), some 11 MB/s at 180 ms; several at once each have a TCP connection
+- Limit: dozens of uploads to a worker over a line of some 50 KB/s can hold up a lease's renewal for its minute; the connections it was for are cut
 - Limit: SSH connections whose line went away without a word count toward a worker's 64 for up to 3 minutes
 - Limit: at RunPod a country is asked for as preferred data centers; whether a pod is ever put elsewhere is not tried. Its community machines tell no country
 - Limit: a worker is measured once, with one upload of 3 seconds; what others do on its line changes
