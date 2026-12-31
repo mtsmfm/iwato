@@ -107,7 +107,8 @@
         }
         this.submit = bind(element('button', 'button button-primary'), 'workers.budget.submit');
         this.submit.type = 'submit';
-        this.form.append(this.submit);
+        this.drop = bind(button('button button-subtle', '', () => this.save(true)), 'workers.budget.remove');
+        this.form.append(this.submit, this.drop);
         this.form.addEventListener('submit', (event) => { event.preventDefault(); this.save(); });
         this.noSource = bind(element('p', 'panel-meta'), 'workers.budget.noSource');
         // The form's first numbers would look like a budget that is set.
@@ -154,6 +155,7 @@
       show() {
         this.unset.hidden = this.budget || !this.sources;
         this.ask.hidden = this.asked === true;
+        this.drop.hidden = !this.budget;
         this.form.hidden = !this.budget && !(this.asked && this.sources);
       }
 
@@ -170,12 +172,15 @@
         return row;
       }
 
-      save() {
+      // The machines that are rented go on to their end.
+      save(remove = false) {
         return run(this, async () => {
-          const body = Object.fromEntries(Object.entries(this.inputs).map(([key, input]) => [key, Number(input.value)]));
+          const body = Object.fromEntries(Object.entries(this.inputs).map(([key, input]) => [key, remove ? 0 : Number(input.value)]));
           this.submit.focus();
-          this.take(await api(this.path + '/budget', { method: 'POST', body: JSON.stringify(body) }));
-          this.status.textContent = t('workers.budget.saved');
+          const data = await api(this.path + '/budget', { method: 'POST', body: JSON.stringify(body) });
+          this.asked = false;
+          this.take(data);
+          this.status.textContent = t(this.budget ? 'workers.budget.saved' : 'workers.budget.removed');
         });
       }
 

@@ -93,6 +93,9 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.click('#confirm-ok');
     await row.getByText('返却中').waitFor();
     check(await row.getByRole('button').count() === 0, 'a returned worker cannot be returned again');
+    await budget.getByRole('button', { name: '予算を削除' }).click();
+    await budget.getByText('予算は未設定です').waitFor();
+    check(await budget.locator('form').isHidden() && await budget.getByRole('button', { name: '予算を設定' }).isVisible(), 'a removed budget is no longer set');
   } finally {
     await browser.close();
     server.kill();
