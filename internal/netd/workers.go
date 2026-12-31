@@ -27,7 +27,7 @@ const (
 	// The tunnels stay open and renew the lease every workerCheck, whether
 	// used or not: a worker that hears nothing ends itself.
 	workerCheck = 30 * time.Second
-	workerWait  = 20 * time.Second // for an answer
+	workerWait  = 60 * time.Second // for an answer, which has a frame of each upload before it
 	workerRetry = 30 * time.Second // at most, between two tries
 	// workerConns are a worker's connections at once, as many as its daemon takes.
 	workerConns = 64
@@ -51,7 +51,7 @@ type tunnel struct {
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	d := net.Dialer{Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
+	d := net.Dialer{Control: worker.ShortQueue, Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
 	return d.DialContext(ctx, "tcp", to.String())
 }
 

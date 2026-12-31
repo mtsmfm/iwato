@@ -19,7 +19,7 @@ const (
 
 	// quiet is how long the worker keeps a session without a renewal. One held
 	// back on the way is worth nothing later.
-	quiet = 90 * time.Second
+	quiet = 3 * time.Minute
 )
 
 // Daemon opens a stream to the worker's daemon.
