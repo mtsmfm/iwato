@@ -97,6 +97,8 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	return cheapest(n, out), nil
 }
 
+var stocks = []string{"", "low", "medium", "high"}
+
 type runPodCenter struct {
 	ID        string
 	Available string `json:"availability"`
@@ -124,8 +126,11 @@ func byCountry(centers []runPodCenter, o Offer) (out []Offer) {
 		i := slices.IndexFunc(out, func(o Offer) bool { return o.Country == c.country() })
 		if i < 0 {
 			i = len(out)
-			o.Country = c.country()
+			o.Country, o.Known.Stock = c.country(), ""
 			out = append(out, o)
+		}
+		if s := strings.ToLower(c.Available); slices.Index(stocks, s) > slices.Index(stocks, out[i].Known.Stock) {
+			out[i].Known.Stock = s
 		}
 		out[i].Places = append(out[i].Places, c.ID)
 	}

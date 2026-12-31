@@ -77,6 +77,21 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 	return out, nil
 }
 
+// anywhere makes one offer of a kind's in several countries, which the source
+// then chooses from.
+func anywhere(offers []sourcedOffer) (out []sourcedOffer) {
+	for _, o := range offers {
+		i := slices.IndexFunc(out, func(p sourcedOffer) bool { return o.Kind && p.source == o.source && p.ID == o.ID })
+		if i < 0 {
+			out = append(out, o)
+			continue
+		}
+		out[i].Country += " or " + o.Country
+		out[i].Places = slices.Concat(out[i].Places, o.Places)
+	}
+	return out
+}
+
 func shownOffer(o sourcedOffer) netd.WorkerOffer {
 	kind := "machine"
 	if o.Kind {

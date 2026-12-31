@@ -106,10 +106,10 @@ func TestWorkerOffers(t *testing.T) {
 	if _, err := take("box", netd.WorkerWish{Hours: 1, Offer: second}); code(err) != "offer_gone" {
 		t.Error("the host that failed is rented from again:", err)
 	}
-	// One kind in three countries is one try.
+	// One kind in two countries is one try.
 	m.fail = func(int) (bool, error) { return false, &rent.Refused{Status: 400} }
 	m.kinds, m.rents = true, 0
-	if _, err := take("box", netd.WorkerWish{Hours: 1}); code(err) != "nothing_fits" || m.rents != 2 {
+	if _, err := take("box", netd.WorkerWish{Hours: 1}); code(err) != "nothing_fits" || m.rents != 2 || len(m.order.Offer.Places) != 2 {
 		t.Error(err, m.rents)
 	}
 	s := netd.SandboxState{ID: "box"}

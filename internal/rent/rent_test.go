@@ -131,7 +131,7 @@ func TestRunPod(t *testing.T) {
 	p := &RunPod{a}
 	offers, err := p.Offers(t.Context(), Need{CPUs: 8, MemoryGiB: 30, DiskGiB: 72, GPUs: 2, GPUMemory: 20})
 	if err != nil || len(offers) != 4 || offers[0].ID != "COMMUNITY/NVIDIA GeForce RTX 4090" || offers[0].Rate != Dollars(0.63) || offers[2].Rate != Dollars(0.89) ||
-		offers[0].Country != "US" || len(offers[0].Places) != 2 || offers[1].Country != "RO" || offers[0].CPUs != 12 || offers[0].MemoryGiB != 40 {
+		offers[0].Country != "US" || len(offers[0].Places) != 2 || offers[1].Country != "RO" || offers[1].Known.Stock != "low" || offers[0].Known.Stock != "high" || offers[0].CPUs != 12 || offers[0].MemoryGiB != 40 {
 		t.Fatal(offers, err)
 	}
 	id, err := p.Rent(t.Context(), Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Lease: time.Unix(0, 0)})
