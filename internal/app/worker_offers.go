@@ -57,7 +57,7 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 		if !wish.WantsGPU() {
 			o.GPUs, o.GPUModel, o.GPUMemory = 0, "", 0 // nobody looked whether the images can use it
 		}
-		like := o.source + "/" + o.Country + "/" + o.GPUModel
+		like := fmt.Sprintf("%s/%s/%s/%t", o.source, o.Country, o.GPUModel, o.Known.DataCenter)
 		if alike[like]++; alike[like] > mostAlike {
 			rest = append(rest, o)
 		} else {
