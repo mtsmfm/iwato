@@ -18,7 +18,7 @@ type WorkerState struct {
 
 // WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {
-	Guide      string        `json:"guide"` // where the guide is, for an image that does not name it
+	Guide      string        `json:"guide,omitempty"` // for an image that does not name it; only in the answer: an older netd refuses a state with it
 	Left       string        `json:"budget_left"`
 	MostAtOnce int           `json:"most_workers"`
 	MostHours  float64       `json:"most_hours"`
