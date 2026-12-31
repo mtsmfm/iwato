@@ -3,7 +3,6 @@
 package sandboxinit
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -110,8 +109,7 @@ func worker(args []string) error {
 	if err != nil {
 		return err
 	}
-	listen := net.ListenConfig{Control: wk.ShortQueue}
-	ln, err := listen.Listen(context.Background(), "tcp", ":"+strconv.Itoa(int(c.Port)))
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(int(c.Port)))
 	if err != nil {
 		return err
 	}

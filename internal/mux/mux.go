@@ -31,9 +31,13 @@ const (
 	// window is what one stream may have in flight at first, and always with a
 	// peer that does not know frameWiden.
 	window = 256 << 10
-	// wide is that of a stream whose reader keeps up: to a machine far away,
-	// window alone would be 1 or 2 MB a second.
+	// wide is the most it is widened to: window alone would be 1 or 2 MB a second
+	// to a machine far away.
 	wide = 4 << 20
+	// widenWithin is how soon a window's worth has to be read for the next to be
+	// twice that. On a slow line more would only wait on the way, and what other
+	// streams send behind it.
+	widenWithin = time.Second
 	// maxStreams bounds what a client may open at once.
 	maxStreams = 1024
 	// drainWait is how long what was received last has to go out once the pipe
@@ -253,12 +257,14 @@ type Stream struct {
 	buf      []byte // received, not read
 	unacked  int    // read, not given back to the peer's credit
 	takes    int    // what the peer may have in flight
-	credit   int    // what may be sent
-	inFlight int    // the most credit there can be
-	eof      bool   // the peer writes no more
-	gone     bool   // the peer closed, or the session ended
-	finished bool   // CloseWrite
-	closed   bool   // Close
+	read     int    // since
+	since    time.Time
+	credit   int  // what may be sent
+	inFlight int  // the most credit there can be
+	eof      bool // the peer writes no more
+	gone     bool // the peer closed, or the session ended
+	finished bool // CloseWrite
+	closed   bool // Close
 	done     chan struct{}
 	until    time.Time // reads end then, unless zero
 	timer    *time.Timer
@@ -321,7 +327,13 @@ func (st *Stream) Read(p []byte) (int, error) {
 	give, more := 0, 0
 	if st.unacked >= window/2 && !st.eof && !st.gone {
 		give, st.unacked = st.unacked, 0
-		more, st.takes = wide-st.takes, wide
+		if st.read += give; st.read >= st.takes && st.takes < wide {
+			if time.Since(st.since) < widenWithin {
+				more = st.takes
+				st.takes += more
+			}
+			st.read, st.since = 0, time.Now()
+		}
 	}
 	st.mu.Unlock()
 	if more > 0 {
