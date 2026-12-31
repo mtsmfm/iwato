@@ -226,7 +226,7 @@ func shown(r rent.Rental) *netd.WorkerShown {
 	}
 	o := r.Offer
 	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, Image: r.Image, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
-		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, DataCenter: o.Known.DataCenter}
+		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, SecureCloud: o.Known.SecureCloud}
 }
 
 // Run goes on until ctx ends.

@@ -46,7 +46,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	if n.For > 0 {
 		q["duration"] = is("gte", int(n.For.Seconds()))
 	}
-	if n.DataCenter {
+	if n.SecureCloud {
 		q["datacenter"] = is("eq", true)
 	}
 	if n.Interruptible {
@@ -100,7 +100,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 		}
 		f := Offer{ID: strconv.FormatInt(o.ID, 10), Rate: Dollars(o.Total), CPUs: int(o.CPUs), MemoryGiB: int(o.RAM / 1024), DiskGiB: disk,
 			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible, Traffic: Dollars(max(o.Up, o.Down)),
-			Known: Known{DataCenter: o.Hosting == 1, CPUModel: short(o.CPU), Reliability: math.Round(o.Score*1000) / 1000, DownMbps: int(o.MbpsIn), UpMbps: int(o.MbpsOut), Hours: int(o.Seconds / 3600)}}
+			Known: Known{SecureCloud: o.Hosting == 1, CPUModel: short(o.CPU), Reliability: math.Round(o.Score*1000) / 1000, DownMbps: int(o.MbpsIn), UpMbps: int(o.MbpsOut), Hours: int(o.Seconds / 3600)}}
 		if _, c, _ := strings.Cut(o.Where, ", "); isCountry(c) {
 			f.Country = c
 		}

@@ -32,7 +32,7 @@ type Need struct {
 	// country is not known is in none of them, and may be in any of NotCountries.
 	Countries    []string `json:"countries,omitempty"`
 	NotCountries []string `json:"not_countries,omitempty"`
-	DataCenter   bool     `json:"datacenter,omitempty"`      // only where Known.DataCenter is
+	SecureCloud  bool     `json:"secure_cloud,omitempty"`    // only where Known.SecureCloud is
 	MostHourly   float64  `json:"max_hourly_cost,omitempty"` // dollars
 	Source       string   `json:"source,omitempty"`
 	// For is how long the machine must be offered.
@@ -60,7 +60,7 @@ func (n Need) takes(o Offer) bool {
 	switch {
 	case o.Rate <= 0, n.MostHourly > 0 && o.Rate > Dollars(n.MostHourly):
 		return false
-	case n.DataCenter && !o.Known.DataCenter:
+	case n.SecureCloud && !o.Known.SecureCloud:
 		return false
 	case len(n.Countries) > 0 && !slices.Contains(n.Countries, o.Country):
 		return false
@@ -100,8 +100,9 @@ type Offer struct {
 
 // Known is what helps to choose, where the source tells it.
 type Known struct {
-	// DataCenter: the source says it checked the site and who runs it.
-	DataCenter  bool    `json:"datacenter,omitempty"`
+	// SecureCloud: of the vetted providers in certified data centers, which
+	// Vast.ai and RunPod both call that. False also where it is not known.
+	SecureCloud bool    `json:"secure_cloud"`
 	CPUModel    string  `json:"cpu_model,omitempty"`
 	Reliability float64 `json:"reliability,omitempty"` // of 1
 	// The line's speeds as the host states them, often far from the real ones.

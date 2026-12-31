@@ -143,7 +143,7 @@ func TestRunPod(t *testing.T) {
 	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, NotCountries: []string{"US"}, MostHourly: 0.7}); err != nil || len(offers) != 1 || offers[0].Country != "RO" {
 		t.Error(offers, err)
 	}
-	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, DataCenter: true}); err != nil || len(offers) == 0 || slices.ContainsFunc(offers, func(o Offer) bool { return !strings.HasPrefix(o.ID, "SECURE/") }) {
+	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, SecureCloud: true}); err != nil || len(offers) == 0 || slices.ContainsFunc(offers, func(o Offer) bool { return !strings.HasPrefix(o.ID, "SECURE/") }) {
 		t.Error(offers, err)
 	}
 	// What is asked for each GPU is no more than the machine has.
@@ -193,7 +193,7 @@ func TestVast(t *testing.T) {
 	if err != nil || len(offers) != 1 || offers[0].Rate != Dollars(0.25) || offers[0].Bid != Dollars(0.24) || offers[0].GPUMemory != 24 || offers[0].Host != "70" {
 		t.Fatal(offers, err)
 	}
-	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) || offers[0].Known != (Known{DataCenter: true, CPUModel: "Xeon® E5", Reliability: 0.997, DownMbps: 495, Hours: 2}) {
+	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) || offers[0].Known != (Known{SecureCloud: true, CPUModel: "Xeon® E5", Reliability: 0.997, DownMbps: 495, Hours: 2}) {
 		t.Error(offers[0])
 	}
 	// One whose country is not told is in none, and may be in one left out.
@@ -204,7 +204,7 @@ func TestVast(t *testing.T) {
 			t.Error(n, got, where, err)
 		}
 	}
-	if got, err := v.Offers(t.Context(), Need{DataCenter: true}); err != nil || len(got) != 1 || got[0].ID != "7" || (*calls)[len(*calls)-1].body["datacenter"] == nil {
+	if got, err := v.Offers(t.Context(), Need{SecureCloud: true}); err != nil || len(got) != 1 || got[0].ID != "7" || (*calls)[len(*calls)-1].body["datacenter"] == nil {
 		t.Error(got, err)
 	}
 	o := Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Env: map[string]string{"A": "b"}}
