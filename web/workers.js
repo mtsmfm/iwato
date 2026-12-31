@@ -107,13 +107,24 @@
         }
         this.submit = bind(element('button', 'button button-primary'), 'workers.budget.submit');
         this.submit.type = 'submit';
-        this.form.append(this.submit);
+        this.drop = bind(button('button button-subtle', '', () => this.save(true)), 'workers.budget.remove');
+        this.form.append(this.submit, this.drop);
         this.form.addEventListener('submit', (event) => { event.preventDefault(); this.save(); });
         this.noSource = bind(element('p', 'panel-meta'), 'workers.budget.noSource');
+        // The form's first numbers would look like a budget that is set.
+        this.unset = element('div', 'worker-unset');
+        this.ask = bind(button('button button-subtle', '', () => {
+          this.asked = true;
+          this.show();
+          this.inputs.dollars.focus();
+        }), 'workers.budget.set');
+        this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), this.ask);
+        this.trial = bind(element('p', 'worker-trial'), 'workers.budget.trial');
+        this.unset.hidden = this.trial.hidden = this.form.hidden = this.noSource.hidden = true;
         this.left = element('p', 'worker-left');
         this.list = element('div', 'volume-list');
         this.status = statusLine();
-        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.form, this.left, this.list, this.status);
+        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.unset, this.trial, this.form, this.left, this.list, this.status);
       }
 
       // Goes on while the section is shown: a worker takes minutes to be ready.
@@ -133,11 +144,21 @@
         const b = data?.budget;
         this.root.hidden = false;
         this.noSource.hidden = data?.sources === true;
-        this.form.hidden = data?.sources !== true && !b;
+        this.sources = data?.sources === true;
+        this.budget = Boolean(b);
+        this.show();
         // What is being typed stays.
         if (b && !this.form.contains(document.activeElement)) for (const [key, input] of Object.entries(this.inputs)) input.value = String(num(b[key]));
         this.left.textContent = b ? t('workers.budget.left', { left: num(b.left).toFixed(2), spent: num(data.spent).toFixed(2) }) : '';
         this.list.replaceChildren(...(Array.isArray(data?.workers) ? data.workers : []).slice(0, 50).map((w) => this.row(w)));
+      }
+
+      show() {
+        this.unset.hidden = this.budget || !this.sources;
+        this.ask.hidden = this.asked === true;
+        this.drop.hidden = !this.budget;
+        this.form.hidden = !this.budget && !(this.asked && this.sources);
+        this.trial.hidden = this.budget || this.form.hidden;
       }
 
       row(w) {
@@ -153,12 +174,15 @@
         return row;
       }
 
-      save() {
+      // The machines that are rented go on to their end.
+      save(remove = false) {
         return run(this, async () => {
-          const body = Object.fromEntries(Object.entries(this.inputs).map(([key, input]) => [key, Number(input.value)]));
+          const body = Object.fromEntries(Object.entries(this.inputs).map(([key, input]) => [key, remove ? 0 : Number(input.value)]));
           this.submit.focus();
-          this.take(await api(this.path + '/budget', { method: 'POST', body: JSON.stringify(body) }));
-          this.status.textContent = t('workers.budget.saved');
+          const data = await api(this.path + '/budget', { method: 'POST', body: JSON.stringify(body) });
+          this.asked = false;
+          this.take(data);
+          this.status.textContent = t(this.budget ? 'workers.budget.saved' : 'workers.budget.removed');
         });
       }
 
