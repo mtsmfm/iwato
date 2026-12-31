@@ -110,6 +110,12 @@ func TestWorkers(t *testing.T) {
 	// A broken tunnel is opened again.
 	(*last.Load()).Close()
 	time.Sleep(100 * time.Millisecond)
+	s.mu.Lock()
+	n, why := s.boxes["box"].workers["worker-1"].broken()
+	s.mu.Unlock()
+	if n == 0 || why.Why == "" {
+		t.Error("the break is not told")
+	}
 	echo()
 
 	// Each SSH connection beside another has a line of its own, for as long as

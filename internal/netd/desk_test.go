@@ -3,7 +3,9 @@
 package netd
 
 import (
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,11 @@ func TestDesk(t *testing.T) {
 		}
 	}
 	refused(403, "no_budget", "POST", "/v1/workers", wish)
+	guide := httptest.NewRecorder()
+	s.adviceFor("box").ServeHTTP(guide, httptest.NewRequest("GET", workerGuidePath, nil))
+	if guide.Code != 200 || !strings.HasPrefix(guide.Body.String(), "# Workers") {
+		t.Error("no guide without a budget:", guide.Code)
+	}
 	s.mu.Lock()
 	b := s.boxes["box"].Sandbox
 	s.mu.Unlock()

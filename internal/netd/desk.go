@@ -5,6 +5,7 @@ package netd
 import (
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,6 +30,11 @@ const (
 	// deskHeard is how long after Iwato last looked it counts as running.
 	deskHeard = 30 * time.Second
 )
+
+const workerGuidePath = "/v1/workers/guide"
+
+//go:embed workers.md
+var workerGuide []byte
 
 type desk struct {
 	mu    sync.Mutex
@@ -125,6 +131,7 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			return nil
 		}
 		v := *b.WorkerView
+		v.Guide = "http://policy.local" + workerGuidePath
 		v.Workers = slices.Clone(v.Workers)
 		for i := range v.Workers {
 			n := &v.Workers[i]
@@ -133,6 +140,7 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			var sp *worker.Speed
 			if t != nil {
 				sp = t.measured()
+				n.Breaks, n.LastBreak = t.broken()
 			}
 			if sp != nil {
 				n.RoundTrip, n.Upload = int(sp.RoundTrip.Milliseconds()), math.Round(sp.Upload/1e4)/100
@@ -183,6 +191,10 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 		}
 		return err == nil
 	}
+	mux.HandleFunc("GET "+workerGuidePath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = w.Write(workerGuide)
+	})
 	mux.HandleFunc("GET /v1/workers", func(w http.ResponseWriter, r *http.Request) {
 		if v := view(w); v != nil {
 			answer(w, http.StatusOK, v)

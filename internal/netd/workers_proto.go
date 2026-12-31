@@ -18,6 +18,7 @@ type WorkerState struct {
 
 // WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {
+	Guide      string        `json:"guide"` // where the guide is, for an image that does not name it
 	Left       string        `json:"budget_left"`
 	MostAtOnce int           `json:"most_workers"`
 	MostHours  float64       `json:"most_hours"`
@@ -84,6 +85,14 @@ type WorkerShown struct {
 	// Measured once, when it was reached first.
 	RoundTrip int     `json:"round_trip_ms,omitempty"`
 	Upload    float64 `json:"upload_mb_per_s,omitempty"`
+	// Connections that broke since Iwato's network part started.
+	Breaks    int          `json:"breaks,omitempty"`
+	LastBreak *WorkerBreak `json:"last_break,omitempty"`
+}
+
+type WorkerBreak struct {
+	At  time.Time `json:"at"`
+	Why string    `json:"why"`
 }
 
 const (

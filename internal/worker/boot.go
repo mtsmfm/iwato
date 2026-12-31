@@ -19,7 +19,7 @@ import (
 // becomes it. Its arguments: receive, the size, the hash, the port and the greeting. When
 // nothing comes, the machine ends as after a lease.
 const bootScript = `export DEBIAN_FRONTEND=noninteractive;
-timeout 600 sh -c "apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 python3-venv rsync tmux" </dev/null || echo "iwato: some tools are missing";
+timeout 600 sh -c "apt-get update && apt-get install -y --no-install-recommends bc build-essential ca-certificates curl git jq pigz python3 python3-venv rsync tmux zstd" </dev/null || echo "iwato: some tools are missing";
 if perl -e "$0" "$1" "$2" "$3" "$4" && gzip -dc /tmp/iwato-init.gz >/usr/local/bin/iwato-init && chmod 755 /usr/local/bin/iwato-init;
 then rm /tmp/iwato-init.gz; exec /usr/local/bin/iwato-init worker -uid 10001 -gid 10001; fi;
 [ -z "$CONTAINER_API_KEY" ] || curl -sS --retry 9 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/";

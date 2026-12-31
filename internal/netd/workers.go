@@ -4,6 +4,7 @@ package netd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -38,6 +39,8 @@ func (w WorkerState) same(o WorkerState) bool {
 	return w.Name == o.Name && w.Address == o.Address && w.Owner.Key.Equal(o.Owner.Key) && w.Owner.Worker.Equal(o.Owner.Worker)
 }
 
+var errEarly = errors.New("the worker's SSH server ended a connection")
+
 // tunnel keeps the connection to one worker.
 type tunnel struct {
 	WorkerState // Ends under mu
@@ -51,6 +54,8 @@ type tunnel struct {
 	conns   int
 	speed   *worker.Speed // nil until it was measured, once
 	busy    bool          // an SSH connection uses the session
+	breaks  int
+	last    *WorkerBreak
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
@@ -81,6 +86,7 @@ func (t *tunnel) keep() {
 				go t.measure(s)
 			}
 			watch(t.ctx, s, func() error { return t.renew(s) })
+			t.broke(s.Err())
 			s.Close()
 			t.mu.Lock()
 			t.session, t.changed = nil, make(chan struct{})
@@ -134,6 +140,31 @@ func (t *tunnel) measured() *worker.Speed {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.speed
+}
+
+// broke notes why a connection to the worker ended, unless this side closed it.
+func (t *tunnel) broke(err error) {
+	if err == nil || errors.Is(err, mux.ErrClosed) || t.ctx.Err() != nil {
+		return
+	}
+	log.Printf("a connection to the worker %s broke: %q", t.Name, err.Error())
+	why := err.Error()
+	if o := (*net.OpError)(nil); errors.As(err, &o) {
+		why = o.Err.Error() // without the addresses
+	} else if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		why = "closed from the worker's side"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.breaks++
+	t.last = &WorkerBreak{At: time.Now().UTC().Truncate(time.Second), Why: why}
+}
+
+// broken is how often a connection broke, and the last time.
+func (t *tunnel) broken() (int, *WorkerBreak) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.breaks, t.last
 }
 
 // watch returns when the session no longer answers.
@@ -197,6 +228,7 @@ func (t *tunnel) line(ctx context.Context, s *mux.Session) (_ *mux.Session, done
 	}
 	go func() {
 		watch(t.ctx, own, func() error { return worker.Here(own, workerWait) })
+		t.broke(own.Err())
 		own.Close()
 	}()
 	return own, func() { own.Close() }
@@ -232,6 +264,11 @@ func (t *tunnel) ssh(ctx context.Context) (_ *mux.Stream, done func(), err error
 			st, err := worker.Daemon(s)
 			if err != nil {
 				done()
+				select {
+				case <-ctx.Done():
+				case <-time.After(100 * time.Millisecond): // until keep has seen it
+					continue
+				}
 				return nil, nil, fmt.Errorf("the connection to %s was lost: %w", t.Name, err)
 			}
 			stop := context.AfterFunc(ctx, func() { st.Close() })
@@ -306,8 +343,9 @@ func (s *Server) workers() map[string]map[string]bool {
 	return out
 }
 
-// joinWorker copies both ways until both have ended.
-func joinWorker(c *netproto.Stream, st *mux.Stream) {
+// joinWorker copies both ways until both have ended. early is called when the
+// worker is the first to end it, which an SSH server is not.
+func joinWorker(c *netproto.Stream, st *mux.Stream, early func()) {
 	defer c.Close()
 	defer st.Close()
 	sent := make(chan struct{})
@@ -319,7 +357,15 @@ func joinWorker(c *netproto.Stream, st *mux.Stream) {
 		}
 		_ = st.CloseWrite()
 	}()
-	if _, err := io.Copy(c, st); err != nil || c.CloseWrite() != nil {
+	_, err := io.Copy(c, st)
+	if err == nil {
+		select {
+		case <-sent:
+		default:
+			early()
+		}
+	}
+	if err != nil || c.CloseWrite() != nil {
 		c.Close()
 	}
 	<-sent
