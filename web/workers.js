@@ -112,11 +112,13 @@
         this.noSource = bind(element('p', 'panel-meta'), 'workers.budget.noSource');
         // The form's first numbers would look like a budget that is set.
         this.unset = element('div', 'worker-unset');
-        this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), bind(button('button button-subtle', '', () => {
+        this.ask = bind(button('button button-subtle', '', () => {
           this.asked = true;
           this.show();
           this.inputs.dollars.focus();
-        }), 'workers.budget.set'));
+        }), 'workers.budget.set');
+        this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), this.ask);
+        this.unset.hidden = this.form.hidden = this.noSource.hidden = true;
         this.left = element('p', 'worker-left');
         this.list = element('div', 'volume-list');
         this.status = statusLine();
@@ -150,7 +152,8 @@
       }
 
       show() {
-        this.unset.hidden = this.budget || this.asked || !this.sources;
+        this.unset.hidden = this.budget || !this.sources;
+        this.ask.hidden = this.asked === true;
         this.form.hidden = !this.budget && !(this.asked && this.sources);
       }
 
