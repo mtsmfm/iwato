@@ -13,6 +13,7 @@ import (
 const (
 	kindDaemon = 'd'
 	kindLease  = 'l' // with the seconds, big-endian uint32; answered with the byte
+	kindSpeed  = 's' // answered with the byte, and again once all that follows was read
 	kindHere   = 'h' // answered with the byte: keeps the session, not the lease
 
 	// Lease is how long a worker goes on without hearing from its owner.
@@ -67,6 +68,51 @@ func ask(s *mux.Session, q []byte, wait time.Duration) error {
 	return nil
 }
 
+// Speed is what sending to a worker is like.
+type Speed struct {
+	RoundTrip time.Duration
+	Upload    float64 // bytes a second; 0: too slow to tell
+}
+
+const (
+	speedSend = 3 * time.Second
+	speedWait = 20 * time.Second
+	speedMost = 64 << 20
+)
+
+// Measure sends zeros for some seconds, and gives up after speedWait.
+func Measure(s *mux.Session) (sp Speed) {
+	st, err := s.Open()
+	if err != nil {
+		return sp
+	}
+	defer st.Close()
+	defer time.AfterFunc(speedWait, func() { st.Close() }).Stop()
+	start, b := time.Now(), make([]byte, 1)
+	if _, err := st.Write([]byte{kindSpeed}); err != nil {
+		return sp
+	}
+	if _, err := io.ReadFull(st, b); err != nil {
+		return sp
+	}
+	sp.RoundTrip = time.Since(start)
+	start = time.Now()
+	sent, zeros := 0, make([]byte, 32<<10)
+	for sent < speedMost && time.Since(start) < speedSend {
+		n, err := st.Write(zeros)
+		if sent += n; err != nil {
+			return sp
+		}
+	}
+	if st.CloseWrite() != nil {
+		return sp
+	}
+	if _, err := io.ReadFull(st, b); err == nil {
+		sp.Upload = float64(sent) / time.Since(start).Seconds()
+	}
+	return sp
+}
+
 // Leased is the worker's side of the lease.
 type Leased struct {
 	mu    sync.Mutex
@@ -91,6 +137,13 @@ func (l *Leased) Serve(rw io.ReadWriteCloser, daemon func(*mux.Stream)) {
 		switch b[0] {
 		case kindDaemon:
 			daemon(st)
+		case kindSpeed:
+			if _, err := st.Write(b[:1]); err != nil {
+				return
+			}
+			if _, err := io.Copy(io.Discard, st); err == nil {
+				_, _ = st.Write(b[:1])
+			}
 		case kindHere:
 			if heard.Reset(quiet) {
 				_, _ = st.Write(b[:1])

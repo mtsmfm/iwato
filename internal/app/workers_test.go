@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +21,13 @@ type market struct {
 	there  map[string]rent.Machine // by id
 	kept   time.Time
 	rents  int
+	order  rent.Order // the last
 	looked int
 	fail   func(n int) (made bool, err error) // of the nth Rent
 	down   error                              // of List
 	keep   func()                             // before Keep's end
+	kinds  bool                               // offer each in two countries
+	last   string                             // the country of the dearest
 }
 
 func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
@@ -31,11 +35,25 @@ func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error
 	for i, p := range m.prices {
 		out = append(out, rent.Offer{ID: fmt.Sprint(i), Host: fmt.Sprint("h", i), Rate: rent.Dollars(p)})
 	}
+	if m.kinds {
+		for i := range out {
+			out[i].Kind, out[i].Country, out[i].Places = true, "CA", []string{"CA-1"}
+		}
+		more := slices.Clone(out)
+		for i := range more {
+			more[i].Country, more[i].Places = "RO", []string{"RO-1"}
+		}
+		out = append(out, more...)
+	}
+	if m.last != "" {
+		out = append(out, rent.Offer{ID: "last", Country: m.last, Rate: rent.Dollars(9)})
+	}
 	return out, nil
 }
 
 func (m *market) Rent(_ context.Context, o rent.Order) (string, error) {
 	m.rents++
+	m.order = o
 	made, err := true, error(nil)
 	if m.fail != nil {
 		made, err = m.fail(m.rents)

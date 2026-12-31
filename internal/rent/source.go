@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,12 @@ type Need struct {
 	GPUModel  string `json:"gpu_model,omitempty"`      // a part of its name
 	// Interruptible: the machine may be taken away at any time.
 	Interruptible bool `json:"interruptible,omitempty"`
+	// Countries are two capital letters each (ISO 3166-1). A machine whose
+	// country is not known is in none of them, and may be in any of NotCountries.
+	Countries    []string `json:"countries,omitempty"`
+	NotCountries []string `json:"not_countries,omitempty"`
+	MostHourly   float64  `json:"max_hourly_cost,omitempty"` // dollars
+	Source       string   `json:"source,omitempty"`
 	// For is how long the machine must be offered.
 	For time.Duration `json:"-"`
 }
@@ -36,6 +43,29 @@ func (n Need) Sound() bool {
 	in := func(v, most int) bool { return v >= 0 && v <= most }
 	return in(n.CPUs, 1024) && in(n.MemoryGiB, 1<<14) && in(n.DiskGiB, 1<<14) && in(n.GPUs, 64) && in(n.GPUMemory, 1<<10)
 }
+
+// CountriesSound is whether the countries are codes: a name would match nothing.
+func (n Need) CountriesSound() bool {
+	return !slices.ContainsFunc(slices.Concat(n.Countries, n.NotCountries), func(c string) bool { return !isCountry(c) })
+}
+
+// isCountry knows the codes: leaving out "UK" would leave out nothing.
+func isCountry(s string) bool { return slices.Contains(countries, s) }
+
+var countries = strings.Fields("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW")
+
+// takes is what every source's offers are held to alike.
+func (n Need) takes(o Offer) bool {
+	switch {
+	case o.Rate <= 0, n.MostHourly > 0 && o.Rate > Dollars(n.MostHourly):
+		return false
+	case len(n.Countries) > 0 && !slices.Contains(n.Countries, o.Country):
+		return false
+	}
+	return len(n.NotCountries) == 0 || o.Country != "" && !slices.Contains(n.NotCountries, o.Country)
+}
+
+func (n Need) IsZero() bool { return reflect.DeepEqual(n, Need{}) }
 
 // disk has room for the tools a worker starts with.
 func (n Need) disk() int { return max(n.DiskGiB, 20) }
@@ -47,17 +77,33 @@ func (n Need) WantsGPU() bool { return n.GPUs > 0 || n.GPUMemory > 0 || n.GPUMod
 
 // Offer is a machine that can be rented.
 type Offer struct {
-	ID            string `json:"id"`             // the source's
-	Host          string `json:"host,omitempty"` // the machine it is on, where the source tells
-	Rate          Money  `json:"rate"`           // the highest price of an hour, disk included
-	CPUs          int    `json:"cpus"`
-	MemoryGiB     int    `json:"memory_gib"`
-	DiskGiB       int    `json:"disk_gib"`
-	GPUs          int    `json:"gpus,omitempty"`
-	GPUMemory     int    `json:"gpu_memory_gib,omitempty"`
-	GPUModel      string `json:"gpu_model,omitempty"`
-	Interruptible bool   `json:"interruptible,omitempty"`
-	Bid           Money  `json:"bid,omitempty"`
+	ID            string   `json:"id"`             // the source's
+	Host          string   `json:"host,omitempty"` // the machine it is on, where the source tells
+	Country       string   `json:"country,omitempty"`
+	Places        []string `json:"places,omitempty"`  // the source's data centers in that country, for Rent
+	Kind          bool     `json:"kind,omitempty"`    // a kind of machine, not one alone
+	Traffic       Money    `json:"traffic,omitempty"` // the most a GB in or out costs
+	Rate          Money    `json:"rate"`              // the highest price of an hour, disk included
+	CPUs          int      `json:"cpus"`
+	MemoryGiB     int      `json:"memory_gib"`
+	DiskGiB       int      `json:"disk_gib"`
+	GPUs          int      `json:"gpus,omitempty"`
+	GPUMemory     int      `json:"gpu_memory_gib,omitempty"`
+	GPUModel      string   `json:"gpu_model,omitempty"`
+	Interruptible bool     `json:"interruptible,omitempty"`
+	Bid           Money    `json:"bid,omitempty"`
+	Known         Known    `json:"known,omitzero"`
+}
+
+// Known is what helps to choose, where the source tells it.
+type Known struct {
+	CPUModel    string  `json:"cpu_model,omitempty"`
+	Reliability float64 `json:"reliability,omitempty"` // of 1
+	// The line's speeds as the host states them, often far from the real ones.
+	DownMbps int    `json:"advertised_down_mbps,omitempty"`
+	UpMbps   int    `json:"advertised_up_mbps,omitempty"`
+	Hours    int    `json:"hours_offered,omitempty"` // it can be rented for
+	Stock    string `json:"stock,omitempty"`         // low, medium or high
 }
 
 // Order is what Rent asks for.
@@ -182,7 +228,8 @@ func says(b []byte) string {
 	return string(text[:min(len(text), 300)])
 }
 
-func cheapest(offers []Offer) []Offer {
+func cheapest(n Need, offers []Offer) []Offer {
+	offers = slices.DeleteFunc(offers, func(o Offer) bool { return !n.takes(o) })
 	slices.SortStableFunc(offers, func(a, b Offer) int { return cmp.Compare(a.Rate, b.Rate) })
 	return offers
 }

@@ -16,14 +16,40 @@ type WorkerState struct {
 	Ends    time.Time      `json:"ends"` // of the rental
 }
 
-// WorkerView is what the sandbox's agents see of its workers: nothing of the
-// provider.
+// WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {
 	Left       string        `json:"budget_left"`
 	MostAtOnce int           `json:"most_workers"`
 	MostHours  float64       `json:"most_hours"`
 	Images     []WorkerImage `json:"images"`
 	Workers    []WorkerShown `json:"workers"`
+	Ended      []WorkerEnded `json:"ended,omitempty"`
+}
+
+// WorkerEnded is one that ended lately without being returned.
+type WorkerEnded struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+	Why  string    `json:"why"`
+	WorkerOffer
+}
+
+// WorkerOffer is a machine to choose. What a source does not tell is left out.
+type WorkerOffer struct {
+	Offer         string `json:"offer,omitempty"` // to rent it by
+	Source        string `json:"source"`
+	Kind          string `json:"kind"`
+	Country       string `json:"country,omitempty"`
+	HourlyCost    string `json:"hourly_cost"`
+	Traffic       string `json:"traffic_cost_per_gb"`
+	CPUs          int    `json:"cpus,omitempty"`
+	MemoryGiB     int    `json:"memory_gib,omitempty"`
+	DiskGiB       int    `json:"disk_gib,omitempty"`
+	GPUs          int    `json:"gpus,omitempty"`
+	GPUModel      string `json:"gpu_model,omitempty"`
+	GPUMemory     int    `json:"gpu_memory_gib,omitempty"`
+	Interruptible bool   `json:"interruptible,omitempty"`
+	rent.Known
 }
 
 // WorkerImage is what a worker can start with.
@@ -53,9 +79,15 @@ type WorkerShown struct {
 	Interruptible bool      `json:"interruptible,omitempty"`
 	Ends          time.Time `json:"ends"`
 	HourlyCost    string    `json:"hourly_cost"`
+	Source        string    `json:"source"`
+	Country       string    `json:"country,omitempty"`
+	// Measured once, when it was reached first.
+	RoundTrip int     `json:"round_trip_ms,omitempty"`
+	Upload    float64 `json:"upload_mb_per_s,omitempty"`
 }
 
 const (
+	AskOffers = "offers"
 	AskRent   = "rent"
 	AskExtend = "extend"
 	AskReturn = "return"
@@ -64,6 +96,7 @@ const (
 // WorkerWish is what an agent asks to rent.
 type WorkerWish struct {
 	rent.Need
+	Offer  string  `json:"offer,omitempty"` // one that was listed, instead of a need
 	Image  string  `json:"image,omitempty"` // a WorkerImage's name
 	Hours  float64 `json:"hours"`
 	Reason string  `json:"reason"`
@@ -78,9 +111,10 @@ type WorkerAsk struct {
 }
 
 type WorkerDone struct {
-	Sandbox string       `json:"sandbox"`
-	ID      string       `json:"id"`
-	Code    string       `json:"code,omitempty"` // of a refusal
-	Detail  string       `json:"detail,omitempty"`
-	Worker  *WorkerShown `json:"worker,omitempty"`
+	Sandbox string        `json:"sandbox"`
+	ID      string        `json:"id"`
+	Code    string        `json:"code,omitempty"` // of a refusal
+	Detail  string        `json:"detail,omitempty"`
+	Worker  *WorkerShown  `json:"worker,omitempty"`
+	Offers  []WorkerOffer `json:"offers,omitempty"`
 }

@@ -38,7 +38,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	disk := n.disk()
 	is := func(op string, x any) map[string]any { return map[string]any{op: x} }
 	q := map[string]any{
-		"limit": 200, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
+		"limit": 2000, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
 		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk), "inet_up_cost": is("lte", vastTraffic), "inet_down_cost": is("lte", vastTraffic),
 		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024), "os_version": is("gte", vastOS),
@@ -48,6 +48,16 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	}
 	if n.Interruptible {
 		q["type"] = "bid"
+	}
+	where := map[string]any{}
+	if len(n.Countries) > 0 {
+		where["in"] = n.Countries
+	}
+	if len(n.NotCountries) > 0 {
+		where["notin"] = n.NotCountries
+	}
+	if len(where) > 0 {
+		q["geolocation"] = where
 	}
 	if n.WantsGPU() {
 		q["cuda_max_good"] = is("gte", json.Number(MinCUDA))
@@ -66,6 +76,14 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			GPUs    int     `json:"num_gpus"`
 			GPU     string  `json:"gpu_name"`
 			GPURAM  float64 `json:"gpu_ram"`
+			Where   string  `json:"geolocation"` // "Japan, JP"
+			Up      float64 `json:"inet_up_cost"`
+			Down    float64 `json:"inet_down_cost"`
+			CPU     string  `json:"cpu_name"`
+			Score   float64 `json:"reliability2"`
+			MbpsIn  float64 `json:"inet_down"`
+			MbpsOut float64 `json:"inet_up"`
+			Seconds float64 `json:"duration"`
 		}
 	}
 	if err := v.do(ctx, "POST", "/api/v0/bundles", nil, nil, q, &l); err != nil {
@@ -77,7 +95,11 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			continue
 		}
 		f := Offer{ID: strconv.FormatInt(o.ID, 10), Rate: Dollars(o.Total), CPUs: int(o.CPUs), MemoryGiB: int(o.RAM / 1024), DiskGiB: disk,
-			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible}
+			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible, Traffic: Dollars(max(o.Up, o.Down)),
+			Known: Known{CPUModel: short(o.CPU), Reliability: math.Round(o.Score*1000) / 1000, DownMbps: int(o.MbpsIn), UpMbps: int(o.MbpsOut), Hours: int(o.Seconds / 3600)}}
+		if _, c, _ := strings.Cut(o.Where, ", "); isCountry(c) {
+			f.Country = c
+		}
 		if o.Machine != 0 {
 			f.Host = strconv.FormatInt(o.Machine, 10)
 		}
@@ -85,11 +107,9 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			f.Bid = Dollars(o.MinBid * vastBid)
 			f.Rate = f.Bid + Dollars(o.Storage)
 		}
-		if f.Rate > 0 {
-			out = append(out, f)
-		}
+		out = append(out, f)
 	}
-	return cheapest(out), nil
+	return cheapest(n, out), nil
 }
 
 // Rent has no key against a second machine: an unclear outcome is looked up by
@@ -184,4 +204,10 @@ func (v *Vast) End(ctx context.Context, id string) error {
 		return errors.New("the instance was not deleted")
 	}
 	return nil
+}
+
+// short keeps a name a name: the host may have a say in it, and agents read it.
+func short(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	return string(r[:min(len(r), 48)])
 }

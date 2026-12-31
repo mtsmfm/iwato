@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/netip"
 	"os"
@@ -48,6 +49,11 @@ type workers struct {
 
 	// failed are the hosts, by source, whose machine did not become a worker.
 	failed map[string]time.Time // under mu
+
+	// Under mu, by sandbox: what its agents were shown, by the name they rent it
+	// by, and the workers that ended by themselves.
+	offered map[string]map[string]offered
+	ended   map[string][]netd.WorkerEnded
 
 	taken map[string]bool // step's: the requests at the desk that were taken
 	// By sandbox, under mu: the requests being answered, and when the last ones
@@ -94,12 +100,16 @@ const (
 	// a minute that ask a provider, whose limits the returns need too.
 	mostBusy  = 4
 	mostAsked = 6
+	// offerWait is how long an offer that was shown can be rented, endedWait how
+	// long an end is told.
+	offerWait = 10 * time.Minute
+	endedWait = time.Hour
 	// rentTries is how many offers are tried: another may have taken one.
 	rentTries = 3
 )
 
 func newWorkers(dir string, rt workersRuntime, init []byte) *workers {
-	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, busy: map[string]int{}, asked: map[string][]time.Time{}, failed: map[string]time.Time{}, source: func(name, key string) rent.Source {
+	w := &workers{runtime: rt, init: init, send: worker.Send, sent: map[string]bool{}, busy: map[string]int{}, asked: map[string][]time.Time{}, failed: map[string]time.Time{}, offered: map[string]map[string]offered{}, ended: map[string][]netd.WorkerEnded{}, source: func(name, key string) rent.Source {
 		switch name {
 		case "runpod":
 			return rent.NewRunPod(key)
@@ -197,7 +207,7 @@ func (w *workers) tell(s *netd.SandboxState) error {
 	if !ok && len(rentals) == 0 {
 		return nil
 	}
-	s.WorkerView = &netd.WorkerView{Left: max(k.Book.Left(s.ID), 0).String(), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Images: shownImages(), Workers: []netd.WorkerShown{}}
+	s.WorkerView = &netd.WorkerView{Left: max(k.Book.Left(s.ID), 0).String(), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Images: shownImages(), Workers: []netd.WorkerShown{}, Ended: w.endedOf(s.ID)}
 	for _, r := range rentals {
 		s.WorkerView.Workers = append(s.WorkerView.Workers, *shown(r))
 		if r.Address.IsValid() && !r.Ending {
@@ -216,7 +226,7 @@ func shown(r rent.Rental) *netd.WorkerShown {
 	}
 	o := r.Offer
 	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, Image: r.Image, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
-		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String()}
+		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country}
 }
 
 // Run goes on until ctx ends.
@@ -321,9 +331,16 @@ func (w *workers) answer(ctx context.Context, box string, ask netd.WorkerAsk) {
 	defer cancel()
 	d := netd.WorkerDone{Sandbox: box, ID: ask.ID}
 	before := w.kept()
-	r, err := w.do(ctx, box, ask)
+	var r rent.Rental
+	var err error
+	if ask.Kind == netd.AskOffers {
+		d.Offers, err = w.show(ctx, box, ask.Rent)
+	} else {
+		r, err = w.do(ctx, box, ask)
+	}
 	var refused *workerRefusal
 	switch {
+	case err == nil && ask.Kind == netd.AskOffers:
 	case err == nil:
 		d.Worker = shown(r)
 	case errors.As(err, &refused):
@@ -461,6 +478,9 @@ func (w *workers) offers(ctx context.Context, k workersKept, n rent.Need) ([]sou
 	var failed []error
 	var wait sync.WaitGroup
 	for name, key := range k.Keys {
+		if n.Source != "" && n.Source != name {
+			continue
+		}
 		wait.Go(func() {
 			offers, err := w.source(name, key).Offers(ctx, n)
 			mu.Lock()
@@ -483,36 +503,58 @@ func (w *workers) offers(ctx context.Context, k workersKept, n rent.Need) ([]sou
 	for _, err := range failed {
 		log.Printf("workers: %v", err)
 	}
-	return out, nil
+	return slices.DeleteFunc(out, func(o sourcedOffer) bool { return w.failing(o.source, o.Offer) }), nil
+}
+
+// ready refuses what cannot be rented whatever is offered, before a provider is asked.
+func (w *workers) ready(box string, wish *netd.WorkerWish) (workersKept, error) {
+	k, err := w.get()
+	if err != nil {
+		return k, err
+	}
+	if len(k.Keys) == 0 || w.init == nil {
+		return k, &workerRefusal{"no_source", "the owner has not set up a place to rent from in Iwato's settings"}
+	}
+	if !wish.Need.Sound() {
+		return k, &workerRefusal{"nothing_fits", "no machine is like that"}
+	}
+	if !wish.Need.CountriesSound() {
+		return k, &workerRefusal{"invalid_request", "a country is its two capital letters, as in JP"}
+	}
+	if s := wish.Need.Source; s != "" && k.Keys[s] == "" {
+		return k, &workerRefusal{"no_such_source", "source is one of: " + strings.Join(slices.Sorted(maps.Keys(k.Keys)), ", ")}
+	}
+	wish.For = hours(wish.Hours)
+	if err := budgeted(k.Book, box, k.Book.Allows(box, wish.For)); err != nil {
+		return k, err
+	}
+	return k, w.often(box)
 }
 
 func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (rent.Rental, error) {
-	k, err := w.get()
-	if err != nil {
-		return rent.Rental{}, err
-	}
-	if len(k.Keys) == 0 || w.init == nil {
-		return rent.Rental{}, &workerRefusal{"no_source", "the owner has not set up a place to rent from in Iwato's settings"}
+	var chosen *offered
+	if wish.Offer != "" {
+		o, err := w.offer(box, wish)
+		if err != nil {
+			return rent.Rental{}, err
+		}
+		chosen, wish.Need = &o, o.need
 	}
 	image, err := imageFor(wish.Image, wish.Need)
 	if err != nil {
 		return rent.Rental{}, err
 	}
-	if !wish.Need.Sound() {
-		return rent.Rental{}, &workerRefusal{"nothing_fits", "no machine is like that"}
-	}
-	wish.For = hours(wish.Hours)
-	if err := budgeted(k.Book, box, k.Book.Allows(box, wish.For)); err != nil {
-		return rent.Rental{}, err
-	}
-	if err := w.often(box); err != nil {
-		return rent.Rental{}, err
-	}
-	offers, err := w.offers(ctx, k, wish.Need)
+	k, err := w.ready(box, &wish)
 	if err != nil {
 		return rent.Rental{}, err
 	}
-	offers = slices.DeleteFunc(offers, func(o sourcedOffer) bool { return w.failing(o.source, o.Offer) })
+	var offers []sourcedOffer
+	if chosen != nil {
+		offers = []sourcedOffer{chosen.sourcedOffer}
+	} else if offers, err = w.offers(ctx, k, wish.Need); err != nil {
+		return rent.Rental{}, err
+	}
+	offers = anywhere(offers)
 	w.renting.RLock()
 	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
@@ -541,6 +583,9 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 				return r, err
 			}
 			refusal = &workerRefusal{"nothing_fits", "the machines offered could not be rented; try again later, or ask for something else"}
+			if chosen != nil {
+				refusal = &workerRefusal{"offer_gone", "it could not be rented, most often because another has taken it: choose another, or list the offers again"}
+			}
 			continue
 		}
 		if err != nil {
@@ -671,6 +716,9 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 				if r.Machine != "" && !r.Seen && !r.Ending {
 					w.fail(r)
 				}
+				if !r.Ending {
+					w.end(r, now, gone(r, now))
+				}
 				changed = true
 				failed = append(failed, w.change(func(k *workersKept) error { return k.Book.Settle(id, now, r.Machine != "") }))
 				continue
@@ -679,7 +727,20 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			if lost && !r.Ending {
 				w.fail(r)
 			}
-			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
+			over := m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
+			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || over
+			if end && !r.Ending {
+				switch {
+				case m.State == rent.Stopped:
+					w.end(r, now, gone(r, now))
+				case lost:
+					w.end(r, now, fmt.Sprintf("it could not be reached in %d minutes", int(workerReady.Minutes())))
+				case over:
+					w.end(r, now, "the provider asks more for it than it was offered for")
+				default:
+					w.end(r, now, "its rental was over")
+				}
+			}
 			if r.Machine != m.ID || m.Address.IsValid() && r.Address != m.Address || end != r.Ending {
 				changed = true
 				failed = append(failed, w.change(func(k *workersKept) error {
