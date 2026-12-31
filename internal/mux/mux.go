@@ -22,13 +22,18 @@ const (
 	frameEOF    byte = 'e' // the sender writes no more, but still reads
 	frameClose  byte = 'c' // the sender neither writes nor reads
 	frameWindow byte = 'w' // uint32: that many more bytes may be sent
+	frameWiden  byte = 'g' // as frameWindow, and that many more may be in flight
 )
 
 const (
 	headSize = 9
 	maxData  = 32 << 10
-	// window is what one stream may have in flight.
+	// window is what one stream may have in flight at first, and always with a
+	// peer that does not know frameWiden.
 	window = 256 << 10
+	// wide is that of a stream whose reader keeps up: to a machine far away,
+	// window alone would be 1 or 2 MB a second.
+	wide = 4 << 20
 	// maxStreams bounds what a client may open at once.
 	maxStreams = 1024
 	// drainWait is how long what was received last has to go out once the pipe
@@ -113,7 +118,7 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 
 // add registers a stream; s.mu is held.
 func (s *Session) add(id uint32) *Stream {
-	st := &Stream{s: s, id: id, credit: window, done: make(chan struct{})}
+	st := &Stream{s: s, id: id, credit: window, inFlight: window, takes: window, done: make(chan struct{})}
 	st.cond.L = &st.mu
 	s.peers[id] = st
 	return st
@@ -212,13 +217,17 @@ func (s *Session) take(kind byte, id uint32, p []byte) bool {
 	case frameClose:
 		s.forget(id)
 		st.peerClosed()
-	case frameWindow:
+	case frameWindow, frameWiden:
 		if len(p) != 4 {
 			return false
 		}
+		n := int(binary.BigEndian.Uint32(p))
 		st.mu.Lock()
-		st.credit += int(binary.BigEndian.Uint32(p))
-		ok := st.credit <= window
+		if kind == frameWiden {
+			st.inFlight += n
+		}
+		st.credit += n
+		ok := st.credit <= st.inFlight && st.inFlight <= wide
 		st.cond.Broadcast()
 		st.mu.Unlock()
 		return ok
@@ -243,7 +252,9 @@ type Stream struct {
 
 	buf      []byte // received, not read
 	unacked  int    // read, not given back to the peer's credit
+	takes    int    // what the peer may have in flight
 	credit   int    // what may be sent
+	inFlight int    // the most credit there can be
 	eof      bool   // the peer writes no more
 	gone     bool   // the peer closed, or the session ended
 	finished bool   // CloseWrite
@@ -273,7 +284,7 @@ func (st *Stream) receive(p []byte) bool {
 	if st.closed {
 		return true
 	}
-	if st.eof || len(st.buf)+st.unacked+len(p) > window {
+	if st.eof || len(st.buf)+st.unacked+len(p) > st.takes {
 		return false
 	}
 	st.buf = append(st.buf, p...)
@@ -307,11 +318,15 @@ func (st *Stream) Read(p []byte) (int, error) {
 		st.buf = nil
 	}
 	st.unacked += n
-	give := 0
+	give, more := 0, 0
 	if st.unacked >= window/2 && !st.eof && !st.gone {
 		give, st.unacked = st.unacked, 0
+		more, st.takes = wide-st.takes, wide
 	}
 	st.mu.Unlock()
+	if more > 0 {
+		_ = st.s.write(frameWiden, st.id, binary.BigEndian.AppendUint32(nil, uint32(more)))
+	}
 	if give > 0 {
 		_ = st.s.write(frameWindow, st.id, binary.BigEndian.AppendUint32(nil, uint32(give)))
 	}
