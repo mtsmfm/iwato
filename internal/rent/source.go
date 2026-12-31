@@ -32,7 +32,7 @@ type Need struct {
 	// country is not known is in none of them, and may be in any of NotCountries.
 	Countries    []string `json:"countries,omitempty"`
 	NotCountries []string `json:"not_countries,omitempty"`
-	SecureCloud  bool     `json:"secure_cloud,omitempty"`    // only where Known.SecureCloud is
+	Tiers        []string `json:"tiers,omitempty"`           // of Tiers
 	MostHourly   float64  `json:"max_hourly_cost,omitempty"` // dollars
 	Source       string   `json:"source,omitempty"`
 	// For is how long the machine must be offered.
@@ -50,6 +50,21 @@ func (n Need) CountriesSound() bool {
 	return !slices.ContainsFunc(slices.Concat(n.Countries, n.NotCountries), func(c string) bool { return !isCountry(c) })
 }
 
+// The tiers are the sources' own classes (ADR 0057).
+const (
+	RunPodSecure    = "runpod/secure"
+	RunPodCommunity = "runpod/community"
+	VastDataCenter  = "vast/datacenter"
+	VastVerified    = "vast/verified"
+)
+
+var Tiers = []string{RunPodSecure, RunPodCommunity, VastDataCenter, VastVerified}
+
+// TiersSound is whether the tiers are ones there are.
+func (n Need) TiersSound() bool {
+	return !slices.ContainsFunc(n.Tiers, func(t string) bool { return !slices.Contains(Tiers, t) })
+}
+
 // isCountry knows the codes: leaving out "UK" would leave out nothing.
 func isCountry(s string) bool { return slices.Contains(countries, s) }
 
@@ -60,7 +75,7 @@ func (n Need) takes(o Offer) bool {
 	switch {
 	case o.Rate <= 0, n.MostHourly > 0 && o.Rate > Dollars(n.MostHourly):
 		return false
-	case n.SecureCloud && !o.Known.SecureCloud:
+	case len(n.Tiers) > 0 && !slices.Contains(n.Tiers, o.Known.Tier):
 		return false
 	case len(n.Countries) > 0 && !slices.Contains(n.Countries, o.Country):
 		return false
@@ -100,9 +115,7 @@ type Offer struct {
 
 // Known is what helps to choose, where the source tells it.
 type Known struct {
-	// SecureCloud: of the vetted providers in certified data centers, which
-	// Vast.ai and RunPod both call that. False also where it is not known.
-	SecureCloud bool    `json:"secure_cloud"`
+	Tier        string  `json:"tier,omitempty"`
 	CPUModel    string  `json:"cpu_model,omitempty"`
 	Reliability float64 `json:"reliability,omitempty"` // of 1
 	// The line's speeds as the host states them, often far from the real ones.

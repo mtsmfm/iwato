@@ -42,6 +42,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: at RunPod a country is asked for as preferred data centers; whether a pod is ever put elsewhere is not tried. Its community machines tell no country
 - Limit: a worker is measured once, with one upload of 3 seconds; what others do on its line changes
 - [ ] `List` takes any published TCP port for the worker's, and `sshd` in termd counts `env` requests after keeping them
+- [ ] The owner limits a sandbox to some tiers (ADR 0057) or countries
 - An idle worker runs to the end of its rental: ADR 0053's return of idle ones is not there
 - Limit: a machine Vast.ai calls offline is kept, and paid for, until its rental ends or it is returned
 - Limit: a sandbox made from an image of your own needs `/etc/iwato/ssh-workers.conf` in its ssh configuration, which images based on the standard one have

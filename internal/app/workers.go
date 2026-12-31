@@ -226,7 +226,7 @@ func shown(r rent.Rental) *netd.WorkerShown {
 	}
 	o := r.Offer
 	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, Image: r.Image, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
-		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, SecureCloud: o.Known.SecureCloud}
+		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, Tier: o.Known.Tier}
 }
 
 // Run goes on until ctx ends.
@@ -520,6 +520,9 @@ func (w *workers) ready(box string, wish *netd.WorkerWish) (workersKept, error) 
 	}
 	if !wish.Need.CountriesSound() {
 		return k, &workerRefusal{"invalid_request", "a country is its two capital letters, as in JP"}
+	}
+	if !wish.Need.TiersSound() {
+		return k, &workerRefusal{"invalid_request", "tiers are of: " + strings.Join(rent.Tiers, ", ")}
 	}
 	if s := wish.Need.Source; s != "" && k.Keys[s] == "" {
 		return k, &workerRefusal{"no_such_source", "source is one of: " + strings.Join(slices.Sorted(maps.Keys(k.Keys)), ", ")}

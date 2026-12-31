@@ -82,7 +82,7 @@ type WorkerShown struct {
 	HourlyCost    string    `json:"hourly_cost"`
 	Source        string    `json:"source"`
 	Country       string    `json:"country,omitempty"`
-	SecureCloud   bool      `json:"secure_cloud"`
+	Tier          string    `json:"tier,omitempty"`
 	// Measured once, when it was reached first.
 	RoundTrip int     `json:"round_trip_ms,omitempty"`
 	Upload    float64 `json:"upload_mb_per_s,omitempty"`

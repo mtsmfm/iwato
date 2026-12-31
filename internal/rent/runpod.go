@@ -54,7 +54,7 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 				if v < max(c.VCPU.Min, n.CPUs) || float64(v)*c.RAM < float64(n.MemoryGiB) || v*c.Disk < disk {
 					continue
 				}
-				out = append(out, byCountry(c.Centers, Offer{ID: "cpu/" + c.ID, Rate: Dollars(c.Price.Secure*float64(v) + runPodDisk*float64(disk)), CPUs: v, MemoryGiB: int(float64(v) * c.RAM), DiskGiB: disk, Known: Known{SecureCloud: true, CPUModel: c.Name, Stock: strings.ToLower(c.Available)}})...)
+				out = append(out, byCountry(c.Centers, Offer{ID: "cpu/" + c.ID, Rate: Dollars(c.Price.Secure*float64(v) + runPodDisk*float64(disk)), CPUs: v, MemoryGiB: int(float64(v) * c.RAM), DiskGiB: disk, Known: Known{Tier: RunPodSecure, CPUModel: c.Name, Stock: strings.ToLower(c.Available)}})...)
 				break
 			}
 		}
@@ -90,7 +90,7 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			}
 			if price > 0 && g.Manufacturer == "NVIDIA" && stocked(g.Available) && g.Memory >= n.GPUMemory && isModel(g.Name, n.GPUModel) {
 				out = append(out, byCountry(g.Centers, Offer{ID: cloud + "/" + g.ID, Rate: Dollars(price*float64(count) + runPodDisk*float64(disk)),
-					CPUs: max(n.CPUs, g.CPUs/count*count), MemoryGiB: max(n.MemoryGiB, g.RAM/count*count), DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name, Known: Known{SecureCloud: cloud == "SECURE", Stock: strings.ToLower(g.Available)}})...)
+					CPUs: max(n.CPUs, g.CPUs/count*count), MemoryGiB: max(n.MemoryGiB, g.RAM/count*count), DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name, Known: Known{Tier: "runpod/" + strings.ToLower(cloud), Stock: strings.ToLower(g.Available)}})...)
 			}
 		}
 	}
