@@ -30,11 +30,15 @@ func TestWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var last atomic.Pointer[io.ReadWriteCloser]
+	var lines atomic.Int32
 	lease := worker.NewLeased()
 	// The worker's side: a daemon that echoes instead of speaking SSH.
 	go func() {
 		_ = config.Serve(ln, func(rw io.ReadWriteCloser) {
-			last.Store(&rw)
+			if lines.Add(1) == 1 {
+				last.Store(&rw) // the tunnel's
+			}
+			defer lines.Add(-1)
 			lease.Serve(rw, func(st *mux.Stream) {
 				r := bufio.NewReader(st)
 				if kind, _, _ := termd.ReadMessage(r); kind == termd.KindSSH {
@@ -93,6 +97,43 @@ func TestWorkers(t *testing.T) {
 	(*last.Load()).Close()
 	time.Sleep(100 * time.Millisecond)
 	echo()
+
+	// Each SSH connection beside another has a line of its own, for as long as
+	// it lasts, and the tunnel's is used again.
+	open := func() *netproto.Stream {
+		t.Helper()
+		c, err := to("box", "worker-1.iwato.internal", 22)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, 2)
+		_, _ = c.Write([]byte("ok"))
+		if _, err := io.ReadFull(c, b); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	has := func(n int32) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); lines.Load() != n; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d lines, not %d", lines.Load(), n)
+			}
+		}
+	}
+	one := open()
+	has(1)
+	two, three := open(), open()
+	has(3)
+	one.Close()
+	two.Close()
+	has(2)
+	time.Sleep(100 * time.Millisecond)
+	one = open()
+	has(2)
+	one.Close()
+	three.Close()
+	has(1)
 
 	// A policy change leaves its connections; taking the worker away ends them.
 	c, err := to("box", "worker-1.iwato.internal", 22)
