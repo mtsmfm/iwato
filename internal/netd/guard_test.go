@@ -236,6 +236,9 @@ func TestOpenNetwork(t *testing.T) {
 	}
 	<-servers
 	set(open)
+	for end := time.Now().Add(5 * time.Second); s.connections()["box"] > 1 && time.Now().Before(end); { // the refused one leaves after its answer
+		time.Sleep(time.Millisecond)
+	}
 	if s.connections()["box"] != 1 {
 		t.Error("the same policy ended it")
 	}
