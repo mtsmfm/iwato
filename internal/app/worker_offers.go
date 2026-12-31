@@ -54,6 +54,9 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 	maps.DeleteFunc(kept, func(_ string, o offered) bool { return now.Sub(o.at) > offerWait })
 	var first, rest []sourcedOffer
 	for _, o := range all {
+		if !wish.WantsGPU() {
+			o.GPUs, o.GPUModel, o.GPUMemory = 0, "", 0 // nobody looked whether the images can use it
+		}
 		like := o.source + "/" + o.Country + "/" + o.GPUModel
 		if alike[like]++; alike[like] > mostAlike {
 			rest = append(rest, o)
@@ -86,11 +89,13 @@ func shownOffer(o sourcedOffer) netd.WorkerOffer {
 // offer is one that was shown to the sandbox.
 func (w *workers) offer(box string, wish netd.WorkerWish) (offered, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	o, ok := w.offered[box][wish.Offer]
+	w.mu.Unlock()
 	switch {
 	case !ok || time.Since(o.at) > offerWait:
 		return o, &workerRefusal{"no_such_offer", fmt.Sprintf("an offer can be rented for %d minutes: list them again", int(offerWait.Minutes()))}
+	case w.failing(o.source, o.Offer):
+		return o, &workerRefusal{"offer_gone", "its host has just failed: choose another"}
 	case !wish.Need.IsZero():
 		return o, &workerRefusal{"invalid_request", "an offer is rented as it was listed: give only offer, image, hours and reason"}
 	case hours(wish.Hours) > o.need.For:

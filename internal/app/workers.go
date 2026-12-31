@@ -557,7 +557,14 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	w.renting.RLock()
 	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
-	for _, o := range offers[:min(len(offers), rentTries)] {
+	tried := map[string]bool{} // a kind is offered once for each country
+	for _, o := range offers {
+		if tried[o.source+"/"+o.ID] {
+			continue
+		} else if len(tried) == rentTries {
+			break
+		}
+		tried[o.source+"/"+o.ID] = true
 		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
 		var config worker.Config
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {

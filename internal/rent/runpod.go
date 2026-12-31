@@ -62,6 +62,7 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	}
 	count := max(n.GPUs, 1)
 	available.Set("count", strconv.Itoa(count))
+	available.Set("minCudaVersion", MinCUDA)
 	available.Set("minRamPerGpu", strconv.Itoa(each(n.MemoryGiB, count)))
 	available.Set("minVcpuCountPerGpu", strconv.Itoa(each(n.CPUs, count)))
 	for _, cloud := range []string{"COMMUNITY", "SECURE"} { // the stock is told for one at a time
@@ -69,7 +70,8 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 		var l struct {
 			GPUs []struct {
 				ID, Name, Manufacturer string
-				// The least of the machines that have it, for all GPUs together.
+				// The least of the machines that have it, for all GPUs together. Rent
+				// asks for a whole number for each.
 				CPUs      int `json:"minVcpuCount"`
 				RAM       int `json:"minRam"`
 				Memory    int
@@ -88,7 +90,7 @@ func (p *RunPod) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			}
 			if price > 0 && g.Manufacturer == "NVIDIA" && stocked(g.Available) && g.Memory >= n.GPUMemory && isModel(g.Name, n.GPUModel) {
 				out = append(out, byCountry(g.Centers, Offer{ID: cloud + "/" + g.ID, Rate: Dollars(price*float64(count) + runPodDisk*float64(disk)),
-					CPUs: max(n.CPUs, g.CPUs), MemoryGiB: max(n.MemoryGiB, g.RAM), DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name, Known: Known{Stock: strings.ToLower(g.Available)}})...)
+					CPUs: max(n.CPUs, g.CPUs/count*count), MemoryGiB: max(n.MemoryGiB, g.RAM/count*count), DiskGiB: disk, GPUs: count, GPUMemory: g.Memory, GPUModel: g.Name, Known: Known{Stock: strings.ToLower(g.Available)}})...)
 			}
 		}
 	}

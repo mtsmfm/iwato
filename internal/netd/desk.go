@@ -137,10 +137,13 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			if sp != nil {
 				n.RoundTrip, n.Upload = int(sp.RoundTrip.Milliseconds()), math.Round(sp.Upload/1e4)/100
 			}
-			if n.State == WorkerPreparing && sp != nil && t.connected() {
-				n.State = WorkerReady
-			} else if n.State == WorkerReady && (t == nil || !t.connected()) {
+			switch there := t != nil && t.connected(); {
+			case n.State == WorkerReady && !there:
 				n.State = WorkerUnreachable
+			case n.State == WorkerReady && sp == nil:
+				n.State = WorkerPreparing // its speed is measured
+			case n.State == WorkerPreparing && there && sp != nil:
+				n.State = WorkerReady
 			}
 		}
 		return &v

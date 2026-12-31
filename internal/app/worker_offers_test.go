@@ -39,7 +39,7 @@ func TestWorkerOffers(t *testing.T) {
 	}
 	for want, q := range map[string]netd.WorkerWish{
 		"no_such_source":  {Hours: 1, Need: rent.Need{Source: "ec2"}},
-		"invalid_request": {Hours: 1, Need: rent.Need{NotCountries: []string{"Japan"}}},
+		"invalid_request": {Hours: 1, Need: rent.Need{NotCountries: []string{"UK"}}},
 		"too_long":        {Hours: 9},
 	} {
 		if _, err := w.show(t.Context(), "box", q); code(err) != want {
@@ -62,7 +62,7 @@ func TestWorkerOffers(t *testing.T) {
 	if all, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 2}); err != nil || len(all) != mostOffers || all[mostOffers-1].Country != "FR" {
 		t.Error(len(all), err)
 	}
-	m.prices = m.prices[:3]
+	m.prices, m.last = m.prices[:3], ""
 	for _, c := range []struct {
 		box, code string
 		q         netd.WorkerWish
@@ -102,6 +102,15 @@ func TestWorkerOffers(t *testing.T) {
 		if err := w.compare(t.Context(), time.Now().Add(2*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := take("box", netd.WorkerWish{Hours: 1, Offer: second}); code(err) != "offer_gone" {
+		t.Error("the host that failed is rented from again:", err)
+	}
+	// One kind in three countries is one try.
+	m.fail = func(int) (bool, error) { return false, &rent.Refused{Status: 400} }
+	m.kinds, m.rents = true, 0
+	if _, err := take("box", netd.WorkerWish{Hours: 1}); code(err) != "nothing_fits" || m.rents != 2 {
+		t.Error(err, m.rents)
 	}
 	s := netd.SandboxState{ID: "box"}
 	_ = w.tell(&s)

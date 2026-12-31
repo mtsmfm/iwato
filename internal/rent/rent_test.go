@@ -143,6 +143,10 @@ func TestRunPod(t *testing.T) {
 	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, NotCountries: []string{"US"}, MostHourly: 0.7}); err != nil || len(offers) != 1 || offers[0].Country != "RO" {
 		t.Error(offers, err)
 	}
+	// What is asked for each GPU is no more than the machine has.
+	if offers, err = p.Offers(t.Context(), Need{GPUs: 3, GPUModel: "4090"}); err != nil || offers[0].CPUs != 12 || offers[0].MemoryGiB != 39 {
+		t.Error(offers, err)
+	}
 	// 16 CPUs give the disk room, not 8.
 	if offers, err = p.Offers(t.Context(), Need{CPUs: 3, MemoryGiB: 8, DiskGiB: 100}); err != nil || len(offers) != 1 || offers[0].CPUs != 16 {
 		t.Error(offers, err)

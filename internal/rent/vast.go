@@ -38,7 +38,7 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	disk := n.disk()
 	is := func(op string, x any) map[string]any { return map[string]any{op: x} }
 	q := map[string]any{
-		"limit": 200, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
+		"limit": 2000, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
 		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk), "inet_up_cost": is("lte", vastTraffic), "inet_down_cost": is("lte", vastTraffic),
 		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024), "os_version": is("gte", vastOS),

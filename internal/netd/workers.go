@@ -117,6 +117,11 @@ func (t *tunnel) connect() (*mux.Session, error) {
 
 func (t *tunnel) measure(s *mux.Session) {
 	sp := worker.Measure(s)
+	select {
+	case <-s.Done():
+		return // the next connection is measured
+	default:
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.speed = &sp
