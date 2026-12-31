@@ -79,6 +79,11 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			Where   string  `json:"geolocation"` // "Japan, JP"
 			Up      float64 `json:"inet_up_cost"`
 			Down    float64 `json:"inet_down_cost"`
+			CPU     string  `json:"cpu_name"`
+			Score   float64 `json:"reliability2"`
+			MbpsIn  float64 `json:"inet_down"`
+			MbpsOut float64 `json:"inet_up"`
+			Seconds float64 `json:"duration"`
 		}
 	}
 	if err := v.do(ctx, "POST", "/api/v0/bundles", nil, nil, q, &l); err != nil {
@@ -90,7 +95,8 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 			continue
 		}
 		f := Offer{ID: strconv.FormatInt(o.ID, 10), Rate: Dollars(o.Total), CPUs: int(o.CPUs), MemoryGiB: int(o.RAM / 1024), DiskGiB: disk,
-			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible, Traffic: Dollars(max(o.Up, o.Down))}
+			GPUs: o.GPUs, GPUMemory: int(math.Round(o.GPURAM / 1024)), GPUModel: o.GPU, Interruptible: n.Interruptible, Traffic: Dollars(max(o.Up, o.Down)),
+			Known: Known{CPUModel: short(o.CPU), Reliability: math.Round(o.Score*1000) / 1000, DownMbps: int(o.MbpsIn), UpMbps: int(o.MbpsOut), Hours: int(o.Seconds / 3600)}}
 		if _, c, _ := strings.Cut(o.Where, ", "); isCountry(c) {
 			f.Country = c
 		}
@@ -198,4 +204,10 @@ func (v *Vast) End(ctx context.Context, id string) error {
 		return errors.New("the instance was not deleted")
 	}
 	return nil
+}
+
+// short keeps a name a name: the host may have a say in it, and agents read it.
+func short(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	return string(r[:min(len(r), 48)])
 }

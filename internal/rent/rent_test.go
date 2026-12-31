@@ -174,7 +174,7 @@ func TestAddress(t *testing.T) {
 func TestVast(t *testing.T) {
 	a, calls := provider(t, map[string]string{
 		"POST /api/v0/bundles": `{"offers":[
-			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564,"geolocation":"Japan, JP","inet_up_cost":0.004,"inet_down_cost":0.001},
+			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564,"geolocation":"Japan, JP","inet_up_cost":0.004,"cpu_name":"Xeon® E5 ","reliability2":0.99665,"inet_down":495.7,"duration":7300,"inet_down_cost":0.001},
 			{"id":8,"dph_total":0.1,"min_bid":0.05,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 3090","gpu_ram":24576}]}`,
 		"PUT /api/v0/asks/7": `{"success":true,"new_contract":42}`,
 		"GET /api/v1/instances/": `{"instances":[{"id":41,"label":null},{"id":42,"label":"iwato-1","actual_status":"running","intended_status":"running","public_ipaddr":"63.135.50.11","ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"20000"}]}},
@@ -186,7 +186,7 @@ func TestVast(t *testing.T) {
 	if err != nil || len(offers) != 1 || offers[0].Rate != Dollars(0.25) || offers[0].Bid != Dollars(0.24) || offers[0].GPUMemory != 24 || offers[0].Host != "70" {
 		t.Fatal(offers, err)
 	}
-	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) {
+	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) || offers[0].Known != (Known{CPUModel: "Xeon® E5", Reliability: 0.997, DownMbps: 495, Hours: 2}) {
 		t.Error(offers[0])
 	}
 	// One whose country is not told is in none, and may be in one left out.

@@ -49,6 +49,7 @@ type WorkerOffer struct {
 	GPUModel      string `json:"gpu_model,omitempty"`
 	GPUMemory     int    `json:"gpu_memory_gib,omitempty"`
 	Interruptible bool   `json:"interruptible,omitempty"`
+	rent.Known
 }
 
 // WorkerImage is what a worker can start with.

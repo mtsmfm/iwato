@@ -15,9 +15,9 @@ The sources differ: Vast.ai lists single machines, RunPod kinds of machines by d
 
 ## Decision
 
-- **An agent can list offers and rent one of them.** An offer has the same fields for every source: source, one machine or a kind, country, price, the price of traffic, CPUs, memory, disk, GPU, whether it can be interrupted. What a source does not tell is left out, never guessed. What only one source has (advertised line speed, scores) is not shown and not a condition.
+- **An agent can list offers and rent one of them.** An offer has the same fields for every source: source, one machine or a kind, country, price, the price of traffic, CPUs, memory, disk, GPU, whether it can be interrupted. What a source does not tell is left out, never guessed. What only some sources tell (processor, reliability, advertised line speed, how long it is offered, stock) is shown to weigh, but is no condition: it would leave out the other sources.
 - **Only what Iwato listed can be rented**, for 10 minutes, by a name that means nothing outside that sandbox. So the conditions of each source (verified hosts, the kernel, the price of traffic) are not the agent's to drop, and the budget holds as before.
-- The list is the two cheapest of each source, country and GPU, 40 at most.
+- The list has 40 offers at most: first the two cheapest of each source, country and GPU, so that it shows the choice there is, then the cheapest of the rest.
 - Without an offer Iwato still picks the cheapest. Both ways take countries, countries to leave out, the most an hour may cost, and a source. A machine whose country is not known fits neither condition on countries.
 - **The speed is measured, not taken from the source**: once, when a worker is first reached, for 3 seconds. The agent decides what to do about a slow one; Iwato returns none by itself.
 - A worker that ended without being returned is shown for an hour, with the reason as far as Iwato can tell.

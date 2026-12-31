@@ -49,12 +49,20 @@ func TestWorkerOffers(t *testing.T) {
 	if m.looked != 0 {
 		t.Error("a provider was asked for what is refused anyway")
 	}
-	// Two alike at most.
 	list, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 2, Need: rent.Need{DiskGiB: 50}})
-	if err != nil || len(list) != 2 || list[1].HourlyCost != "$0.20" || list[1].Kind != "machine" {
+	if err != nil || len(list) != 3 || list[1].HourlyCost != "$0.20" || list[1].Kind != "machine" {
 		t.Fatal(list, err)
 	}
 	second := list[1].Offer
+	// Many alike do not push out one of another kind.
+	for range 60 {
+		m.prices = append(m.prices, 0.05)
+	}
+	m.last = "FR"
+	if all, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 2}); err != nil || len(all) != mostOffers || all[mostOffers-1].Country != "FR" {
+		t.Error(len(all), err)
+	}
+	m.prices = m.prices[:3]
 	for _, c := range []struct {
 		box, code string
 		q         netd.WorkerWish

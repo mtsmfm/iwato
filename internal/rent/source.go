@@ -91,6 +91,18 @@ type Offer struct {
 	GPUModel      string   `json:"gpu_model,omitempty"`
 	Interruptible bool     `json:"interruptible,omitempty"`
 	Bid           Money    `json:"bid,omitempty"`
+	Known         Known    `json:"known,omitzero"`
+}
+
+// Known is what helps to choose, where the source tells it.
+type Known struct {
+	CPUModel    string  `json:"cpu_model,omitempty"`
+	Reliability float64 `json:"reliability,omitempty"` // of 1
+	// The line's speeds as the host states them, often far from the real ones.
+	DownMbps int    `json:"advertised_down_mbps,omitempty"`
+	UpMbps   int    `json:"advertised_up_mbps,omitempty"`
+	Hours    int    `json:"hours_offered,omitempty"` // it can be rented for
+	Stock    string `json:"stock,omitempty"`         // low, medium or high
 }
 
 // Order is what Rent asks for.

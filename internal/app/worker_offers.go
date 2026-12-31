@@ -25,8 +25,8 @@ type offered struct {
 
 const (
 	mostOffers = 40
-	// mostAlike are those of one source, country and GPU: the cheapest ones alone
-	// could all be of one kind.
+	// mostAlike are those of one source, country and GPU that come before the
+	// rest: the cheapest ones alone could all be of one kind.
 	mostAlike = 2
 )
 
@@ -52,18 +52,24 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 		w.offered[box] = kept
 	}
 	maps.DeleteFunc(kept, func(_ string, o offered) bool { return now.Sub(o.at) > offerWait })
+	var first, rest []sourcedOffer
 	for _, o := range all {
 		like := o.source + "/" + o.Country + "/" + o.GPUModel
 		if alike[like]++; alike[like] > mostAlike {
-			continue
+			rest = append(rest, o)
+		} else {
+			first = append(first, o)
 		}
+	}
+	all = slices.Concat(first, rest)
+	all = all[:min(len(all), mostOffers)]
+	slices.SortStableFunc(all, func(a, b sourcedOffer) int { return cmp.Compare(a.Rate, b.Rate) })
+	for _, o := range all {
 		name := strings.ToLower(rand.Text()[:10])
 		kept[name] = offered{o, wish.Need, now}
 		s := shownOffer(o)
 		s.Offer = name
-		if out = append(out, s); len(out) == mostOffers {
-			break
-		}
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -74,7 +80,7 @@ func shownOffer(o sourcedOffer) netd.WorkerOffer {
 		kind = "type"
 	}
 	return netd.WorkerOffer{Source: o.source, Kind: kind, Country: o.Country, HourlyCost: o.Rate.String(), Traffic: fmt.Sprintf("$%.3f", float64(o.Traffic)/1e6),
-		CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible}
+		CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Known: o.Known}
 }
 
 // offer is one that was shown to the sandbox.

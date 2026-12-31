@@ -25,7 +25,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - [ ] Try at RunPod (needs an account and a spending limit): images by digest, the start command, the published port, the deletion when the lease ends, a GPU. Tried at Vast.ai on 2026-12-30
 - [ ] The images in `internal/app/worker_images.go` are pinned by hand: renew them now and then
 - [ ] The owner's own images; the public downloads level; the owner's Linux machines and VMs
-- Without a chosen offer the cheapest is taken whatever its processor, and the list does not tell the processor: CPU-only work often lands on an old Xeon
+- Without a chosen offer the cheapest is taken whatever its processor: CPU-only work often lands on an old Xeon
 - Limit: RunPod may offer a GPU older than Turing, which the `pytorch` image cannot use; at Vast.ai they are left out
 - Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes
 - Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources

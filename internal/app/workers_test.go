@@ -24,12 +24,16 @@ type market struct {
 	fail   func(n int) (made bool, err error) // of the nth Rent
 	down   error                              // of List
 	keep   func()                             // before Keep's end
+	last   string                             // the country of the dearest
 }
 
 func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
 	m.looked++
 	for i, p := range m.prices {
 		out = append(out, rent.Offer{ID: fmt.Sprint(i), Host: fmt.Sprint("h", i), Rate: rent.Dollars(p)})
+	}
+	if m.last != "" {
+		out = append(out, rent.Offer{ID: "last", Country: m.last, Rate: rent.Dollars(9)})
 	}
 	return out, nil
 }
