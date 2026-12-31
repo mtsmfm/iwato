@@ -125,7 +125,8 @@ func TestReads(t *testing.T) {
 		t.Error(code)
 	}
 	mode("b.example")
-	if _, err := client.Get(url); err == nil {
+	seen.Store(nil)
+	if res, err := client.Get(url); err == nil && res.StatusCode != 403 || seen.Load() != nil { // refused, or the connection is cut first
 		t.Error("no mode, and still read")
 	}
 }
