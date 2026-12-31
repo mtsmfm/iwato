@@ -29,6 +29,7 @@ const (
 	workerCheck = 30 * time.Second
 	workerWait  = 60 * time.Second // for an answer, which has a frame of each upload before it
 	workerRetry = 30 * time.Second // at most, between two tries
+	lineWait    = 10 * time.Second // for a line beside the tunnel, within reachWait
 	// workerConns are a worker's connections at once, as many as its daemon takes.
 	workerConns = 64
 )
@@ -74,7 +75,7 @@ func (t *tunnel) keep() {
 			t.session = s
 			close(t.changed)
 			t.mu.Unlock()
-			t.watch(s)
+			watch(t.ctx, s, func() error { return t.renew(s) })
 			s.Close()
 			t.mu.Lock()
 			t.session, t.changed = nil, make(chan struct{})
@@ -94,7 +95,7 @@ func (t *tunnel) keep() {
 	}
 }
 
-// connect returns once the worker answers over a new connection.
+// connect returns once the worker answers over the tunnel.
 func (t *tunnel) connect() (*mux.Session, error) {
 	c, err := t.dial(t.ctx, t.Address)
 	if err != nil {
@@ -112,17 +113,17 @@ func (t *tunnel) connect() (*mux.Session, error) {
 }
 
 // watch returns when the session no longer answers.
-func (t *tunnel) watch(s *mux.Session) {
+func watch(ctx context.Context, s *mux.Session, check func() error) {
 	tick := time.NewTicker(workerCheck)
 	defer tick.Stop()
 	for {
 		select {
-		case <-t.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-s.Done():
 			return
 		case <-tick.C:
-			if t.renew(s) != nil {
+			if check() != nil {
 				return
 			}
 		}
@@ -154,7 +155,7 @@ func (t *tunnel) take() (done func(), err error) {
 // line is a session for one more SSH connection, until done: the tunnel's when
 // no other uses it, or one of its own. One TCP connection carries only so much
 // to a machine far away, and what is lost on it holds up all.
-func (t *tunnel) line(s *mux.Session) (_ *mux.Session, done func(), err error) {
+func (t *tunnel) line(ctx context.Context, s *mux.Session) (_ *mux.Session, done func()) {
 	t.mu.Lock()
 	first := !t.busy
 	t.busy = true
@@ -164,16 +165,35 @@ func (t *tunnel) line(s *mux.Session) (_ *mux.Session, done func(), err error) {
 			t.mu.Lock()
 			defer t.mu.Unlock()
 			t.busy = false
-		}, nil
+		}
 	}
-	if s, err = t.connect(); err != nil {
-		return nil, nil, err
+	own, err := t.another(ctx)
+	if err != nil {
+		return s, func() {} // the worker's port may take no more
 	}
 	go func() {
-		t.watch(s)
-		s.Close()
+		watch(t.ctx, own, func() error { return worker.Here(own, workerWait) })
+		own.Close()
 	}()
-	return s, func() { s.Close() }, nil
+	return own, func() { own.Close() }
+}
+
+func (t *tunnel) another(ctx context.Context) (*mux.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, lineWait)
+	defer cancel()
+	c, err := t.dial(ctx, t.Address)
+	if err != nil {
+		return nil, err
+	}
+	s, err := t.Owner.Client(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := worker.Here(s, lineWait/2); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // ssh opens an SSH connection, waiting for the tunnel if need be. done is for
@@ -184,10 +204,7 @@ func (t *tunnel) ssh(ctx context.Context) (_ *mux.Stream, done func(), err error
 		s, changed := t.session, t.changed
 		t.mu.Unlock()
 		if s != nil {
-			s, done, err := t.line(s)
-			if err != nil {
-				return nil, nil, fmt.Errorf("another connection to %s: %w", t.Name, err)
-			}
+			s, done := t.line(ctx, s)
 			st, err := worker.Daemon(s)
 			if err != nil {
 				done()

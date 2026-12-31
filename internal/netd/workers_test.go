@@ -31,6 +31,7 @@ func TestWorkers(t *testing.T) {
 	}
 	var last atomic.Pointer[io.ReadWriteCloser]
 	var lines atomic.Int32
+	var full atomic.Bool
 	lease := worker.NewLeased()
 	// The worker's side: a daemon that echoes instead of speaking SSH.
 	go func() {
@@ -55,6 +56,9 @@ func TestWorkers(t *testing.T) {
 	s.dialWorker = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 		if to != public {
 			t.Errorf("connected to %s", to)
+		}
+		if full.Load() {
+			return nil, errors.New("refused")
 		}
 		return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
 	}
@@ -134,6 +138,12 @@ func TestWorkers(t *testing.T) {
 	one.Close()
 	three.Close()
 	has(1)
+	// Without a way to another line, the tunnel's has room.
+	one = open()
+	full.Store(true)
+	open().Close()
+	full.Store(false)
+	one.Close()
 
 	// A policy change leaves its connections; taking the worker away ends them.
 	c, err := to("box", "worker-1.iwato.internal", 22)
