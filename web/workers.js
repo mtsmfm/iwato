@@ -119,11 +119,12 @@
           this.inputs.dollars.focus();
         }), 'workers.budget.set');
         this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), this.ask);
-        this.unset.hidden = this.form.hidden = this.noSource.hidden = true;
+        this.trial = bind(element('p', 'worker-trial'), 'workers.budget.trial');
+        this.unset.hidden = this.trial.hidden = this.form.hidden = this.noSource.hidden = true;
         this.left = element('p', 'worker-left');
         this.list = element('div', 'volume-list');
         this.status = statusLine();
-        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.unset, this.form, this.left, this.list, this.status);
+        this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.unset, this.trial, this.form, this.left, this.list, this.status);
       }
 
       // Goes on while the section is shown: a worker takes minutes to be ready.
@@ -157,6 +158,7 @@
         this.ask.hidden = this.asked === true;
         this.drop.hidden = !this.budget;
         this.form.hidden = !this.budget && !(this.asked && this.sources);
+        this.trial.hidden = this.budget || this.form.hidden;
       }
 
       row(w) {

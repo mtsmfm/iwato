@@ -79,11 +79,13 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await budget.getByRole('button', { name: '予算を設定' }).click();
     await budget.locator('form').waitFor();
     check(await budget.getByText('予算は未設定です').isVisible(), 'the form does not look like a budget that is set');
+    check(await budget.getByText('まだ試験的な機能です').isVisible() && await noSideScroll(budget), 'who sets a budget is told that this is experimental');
+    await shot('trial.png');
     await budget.getByLabel('合計').fill('5');
     await budget.getByLabel('同時に借りる台数').fill('2');
     await budget.getByRole('button', { name: '予算を保存' }).click();
     await budget.getByText('残り $4.49').waitFor();
-    check(await budget.getByText('予算は未設定です').isHidden(), 'a saved budget is set');
+    check(await budget.getByText('予算は未設定です').isHidden() && await budget.getByText('まだ試験的な機能です').isHidden(), 'a saved budget is set');
     const row = budget.locator('.volume-row');
     check(/worker-1/.test(await row.innerText()) && /RTX 4090/.test(await row.innerText()) && /\$0\.34/.test(await row.innerText()), 'the worker, its machine and its price (' + (await row.innerText()).replace(/\n/g, ' ') + ')');
     check(await noSideScroll(budget), 'the budget does not scroll sideways');
