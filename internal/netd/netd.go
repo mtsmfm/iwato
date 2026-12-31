@@ -219,7 +219,7 @@ func (s *Server) serve(c *net.UnixConn) {
 		}
 		switch {
 		case ssh != nil:
-			joinWorker(netproto.NewStream(c), ssh)
+			joinWorker(netproto.NewStream(c), ssh, func() { st.worker.broke(errEarly) })
 		case st.local:
 			s.advise(netproto.NewStream(c), q.Sandbox)
 		default:

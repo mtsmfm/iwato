@@ -3,6 +3,7 @@ package worker
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -49,7 +50,7 @@ func Here(s *mux.Session, wait time.Duration) error { return ask(s, []byte{kindH
 
 func ask(s *mux.Session, q []byte, wait time.Duration) error {
 	// Writing waits too, behind an upload that is stuck.
-	defer time.AfterFunc(wait, func() { s.Close() }).Stop()
+	defer time.AfterFunc(wait, func() { s.CloseWith(fmt.Errorf("the worker did not answer for %s", wait)) }).Stop()
 	st, err := s.Open()
 	if err != nil {
 		return err

@@ -117,6 +117,16 @@ func (s *Session) Close() error {
 	return nil
 }
 
+// CloseWith is Close with the reason for Err.
+func (s *Session) CloseWith(err error) { s.fail(err) }
+
+// Err is why the session has ended: ErrClosed after Close, nil before the end.
+func (s *Session) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
 // Done is closed when the session has ended.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
