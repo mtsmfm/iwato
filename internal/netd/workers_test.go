@@ -141,6 +141,17 @@ func TestWorkers(t *testing.T) {
 			}
 		}
 	}
+	s.mu.Lock()
+	tun := s.boxes["box"].workers["worker-1"]
+	s.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) { // the last echo's end
+		tun.mu.Lock()
+		busy := tun.busy
+		tun.mu.Unlock()
+		if !busy {
+			break
+		}
+	}
 	one := open()
 	has(1)
 	two, three := open(), open()

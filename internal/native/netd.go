@@ -300,7 +300,11 @@ func (r *Runtime) set(ctx context.Context, q netd.Request) (netd.Answer, error) 
 	var left error
 	for _, o := range old {
 		one, cancel := context.WithTimeout(ctx, setWait/4)
-		if _, err := r.askOne(one, o, q); err != nil {
+		_, err := r.askOne(one, o, q)
+		if err != nil {
+			_, err = r.askOne(one, o, withoutViews(q))
+		}
+		if err != nil {
 			log.Printf("the old iwato-netd does not take the new state, and is removed: %v", err)
 			left = errors.Join(left, r.drop(ctx, o))
 		}
@@ -308,6 +312,18 @@ func (r *Runtime) set(ctx context.Context, q netd.Request) (netd.Answer, error) 
 	}
 	a, err := r.askOne(ctx, id, q)
 	return a, errors.Join(err, left)
+}
+
+// withoutViews leaves out what only answers agents: an old netd refuses fields
+// it does not know, and its connections do not depend on these.
+func withoutViews(q netd.Request) netd.Request {
+	set := *q.Set
+	set.Sandboxes = slices.Clone(set.Sandboxes)
+	for i := range set.Sandboxes {
+		set.Sandboxes[i].WorkerView = nil
+	}
+	q.Set = &set
+	return q
 }
 
 func (r *Runtime) askOne(ctx context.Context, id string, q netd.Request) (netd.Answer, error) {

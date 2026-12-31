@@ -45,6 +45,7 @@ type fakeContainer struct {
 	copied   int
 	sets     int
 	refuses  bool
+	older    bool // does not know a field of the views
 	stopping bool
 	stop     chan struct{} // the stopped one's connections have ended
 }
@@ -202,7 +203,7 @@ func (e *engine) admin(id string, q netd.Request) (a netd.Answer, err error) {
 		}
 	}
 	if a.Locked = c.key == ""; q.Set != nil {
-		if c.sets++; c.refuses {
+		if c.sets++; c.refuses || c.older && slices.ContainsFunc(q.Set.Sandboxes, func(s netd.SandboxState) bool { return s.WorkerView != nil }) {
 			a.Error = "a field it does not know"
 		}
 	}
@@ -292,6 +293,11 @@ func TestNetd(t *testing.T) {
 		} else if set(two); old.sets != before+1 {
 			t.Error("the old one did not get the state")
 		}
+		old.older = true
+		if _, err := two.Ask(t.Context(), netd.Request{Set: &netd.State{Sandboxes: []netd.SandboxState{{WorkerView: &netd.WorkerView{}}}}}); err != nil || len(e.running()) != 2 {
+			t.Error("a new field in a view ends the old one's connections:", err)
+		}
+		old.older = false
 
 		// Back to the first version while its netd still stops: not that one.
 		back := testRuntime(t, e, dir, "one")

@@ -143,6 +143,9 @@ func TestRunPod(t *testing.T) {
 	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, NotCountries: []string{"US"}, MostHourly: 0.7}); err != nil || len(offers) != 1 || offers[0].Country != "RO" {
 		t.Error(offers, err)
 	}
+	if offers, err = p.Offers(t.Context(), Need{GPUs: 2, Tiers: []string{RunPodSecure}}); err != nil || len(offers) == 0 || slices.ContainsFunc(offers, func(o Offer) bool { return !strings.HasPrefix(o.ID, "SECURE/") }) {
+		t.Error(offers, err)
+	}
 	// What is asked for each GPU is no more than the machine has.
 	if offers, err = p.Offers(t.Context(), Need{GPUs: 3, GPUModel: "4090"}); err != nil || offers[0].CPUs != 12 || offers[0].MemoryGiB != 39 {
 		t.Error(offers, err)
@@ -178,7 +181,7 @@ func TestAddress(t *testing.T) {
 func TestVast(t *testing.T) {
 	a, calls := provider(t, map[string]string{
 		"POST /api/v0/bundles": `{"offers":[
-			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564,"geolocation":"Japan, JP","inet_up_cost":0.004,"cpu_name":"Xeon® E5 ","reliability2":0.99665,"inet_down":495.7,"duration":7300,"inet_down_cost":0.001},
+			{"id":7,"machine_id":70,"dph_total":0.5,"min_bid":0.2,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 4090","gpu_ram":24564,"geolocation":"Japan, JP","inet_up_cost":0.004,"cpu_name":"Xeon® E5 ","reliability2":0.99665,"inet_down":495.7,"duration":7300,"hosting_type":1,"inet_down_cost":0.001},
 			{"id":8,"dph_total":0.1,"min_bid":0.05,"storage_total_cost":0.01,"cpu_cores_effective":32,"cpu_ram":65536,"num_gpus":1,"gpu_name":"RTX 3090","gpu_ram":24576}]}`,
 		"PUT /api/v0/asks/7": `{"success":true,"new_contract":42}`,
 		"GET /api/v1/instances/": `{"instances":[{"id":41,"label":null},{"id":42,"label":"iwato-1","actual_status":"running","intended_status":"running","public_ipaddr":"63.135.50.11","ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"20000"}]}},
@@ -190,7 +193,7 @@ func TestVast(t *testing.T) {
 	if err != nil || len(offers) != 1 || offers[0].Rate != Dollars(0.25) || offers[0].Bid != Dollars(0.24) || offers[0].GPUMemory != 24 || offers[0].Host != "70" {
 		t.Fatal(offers, err)
 	}
-	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) || offers[0].Known != (Known{CPUModel: "Xeon® E5", Reliability: 0.997, DownMbps: 495, Hours: 2}) {
+	if offers[0].Country != "JP" || offers[0].Traffic != Dollars(0.004) || offers[0].Known != (Known{Tier: VastDataCenter, CPUModel: "Xeon® E5", Reliability: 0.997, DownMbps: 495, Hours: 2}) {
 		t.Error(offers[0])
 	}
 	// One whose country is not told is in none, and may be in one left out.
@@ -200,6 +203,12 @@ func TestVast(t *testing.T) {
 		if err != nil || len(got) != len(n.NotCountries) || where == nil {
 			t.Error(n, got, where, err)
 		}
+	}
+	if got, err := v.Offers(t.Context(), Need{Tiers: []string{VastDataCenter, RunPodSecure}}); err != nil || len(got) != 1 || got[0].ID != "7" || (*calls)[len(*calls)-1].body["datacenter"] == nil {
+		t.Error(got, err)
+	}
+	if got, err := v.Offers(t.Context(), Need{Tiers: []string{VastVerified}}); err != nil || len(got) != 1 || got[0].ID != "8" {
+		t.Error(got, err)
 	}
 	o := Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Env: map[string]string{"A": "b"}}
 	id, err := v.Rent(t.Context(), o)
