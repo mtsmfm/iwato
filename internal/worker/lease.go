@@ -13,12 +13,13 @@ import (
 const (
 	kindDaemon = 'd'
 	kindLease  = 'l' // with the seconds, big-endian uint32; answered with the byte
+	kindHere   = 'h' // answered with the byte: keeps the session, not the lease
 
 	// Lease is how long a worker goes on without hearing from its owner.
 	Lease = 30 * time.Minute
 
-	// quiet is how long the worker keeps a session without a renewal. One held
-	// back on the way is worth nothing later.
+	// quiet is how long the worker keeps a session without a renewal or kindHere.
+	// One held back on the way is worth nothing later.
 	quiet = 3 * time.Minute
 )
 
@@ -38,6 +39,14 @@ func Daemon(s *mux.Session) (*mux.Stream, error) {
 // Renew tells the worker how long it may go on from now, at most Lease; 0 ends
 // it. A session on which the worker does not answer in time is closed.
 func Renew(s *mux.Session, left, wait time.Duration) error {
+	return ask(s, binary.BigEndian.AppendUint32([]byte{kindLease}, uint32(min(max(left, 0), Lease)/time.Second)), wait)
+}
+
+// Here keeps a session beside the one that renews the lease: a renewal held
+// back on it could undo a later one.
+func Here(s *mux.Session, wait time.Duration) error { return ask(s, []byte{kindHere}, wait) }
+
+func ask(s *mux.Session, q []byte, wait time.Duration) error {
 	// Writing waits too, behind an upload that is stuck.
 	defer time.AfterFunc(wait, func() { s.Close() }).Stop()
 	st, err := s.Open()
@@ -45,7 +54,6 @@ func Renew(s *mux.Session, left, wait time.Duration) error {
 		return err
 	}
 	defer st.Close()
-	q := binary.BigEndian.AppendUint32([]byte{kindLease}, uint32(min(max(left, 0), Lease)/time.Second))
 	if _, err := st.Write(q); err != nil {
 		return err
 	}
@@ -53,7 +61,7 @@ func Renew(s *mux.Session, left, wait time.Duration) error {
 	if _, err := io.ReadFull(st, b); err != nil {
 		return err
 	}
-	if b[0] != kindLease {
+	if b[0] != q[0] {
 		return errors.New("the worker does not answer as one")
 	}
 	return nil
@@ -83,6 +91,10 @@ func (l *Leased) Serve(rw io.ReadWriteCloser, daemon func(*mux.Stream)) {
 		switch b[0] {
 		case kindDaemon:
 			daemon(st)
+		case kindHere:
+			if heard.Reset(quiet) {
+				_, _ = st.Write(b[:1])
+			}
 		case kindLease:
 			if _, err := io.ReadFull(st, b[1:]); err != nil || !heard.Reset(quiet) {
 				return
