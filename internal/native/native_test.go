@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"iwato/internal/netd"
 )
@@ -27,6 +30,8 @@ type engine struct {
 	network    bool
 	sealed     string // the key netd's files are sealed with
 	calls      []string
+	dials      int
+	lines      []net.Conn
 	broken     bool   // netd does not answer
 	fail       string // this command fails once
 	down       bool
@@ -146,37 +151,74 @@ func (e *engine) Run(_ context.Context, stdin []byte, args ...string) ([]byte, e
 			return nil, errors.New("no such container")
 		}
 		delete(e.containers, last)
-	case "container exec":
-		c := e.containers[args[len(args)-3]]
-		if c == nil || !c.running || c.copied == 0 || e.broken {
-			return nil, errors.New("not running")
-		}
-		var q netd.Request
-		if err := json.Unmarshal(stdin, &q); err != nil {
-			return nil, err
-		}
-		a := netd.Answer{Stopping: c.stopping}
-		if q.Unlock != nil {
-			if e.sealed != "" && e.sealed != string(q.Unlock) {
-				a.WrongKey, a.Error = true, "another key"
-			} else {
-				c.key, e.sealed = string(q.Unlock), string(q.Unlock)
-			}
-		}
-		if a.Locked = c.key == ""; q.Set != nil {
-			if c.sets++; c.refuses {
-				a.Error = "a field it does not know"
-			}
-		}
-		return json.Marshal(a)
 	default:
 		return nil, fmt.Errorf("unexpected %q", args)
 	}
 	return nil, nil
 }
 
+// dial is a lasting exec of `iwato-netd admin`.
+func (e *engine) dial(id string) (io.ReadWriteCloser, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dials++
+	a, b := net.Pipe()
+	go func() {
+		defer b.Close()
+		in, out := json.NewDecoder(b), json.NewEncoder(b)
+		for {
+			var q netd.Request
+			if in.Decode(&q) != nil {
+				return
+			}
+			a, err := e.admin(id, q)
+			if err != nil || out.Encode(a) != nil {
+				return
+			}
+		}
+	}()
+	e.lines = append(e.lines, a)
+	return a, nil
+}
+
+func (e *engine) admin(id string, q netd.Request) (a netd.Answer, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.containers[id]
+	if c == nil || !c.running || c.copied == 0 || e.broken {
+		return a, errors.New("not running")
+	}
+	if q.Refresh == "slow" {
+		e.mu.Unlock()
+		time.Sleep(time.Minute)
+		e.mu.Lock()
+	}
+	a = netd.Answer{Stopping: c.stopping}
+	if q.Unlock != nil {
+		if e.sealed != "" && e.sealed != string(q.Unlock) {
+			a.WrongKey, a.Error = true, "another key"
+		} else {
+			c.key, e.sealed = string(q.Unlock), string(q.Unlock)
+		}
+	}
+	if a.Locked = c.key == ""; q.Set != nil {
+		if c.sets++; c.refuses {
+			a.Error = "a field it does not know"
+		}
+	}
+	return a, nil
+}
+
+// hangUp ends the lines, which a bubble would wait for.
+func (e *engine) hangUp() {
+	for _, l := range e.lines {
+		l.Close()
+	}
+}
+
 func testRuntime(t *testing.T, e *engine, dir, version string) *Runtime {
 	r := New(Options{Run: e, Prefix: "iwato-test", Owner: "me", Docker: true, Image: "image", Dir: dir, InitBinary: []byte("init"), NetdBinary: []byte(version)})
+	r.dial = e.dial
 	for _, v := range []string{r.channelVolume(), r.stateVolume()} {
 		if err := r.ensureVolume(t.Context(), v); err != nil {
 			t.Fatal(err)
@@ -201,6 +243,7 @@ func (e *engine) running() (cs []*fakeContainer) {
 func TestNetd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, dir := newEngine(), t.TempDir()
+		defer e.hangUp()
 		ensure := func(r *Runtime) *fakeContainer { // the netd in use
 			t.Helper()
 			if err := r.EnsureNetd(t.Context()); err != nil {
@@ -224,8 +267,8 @@ func TestNetd(t *testing.T) {
 		}
 		one := testRuntime(t, e, dir, "one")
 		first := ensure(one)
-		n := len(e.calls)
-		if ensure(one); len(e.calls) != n+1 {
+		n, dials := len(e.calls), e.dials
+		if ensure(one); len(e.calls) != n || e.dials != dials {
 			t.Error("not cheap:", e.calls[n:])
 		}
 		again := testRuntime(t, e, dir, "one") // Iwato started again
@@ -315,6 +358,51 @@ func TestNetd(t *testing.T) {
 		}
 		if err := testRuntime(t, e, lost.Dir, "four").EnsureNetd(t.Context()); err == nil {
 			t.Error("made another key")
+		}
+	})
+}
+
+// TestLines: requests share an exec, but a slow one holds up no other, and a
+// broken one is replaced without a request sent twice.
+func TestLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEngine()
+		defer e.hangUp()
+		r := testRuntime(t, e, t.TempDir(), "one")
+		if err := r.EnsureNetd(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c := e.running()[0]
+		dials := func(want int, q netd.Request) {
+			t.Helper()
+			n := e.dials
+			if _, err := r.Ask(t.Context(), q); err != nil || e.dials != n+want {
+				t.Errorf("%d new execs: %v", e.dials-n, err)
+			}
+		}
+		dials(0, netd.Request{})
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := r.Ask(ctx, netd.Request{Refresh: "slow"}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+		dials(1, netd.Request{}) // what was given up is not used again
+		var both sync.WaitGroup
+		n := e.dials
+		for range 2 {
+			both.Go(func() { _, _ = r.Ask(t.Context(), netd.Request{Refresh: "slow"}) })
+		}
+		if both.Wait(); e.dials != n+1 {
+			t.Error("one waits for the other")
+		}
+		dials(0, netd.Request{})
+
+		e.hangUp()
+		sets := c.sets
+		dials(1, netd.Request{Set: &netd.State{}})
+		if c.sets != sets+1 {
+			t.Errorf("set %d times", c.sets-sets)
 		}
 	})
 }

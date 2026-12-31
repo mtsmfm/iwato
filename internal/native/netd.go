@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -19,7 +18,6 @@ import (
 	"iwato/internal/netd"
 	"iwato/internal/netproto"
 	"iwato/internal/protect"
-	"iwato/internal/sandboxinit"
 )
 
 const (
@@ -321,20 +319,4 @@ func (r *Runtime) askOne(ctx context.Context, id string, q netd.Request) (netd.A
 		err = errors.New(a.Error)
 	}
 	return a, err
-}
-
-// ask is one request over an exec: secrets go by standard input.
-func (r *Runtime) ask(ctx context.Context, id string, q netd.Request) (a netd.Answer, err error) {
-	b, err := json.Marshal(q)
-	if err != nil {
-		return a, err
-	}
-	out, err := r.Run.Run(ctx, b, "container", "exec", "-i", "--user", asUser(sandboxinit.NetdID), id, "/iwato-netd", "admin")
-	if err != nil {
-		return a, err
-	}
-	if err := json.Unmarshal(out, &a); err != nil {
-		return a, fmt.Errorf("iwato-netd's answer: %w", err)
-	}
-	return a, nil
 }
