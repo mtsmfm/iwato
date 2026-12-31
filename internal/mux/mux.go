@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -63,7 +62,6 @@ type Session struct {
 	peers    map[uint32]*Stream
 	err      error
 	done     chan struct{}
-	heard    atomic.Int64 // when the last frame came, Unix ns
 }
 
 // Client returns the side that opens streams.
@@ -118,9 +116,6 @@ func (s *Session) Close() error {
 	s.fail(ErrClosed)
 	return nil
 }
-
-// Quiet is how long nothing has come from the peer.
-func (s *Session) Quiet() time.Duration { return time.Since(time.Unix(0, s.heard.Load())) }
 
 // Done is closed when the session has ended.
 func (s *Session) Done() <-chan struct{} { return s.done }
@@ -185,7 +180,6 @@ func (s *Session) read() {
 			s.fail(err)
 			return
 		}
-		s.heard.Store(time.Now().UnixNano())
 		if !s.take(head[0], id, p) {
 			s.fail(errProtocol)
 			return

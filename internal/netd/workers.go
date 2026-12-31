@@ -27,7 +27,7 @@ const (
 	// The tunnels stay open and renew the lease every workerCheck, whether
 	// used or not: a worker that hears nothing ends itself.
 	workerCheck = 30 * time.Second
-	workerWait  = 20 * time.Second // for an answer
+	workerWait  = 60 * time.Second // for an answer, which has a frame of each upload before it
 	workerRetry = 30 * time.Second // at most, between two tries
 	// workerConns are a worker's connections at once, as many as its daemon takes.
 	workerConns = 64

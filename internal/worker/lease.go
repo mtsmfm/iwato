@@ -19,7 +19,7 @@ const (
 
 	// quiet is how long the worker keeps a session without a renewal. One held
 	// back on the way is worth nothing later.
-	quiet = 90 * time.Second
+	quiet = 3 * time.Minute
 )
 
 // Daemon opens a stream to the worker's daemon.
@@ -36,22 +36,10 @@ func Daemon(s *mux.Session) (*mux.Stream, error) {
 }
 
 // Renew tells the worker how long it may go on from now, at most Lease; 0 ends
-// it. A session on which nothing comes from the worker for wait is closed: behind
-// transfers on a slow line, the answer may take longer.
+// it. A session on which the worker does not answer in time is closed.
 func Renew(s *mux.Session, left, wait time.Duration) error {
 	// Writing waits too, behind an upload that is stuck.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for left := wait; left > 0; left = wait - s.Quiet() {
-			select {
-			case <-done:
-				return
-			case <-time.After(left):
-			}
-		}
-		s.Close()
-	}()
+	defer time.AfterFunc(wait, func() { s.Close() }).Stop()
 	st, err := s.Open()
 	if err != nil {
 		return err
