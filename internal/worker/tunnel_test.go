@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"iwato/internal/mux"
@@ -83,6 +84,40 @@ func TestRenewStuck(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("it waits on")
+	}
+}
+
+// TestRenewBehind: an answer that waits behind a transfer is waited for as long as
+// that goes on.
+func TestRenewBehind(t *testing.T) {
+	for _, moves := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			a, b := net.Pipe()
+			go func() {
+				_ = mux.Serve(b, func(st *mux.Stream) {
+					kind := make([]byte, 1)
+					_, _ = io.ReadFull(st, kind)
+					for i := 0; kind[0] == kindDaemon && moves && i < 60; i++ {
+						time.Sleep(time.Second)
+						_, _ = st.Write(kind)
+					}
+					if kind[0] == kindLease {
+						time.Sleep(50 * time.Second)
+						_, _ = st.Write(kind)
+					}
+				})
+			}()
+			s := mux.Client(a)
+			defer func() { s.Close(); time.Sleep(time.Hour) }()
+			if _, err := Daemon(s); err != nil {
+				t.Fatal(err)
+			}
+			began := time.Now()
+			err := Renew(s, Lease, 20*time.Second)
+			if took := time.Since(began); moves != (err == nil) || !moves && took > 21*time.Second {
+				t.Errorf("moves %v: %v after %s", moves, err, took)
+			}
+		})
 	}
 }
 

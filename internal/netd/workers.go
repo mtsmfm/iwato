@@ -51,7 +51,7 @@ type tunnel struct {
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	d := net.Dialer{Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
+	d := net.Dialer{Control: worker.ShortQueue, Timeout: dialWait, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 8}}
 	return d.DialContext(ctx, "tcp", to.String())
 }
 
