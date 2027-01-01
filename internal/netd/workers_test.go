@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -171,6 +173,33 @@ func TestWorkers(t *testing.T) {
 	open().Close()
 	full.Store(false)
 	one.Close()
+
+	// Once the traffic is used up, its connections end and none is opened, until
+	// there is more.
+	one = open()
+	box.Workers[0].Most = tun.carried.Load() + 1
+	s.Set(box)
+	if s.carried()["box"]["worker-1"] == 0 {
+		t.Error("the traffic is not told")
+	}
+	_, _ = one.Write(make([]byte, 1000))
+	_, _ = one.Write(make([]byte, 1000))
+	_ = one.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := io.Copy(io.Discard, one); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("goes on past its traffic:", n, err)
+	}
+	one.Close()
+	if _, err := to("box", "worker-1.iwato.internal", 22); err == nil || !strings.Contains(err.Error(), "traffic_used_up") {
+		t.Error("opened past its traffic:", err)
+	}
+	box.Workers[0].Most, box.Workers[0].Carried = 1<<40, 1<<30
+	s.Set(box)
+	echo()
+	if got := s.carried()["box"]["worker-1"]; got <= 1<<30 {
+		t.Error("what was carried before is not counted:", got)
+	}
+	box.Workers[0].Most = 0
+	s.Set(box)
 
 	// A policy change leaves its connections; taking the worker away ends them.
 	c, err := to("box", "worker-1.iwato.internal", 22)

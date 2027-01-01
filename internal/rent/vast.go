@@ -30,7 +30,7 @@ const (
 	// vastOS is the oldest Ubuntu of a host: the isolation needs Linux 5.14.
 	vastOS = "22.04"
 	// vastTraffic is the most a GB in or out may cost, in dollars: each host
-	// sets its price, and the budget does not count it.
+	// sets its price, and the budget counts it only for a need that says how much.
 	vastTraffic = 0.005
 )
 
@@ -40,8 +40,11 @@ func (v *Vast) Offers(ctx context.Context, n Need) ([]Offer, error) {
 	q := map[string]any{
 		"limit": 2000, "type": "ondemand", "order": [][]string{{"dph_total", "asc"}}, "allocated_storage": disk,
 		"verified": is("eq", true), "rentable": is("eq", true), "rented": is("eq", false), "reliability": is("gte", vastReliability),
-		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk), "inet_up_cost": is("lte", vastTraffic), "inet_down_cost": is("lte", vastTraffic),
+		"direct_port_count": is("gte", 1), "cpu_arch": is("eq", "amd64"), "disk_space": is("gte", disk),
 		"cpu_cores_effective": is("gte", n.CPUs), "cpu_ram": is("gte", n.MemoryGiB*1024), "os_version": is("gte", vastOS),
+	}
+	if n.TrafficGB == 0 {
+		q["inet_up_cost"], q["inet_down_cost"] = is("lte", vastTraffic), is("lte", vastTraffic)
 	}
 	if n.For > 0 {
 		q["duration"] = is("gte", int(n.For.Seconds()))

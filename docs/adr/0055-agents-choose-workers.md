@@ -1,6 +1,6 @@
 # 0055. Agents choose among the machines Iwato lists
 
-- Status: Accepted
+- Status: Accepted; its limit on the price of traffic superseded by 0058
 - Date: 2026-12-31
 
 ## Context

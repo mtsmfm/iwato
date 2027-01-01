@@ -18,22 +18,27 @@ import (
 // market is a provider with one offer at each price.
 type market struct {
 	prices []float64
-	there  map[string]rent.Machine // by id
-	kept   time.Time
-	rents  int
-	order  rent.Order // the last
-	looked int
-	fail   func(n int) (made bool, err error) // of the nth Rent
-	down   error                              // of List
-	keep   func()                             // before Keep's end
-	kinds  bool                               // offer each in two countries
-	last   string                             // the country of the dearest
+	// traffic are the prices of a GB, where there are any.
+	traffic []float64
+	there   map[string]rent.Machine // by id
+	kept    time.Time
+	rents   int
+	order   rent.Order // the last
+	looked  int
+	fail    func(n int) (made bool, err error) // of the nth Rent
+	down    error                              // of List
+	keep    func()                             // before Keep's end
+	kinds   bool                               // offer each in two countries
+	last    string                             // the country of the dearest
 }
 
 func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error) {
 	m.looked++
 	for i, p := range m.prices {
 		out = append(out, rent.Offer{ID: fmt.Sprint(i), Host: fmt.Sprint("h", i), Rate: rent.Dollars(p)})
+		if i < len(m.traffic) {
+			out[i].Traffic = rent.Dollars(m.traffic[i])
+		}
 	}
 	if m.kinds {
 		for i := range out {

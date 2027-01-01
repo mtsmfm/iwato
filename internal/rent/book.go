@@ -57,6 +57,11 @@ type Rental struct {
 	Since    time.Time `json:"since"`
 	Ends     time.Time `json:"ends"`
 	Reserved Money     `json:"reserved"`
+	// TrafficGB may be carried, 0 when that is not counted; SetupGB is as in
+	// Need. Carried are the bytes iwato-netd counted.
+	TrafficGB float64 `json:"traffic_gb,omitempty"`
+	SetupGB   float64 `json:"setup_gb,omitempty"`
+	Carried   int64   `json:"carried,omitempty"`
 	// Ending: it is to be returned, whatever its end.
 	Ending bool `json:"ending,omitempty"`
 }
@@ -102,6 +107,8 @@ var (
 	ErrOverBudget = errors.New("over the budget")
 	ErrTooMany    = errors.New("as many workers as allowed are rented")
 	ErrTooLong    = errors.New("longer than allowed")
+	// ErrNotCounted: nothing limits the rental's traffic.
+	ErrNotCounted = errors.New("its traffic is not counted")
 	errUnknown    = errors.New("no such rental")
 )
 
@@ -119,6 +126,16 @@ func (b Book) Allows(box string, long time.Duration) error {
 	return nil
 }
 
+// cost of a rental for a time, when as much is carried.
+func (r Rental) cost(long time.Duration, carriedGB float64) Money {
+	c := r.Offer.Rate.For(long)
+	if r.TrafficGB > 0 {
+		// What was carried is known in bytes: a little of it still counts.
+		c += r.Offer.traffic(max(carriedGB, 1e-9), r.SetupGB)
+	}
+	return c
+}
+
 // Reserve adds r for a time, named, or changes nothing.
 func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
 	if err := b.Allows(r.Box, long); err != nil {
@@ -128,8 +145,8 @@ func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
 	if _, there := b.Rentals[r.ID]; there || r.ID == "" {
 		return r, errors.New("a rental needs an id of its own")
 	}
-	r.Ends, r.Reserved = r.Since.Add(long), r.Offer.Rate.For(long+Grace)
-	if r.Reserved <= 0 { // no price, or one past what Money holds
+	r.Ends, r.Reserved = r.Since.Add(long), r.cost(long+Grace, r.TrafficGB)
+	if r.Offer.Rate <= 0 || r.Reserved <= 0 { // no price, or one past what Money holds
 		return r, errors.New("the offer has no price")
 	}
 	if r.Reserved > b.Left(r.Box) {
@@ -145,8 +162,8 @@ func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
 	return r, nil
 }
 
-// Extend moves a rental's end.
-func (b Book) Extend(id string, ends time.Time) error {
+// Extend moves a rental's end, or lets more be carried.
+func (b Book) Extend(id string, ends time.Time, trafficGB float64) error {
 	r, ok := b.Rentals[id]
 	if !ok || r.Ending {
 		return errUnknown
@@ -155,9 +172,15 @@ func (b Book) Extend(id string, ends time.Time) error {
 	if long > b.Budgets[r.Box].Longest {
 		return ErrTooLong
 	}
-	more := r.Offer.Rate.For(long+Grace) - r.Reserved
+	if trafficGB > 0 && r.TrafficGB == 0 {
+		return ErrNotCounted
+	}
+	if trafficGB > 0 {
+		r.TrafficGB += trafficGB
+	}
+	more := r.cost(long+Grace, r.TrafficGB) - r.Reserved
 	if more <= 0 {
-		return errors.New("not later than its end")
+		return errors.New("not more than it has")
 	}
 	if more > b.Left(r.Box) {
 		return ErrOverBudget
@@ -175,7 +198,7 @@ func (b Book) Update(id string, f func(*Rental)) error {
 	}
 	next := r
 	f(&next)
-	next.ID, next.Box, next.Name, next.Since, next.Ends, next.Reserved = r.ID, r.Box, r.Name, r.Since, r.Ends, r.Reserved
+	next.ID, next.Box, next.Name, next.Since, next.Ends, next.Reserved, next.TrafficGB = r.ID, r.Box, r.Name, r.Since, r.Ends, r.Reserved, r.TrafficGB
 	b.Rentals[id] = next
 	return nil
 }
@@ -189,7 +212,7 @@ func (b Book) Settle(id string, gone time.Time, made bool) error {
 		return errUnknown
 	}
 	if made {
-		b.Spent[r.Box] += min(r.Offer.Rate.For(max(gone.Sub(r.Since), time.Minute)), r.Reserved)
+		b.Spent[r.Box] += min(r.cost(max(gone.Sub(r.Since), time.Minute), float64(r.Carried)/1e9), r.Reserved)
 	}
 	delete(b.Rentals, id)
 	return nil

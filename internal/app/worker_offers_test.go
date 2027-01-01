@@ -49,6 +49,9 @@ func TestWorkerOffers(t *testing.T) {
 	if _, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 1, Need: rent.Need{Tiers: []string{"secure"}}}); code(err) != "invalid_request" {
 		t.Error("an unknown tier:", err)
 	}
+	if _, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 1, Need: rent.Need{MostTraffic: 0.1}}); code(err) != "invalid_request" {
+		t.Error("a price of traffic that nothing counts:", err)
+	}
 	if m.looked != 0 {
 		t.Error("a provider was asked for what is refused anyway")
 	}
