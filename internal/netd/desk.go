@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"iwato/internal/rent"
 	"iwato/internal/worker"
 )
 
@@ -141,6 +142,9 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 			if t != nil {
 				sp = t.measured()
 				n.Breaks, n.LastBreak = t.broken()
+				if n.TrafficGB > 0 {
+					n.CarriedGB = math.Ceil(float64(t.carried.Load())/1e7) / 100
+				}
 			}
 			if sp != nil {
 				n.RoundTrip, n.Upload = int(sp.RoundTrip.Milliseconds()), math.Round(sp.Upload/1e4)/100
@@ -254,16 +258,17 @@ func (s *Server) workerRoutes(mux *http.ServeMux, box string, answer func(http.R
 	})
 	mux.HandleFunc("POST /v1/workers/{name}/extend", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Hours float64 `json:"hours"`
+			Hours   float64 `json:"hours"`
+			Traffic float64 `json:"traffic_gb"`
 		}
 		if !read(w, r, &q) {
 			return
 		}
-		if q.Hours <= 0 {
-			refuse(w, http.StatusBadRequest, "invalid_request", "hours is how much longer")
+		if q.Hours < 0 || q.Traffic < 0 || q.Hours+q.Traffic == 0 {
+			refuse(w, http.StatusBadRequest, "invalid_request", "hours is how much longer, traffic_gb how much more to copy")
 			return
 		}
-		pass(w, r, WorkerAsk{Kind: AskExtend, Name: r.PathValue("name"), Rent: WorkerWish{Hours: q.Hours}})
+		pass(w, r, WorkerAsk{Kind: AskExtend, Name: r.PathValue("name"), Rent: WorkerWish{Hours: q.Hours, Need: rent.Need{TrafficGB: q.Traffic}}})
 	})
 	mux.HandleFunc("DELETE /v1/workers/{name}", func(w http.ResponseWriter, r *http.Request) {
 		pass(w, r, WorkerAsk{Kind: AskReturn, Name: r.PathValue("name")})

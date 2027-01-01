@@ -192,6 +192,10 @@ func (a *admin) answer(err error) Answer {
 		return r
 	}
 	r := Answer{Dropped: a.dropped, Connections: a.server.connections(), Workers: a.server.workers(), Grants: a.grants.status(), KeepsGrants: a.grants.isOwner(), Stopping: a.stop != nil && a.stop.Err() != nil}
+	carried, failed := a.server.carried()
+	if r.Carried = carried; failed != nil {
+		r.CarriedError = failed.Error()
+	}
 	r.Waiting = map[string]int{}
 	for id := range a.ids {
 		ps, _, _ := a.server.advisor.proposals(id)

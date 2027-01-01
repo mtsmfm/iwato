@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"iwato/internal/mux"
@@ -31,6 +32,7 @@ const (
 	workerWait  = 60 * time.Second // for an answer, which has a frame of each upload before it
 	workerRetry = 30 * time.Second // at most, between two tries
 	lineWait    = 10 * time.Second // for a line beside the tunnel, within reachWait
+	mostTries   = 2                // to measure the speed
 	// workerConns are a worker's connections at once, as many as its daemon takes.
 	workerConns = 64
 )
@@ -38,6 +40,8 @@ const (
 func (w WorkerState) same(o WorkerState) bool {
 	return w.Name == o.Name && w.Address == o.Address && w.Owner.Key.Equal(o.Owner.Key) && w.Owner.Worker.Equal(o.Owner.Worker)
 }
+
+var errCarried = errors.New("the traffic it was rented with is used up")
 
 var errEarly = errors.New("the worker's SSH server ended a connection")
 
@@ -54,8 +58,12 @@ type tunnel struct {
 	conns   int
 	speed   *worker.Speed // nil until it was measured, once
 	busy    bool          // an SSH connection uses the session
+	tries   int           // to measure it
 	breaks  int
 	last    *WorkerBreak
+
+	carried, most atomic.Int64 // bytes; most 0: any
+	settled       int64        // the ledger's: of carried, what is written down
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
@@ -63,11 +71,94 @@ func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	return d.DialContext(ctx, "tcp", to.String())
 }
 
-func newTunnel(w WorkerState, dial func(context.Context, netip.AddrPort) (net.Conn, error)) *tunnel {
-	t := &tunnel{WorkerState: w, dial: dial, changed: make(chan struct{})}
+func newTunnel(w WorkerState, dial func(context.Context, netip.AddrPort) (net.Conn, error), l *ledger) *tunnel {
+	t := &tunnel{WorkerState: w, changed: make(chan struct{})}
+	t.dial = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		if t.over() {
+			return nil, errCarried
+		}
+		c, err := dial(ctx, to)
+		if err != nil {
+			return nil, err
+		}
+		return counted{c, t}, nil
+	}
 	t.ctx, t.end = context.WithCancel(context.Background())
+	t.count(w, l)
+	if w.Most > 0 {
+		go t.settling(l)
+	}
 	go t.keep()
 	return t
+}
+
+// counted counts what a connection carries, and ends it far past the limit.
+type counted struct {
+	net.Conn
+	t *tunnel
+}
+
+func (c counted) Read(p []byte) (int, error) {
+	if c.t.over() {
+		return 0, errCarried
+	}
+	n, err := c.Conn.Read(p)
+	c.t.carried.Add(int64(n))
+	return n, err
+}
+
+func (c counted) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.t.carried.Add(int64(n))
+	return n, err
+}
+
+// count takes the limit and what was carried before: the ledger's, or Iwato's
+// where that was lost.
+func (t *tunnel) count(w WorkerState, l *ledger) {
+	if t.most.Store(w.Most); w.Most == 0 {
+		return
+	}
+	_, err := l.settle(t)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if more := w.Carried - t.carried.Load(); more > 0 {
+		t.carried.Add(more)
+		if err != nil { // the ledger may have it
+			t.settled += more
+		}
+	}
+	if err != nil {
+		log.Printf("the workers' traffic: %v", err)
+	}
+}
+
+func (t *tunnel) full() bool {
+	most := t.most.Load()
+	return most > 0 && t.carried.Load() >= most
+}
+
+// overMost is how far past its limit a worker gets only when it sends what
+// nobody asked for.
+const overMost = 200e6
+
+func (t *tunnel) over() bool {
+	most := t.most.Load()
+	return most > 0 && t.carried.Load() >= most+overMost
+}
+
+// limited ends what is read once the tunnel has carried its limit. The tunnel
+// itself goes on: it renews the lease.
+type limited struct {
+	io.Reader
+	t *tunnel
+}
+
+func (l limited) Read(p []byte) (int, error) {
+	if l.t.full() {
+		return 0, errCarried
+	}
+	return l.Reader.Read(p)
 }
 
 func (t *tunnel) keep() {
@@ -80,7 +171,10 @@ func (t *tunnel) keep() {
 			t.mu.Lock()
 			t.session = s
 			close(t.changed)
-			first := t.speed == nil
+			first := t.speed == nil && t.tries < mostTries // one that breaks it off costs traffic each time
+			if first {
+				t.tries++
+			}
 			t.mu.Unlock()
 			if first {
 				go t.measure(s)
@@ -125,13 +219,16 @@ func (t *tunnel) connect() (*mux.Session, error) {
 
 func (t *tunnel) measure(s *mux.Session) {
 	sp := worker.Measure(s)
-	select {
-	case <-s.Done():
-		return // the next connection is measured
-	default:
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	select {
+	case <-s.Done():
+		if t.tries < mostTries {
+			return // the next connection is measured
+		}
+		sp = worker.Speed{}
+	default:
+	}
 	t.speed = &sp
 }
 
@@ -255,6 +352,9 @@ func (t *tunnel) another(ctx context.Context) (*mux.Session, error) {
 // ssh opens an SSH connection, waiting for the tunnel if need be. done is for
 // when it has ended.
 func (t *tunnel) ssh(ctx context.Context) (_ *mux.Stream, done func(), err error) {
+	if t.full() {
+		return nil, nil, denied("traffic_used_up")
+	}
 	for {
 		t.mu.Lock()
 		s, changed := t.session, t.changed
@@ -315,13 +415,17 @@ func (s *Server) setWorkers(b *box, ws []WorkerState) {
 			t.mu.Lock()
 			t.Ends = w.Ends
 			t.mu.Unlock()
+			t.count(w, s.ledger)
 		} else {
-			next[w.Name] = newTunnel(w, s.dialWorker)
+			next[w.Name] = newTunnel(w, s.dialWorker, s.ledger)
 		}
 	}
 	for name, t := range b.workers {
 		if next[name] != t {
 			t.end() // and with it its session and what uses it
+			if t.most.Load() > 0 {
+				_, _ = s.ledger.settle(t) // Iwato may ask for it next; settling tells of an error
+			}
 		}
 	}
 	b.workers = next
@@ -343,27 +447,29 @@ func (s *Server) workers() map[string]map[string]bool {
 	return out
 }
 
-// joinWorker copies both ways until both have ended. early is called when the
-// worker is the first to end it, which an SSH server is not.
-func joinWorker(c *netproto.Stream, st *mux.Stream, early func()) {
+// join copies both ways until both have ended, or the worker's traffic is used
+// up.
+func (t *tunnel) join(c *netproto.Stream, st *mux.Stream) {
 	defer c.Close()
 	defer st.Close()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		if _, err := io.Copy(st, c); err != nil {
+		if _, err := io.Copy(st, limited{c, t}); err != nil {
 			st.Close()
 			return
 		}
 		_ = st.CloseWrite()
 	}()
-	_, err := io.Copy(c, st)
+	_, err := io.Copy(c, limited{st, t})
 	if err == nil {
 		select {
 		case <-sent:
-		default:
-			early()
+		default: // an SSH server is not the first to end it
+			t.broke(errEarly)
 		}
+	} else if t.full() {
+		t.broke(errCarried)
 	}
 	if err != nil || c.CloseWrite() != nil {
 		c.Close()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -34,7 +35,13 @@ type Need struct {
 	NotCountries []string `json:"not_countries,omitempty"`
 	Tiers        []string `json:"tiers,omitempty"`           // of Tiers
 	MostHourly   float64  `json:"max_hourly_cost,omitempty"` // dollars
-	Source       string   `json:"source,omitempty"`
+	// TrafficGB is what will be carried to and from the machine. With it, the
+	// price of traffic counts toward the budget and may be any (ADR 0058).
+	TrafficGB   float64 `json:"traffic_gb,omitempty"`
+	MostTraffic float64 `json:"max_traffic_cost_per_gb,omitempty"` // dollars
+	Source      string  `json:"source,omitempty"`
+	// SetupGB is what the machine downloads before it is a worker.
+	SetupGB float64 `json:"-"`
 	// For is how long the machine must be offered.
 	For time.Duration `json:"-"`
 }
@@ -42,7 +49,7 @@ type Need struct {
 // Sound is whether the numbers are ones a machine could have.
 func (n Need) Sound() bool {
 	in := func(v, most int) bool { return v >= 0 && v <= most }
-	return in(n.CPUs, 1024) && in(n.MemoryGiB, 1<<14) && in(n.DiskGiB, 1<<14) && in(n.GPUs, 64) && in(n.GPUMemory, 1<<10)
+	return in(n.CPUs, 1024) && in(n.MemoryGiB, 1<<14) && in(n.DiskGiB, 1<<14) && in(n.GPUs, 64) && in(n.GPUMemory, 1<<10) && n.TrafficGB >= 0 && n.TrafficGB <= 1e5 && n.MostTraffic >= 0
 }
 
 // CountriesSound is whether the countries are codes: a name would match nothing.
@@ -73,7 +80,7 @@ var countries = strings.Fields("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ 
 // takes is what every source's offers are held to alike.
 func (n Need) takes(o Offer) bool {
 	switch {
-	case o.Rate <= 0, n.MostHourly > 0 && o.Rate > Dollars(n.MostHourly):
+	case o.Rate <= 0, n.MostHourly > 0 && o.Rate > Dollars(n.MostHourly), o.Traffic < 0, n.MostTraffic > 0 && o.Traffic > Dollars(n.MostTraffic):
 		return false
 	case len(n.Tiers) > 0 && !slices.Contains(n.Tiers, o.Known.Tier):
 		return false
@@ -81,6 +88,21 @@ func (n Need) takes(o Offer) bool {
 		return false
 	}
 	return len(n.NotCountries) == 0 || o.Country != "" && !slices.Contains(n.NotCountries, o.Country)
+}
+
+// Cost is what the offer is expected to cost for the need.
+func (n Need) Cost(o Offer) Money { return o.Rate.For(n.For) + o.traffic(n.TrafficGB, n.SetupGB) }
+
+// trafficMargin is for what iwato-netd does not see of the traffic it counts:
+// packets sent again, and their headers.
+const trafficMargin = 1.2
+
+// traffic is what the traffic costs when carried is counted, 0 when not.
+func (o Offer) traffic(carried, setup float64) Money {
+	if carried <= 0 {
+		return 0
+	}
+	return Money(math.Ceil(float64(o.Traffic) * (carried*trafficMargin + setup)))
 }
 
 func (n Need) IsZero() bool { return reflect.DeepEqual(n, Need{}) }
@@ -150,6 +172,7 @@ type Machine struct {
 	State   State
 	Address netip.AddrPort // of the published port, once known
 	Rate    Money          // what it costs an hour, 0 when not told
+	Traffic Money          // and a GB, the same
 }
 
 // Source is a provider with the owner's account.

@@ -77,8 +77,12 @@ type Answer struct {
 	Connections map[string]int              `json:"connections"` // open, by sandbox
 	// Workers tells which are connected, by sandbox and name.
 	Workers map[string]map[string]bool `json:"workers,omitempty"`
-	Desk    map[string][]WorkerAsk     `json:"desk,omitempty"` // by sandbox
-	Grants  map[string]GrantStatus     `json:"grants,omitempty"`
+	// Carried are the bytes to and from those with a limit, by CarriedKey, also
+	// of some that are gone. CarriedError: they are not known.
+	Carried      map[string]int64       `json:"carried,omitempty"`
+	CarriedError string                 `json:"carried_error,omitempty"`
+	Desk         map[string][]WorkerAsk `json:"desk,omitempty"` // by sandbox
+	Grants       map[string]GrantStatus `json:"grants,omitempty"`
 	// Waiting are the proposals the owner has not decided, by sandbox, and
 	// Proposals and Blocked those of the sandbox asked for.
 	Waiting   map[string]int `json:"waiting,omitempty"`

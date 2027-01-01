@@ -39,6 +39,11 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 	if err != nil {
 		return nil, err
 	}
+	image, err := imageFor(wish.Image, wish.Need)
+	if err != nil {
+		return nil, err
+	}
+	wish.SetupGB = image.gb + toolsGB
 	all, err := w.offers(ctx, k, wish.Need)
 	if err != nil {
 		return nil, err
@@ -66,12 +71,12 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 	}
 	all = slices.Concat(first, rest)
 	all = all[:min(len(all), mostOffers)]
-	slices.SortStableFunc(all, func(a, b sourcedOffer) int { return cmp.Compare(a.Rate, b.Rate) })
+	slices.SortStableFunc(all, func(a, b sourcedOffer) int { return cmp.Compare(wish.Cost(a.Offer), wish.Cost(b.Offer)) })
 	for _, o := range all {
 		name := strings.ToLower(rand.Text()[:10])
 		kept[name] = offered{o, wish.Need, now}
 		s := shownOffer(o)
-		s.Offer = name
+		s.Offer, s.Expected = name, wish.Cost(o.Offer).String()
 		out = append(out, s)
 	}
 	return out, nil

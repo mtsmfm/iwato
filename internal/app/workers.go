@@ -211,7 +211,7 @@ func (w *workers) tell(s *netd.SandboxState) error {
 	for _, r := range rentals {
 		s.WorkerView.Workers = append(s.WorkerView.Workers, *shown(r))
 		if r.Address.IsValid() && !r.Ending {
-			s.Workers = append(s.Workers, netd.WorkerState{Name: r.Name, Address: r.Address, Owner: r.Owner, Ends: r.Ends})
+			s.Workers = append(s.Workers, netd.WorkerState{Name: r.Name, Address: r.Address, Owner: r.Owner, Ends: r.Ends, Most: mostCarried(r), Carried: r.Carried})
 		}
 	}
 	return nil
@@ -226,8 +226,18 @@ func shown(r rent.Rental) *netd.WorkerShown {
 	}
 	o := r.Offer
 	return &netd.WorkerShown{Name: r.Name, Host: r.Name + ".iwato.internal", State: state, Image: r.Image, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB,
-		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, Tier: o.Known.Tier}
+		GPUs: o.GPUs, GPUModel: o.GPUModel, GPUMemory: o.GPUMemory, Interruptible: o.Interruptible, Ends: r.Ends, HourlyCost: o.Rate.String(), Source: r.Source, Country: o.Country, Tier: o.Known.Tier, TrafficGB: r.TrafficGB, CarriedGB: gigabytes(r.Carried)}
 }
+
+// mostCarried leaves room for measuring the line and renewing the lease.
+func mostCarried(r rent.Rental) int64 {
+	if r.TrafficGB == 0 {
+		return 0
+	}
+	return int64(r.TrafficGB*1e9) + 100e6
+}
+
+func gigabytes(bytes int64) float64 { return math.Ceil(float64(bytes)/1e7) / 100 }
 
 // Run goes on until ctx ends.
 func (w *workers) Run(ctx context.Context) {
@@ -260,6 +270,7 @@ func (w *workers) step(ctx context.Context) error {
 			return err
 		}
 		w.seen(a.Workers)
+		w.carried(a.Carried, 50e6)
 		taken := map[string]bool{}
 		for box, asks := range a.Desk {
 			for _, ask := range asks {
@@ -320,6 +331,36 @@ func (w *workers) seen(connected map[string]map[string]bool) {
 	for id, r := range k.Book.Rentals {
 		if !r.Seen && connected[r.Box][r.Name] {
 			if err := w.change(func(k *workersKept) error { return k.Book.Update(id, func(r *rent.Rental) { r.Seen = true }) }); err != nil {
+				log.Printf("workers: %v", err)
+			}
+		}
+	}
+}
+
+// recount has what was carried written down to the last byte.
+func (w *workers) recount(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	a, err := w.runtime.Ask(ctx, netd.Request{})
+	if err == nil && a.CarriedError != "" {
+		err = errors.New(a.CarriedError)
+	}
+	if err == nil {
+		w.carried(a.Carried, 1)
+	}
+	return err
+}
+
+// carried writes down what was carried to and from the workers, once it is step
+// bytes more.
+func (w *workers) carried(by map[string]int64, step int64) {
+	k, err := w.get()
+	if err != nil {
+		return
+	}
+	for id, r := range k.Book.Rentals {
+		if n := by[netd.CarriedKey(r.Owner)]; r.TrafficGB > 0 && n >= r.Carried+step {
+			if err := w.change(func(k *workersKept) error { return k.Book.Update(id, func(r *rent.Rental) { r.Carried = n }) }); err != nil {
 				log.Printf("workers: %v", err)
 			}
 		}
@@ -390,22 +431,27 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 	switch ask.Kind {
 	case netd.AskExtend:
 		ends := r.Ends.Add(hours(ask.Rent.Hours))
-		if err := budgeted(k.Book, box, k.Book.Copy().Extend(r.ID, ends)); err != nil {
+		if err := budgeted(k.Book, box, k.Book.Copy().Extend(r.ID, ends, ask.Rent.TrafficGB)); err != nil {
 			return r, err
 		}
 		if err := w.often(box); err != nil {
 			return r, err
 		}
-		if s := w.sourceOf(k, r); s != nil && r.Machine != "" {
+		if s := w.sourceOf(k, r); s != nil && r.Machine != "" && ends != r.Ends {
 			// First: the machine may stop later than what is paid for, not sooner.
 			if err := s.Keep(ctx, r.Machine, ends.Add(stopMargin)); err != nil {
 				return r, err
 			}
 		}
-		if err := w.change(func(k *workersKept) error { return budgeted(k.Book, box, k.Book.Extend(r.ID, ends)) }); err != nil {
+		if err := w.change(func(k *workersKept) error {
+			return budgeted(k.Book, box, k.Book.Extend(r.ID, ends, ask.Rent.TrafficGB))
+		}); err != nil {
 			return r, err
 		}
 		r.Ends = ends
+		if r.TrafficGB > 0 {
+			r.TrafficGB += ask.Rent.TrafficGB
+		}
 		return r, nil
 	}
 	return r, fmt.Errorf("an unknown request %q", ask.Kind)
@@ -419,7 +465,9 @@ func hours(h float64) time.Duration {
 func budgeted(b rent.Book, box string, err error) error {
 	switch {
 	case errors.Is(err, rent.ErrOverBudget):
-		return &workerRefusal{"over_budget", fmt.Sprintf("%s is left of the budget; ask for less time or a cheaper machine, or ask the owner to add to it", max(b.Left(box), 0))}
+		return &workerRefusal{"over_budget", fmt.Sprintf("%s is left of the budget; ask for less time or traffic or a cheaper machine, or ask the owner to add to it", max(b.Left(box), 0))}
+	case errors.Is(err, rent.ErrNotCounted):
+		return &workerRefusal{"invalid_request", "this worker's traffic is not limited"}
 	case errors.Is(err, rent.ErrTooMany):
 		return &workerRefusal{"too_many_workers", fmt.Sprintf("at most %d at once: return one first", b.Budgets[box].Workers)}
 	case errors.Is(err, rent.ErrTooLong):
@@ -495,7 +543,7 @@ func (w *workers) offers(ctx context.Context, k workersKept, n rent.Need) ([]sou
 	}
 	wait.Wait()
 	slices.SortFunc(out, func(a, b sourcedOffer) int {
-		return cmp.Or(cmp.Compare(a.Rate, b.Rate), cmp.Compare(a.source, b.source), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(n.Cost(a.Offer), n.Cost(b.Offer)), cmp.Compare(a.Rate, b.Rate), cmp.Compare(a.source, b.source), cmp.Compare(a.ID, b.ID))
 	})
 	if len(out) == 0 {
 		return nil, errors.Join(failed...)
@@ -524,6 +572,9 @@ func (w *workers) ready(box string, wish *netd.WorkerWish) (workersKept, error) 
 	if !wish.Need.TiersSound() {
 		return k, &workerRefusal{"invalid_request", "tiers are of: " + strings.Join(rent.Tiers, ", ")}
 	}
+	if wish.MostTraffic > 0 && wish.TrafficGB == 0 {
+		return k, &workerRefusal{"invalid_request", "max_traffic_cost_per_gb goes with traffic_gb: how much will be copied, both ways"}
+	}
 	if s := wish.Need.Source; s != "" && k.Keys[s] == "" {
 		return k, &workerRefusal{"no_such_source", "source is one of: " + strings.Join(slices.Sorted(maps.Keys(k.Keys)), ", ")}
 	}
@@ -547,6 +598,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	if err != nil {
 		return rent.Rental{}, err
 	}
+	wish.SetupGB = image.gb + toolsGB
 	k, err := w.ready(box, &wish)
 	if err != nil {
 		return rent.Rental{}, err
@@ -561,8 +613,12 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	w.renting.RLock()
 	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
-	for _, o := range offers[:min(len(offers), rentTries)] {
-		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
+	tries := 0
+	for _, o := range offers {
+		if tries == rentTries {
+			break
+		}
+		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC(), TrafficGB: wish.TrafficGB, SetupGB: wish.SetupGB}
 		var config worker.Config
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {
 			return r, err
@@ -575,8 +631,13 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 			r, err = k.Book.Reserve(r, hours(wish.Hours))
 			return budgeted(k.Book, box, err)
 		}); err != nil {
-			return r, err // the next is not cheaper
+			if no := (*workerRefusal)(nil); errors.As(err, &no) && no.code == "over_budget" {
+				refusal = err
+				continue // the next may reserve less: the order is by what is expected
+			}
+			return r, err
 		}
+		tries++
 		machine, err := w.source(o.source, key).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
 			Args: worker.Boot(workerPort, w.init, r.Owner.Worker), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
@@ -712,6 +773,12 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 				continue
 			}
 			m, is := there[id]
+			if !is && r.TrafficGB > 0 && r.Machine != "" {
+				if err := w.recount(ctx); err != nil { // settled once its cost is known
+					failed = append(failed, err)
+					continue
+				}
+			}
 			if !is {
 				if r.Machine == "" && now.Sub(r.Since) < unclearWait || r.Machine != "" && now.Sub(r.Since) < time.Minute {
 					continue // it may not be listed yet
@@ -730,7 +797,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			if lost && !r.Ending {
 				w.fail(r)
 			}
-			over := m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
+			over := r.Dearer(m)
 			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || over
 			if end && !r.Ending {
 				switch {

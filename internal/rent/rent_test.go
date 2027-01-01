@@ -46,10 +46,10 @@ func TestBook(t *testing.T) {
 	if err := refused(take("c", 0.1, time.Hour)); err != ErrTooMany {
 		t.Error(err)
 	}
-	if err := b.Extend("a", now.Add(7*time.Hour)); err != ErrOverBudget {
+	if err := b.Extend("a", now.Add(7*time.Hour), 0); err != ErrOverBudget {
 		t.Error(err)
 	}
-	if err := b.Extend("a", now.Add(5*time.Hour)); err != nil {
+	if err := b.Extend("a", now.Add(5*time.Hour), 0); err != nil {
 		t.Error(err)
 	}
 	left(1.5)
@@ -81,6 +81,72 @@ func TestBook(t *testing.T) {
 	left(8.6)
 	if err := refused(take("h", 1e13, 8*time.Hour)); err == nil {
 		t.Error("a price past what fits was reserved")
+	}
+}
+
+func TestTraffic(t *testing.T) {
+	now := time.Unix(1e9, 0)
+	b := Book{}.Copy()
+	b.Budgets["box"] = Budget{Total: Dollars(10), Workers: 3, Longest: 8 * time.Hour}
+	left := func(want float64) {
+		t.Helper()
+		if got := b.Left("box"); got != Dollars(want) {
+			t.Errorf("%s is left, not %s", got, Dollars(want))
+		}
+	}
+	o := Offer{Rate: Dollars(1), Traffic: Dollars(0.05)}
+	r := Rental{ID: "a", Box: "box", Since: now, Offer: o, TrafficGB: 50, SetupGB: 4}
+	if _, err := b.Reserve(r, 90*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	left(4.8) // 2 for the time, 50 * 1.2 + 4 GB
+	if err := b.Extend("a", now.Add(90*time.Minute), 100); err != ErrOverBudget {
+		t.Error(err)
+	}
+	if err := b.Extend("a", now.Add(90*time.Minute), 50); err != nil {
+		t.Error(err)
+	}
+	left(1.8)
+	_ = b.Update("a", func(r *Rental) { r.Carried, r.TrafficGB = 10e9, 0 })
+	if err := b.Settle("a", now.Add(time.Hour), true); err != nil {
+		t.Error(err)
+	}
+	left(8.2) // 1 for the time, 10 * 1.2 + 4 GB
+	r.ID, r.TrafficGB = "b", 0
+	if _, err := b.Reserve(r, 90*time.Minute); err != nil || b.Extend("b", now.Add(90*time.Minute), 1) != ErrNotCounted {
+		t.Error("traffic nobody asked to count is counted:", err)
+	}
+	left(6.2)
+	// Seen gone days later, the time takes no more than its part.
+	if b.Settle("b", now.Add(72*time.Hour), true) != nil {
+		t.Error("not settled")
+	}
+	r.ID, r.TrafficGB, r.Carried = "c", 50, 1e9
+	if _, err := b.Reserve(r, 90*time.Minute); err != nil || b.Settle("c", now.Add(72*time.Hour), true) != nil {
+		t.Error(err)
+	}
+	left(3.94) // 2 for the time, 1 * 1.2 + 4 GB
+
+	free := Rental{Offer: Offer{Rate: 100}}
+	for _, c := range []struct {
+		r       Rental
+		traffic float64
+		dearer  bool
+	}{{free, 0.004, false}, {free, 0.02, true}, {r, 0.05, false}, {r, 0.06, true}} {
+		if c.r.Dearer(Machine{Rate: c.r.Offer.Rate, Traffic: Dollars(c.traffic)}) != c.dearer {
+			t.Error(c)
+		}
+	}
+	r.ID, r.Offer.Traffic, r.Carried = "d", 0, 0
+	if _, err := b.Reserve(r, 30*time.Minute); err != nil || b.Extend("d", now.Add(30*time.Minute), 10) != nil || b.Rentals["d"].TrafficGB != 60 {
+		t.Error("free traffic cannot be extended:", b.Rentals["d"], err)
+	}
+	if b.Extend("d", now.Add(30*time.Minute), 0) == nil || !b.Rentals["d"].Dearer(Machine{Traffic: 1}) {
+		t.Error("extended by nothing, or kept though its traffic is no longer free")
+	}
+	n := Need{For: time.Hour, TrafficGB: 100}
+	if cheap := (Offer{Rate: Dollars(2)}); n.Cost(cheap) >= n.Cost(o) || n.takes(Offer{Rate: 1, Traffic: -1}) {
+		t.Error("the price of traffic does not weigh")
 	}
 }
 
@@ -209,6 +275,13 @@ func TestVast(t *testing.T) {
 	}
 	if got, err := v.Offers(t.Context(), Need{Tiers: []string{VastVerified}}); err != nil || len(got) != 1 || got[0].ID != "8" {
 		t.Error(got, err)
+	}
+	for _, n := range []Need{{}, {TrafficGB: 1}, {TrafficGB: 1, MostTraffic: 0.002}} {
+		got, err := v.Offers(t.Context(), n)
+		_, limited := (*calls)[len(*calls)-1].body["inet_up_cost"]
+		if err != nil || limited != (n.TrafficGB == 0) || n.MostTraffic > 0 && slices.ContainsFunc(got, func(o Offer) bool { return o.ID == "7" }) {
+			t.Error(n, limited, got, err)
+		}
 	}
 	o := Order{Tag: "iwato-1", Offer: offers[0], Image: "i", Args: []string{"worker"}, Port: 7000, Env: map[string]string{"A": "b"}}
 	id, err := v.Rent(t.Context(), o)

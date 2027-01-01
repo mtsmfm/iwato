@@ -1,6 +1,7 @@
 package netd
 
 import (
+	"encoding/hex"
 	"net/netip"
 	"time"
 
@@ -14,7 +15,14 @@ type WorkerState struct {
 	Address netip.AddrPort `json:"address"`
 	Owner   worker.Owner   `json:"owner"`
 	Ends    time.Time      `json:"ends"` // of the rental
+	// Most are the bytes that may be carried in all, 0: any; Carried those Iwato
+	// knows to have been.
+	Most    int64 `json:"most,omitempty"`
+	Carried int64 `json:"carried,omitempty"`
 }
+
+// CarriedKey is a rental's own, unlike its worker's name.
+func CarriedKey(o worker.Owner) string { return hex.EncodeToString(o.Worker) }
 
 // WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {
@@ -43,6 +51,7 @@ type WorkerOffer struct {
 	Country       string `json:"country,omitempty"`
 	HourlyCost    string `json:"hourly_cost"`
 	Traffic       string `json:"traffic_cost_per_gb"`
+	Expected      string `json:"expected_cost,omitempty"` // for the hours and the traffic asked for
 	CPUs          int    `json:"cpus,omitempty"`
 	MemoryGiB     int    `json:"memory_gib,omitempty"`
 	DiskGiB       int    `json:"disk_gib,omitempty"`
@@ -83,6 +92,9 @@ type WorkerShown struct {
 	Source        string    `json:"source"`
 	Country       string    `json:"country,omitempty"`
 	Tier          string    `json:"tier,omitempty"`
+	// Of the traffic, when it is counted.
+	TrafficGB float64 `json:"traffic_gb,omitempty"`
+	CarriedGB float64 `json:"traffic_used_gb,omitempty"`
 	// Measured once, when it was reached first.
 	RoundTrip int     `json:"round_trip_ms,omitempty"`
 	Upload    float64 `json:"upload_mb_per_s,omitempty"`

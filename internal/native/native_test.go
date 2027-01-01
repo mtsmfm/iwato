@@ -203,7 +203,9 @@ func (e *engine) admin(id string, q netd.Request) (a netd.Answer, err error) {
 		}
 	}
 	if a.Locked = c.key == ""; q.Set != nil {
-		if c.sets++; c.refuses || c.older && slices.ContainsFunc(q.Set.Sandboxes, func(s netd.SandboxState) bool { return s.WorkerView != nil }) {
+		if c.sets++; c.refuses || c.older && slices.ContainsFunc(q.Set.Sandboxes, func(s netd.SandboxState) bool {
+			return s.WorkerView != nil || slices.ContainsFunc(s.Workers, func(w netd.WorkerState) bool { return w.Most > 0 })
+		}) {
 			a.Error = "a field it does not know"
 		}
 	}
@@ -294,7 +296,7 @@ func TestNetd(t *testing.T) {
 			t.Error("the old one did not get the state")
 		}
 		old.older = true
-		if _, err := two.Ask(t.Context(), netd.Request{Set: &netd.State{Sandboxes: []netd.SandboxState{{WorkerView: &netd.WorkerView{}}}}}); err != nil || len(e.running()) != 2 {
+		if _, err := two.Ask(t.Context(), netd.Request{Set: &netd.State{Sandboxes: []netd.SandboxState{{WorkerView: &netd.WorkerView{}, Workers: []netd.WorkerState{{Most: 1}}}}}}); err != nil || len(e.running()) != 2 {
 			t.Error("a new field in a view ends the old one's connections:", err)
 		}
 		old.older = false
