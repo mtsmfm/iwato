@@ -34,9 +34,12 @@ func TestLedger(t *testing.T) {
 	carries(a, one, 0, 16)
 	carries(&ledger{path: path}, &tunnel{WorkerState: w}, 2, 18)
 
-	// Iwato's count is not added to one that cannot be read at the moment.
+	// Iwato's count holds while the ledger cannot be read, and is not added to it.
 	w.Most, w.Carried = 100, 18
 	late := &tunnel{WorkerState: w}
 	late.count(w, &ledger{path: t.TempDir()})
+	if late.carried.Load() != 18 {
+		t.Error("Iwato's count does not hold:", late.carried.Load())
+	}
 	carries(a, late, 0, 18)
 }

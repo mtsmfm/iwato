@@ -119,12 +119,17 @@ func (t *tunnel) count(w WorkerState, l *ledger) {
 	if t.most.Store(w.Most); w.Most == 0 {
 		return
 	}
-	if _, err := l.settle(t); err != nil {
-		log.Printf("the workers' traffic: %v", err)
-		return // settling goes on trying: Iwato's count would be added to the ledger's
+	_, err := l.settle(t)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if more := w.Carried - t.carried.Load(); more > 0 {
+		t.carried.Add(more)
+		if err != nil { // the ledger may have it
+			t.settled += more
+		}
 	}
-	if n := t.carried.Load(); n < w.Carried {
-		t.carried.Add(w.Carried - n)
+	if err != nil {
+		log.Printf("the workers' traffic: %v", err)
 	}
 }
 
