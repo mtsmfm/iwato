@@ -36,7 +36,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a worker whose own program is killed (out of memory) does not delete itself at Vast.ai; Iwato returns it when it runs
 - Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for
 - Limit: RunPod does not tell a host's kernel; on one before Linux 6.7 the worker ends itself, and the next rental may get the same host
-- Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed, but for Docker's name server: a new one ends the worker within a second, in which a program could reach it
+- Limit: a listener that a provider adds to the container's loopback after the worker started is not noticed. Docker's name server moves to another port when the engine restarts under running containers (`live-restore`): a program could then send data out in DNS queries
 - Limit: one SSH connection to a worker sends at most 2 MiB per round trip (`x/crypto/ssh`'s window), some 11 MB/s at 180 ms; several at once each have a TCP connection
 - Limit: dozens of uploads to a worker over a line of some 50 KB/s can hold up a lease's renewal for its minute; the connections it was for are cut
 - Limit: SSH connections whose line went away without a word count toward a worker's 64 for up to 3 minutes

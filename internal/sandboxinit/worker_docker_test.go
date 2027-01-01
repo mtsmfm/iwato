@@ -322,14 +322,6 @@ func TestDockerWorkerNeighbour(t *testing.T) {
 			t.Errorf("the check does not find %s:\n%s", way, got)
 		}
 	}
-
-	// A name server on another port, which Landlock does not know, ends the worker.
-	docker(nil, "exec", "-d", name, "perl", "-MIO::Socket::INET", "-e", `my $l = IO::Socket::INET->new(LocalAddr => "127.0.0.11:45678", Listen => 1) or die; sleep 60`)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "docker", "wait", name).CombinedOutput(); err != nil || !strings.Contains(docker(nil, "logs", name), "a new name server") {
-		t.Errorf("the worker goes on beside a new name server: %v %s", err, out)
-	}
 }
 
 // intoWorker is an SSH connection to a worker's programs, through the tunnel.
