@@ -103,7 +103,7 @@ func TestTidyKnowsTheModesStart(t *testing.T) {
 	add("later")
 	post("policy/network", `{"mode":"read"}`)
 	tidy(map[string]string{"early": "covered", "later": "other"})
-	post("policy/network", `{"mode":""}`)
+	post("policy/remove", `{"rule":"`+readNetworkRuleName+`"}`) // strict, without the switch
 	post("policy/network", `{"mode":"read"}`)
 	tidy(map[string]string{"early": "covered", "later": "covered"})
 }

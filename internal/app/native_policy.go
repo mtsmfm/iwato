@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"time"
@@ -59,9 +61,7 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 		return nil, err
 	}
 	if networkMode(p.rules) != "" {
-		if p.before, err = n.beforeMode(p.repo, commits); err != nil {
-			return nil, err
-		}
+		p.before = n.beforeMode(p.repo, commits)
 	}
 	if n.read == nil {
 		n.read = map[string]*storedPolicy{}
@@ -70,23 +70,27 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 	return p, nil
 }
 
-// beforeMode are the rules at the switch from the strict mode, or the first ones
-// of a sandbox made in another.
-func (n *Native) beforeMode(r *git.Repository, commits []PolicyCommit) (map[string]policy.Rule, error) {
-	at := commits[len(commits)-1]
+// beforeMode are the first rules since the sandbox was last in the strict mode.
+// Without them, none count as from before.
+func (n *Native) beforeMode(r *git.Repository, commits []PolicyCommit) map[string]policy.Rule {
+	var first []byte
 	for _, c := range commits {
-		if c.Kind == networkModeKind {
-			if c.Subject == networkModeSubject("") {
-				break
-			}
-			at = c
+		b, _, err := n.store.content(r, plumbing.NewHash(c.SHA))
+		if err != nil {
+			log.Printf("the policy's history: %v", err)
+			return map[string]policy.Rule{}
 		}
+		if !bytes.Contains(b, []byte(openNetworkRuleName+":")) && !bytes.Contains(b, []byte(readNetworkRuleName+":")) {
+			break
+		}
+		first = b
 	}
-	b, _, err := n.store.content(r, plumbing.NewHash(at.SHA))
+	rules, err := decodeStoreRules(first)
 	if err != nil {
-		return nil, err
+		log.Printf("the policy's history: %v", err)
+		return map[string]policy.Rule{}
 	}
-	return decodeStoreRules(b)
+	return rules
 }
 
 // changePolicy applies what change makes of the sandbox's rules. A change that

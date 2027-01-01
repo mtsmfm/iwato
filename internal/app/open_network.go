@@ -229,12 +229,6 @@ func isCanonicalNetworkRule(name string, r policy.Rule) bool {
 	return err == nil && werr == nil && bytes.Equal(got, want)
 }
 
-const networkModeKind = "network-mode" // of the commit that sets it
-
-func networkModeSubject(mode string) string {
-	return "Set the network mode: " + orDefault(mode, "strict")
-}
-
 // networkMode is the mode the rules have, by name as netd takes it.
 func networkMode(rules map[string]policy.Rule) string {
 	for _, mode := range []string{networkOpen, networkRead} {
@@ -349,7 +343,7 @@ func (s *Server) handleNetworkMode(w http.ResponseWriter, r *http.Request, parts
 			ops = append(ops, policy.MergeOperation{AddRule: &policy.AddRule{RuleName: want, Rule: networkModeRule(want)}})
 		}
 		if len(ops) > 0 {
-			version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, networkModeKind, networkModeSubject(body.Mode)), sb, ops)
+			version, err := rt.ApplyPolicyChange(withPolicyNote(ctx, "network-mode", "Set the network mode: "+orDefault(body.Mode, "strict")), sb, ops)
 			if err != nil {
 				failPolicy(w, err)
 				return
