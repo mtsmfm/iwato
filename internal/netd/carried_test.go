@@ -33,4 +33,10 @@ func TestLedger(t *testing.T) {
 	carries(a, one, 1, 16)
 	carries(a, one, 0, 16)
 	carries(&ledger{path: path}, &tunnel{WorkerState: w}, 2, 18)
+
+	// Iwato's count is not added to one that cannot be read at the moment.
+	w.Most, w.Carried = 100, 18
+	late := &tunnel{WorkerState: w}
+	late.count(w, &ledger{path: t.TempDir()})
+	carries(a, late, 0, 18)
 }

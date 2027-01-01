@@ -32,6 +32,7 @@ const (
 	workerWait  = 60 * time.Second // for an answer, which has a frame of each upload before it
 	workerRetry = 30 * time.Second // at most, between two tries
 	lineWait    = 10 * time.Second // for a line beside the tunnel, within reachWait
+	mostTries   = 2                // to measure the speed
 	// workerConns are a worker's connections at once, as many as its daemon takes.
 	workerConns = 64
 )
@@ -120,6 +121,7 @@ func (t *tunnel) count(w WorkerState, l *ledger) {
 	}
 	if _, err := l.settle(t); err != nil {
 		log.Printf("the workers' traffic: %v", err)
+		return // settling goes on trying: Iwato's count would be added to the ledger's
 	}
 	if n := t.carried.Load(); n < w.Carried {
 		t.carried.Add(w.Carried - n)
@@ -164,7 +166,7 @@ func (t *tunnel) keep() {
 			t.mu.Lock()
 			t.session = s
 			close(t.changed)
-			first := t.speed == nil && t.tries < 2 // one that breaks it off costs traffic each time
+			first := t.speed == nil && t.tries < mostTries // one that breaks it off costs traffic each time
 			if first {
 				t.tries++
 			}
@@ -212,13 +214,16 @@ func (t *tunnel) connect() (*mux.Session, error) {
 
 func (t *tunnel) measure(s *mux.Session) {
 	sp := worker.Measure(s)
-	select {
-	case <-s.Done():
-		return // the next connection is measured
-	default:
-	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	select {
+	case <-s.Done():
+		if t.tries < mostTries {
+			return // the next connection is measured
+		}
+		sp = worker.Speed{}
+	default:
+	}
 	t.speed = &sp
 }
 
@@ -413,6 +418,9 @@ func (s *Server) setWorkers(b *box, ws []WorkerState) {
 	for name, t := range b.workers {
 		if next[name] != t {
 			t.end() // and with it its session and what uses it
+			if t.most.Load() > 0 {
+				_, _ = s.ledger.settle(t) // Iwato may ask for it next; settling tells of an error
+			}
 		}
 	}
 	b.workers = next

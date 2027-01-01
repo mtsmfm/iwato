@@ -134,6 +134,9 @@ func run(stop context.Context, dir, state, adminPath string) error {
 	}
 	log.Print("stopping: waiting for the open connections")
 	s.Wait()
+	if _, err := s.carried(); err != nil {
+		log.Printf("writing down the workers' traffic: %v", err)
+	}
 	<-kept // a refresh that is not saved would cost the owner the authorization
 	return nil
 }

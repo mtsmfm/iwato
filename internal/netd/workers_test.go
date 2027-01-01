@@ -209,6 +209,15 @@ func TestWorkers(t *testing.T) {
 	box.Workers[0].Most = 1 << 40
 	s.Set(box)
 	echo()
+	// Returned, its last bytes are told at once.
+	s.mu.Lock()
+	gone := s.boxes["box"].workers["worker-1"]
+	s.mu.Unlock()
+	gone.carried.Add(1 << 35)
+	s.Set(Sandbox{ID: "box", Secret: "sesame", Policy: snapshot("a.example")})
+	if sums, err := s.carried(); err != nil || sums[CarriedKey(owner)] < 1<<35 {
+		t.Error("the last bytes are not told:", sums, err)
+	}
 	box.Workers[0].Most = 0
 	s.Set(box)
 
