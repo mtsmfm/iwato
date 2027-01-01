@@ -105,6 +105,7 @@ func (n *Native) Proposals(ctx context.Context, w Sandbox) (ProposalView, error)
 	slices.SortStableFunc(v.Pending, func(a, b PendingProposal) int { return cmp.Compare(a.CreatedAt, b.CreatedAt) })
 	slices.SortStableFunc(v.Rejected, func(a, b RejectedProposal) int { return cmp.Compare(b.DecidedAt, a.DecidedAt) })
 	v.Policy = policyView(p.version, p.rules)
+	v.Policy.before = p.before
 	v.Unlinked = linkChunks(v.Policy, chunks)
 	v.Blocked = showBlocked(v.Policy, p.at, blocked)
 	v.Dropped = droppedParts(p.rules)

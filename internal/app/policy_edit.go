@@ -17,6 +17,7 @@ type CurrentPolicy struct {
 	Version uint32           `json:"version"`
 	Rules   []PolicyRuleView `json:"rules"`
 	stored  map[string]policy.Rule
+	before  map[string]policy.Rule // storedPolicy.before
 }
 
 // PolicyRuleView is one named network rule: which programs may reach which
@@ -32,6 +33,8 @@ type PolicyRuleView struct {
 	// Presets are the sandbox's presets that have a rule of this name
 	// (namePresetRules).
 	Presets []RulePreset `json:"presets,omitempty"`
+	// Tidy is set on the rules the owner may tidy up (markTidy).
+	Tidy string `json:"tidy,omitempty"`
 }
 
 // RulePreset is a preset behind a rule: its ID and label with parameters.
@@ -158,12 +161,14 @@ func endpointPorts(e policy.Endpoint) []uint32 {
 //   - "add-allow": methods and paths into an inspected endpoint.
 //   - "remove", "remove-binary", "remove-endpoint": a rule, one of its
 //     binaries, or one of its endpoints.
+//   - "remove-many": the rules Names.
 //   - "remove-allow": one method and path from an endpoint.
 //
 // The endpoint is the rule's one with Host and exactly Ports.
 type PolicyEdit struct {
 	Op        string         `json:"-"`
 	Rule      string         `json:"rule"`
+	Names     []string       `json:"names,omitempty"`
 	Binaries  []string       `json:"binaries,omitempty"`
 	AnyBinary bool           `json:"anyBinary,omitempty"`
 	Binary    string         `json:"binary,omitempty"`
@@ -184,6 +189,17 @@ func printable(s string, max int) bool {
 
 // Validate checks the edit's shape.
 func (e PolicyEdit) Validate() error {
+	if e.Op == "remove-many" {
+		for i, name := range e.Names {
+			if !printable(name, 512) || policy.NetworkModeRule(name) || slices.Contains(e.Names[:i], name) {
+				return errors.New("invalid rule names")
+			}
+		}
+		if len(e.Names) == 0 {
+			return errCode("policy_rule_missing", nil, "規則名を指定してください")
+		}
+		return nil
+	}
 	if !printable(e.Rule, 200) && (e.Op != "add" || e.Rule != "") {
 		return errCode("policy_rule_missing", nil, "規則名を指定してください")
 	}
@@ -269,6 +285,16 @@ func generatedRuleName(host string, port uint32) string {
 // rules): an inspected one gets the path /** where an endpoint with /**
 // would shadow it, and the binding of an endpoint as specific.
 func (e PolicyEdit) operations(rules map[string]policy.Rule) ([]policy.MergeOperation, error) {
+	if e.Op == "remove-many" {
+		var ops []policy.MergeOperation
+		for _, name := range e.Names {
+			if _, ok := rules[name]; !ok {
+				return nil, errCode("policy_rule_not_found", nil, "この規則はポリシーにありません")
+			}
+			ops = append(ops, policy.MergeOperation{RemoveRule: &policy.RemoveRule{RuleName: name}})
+		}
+		return ops, nil
+	}
 	name := e.Rule
 	if e.Op == "add" && name == "" {
 		name = generatedRuleName(e.Host, e.Ports[0])

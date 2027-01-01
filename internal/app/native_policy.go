@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"time"
@@ -26,6 +28,8 @@ type storedPolicy struct {
 	rules   map[string]policy.Rule
 	version uint32
 	at      time.Time
+	// before are the rules there were when the strict mode ended; nil in it.
+	before map[string]policy.Rule
 }
 
 // stored is the sandbox's policy, which the caller does not change.
@@ -41,7 +45,7 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 		return p, err
 	}
 	if last := n.read[name]; last != nil && last.head == p.head {
-		p.rules, p.version, p.at = last.rules, last.version, last.at
+		p.rules, p.version, p.at, p.before = last.rules, last.version, last.at, last.before
 		return p, nil
 	}
 	commits, err := n.store.log(p.repo, 1<<30)
@@ -56,11 +60,37 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 	if p.rules, err = decodeStoreRules(b); err != nil {
 		return nil, err
 	}
+	if networkMode(p.rules) != "" {
+		p.before = n.beforeMode(p.repo, commits)
+	}
 	if n.read == nil {
 		n.read = map[string]*storedPolicy{}
 	}
 	n.read[name] = p
 	return p, nil
+}
+
+// beforeMode are the first rules since the sandbox was last in the strict mode.
+// Without them, none count as from before.
+func (n *Native) beforeMode(r *git.Repository, commits []PolicyCommit) map[string]policy.Rule {
+	var first []byte
+	for _, c := range commits {
+		b, _, err := n.store.content(r, plumbing.NewHash(c.SHA))
+		if err != nil {
+			log.Printf("the policy's history: %v", err)
+			return map[string]policy.Rule{}
+		}
+		if !bytes.Contains(b, []byte(openNetworkRuleName+":")) && !bytes.Contains(b, []byte(readNetworkRuleName+":")) {
+			break
+		}
+		first = b
+	}
+	rules, err := decodeStoreRules(first)
+	if err != nil {
+		log.Printf("the policy's history: %v", err)
+		return map[string]policy.Rule{}
+	}
+	return rules
 }
 
 // changePolicy applies what change makes of the sandbox's rules. A change that
@@ -173,9 +203,15 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 			return nil, err
 		}
 		change.Rule = opsRule(ops)
-		note.Message = cmp.Or(note.Message, opsMessage(ops))
+		if note.Message = cmp.Or(note.Message, opsMessage(ops)); edit.Op == "remove-many" {
+			change.Rule = ""
+			note.Message = fmt.Sprintf("Remove %d rules\n\n%s", len(ops), opsMessage(ops))
+		}
 		return simulateMerge(cur.rules, ops)
 	})
+	if err == nil && edit.Op == "remove-many" {
+		n.forgetApproved(ctx, w, edit.Names)
+	}
 	return change, err
 }
 

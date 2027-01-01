@@ -2657,6 +2657,11 @@
       this.presets.hidden = true;
       this.presetData = null;
       this.presetEditor = null;
+      // The rules added by hand or by approving, to take several out, and the
+      // names of those picked.
+      this.tidy = element('div', 'policy-tidy');
+      this.tidy.hidden = true;
+      this.tidyPicked = new Set();
       // The network policy as YAML, the other view (its own renders only).
       // Its edits stay until applied or reloaded, whichever view shows.
       this.yamlBox = element('div', 'policy-yaml');
@@ -2759,9 +2764,10 @@
       const strings = (value, max, len) => list(value, max).filter((b) => typeof b === 'string' && b).map((b) => text(b, len));
       return {
         version: Number(policy.version) || 0,
-        rules: list(policy.rules, 80).filter((r) => r && typeof r.name === 'string' && r.name).map((r) => ({
+        rules: list(policy.rules, 500).filter((r) => r && typeof r.name === 'string' && r.name).map((r) => ({
           name: text(r.name, 200),
           source: ['proposal', 'hand', 'network-mode'].includes(r.source) ? r.source : 'hand',
+          tidy: ['covered', 'other'].includes(r.tidy) ? r.tidy : '',
           chunk: r.chunk && /^[a-f0-9]{32}$/.test(r.chunk.id) ? { id: r.chunk.id, intent: text(r.chunk.intent, 600), decidedAt: Number(r.chunk.decidedAt) || 0, drops: strings(r.chunk.drops, 20, 300) } : null,
           presets: list(r.presets, 8).filter((x) => x && typeof x.id === 'string').map((x) => ({ id: text(x.id, 60), label: text(x.label, 400) })),
           binaries: list(r.binaries, 20).filter((b) => typeof b === 'string').map((b) => text(b, 300)),
@@ -2824,6 +2830,7 @@
       this.renderBlocked(data?.blocked || []);
       this.renderDropped(data?.dropped || []);
       this.renderPolicy(data?.policy);
+      this.renderTidy();
       this.renderRejected(data);
       this.refreshButton.disabled = !state.authorized || this.mutating || this.disposed;
       if (this.view === 'yaml') this.renderYAML();
@@ -3481,7 +3488,8 @@
 
     renderNetwork(data) {
       const show = Boolean(data && (data.available || data.notCreated));
-      const key = show ? JSON.stringify([data.network, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
+      const covered = data?.network ? this.tidyRules('covered').length : 0;
+      const key = show ? JSON.stringify([data.network, covered, this.mutating, state.authorized, window.IwatoI18n.language()]) : '';
       if (key === this.networkKey) return;
       this.networkKey = key;
       this.networkBox.hidden = !show;
@@ -3502,6 +3510,11 @@
       const head = element('div', 'policy-network-head');
       head.append(element('h4', 'policy-sec-title', t('policy.network.title')), choices);
       this.networkBox.append(head, element('p', 'panel-meta', t('network.' + networkName(data.network) + '.note')));
+      if (covered) {
+        const row = element('div', 'policy-tidy-hint');
+        row.append(element('span', '', t('policy.tidy.hint', { count: covered })), button('button-subtle', t('policy.tidy.open'), () => this.openTidy()));
+        this.networkBox.append(row);
+      }
     }
 
     async setNetwork(mode) {
@@ -3535,12 +3548,14 @@
       const add = button('button-subtle', t('policy.addRule'), () => this.addEndpoint(null));
       const history = button('button-subtle', t('policy.history'), () => this.openHistory());
       const presets = button('button-subtle', t('policy.presets'), () => this.openPresets());
-      for (const b of [history, presets]) b.setAttribute('aria-haspopup', 'dialog');
-      this.dialogOpeners = new Map([[this.history, history], [this.presets, presets]]);
+      const tidy = button('button-subtle', t('policy.tidy'), () => this.openTidy());
+      tidy.hidden = !this.tidyRules().length;
+      for (const b of [history, presets, tidy]) b.setAttribute('aria-haspopup', 'dialog');
+      this.dialogOpeners = new Map([[this.history, history], [this.presets, presets], [this.tidy, tidy]]);
       add.disabled = this.mutating || !state.authorized;
       const unlinked = this.snapshot?.unlinked || [];
       const title = element('h4', 'policy-sec-title policy-current-title', t('policy.current.title', { count: policy.rules.length }));
-      head.append(title, add, presets, history);
+      head.append(title, add, presets, tidy, history);
       const meta = element('p', 'panel-meta', t('policy.version', { version: policy.version }));
       // On a phone the rules fold to a line each: what waits, at a glance.
       const counts = element('p', 'panel-meta policy-counts');
@@ -3942,6 +3957,80 @@
       this.status.after(this.error, this.done);
       // The header is rebuilt when the policy changes: its new button then.
       (d.opener?.isConnected ? d.opener : this.dialogOpeners?.get(d.body))?.focus({ preventScroll: true });
+    }
+
+    tidyRules(kind) {
+      return (this.snapshot?.policy?.rules || []).filter((r) => r.tidy && (!kind || r.tidy === kind));
+    }
+
+    openTidy() {
+      this.tidyPicked = new Set(this.snapshot?.network ? this.tidyRules('covered').map((r) => r.name) : []);
+      this.openDialog(this.tidy, 'policy.tidy');
+      this.tidyKey = '';
+      this.renderTidy();
+    }
+
+    renderTidy() {
+      if (this.tidy.hidden || !this.snapshot) return; // kept while the lists are read again
+      const rules = this.tidyRules();
+      const off = this.mutating || !state.authorized;
+      const key = JSON.stringify([rules, this.snapshot.network, [...this.tidyPicked], off, window.IwatoI18n.language()]);
+      if (key === this.tidyKey) return;
+      this.tidyKey = key;
+      const focused = this.tidy.contains(document.activeElement) ? document.activeElement.dataset.tidy : '';
+      this.tidy.replaceChildren();
+      this.tidy.append(element('p', 'panel-meta', t('policy.tidy.note')));
+      const pick = (names) => { this.tidyPicked = new Set(names); this.renderTidy(); };
+      const picked = rules.filter((r) => this.tidyPicked.has(r.name));
+      const covered = rules.filter((r) => r.tidy === 'covered');
+      const bar = element('div', 'policy-tidy-bar');
+      const tool = (id, label, run) => { const b = button(id === 'remove' ? 'button-primary' : 'button-subtle', label, run); b.dataset.tidy = id; b.disabled = off; bar.append(b); return b; };
+      tool('all', t('policy.tidy.all'), () => pick(rules.map((r) => r.name)));
+      if (covered.length) tool('covered', t('policy.tidy.pickCovered'), () => pick(covered.map((r) => r.name)));
+      tool('none', t('policy.tidy.none'), () => pick([]));
+      tool('remove', t('policy.tidy.remove', { count: picked.length }), () => this.removeTidy(picked)).disabled = off || !picked.length;
+      this.tidy.append(bar);
+      for (const kind of ['covered', 'other']) {
+        const list = rules.filter((r) => r.tidy === kind);
+        if (!list.length) continue;
+        this.tidy.append(element('h4', 'policy-sub-title', t('policy.tidy.' + kind, { count: list.length })));
+        for (const r of list) {
+          const row = element('label', 'policy-tidy-row');
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.dataset.tidy = 'rule ' + r.name;
+          box.checked = this.tidyPicked.has(r.name);
+          box.disabled = off;
+          // Covered rules for the same host go or stay together: one that stays
+          // would end the free reading of it.
+          box.addEventListener('change', () => {
+            const names = new Set([r.name]), hosts = new Set(r.endpoints.map((e) => e.host.toLowerCase()));
+            for (let size = 0; kind === 'covered' && size !== names.size;) {
+              size = names.size;
+              for (const o of covered) if (o.endpoints.some((e) => hosts.has(e.host.toLowerCase()))) { names.add(o.name); for (const e of o.endpoints) hosts.add(e.host.toLowerCase()); }
+            }
+            pick(box.checked ? [...this.tidyPicked, ...names] : [...this.tidyPicked].filter((n) => !names.has(n)));
+          });
+          const methods = [...new Set(r.endpoints.flatMap((e) => e.rules.length ? e.rules.map((x) => x.method === '*' ? t('policy.method.all') : x.method) : [accessLabel(e.access) || t('policy.tidy.anything')]))];
+          const tokens = [...new Set(r.endpoints.map((e) => e.credential).filter(Boolean))];
+          const what = element('div', 'policy-preset-what');
+          what.append(element('span', 'policy-rule-name', r.name),
+            element('span', 'panel-meta', [...new Set(r.endpoints.map((e) => e.host || t('policy.anyHost')))].join(', ') + ' · ' + methods.join(', ') + tokens.map((name) => ' · ' + t('policy.src.credential', { name })).join('')));
+          if (r.chunk?.intent) what.append(element('span', 'panel-meta', t('policy.quote', { text: r.chunk.intent })));
+          row.append(box, what);
+          this.tidy.append(row);
+        }
+      }
+      if (!rules.length) this.tidy.append(element('p', 'panel-meta', t('policy.tidy.empty')));
+      if (focused) [...this.tidy.querySelectorAll('[data-tidy]')].find((n) => n.dataset.tidy === focused)?.focus({ preventScroll: true });
+    }
+
+    async removeTidy(rules) {
+      if (this.mutating || !state.authorized || !rules.length) return;
+      const question = t('policy.tidy.confirm', { count: rules.length, sandbox: JSON.stringify(this.sandbox.name) }) + '\n\n' + t(this.snapshot?.network ? 'policy.tidy.effect' : 'policy.tidy.effect.strict');
+      if (!(await askConfirm(question, { ok: t('policy.remove'), danger: true }))) return;
+      const names = rules.map((r) => r.name);
+      await this.post('/policy/remove-many', { names }, t('policy.tidy.done', { count: names.length }), () => { this.tidyPicked = new Set(); });
     }
 
     openPresets() {

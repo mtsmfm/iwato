@@ -151,6 +151,7 @@ func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request, parts [
 			}
 		}
 		namePresetRules(v.Policy, sb.Presets)
+		markTidy(v.Policy)
 		offerBindings(v.Policy, list, attached)
 		if v.Policy != nil {
 			v.Network = networkMode(v.Policy.stored)
@@ -457,7 +458,7 @@ type policyRuntime interface {
 	EditPolicy(context.Context, Sandbox, PolicyEdit) (PolicyChange, error)
 }
 
-var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "any-program": true}
+var policyOps = map[string]bool{"add": true, "add-allow": true, "remove": true, "remove-many": true, "remove-binary": true, "remove-endpoint": true, "remove-allow": true, "any-program": true}
 
 // handlePolicy changes the sandbox's network policy (POST
 // /api/sandboxes/NAME/policy/OP with a PolicyEdit).
@@ -485,7 +486,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	var edit PolicyEdit
-	if decode(w, r, &edit) != nil {
+	if decodeLimit(w, r, &edit, 1<<20) != nil { // remove-many has every rule's name
 		fail(w, 400, "invalid policy change")
 		return
 	}
