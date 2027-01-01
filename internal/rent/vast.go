@@ -164,6 +164,8 @@ func (v *Vast) List(ctx context.Context, prefix string) ([]Machine, error) {
 				Actual   *string `json:"actual_status"`
 				Intended string  `json:"intended_status"`
 				Total    float64 `json:"dph_total"`
+				Up       float64 `json:"inet_up_cost"`
+				Down     float64 `json:"inet_down_cost"`
 				IP       *string `json:"public_ipaddr"`
 				Ports    map[string][]struct{ HostPort string }
 			}
@@ -176,7 +178,7 @@ func (v *Vast) List(ctx context.Context, prefix string) ([]Machine, error) {
 			if i.Label == nil || !strings.HasPrefix(*i.Label, prefix) {
 				continue
 			}
-			m := Machine{ID: strconv.FormatInt(i.ID, 10), Tag: *i.Label, Rate: Dollars(i.Total), State: Preparing}
+			m := Machine{ID: strconv.FormatInt(i.ID, 10), Tag: *i.Label, Rate: Dollars(i.Total), Traffic: Dollars(max(i.Up, i.Down)), State: Preparing}
 			switch {
 			// "offline" and "unknown" may pass: the host lost touch with Vast.ai.
 			case i.Intended == "stopped" || i.Actual != nil && slices.Contains([]string{"exited", "stopped"}, *i.Actual):

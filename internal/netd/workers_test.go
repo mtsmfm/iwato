@@ -179,8 +179,8 @@ func TestWorkers(t *testing.T) {
 	one = open()
 	box.Workers[0].Most = tun.carried.Load() + 1
 	s.Set(box)
-	if s.carried()["box"]["worker-1"] == 0 {
-		t.Error("the traffic is not told")
+	if sums, err := s.carried(); err != nil || sums[CarriedKey(owner)] == 0 {
+		t.Error("the traffic is not told", err)
 	}
 	_, _ = one.Write(make([]byte, 1000))
 	_, _ = one.Write(make([]byte, 1000))
@@ -195,9 +195,20 @@ func TestWorkers(t *testing.T) {
 	box.Workers[0].Most, box.Workers[0].Carried = 1<<40, 1<<30
 	s.Set(box)
 	echo()
-	if got := s.carried()["box"]["worker-1"]; got <= 1<<30 {
-		t.Error("what was carried before is not counted:", got)
+	if sums, err := s.carried(); err != nil || sums[CarriedKey(owner)] <= 1<<30 {
+		t.Error("what was carried before is not counted:", sums, err)
 	}
+	// Far past it, the tunnel is not opened again until there is more.
+	box.Workers[0].Most = 1
+	s.Set(box)
+	(*last.Load()).Close()
+	time.Sleep(1500 * time.Millisecond)
+	if s.workers()["box"]["worker-1"] {
+		t.Error("a worker that sends on and on stays connected")
+	}
+	box.Workers[0].Most = 1 << 40
+	s.Set(box)
+	echo()
 	box.Workers[0].Most = 0
 	s.Set(box)
 

@@ -1,6 +1,7 @@
 package netd
 
 import (
+	"encoding/hex"
 	"net/netip"
 	"time"
 
@@ -14,11 +15,14 @@ type WorkerState struct {
 	Address netip.AddrPort `json:"address"`
 	Owner   worker.Owner   `json:"owner"`
 	Ends    time.Time      `json:"ends"` // of the rental
-	// Most are the bytes that may be carried in all, 0: any; Carried those known
-	// to have been. An old netd is not told of a worker with them.
+	// Most are the bytes that may be carried in all, 0: any; Carried those Iwato
+	// knows to have been.
 	Most    int64 `json:"most,omitempty"`
 	Carried int64 `json:"carried,omitempty"`
 }
+
+// CarriedKey is a rental's own, unlike its worker's name.
+func CarriedKey(o worker.Owner) string { return hex.EncodeToString(o.Worker) }
 
 // WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {

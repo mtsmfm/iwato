@@ -337,15 +337,29 @@ func (w *workers) seen(connected map[string]map[string]bool) {
 	}
 }
 
+// recount has what was carried written down to the last byte.
+func (w *workers) recount(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	a, err := w.runtime.Ask(ctx, netd.Request{})
+	if err == nil && a.CarriedError != "" {
+		err = errors.New(a.CarriedError)
+	}
+	if err == nil {
+		w.carried(a.Carried, 1)
+	}
+	return err
+}
+
 // carried writes down what was carried to and from the workers, once it is step
 // bytes more.
-func (w *workers) carried(by map[string]map[string]int64, step int64) {
+func (w *workers) carried(by map[string]int64, step int64) {
 	k, err := w.get()
 	if err != nil {
 		return
 	}
 	for id, r := range k.Book.Rentals {
-		if n := by[r.Box][r.Name]; r.TrafficGB > 0 && n >= r.Carried+step {
+		if n := by[netd.CarriedKey(r.Owner)]; r.TrafficGB > 0 && n >= r.Carried+step {
 			if err := w.change(func(k *workersKept) error { return k.Book.Update(id, func(r *rent.Rental) { r.Carried = n }) }); err != nil {
 				log.Printf("workers: %v", err)
 			}
@@ -481,11 +495,6 @@ func (w *workers) giveBackOne(ctx context.Context, k workersKept, box, name stri
 	if r.Ending {
 		return r, nil // compare goes on until it is gone
 	}
-	if r.TrafficGB > 0 { // its tunnel ends, and with it the count
-		if a, err := w.runtime.Ask(ctx, netd.Request{}); err == nil {
-			w.carried(a.Carried, 1)
-		}
-	}
 	r.Ending = true
 	if err := w.change(func(k *workersKept) error { return k.Book.Update(r.ID, func(r *rent.Rental) { r.Ending = true }) }); err != nil {
 		return r, err
@@ -604,7 +613,11 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	w.renting.RLock()
 	defer w.renting.RUnlock()
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
-	for _, o := range offers[:min(len(offers), rentTries)] {
+	tries := 0
+	for _, o := range offers {
+		if tries == rentTries {
+			break
+		}
 		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
 		if o.Traffic > 0 {
 			r.TrafficGB, r.SetupGB = wish.TrafficGB, wish.SetupGB
@@ -621,8 +634,13 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 			r, err = k.Book.Reserve(r, hours(wish.Hours))
 			return budgeted(k.Book, box, err)
 		}); err != nil {
-			return r, err // the next is not cheaper
+			if no := (*workerRefusal)(nil); errors.As(err, &no) && no.code == "over_budget" {
+				refusal = err
+				continue // the next may reserve less: the order is by what is expected
+			}
+			return r, err
 		}
+		tries++
 		machine, err := w.source(o.source, key).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
 			Args: worker.Boot(workerPort, w.init, r.Owner.Worker), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
@@ -758,6 +776,12 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 				continue
 			}
 			m, is := there[id]
+			if !is && r.TrafficGB > 0 && r.Machine != "" {
+				if err := w.recount(ctx); err != nil { // settled once its cost is known
+					failed = append(failed, err)
+					continue
+				}
+			}
 			if !is {
 				if r.Machine == "" && now.Sub(r.Since) < unclearWait || r.Machine != "" && now.Sub(r.Since) < time.Minute {
 					continue // it may not be listed yet
@@ -776,7 +800,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			if lost && !r.Ending {
 				w.fail(r)
 			}
-			over := m.Rate > r.Offer.Rate+r.Offer.Rate/100 // more than it was offered for, but for rounding
+			over := m.Rate > r.Offer.Rate+r.Offer.Rate/100 || m.Traffic > r.Offer.Traffic+r.Offer.Traffic/100 // more than it was offered for, but for rounding
 			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || over
 			if end && !r.Ending {
 				switch {

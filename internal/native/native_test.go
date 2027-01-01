@@ -203,7 +203,9 @@ func (e *engine) admin(id string, q netd.Request) (a netd.Answer, err error) {
 		}
 	}
 	if a.Locked = c.key == ""; q.Set != nil {
-		if c.sets++; c.refuses || c.older && slices.ContainsFunc(q.Set.Sandboxes, func(s netd.SandboxState) bool { return s.WorkerView != nil || slices.ContainsFunc(s.Workers, func(w netd.WorkerState) bool { return w.Most > 0 }) }) {
+		if c.sets++; c.refuses || c.older && slices.ContainsFunc(q.Set.Sandboxes, func(s netd.SandboxState) bool {
+			return s.WorkerView != nil || slices.ContainsFunc(s.Workers, func(w netd.WorkerState) bool { return w.Most > 0 })
+		}) {
 			a.Error = "a field it does not know"
 		}
 	}

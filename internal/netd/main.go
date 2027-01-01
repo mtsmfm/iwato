@@ -96,6 +96,7 @@ func run(stop context.Context, dir, state, adminPath string) error {
 	look := hostcheck.NewLookups()
 	go look.Keep(stop)
 	s.guard = newGuard(look)
+	s.ledger.path = filepath.Join(filepath.Dir(state), "carried.json")
 	s.advisor = newAdvisor(filepath.Join(filepath.Dir(state), "proposals"))
 	a.grants.owned = s.advisor.setOwner
 	if err := errors.Join(os.MkdirAll(a.grants.dir, 0o700), os.MkdirAll(s.advisor.dir, 0o700)); err != nil {

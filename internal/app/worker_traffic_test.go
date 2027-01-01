@@ -12,11 +12,17 @@ import (
 // carryingNetd tells what was carried.
 type carryingNetd struct {
 	quietNetd
-	n int64
+	n    int64
+	key  string
+	lost bool
 }
 
 func (c *carryingNetd) Ask(context.Context, netd.Request) (netd.Answer, error) {
-	return netd.Answer{Carried: map[string]map[string]int64{"box": {"worker-1": c.n}}}, nil
+	a := netd.Answer{Carried: map[string]int64{c.key: c.n, "another": 9e9}}
+	if c.lost {
+		a.CarriedError = "lost"
+	}
+	return a, nil
 }
 
 func TestWorkerTraffic(t *testing.T) {
@@ -31,7 +37,7 @@ func TestWorkerTraffic(t *testing.T) {
 	})
 	// The one with the cheaper hour is the dearer one with its traffic.
 	list, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 1, Need: rent.Need{TrafficGB: 10}})
-	if err != nil || len(list) != 2 || list[0].HourlyCost != "$0.20" || list[1].Traffic != "$0.050" || list[1].Expected != "$0.72" {
+	if err != nil || len(list) != 2 || list[0].HourlyCost != "$0.20" || list[1].Traffic != "$0.050" || list[1].Expected != "$0.73" {
 		t.Fatal(list, err)
 	}
 	r, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1, Offer: list[1].Offer}})
@@ -41,11 +47,37 @@ func TestWorkerTraffic(t *testing.T) {
 	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskExtend, Name: r.Name, Rent: netd.WorkerWish{Need: rent.Need{TrafficGB: 5}}}); err != nil || r.TrafficGB != 15 || !m.kept.IsZero() {
 		t.Error(r, err)
 	}
-	c.n = 2e9
 	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskReturn, Name: r.Name}); err != nil {
 		t.Error(err)
 	}
-	if k, _ := w.get(); k.Book.Of("box")[0].Carried != 2e9 {
-		t.Error("what was carried last is not counted")
+	// It is settled once what it carried is known.
+	c.n, c.key, c.lost = 2e9, netd.CarriedKey(r.Owner), true
+	if err := w.compare(t.Context(), time.Now().Add(2*time.Minute)); err == nil {
+		t.Error("settled without its traffic")
+	}
+	c.lost = false
+	if err := w.compare(t.Context(), time.Now().Add(2*time.Minute)); err != nil {
+		t.Error(err)
+	}
+	k, _ := w.get()
+	if s := k.Book.Spent["box"]; len(k.Book.Rentals) != 0 || s < rent.Dollars(0.15) || s > rent.Dollars(0.17) { // (2 * 1.2 + 0.63) GB at 0.05
+		t.Error("spent", s, k.Book.Rentals)
+	}
+
+	// What does not fit the budget does not hide what does, and one that asks
+	// more for its traffic than it was offered for is returned.
+	m.prices, m.traffic = []float64{2, 0.5}, []float64{0, 0.13}
+	_ = w.change(func(k *workersKept) error {
+		k.Book.Budgets["box"] = rent.Budget{Total: k.Book.Spent["box"] + rent.Dollars(2.5), Workers: 2, Longest: 4 * time.Hour}
+		return nil
+	})
+	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1, Need: rent.Need{TrafficGB: 10}}}); err != nil || r.Offer.ID != "1" {
+		t.Fatal(r, err)
+	}
+	a := m.there[r.Machine]
+	a.Traffic = rent.Dollars(0.2)
+	m.there[r.Machine] = a
+	if err := w.compare(t.Context(), time.Now()); err != nil || len(m.there) != 0 {
+		t.Error("a dearer one is kept", err)
 	}
 }

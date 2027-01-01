@@ -25,7 +25,7 @@ var workerImages = []workerImage{
 
 // toolsGB is what else a machine downloads at its start, and what measuring its
 // line takes.
-const toolsGB = 0.3
+const toolsGB = 0.6
 
 // imageFor is the image an agent asked for, by default one for its need.
 func imageFor(name string, n rent.Need) (workerImage, error) {

@@ -172,6 +172,7 @@ type Machine struct {
 	State   State
 	Address netip.AddrPort // of the published port, once known
 	Rate    Money          // what it costs an hour, 0 when not told
+	Traffic Money          // and a GB, the same
 }
 
 // Source is a provider with the owner's account.

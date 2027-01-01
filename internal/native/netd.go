@@ -300,10 +300,9 @@ func (r *Runtime) set(ctx context.Context, q netd.Request) (netd.Answer, error) 
 	var left error
 	for _, o := range old {
 		one, cancel := context.WithTimeout(ctx, setWait/4)
-		q := uncounted(q)
 		_, err := r.askOne(one, o, q)
 		if err != nil {
-			_, err = r.askOne(one, o, withoutViews(q))
+			_, err = r.askOne(one, o, forOlder(q))
 		}
 		if err != nil {
 			log.Printf("the old iwato-netd does not take the new state, and is removed: %v", err)
@@ -315,25 +314,15 @@ func (r *Runtime) set(ctx context.Context, q netd.Request) (netd.Answer, error) 
 	return a, errors.Join(err, left)
 }
 
-// uncounted leaves out the workers whose traffic is limited: two netds would
-// each count only their part of it.
-func uncounted(q netd.Request) netd.Request {
-	set := *q.Set
-	set.Sandboxes = slices.Clone(set.Sandboxes)
-	for i, s := range set.Sandboxes {
-		set.Sandboxes[i].Workers = slices.DeleteFunc(slices.Clone(s.Workers), func(w netd.WorkerState) bool { return w.Most > 0 })
-	}
-	q.Set = &set
-	return q
-}
-
-// withoutViews leaves out what only answers agents: an old netd refuses fields
-// it does not know, and its connections do not depend on these.
-func withoutViews(q netd.Request) netd.Request {
+// forOlder leaves out what an older netd may not know, and would refuse the
+// state for: what only answers agents, and the workers whose traffic is limited,
+// which it does not count.
+func forOlder(q netd.Request) netd.Request {
 	set := *q.Set
 	set.Sandboxes = slices.Clone(set.Sandboxes)
 	for i := range set.Sandboxes {
 		set.Sandboxes[i].WorkerView = nil
+		set.Sandboxes[i].Workers = slices.DeleteFunc(slices.Clone(set.Sandboxes[i].Workers), func(w netd.WorkerState) bool { return w.Most > 0 })
 	}
 	q.Set = &set
 	return q

@@ -66,6 +66,7 @@ type Server struct {
 	advisor    *advisor
 	guard      *guard
 	desk       *desk
+	ledger     *ledger
 }
 
 type box struct {
@@ -95,7 +96,7 @@ type stream struct {
 var errRevoked = errors.New("the sandbox's policy no longer allows it")
 
 func NewServer() *Server {
-	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), dialWorker: dialWorker, advisor: newAdvisor(""), guard: newGuard(nil), desk: newDesk()}
+	return &Server{boxes: map[string]*box{}, resolve: lookup, dial: dialer(stallWait), dialWorker: dialWorker, advisor: newAdvisor(""), guard: newGuard(nil), desk: newDesk(), ledger: &ledger{}}
 }
 
 // Set adds a sandbox or replaces what is known of it, and ends the connections

@@ -31,7 +31,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Limit: a request being handled while Iwato restarts may rent twice; the second machine shows in the sandbox's Resources
 - Limit: an extension can go past the time a Vast.ai host offers its machine, which then ends early
 - Limit: without `traffic_gb` the budget does not count Vast.ai's traffic; only hosts that ask at most $0.005 are taken then
-- Limit: what was carried since it was last written down (some seconds, or 50 MB) is not counted when `iwato-netd` restarts
+- Limit: what was carried in the last 2 seconds is not counted when `iwato-netd` crashes
 - Limit: a machine whose answer was lost and that ended before Iwato listed it costs nothing in the book
 - Limit: a worker whose own program is killed (out of memory) does not delete itself at Vast.ai; Iwato returns it when it runs
 - Limit: a flood of a machine's public port from many addresses can still keep the owner out; the work there is then lost when the lease ends, and a machine that was never reached is returned after 30 minutes, which are paid for

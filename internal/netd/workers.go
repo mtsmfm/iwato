@@ -57,10 +57,12 @@ type tunnel struct {
 	conns   int
 	speed   *worker.Speed // nil until it was measured, once
 	busy    bool          // an SSH connection uses the session
+	tries   int           // to measure it
 	breaks  int
+	last    *WorkerBreak
 
 	carried, most atomic.Int64 // bytes; most 0: any
-	last          *WorkerBreak
+	settled       int64        // the ledger's: of carried, what is written down
 }
 
 func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
@@ -68,42 +70,57 @@ func dialWorker(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	return d.DialContext(ctx, "tcp", to.String())
 }
 
-func newTunnel(w WorkerState, dial func(context.Context, netip.AddrPort) (net.Conn, error)) *tunnel {
+func newTunnel(w WorkerState, dial func(context.Context, netip.AddrPort) (net.Conn, error), l *ledger) *tunnel {
 	t := &tunnel{WorkerState: w, changed: make(chan struct{})}
 	t.dial = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		if t.over() {
+			return nil, errCarried
+		}
 		c, err := dial(ctx, to)
 		if err != nil {
 			return nil, err
 		}
-		return counted{c, &t.carried}, nil
+		return counted{c, t}, nil
 	}
-	t.count(w)
 	t.ctx, t.end = context.WithCancel(context.Background())
+	t.count(w, l)
+	if w.Most > 0 {
+		go t.settling(l)
+	}
 	go t.keep()
 	return t
 }
 
-// counted counts what a connection carries.
+// counted counts what a connection carries, and ends it far past the limit.
 type counted struct {
 	net.Conn
-	n *atomic.Int64
+	t *tunnel
 }
 
 func (c counted) Read(p []byte) (int, error) {
+	if c.t.over() {
+		return 0, errCarried
+	}
 	n, err := c.Conn.Read(p)
-	c.n.Add(int64(n))
+	c.t.carried.Add(int64(n))
 	return n, err
 }
 
 func (c counted) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.n.Add(int64(n))
+	c.t.carried.Add(int64(n))
 	return n, err
 }
 
-// count takes the limit, and what another netd carried before.
-func (t *tunnel) count(w WorkerState) {
-	t.most.Store(w.Most)
+// count takes the limit and what was carried before: the ledger's, or Iwato's
+// where that was lost.
+func (t *tunnel) count(w WorkerState, l *ledger) {
+	if t.most.Store(w.Most); w.Most == 0 {
+		return
+	}
+	if _, err := l.settle(t); err != nil {
+		log.Printf("the workers' traffic: %v", err)
+	}
 	if n := t.carried.Load(); n < w.Carried {
 		t.carried.Add(w.Carried - n)
 	}
@@ -112,6 +129,15 @@ func (t *tunnel) count(w WorkerState) {
 func (t *tunnel) full() bool {
 	most := t.most.Load()
 	return most > 0 && t.carried.Load() >= most
+}
+
+// overMost is how far past its limit a worker gets only when it sends what
+// nobody asked for.
+const overMost = 200e6
+
+func (t *tunnel) over() bool {
+	most := t.most.Load()
+	return most > 0 && t.carried.Load() >= most+overMost
 }
 
 // limited ends what is read once the tunnel has carried its limit. The tunnel
@@ -138,7 +164,10 @@ func (t *tunnel) keep() {
 			t.mu.Lock()
 			t.session = s
 			close(t.changed)
-			first := t.speed == nil
+			first := t.speed == nil && t.tries < 2 // one that breaks it off costs traffic each time
+			if first {
+				t.tries++
+			}
 			t.mu.Unlock()
 			if first {
 				go t.measure(s)
@@ -376,9 +405,9 @@ func (s *Server) setWorkers(b *box, ws []WorkerState) {
 			t.mu.Lock()
 			t.Ends = w.Ends
 			t.mu.Unlock()
-			t.count(w)
+			t.count(w, s.ledger)
 		} else {
-			next[w.Name] = newTunnel(w, s.dialWorker)
+			next[w.Name] = newTunnel(w, s.dialWorker, s.ledger)
 		}
 	}
 	for name, t := range b.workers {
@@ -400,25 +429,6 @@ func (s *Server) workers() map[string]map[string]bool {
 				out[id] = map[string]bool{}
 			}
 			out[id][name] = t.connected()
-		}
-	}
-	return out
-}
-
-// carried tells the bytes, by sandbox and name, of those with a limit.
-func (s *Server) carried() map[string]map[string]int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := map[string]map[string]int64{}
-	for id, b := range s.boxes {
-		for name, t := range b.workers {
-			if t.most.Load() == 0 {
-				continue
-			}
-			if out[id] == nil {
-				out[id] = map[string]int64{}
-			}
-			out[id][name] = t.carried.Load()
 		}
 	}
 	return out
