@@ -133,6 +133,7 @@ type options struct {
 	child    int
 	guarded  bool     // a worker's (guard.go)
 	outside  pathList // checkGuarded's
+	closed   bool     // a worker's whose provider lets nothing out (closed.go)
 }
 
 func parse(cmd string, args []string) (options, error) {
@@ -148,6 +149,7 @@ func parse(cmd string, args []string) (options, error) {
 	f.IntVar(&o.child, "child", 0, "(from boot)")
 	f.BoolVar(&o.guarded, "guarded", false, "(from worker)")
 	f.Var(&o.outside, "outside", "(from worker)")
+	f.BoolVar(&o.closed, "closed", false, "(from worker)")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -169,6 +171,9 @@ func (o options) args(cmd string) []string {
 	}
 	if o.guarded {
 		a = append(a, "-guarded")
+	}
+	if o.closed {
+		a = append(a, "-closed")
 	}
 	for _, p := range o.writable {
 		a = append(a, "-writable", p)
@@ -469,6 +474,11 @@ func serveTermd(args []string) error {
 	}
 	if o.guarded {
 		if err := checkGuarded(o.outside); err != nil {
+			return err
+		}
+	}
+	if o.closed {
+		if err := checkClosed(); err != nil {
 			return err
 		}
 	}
