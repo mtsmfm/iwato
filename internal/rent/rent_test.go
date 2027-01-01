@@ -117,6 +117,26 @@ func TestTraffic(t *testing.T) {
 		t.Error("traffic nobody asked to count is counted:", err)
 	}
 	left(6.2)
+	// Seen gone days later, the time takes no more than its part.
+	if b.Settle("b", now.Add(72*time.Hour), true) != nil {
+		t.Error("not settled")
+	}
+	r.ID, r.TrafficGB, r.Carried = "c", 50, 1e9
+	if _, err := b.Reserve(r, 90*time.Minute); err != nil || b.Settle("c", now.Add(72*time.Hour), true) != nil {
+		t.Error(err)
+	}
+	left(3.94) // 2 for the time, 1 * 1.2 + 4 GB
+
+	free := Rental{Offer: Offer{Rate: 100}}
+	for _, c := range []struct {
+		r       Rental
+		traffic float64
+		dearer  bool
+	}{{free, 0.004, false}, {free, 0.02, true}, {r, 0.05, false}, {r, 0.06, true}} {
+		if c.r.Dearer(Machine{Rate: c.r.Offer.Rate, Traffic: Dollars(c.traffic)}) != c.dearer {
+			t.Error(c)
+		}
+	}
 	n := Need{For: time.Hour, TrafficGB: 100}
 	if cheap := (Offer{Rate: Dollars(2)}); n.Cost(cheap) >= n.Cost(o) || n.takes(Offer{Rate: 1, Traffic: -1}) {
 		t.Error("the price of traffic does not weigh")

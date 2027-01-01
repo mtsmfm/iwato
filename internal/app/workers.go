@@ -800,7 +800,7 @@ func (w *workers) compare(ctx context.Context, now time.Time) error {
 			if lost && !r.Ending {
 				w.fail(r)
 			}
-			over := m.Rate > r.Offer.Rate+r.Offer.Rate/100 || m.Traffic > r.Offer.Traffic+r.Offer.Traffic/100 // more than it was offered for, but for rounding
+			over := r.Dearer(m)
 			end := r.Ending || lost || m.State == rent.Stopped || !now.Before(r.Ends) || !boxes[r.Box] || over
 			if end && !r.Ending {
 				switch {

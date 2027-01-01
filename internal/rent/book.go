@@ -190,6 +190,16 @@ func (b Book) Extend(id string, ends time.Time, trafficGB float64) error {
 	return nil
 }
 
+// Dearer tells whether its machine, m, costs more than it was rented for, but
+// for rounding.
+func (r Rental) Dearer(m Machine) bool {
+	traffic := r.Offer.Traffic
+	if r.TrafficGB == 0 {
+		traffic = max(traffic, Dollars(vastTraffic)) // no more than that was promised
+	}
+	return m.Rate > r.Offer.Rate+r.Offer.Rate/100 || m.Traffic > traffic+traffic/100
+}
+
 // Update changes what f changes, but not whose it is or what it costs.
 func (b Book) Update(id string, f func(*Rental)) error {
 	r, ok := b.Rentals[id]
@@ -212,7 +222,9 @@ func (b Book) Settle(id string, gone time.Time, made bool) error {
 		return errUnknown
 	}
 	if made {
-		b.Spent[r.Box] += min(r.cost(max(gone.Sub(r.Since), time.Minute), float64(r.Carried)/1e9), r.Reserved)
+		// The time apart: what is over its part must not take the traffic's.
+		long := min(max(gone.Sub(r.Since), time.Minute), r.Ends.Sub(r.Since)+Grace)
+		b.Spent[r.Box] += min(r.cost(long, float64(r.Carried)/1e9), r.Reserved)
 	}
 	delete(b.Rentals, id)
 	return nil
