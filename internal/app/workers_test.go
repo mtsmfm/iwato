@@ -153,7 +153,7 @@ func TestWorkersRent(t *testing.T) {
 	}
 	left(8)
 	compare(0)
-	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left["runpod"] != "$8.00" {
+	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left != "$8.00 at runpod" {
 		t.Errorf("%+v", s)
 	}
 
@@ -367,6 +367,14 @@ func TestWorkersBudgetBySource(t *testing.T) {
 	w.asked = map[string][]time.Time{}
 	if set(0, 9); take("") != "vast" || shops["runpod"].looked != looked {
 		t.Error("a source without a budget was asked")
+	}
+	w = newWorkers("", quietNetd{"box": true}, nil)
+	set(2, 3)
+	if err := w.setKey(t.Context(), "runpod", ""); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := w.get(); leftAt(k.Book, "box") != "$3.00 at vast" {
+		t.Error("the budget for a source without a key stays:", leftAt(k.Book, "box"))
 	}
 }
 

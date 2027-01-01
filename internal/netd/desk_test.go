@@ -30,13 +30,13 @@ func TestDesk(t *testing.T) {
 	s.mu.Lock()
 	b := s.boxes["box"].Sandbox
 	s.mu.Unlock()
-	b.WorkerView = &WorkerView{Left: map[string]string{"vast": "$5.00"}, MostAtOnce: 1, MostHours: 8, Workers: []WorkerShown{{Name: "worker-1", State: WorkerPreparing}}, Ended: []WorkerEnded{{Name: "worker-3", Why: "it stopped"}}}
+	b.WorkerView = &WorkerView{Left: "$5.00 at vast", MostAtOnce: 1, MostHours: 8, Workers: []WorkerShown{{Name: "worker-1", State: WorkerPreparing}}, Ended: []WorkerEnded{{Name: "worker-3", Why: "it stopped"}}}
 	s.Set(b)
 	refused(503, "try_again", "POST", "/v1/workers", wish) // Iwato does not run
 	s.desk.take()
 	refused(400, "invalid_request", "POST", "/v1/workers", `{"hours":2,"reason":"x","tpus":1}`)
 	refused(400, "invalid_request", "POST", "/v1/workers", `{"hours":2}`)
-	if got, v := call("GET", "/v1/workers", ""); got != 200 || v["budget_left"].(map[string]any)["vast"] != "$5.00" || v["workers"].([]any)[0].(map[string]any)["host"] != "worker-1.iwato.internal" {
+	if got, v := call("GET", "/v1/workers", ""); got != 200 || v["budget_left"] != "$5.00 at vast" || v["workers"].([]any)[0].(map[string]any)["host"] != "worker-1.iwato.internal" {
 		t.Error(got, v)
 	}
 

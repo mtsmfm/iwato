@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -99,6 +100,13 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 			}
 		}
 		delete(k.Keys, source)
+		for box, b := range k.Book.Budgets {
+			b.Sources = maps.Clone(b.Sources)
+			delete(b.Sources, source)
+			if k.Book.Budgets[box] = b; len(b.Sources) == 0 {
+				delete(k.Book.Budgets, box)
+			}
+		}
 		return nil
 	})
 }

@@ -151,18 +151,20 @@
         const sources = (Array.isArray(data?.sources) ? data.sources : []).filter((s) => s && NAMES[s.name]);
         this.sources = sources.length > 0;
         this.noSource.hidden = this.sources;
+        // What is being typed stays.
+        const typing = this.form.contains(document.activeElement);
         if (sources.map((s) => s.name).join() !== Object.keys(this.money).join()) {
+          const typed = this.money;
           this.money = {};
           this.amounts.replaceChildren(...sources.map((s) => {
-            const field = this.field('workers.budget.dollars', { source: NAMES[s.name] }, 10000, 'any', 0, this.money, s.name);
+            const field = this.field('workers.budget.dollars', { source: NAMES[s.name] }, 10000, 'any', typed[s.name]?.value ?? num(s.dollars), this.money, s.name);
             field.append(element('span', 'worker-left'));
             return field;
           }));
         }
         this.budget = Boolean(b);
         this.show();
-        // What is being typed stays.
-        if (b && !this.form.contains(document.activeElement)) {
+        if (b && !typing) {
           for (const [key, input] of Object.entries(this.inputs)) input.value = String(num(b[key]));
           for (const s of sources) this.money[s.name].value = String(num(s.dollars));
         }

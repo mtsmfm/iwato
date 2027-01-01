@@ -220,12 +220,12 @@ func (w *workers) tell(s *netd.SandboxState) error {
 }
 
 // leftAt is what is left at each source the sandbox has a budget for.
-func leftAt(b rent.Book, box string) map[string]string {
-	out := map[string]string{}
-	for s := range b.Budgets[box].Sources {
-		out[s] = max(b.Left(box, s), 0).String()
+func leftAt(b rent.Book, box string) string {
+	var left []string
+	for _, s := range slices.Sorted(maps.Keys(b.Budgets[box].Sources)) {
+		left = append(left, max(b.Left(box, s), 0).String()+" at "+s)
 	}
-	return out
+	return cmp.Or(strings.Join(left, ", "), "$0.00")
 }
 
 func shown(r rent.Rental) *netd.WorkerShown {
@@ -476,12 +476,7 @@ func hours(h float64) time.Duration {
 func budgeted(b rent.Book, box string, err error) error {
 	switch {
 	case errors.Is(err, rent.ErrOverBudget):
-		left := []string{}
-		for s, m := range leftAt(b, box) {
-			left = append(left, m+" at "+s)
-		}
-		slices.Sort(left)
-		return &workerRefusal{"over_budget", fmt.Sprintf("left of the budget: %s; ask for less time or traffic, a cheaper machine or another source, or ask the owner to add to it", cmp.Or(strings.Join(left, ", "), "nothing"))}
+		return &workerRefusal{"over_budget", fmt.Sprintf("left of the budget: %s; ask for less time or traffic, a cheaper machine or another source, or ask the owner to add to it", leftAt(b, box))}
 	case errors.Is(err, rent.ErrNotCounted):
 		return &workerRefusal{"invalid_request", "this worker's traffic is not limited"}
 	case errors.Is(err, rent.ErrTooMany):

@@ -100,6 +100,17 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await page.click('#confirm-ok');
     await row.getByText('返却中').waitFor();
     check(await row.getByRole('button').count() === 0, 'a returned worker cannot be returned again');
+    // A source whose key comes back while the form has the focus leaves the other's amount.
+    await page.route('**/api/sandboxes/dev/workers', async (route) => {
+      const res = await route.fetch(), data = await res.json();
+      await route.fulfill({ response: res, json: { ...data, sources: data.sources.slice(0, 1) } });
+    });
+    await budget.getByLabel('Vast.ai').waitFor({ state: 'detached' });
+    await budget.getByLabel('RunPod').fill('6');
+    await page.unroute('**/api/sandboxes/dev/workers');
+    await budget.getByLabel('Vast.ai').waitFor();
+    const amounts = [await budget.getByLabel('RunPod').inputValue(), await budget.getByLabel('Vast.ai').inputValue()].join();
+    check(amounts === '6,3', 'amounts stay when a source is added (' + amounts + ')');
     await budget.getByRole('button', { name: '予算を削除' }).click();
     await budget.getByText('予算は未設定です').waitFor();
     check(await budget.locator('form').isHidden() && await budget.getByRole('button', { name: '予算を設定' }).isVisible(), 'a removed budget is no longer set');

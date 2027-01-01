@@ -13,6 +13,7 @@ A sandbox had one amount for all the places it rents from ([ADR 0053](0053-budge
 - There is no total to set: the page only shows the sum
 - Agents see what is left by source. Offers show only what the rest at their source can pay for
 - An amount is used up once, like before. It does not come back every month, whatever the source gives
+- Removing a source's API key removes the amounts for it
 - A budget from before is dropped and the owner sets it again: what was spent of it was not kept by source. Machines that are rented go on to their end
 
 ## Consequences
