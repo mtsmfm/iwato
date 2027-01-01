@@ -64,6 +64,17 @@ func TestWorkerTraffic(t *testing.T) {
 		t.Error("spent", s, k.Book.Rentals)
 	}
 
+	// Free traffic is limited as well: its price could change.
+	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1, Offer: list[0].Offer}}); err != nil || r.Offer.Traffic != 0 || r.TrafficGB != 10 {
+		t.Error(r, err)
+	}
+	if _, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskReturn, Name: r.Name}); err != nil {
+		t.Error(err)
+	}
+	if err := w.compare(t.Context(), time.Now().Add(2*time.Minute)); err != nil {
+		t.Error(err)
+	}
+
 	// What does not fit the budget does not hide what does, and one that asks
 	// more for its traffic than it was offered for is returned.
 	m.prices, m.traffic = []float64{2, 0.5}, []float64{0, 0.13}

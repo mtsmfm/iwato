@@ -179,7 +179,7 @@ func (b Book) Extend(id string, ends time.Time, trafficGB float64) error {
 		r.TrafficGB += trafficGB
 	}
 	more := r.cost(long+Grace, r.TrafficGB) - r.Reserved
-	if more <= 0 {
+	if more < 0 || more == 0 && trafficGB == 0 { // traffic can be free
 		return errors.New("not more than it has")
 	}
 	if more > b.Left(r.Box) {

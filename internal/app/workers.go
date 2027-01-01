@@ -618,10 +618,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		if tries == rentTries {
 			break
 		}
-		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC()}
-		if o.Traffic > 0 {
-			r.TrafficGB, r.SetupGB = wish.TrafficGB, wish.SetupGB
-		}
+		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC(), TrafficGB: wish.TrafficGB, SetupGB: wish.SetupGB}
 		var config worker.Config
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {
 			return r, err

@@ -137,6 +137,13 @@ func TestTraffic(t *testing.T) {
 			t.Error(c)
 		}
 	}
+	r.ID, r.Offer.Traffic, r.Carried = "d", 0, 0
+	if _, err := b.Reserve(r, 30*time.Minute); err != nil || b.Extend("d", now.Add(30*time.Minute), 10) != nil || b.Rentals["d"].TrafficGB != 60 {
+		t.Error("free traffic cannot be extended:", b.Rentals["d"], err)
+	}
+	if b.Extend("d", now.Add(30*time.Minute), 0) == nil || !b.Rentals["d"].Dearer(Machine{Traffic: 1}) {
+		t.Error("extended by nothing, or kept though its traffic is no longer free")
+	}
 	n := Need{For: time.Hour, TrafficGB: 100}
 	if cheap := (Offer{Rate: Dollars(2)}); n.Cost(cheap) >= n.Cost(o) || n.takes(Offer{Rate: 1, Traffic: -1}) {
 		t.Error("the price of traffic does not weigh")
