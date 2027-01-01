@@ -7505,6 +7505,7 @@
   // A change of language (設定): the marked nodes change by themselves;
   // what the cards and the sidebar build from t() is drawn again here.
   window.IwatoI18n.onChange(() => {
+    for (const u of usageTotals) u.update(usageServices);
     for (const card of cards.values()) { card.relabelTabs(); card.update(card.sandbox); card.renderTabs(); if (!card.providers.root.hidden) card.providers.render(); }
     renderBuild(state.build);
     if (state.lastImages !== undefined) renderImages(state.lastImages, state.lastEngine);

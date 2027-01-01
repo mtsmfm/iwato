@@ -152,6 +152,19 @@
     return left < 0 || left > w.hours ? null : 1 - left / w.hours;
   }
 
+  // What a column of the usage shows, all by default and hidden with none; the
+  // choice is per browser.
+  const usageParts = ['used', 'left', 'bar'];
+  function usageColumns() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('iwato-usage')); } catch (_) { /* storage unavailable */ }
+    const of = (v) => usageParts.filter((p) => !Array.isArray(v) || v.includes(p));
+    return { '5h': of(saved?.['5h']), '7d': of(saved?.['7d']) };
+  }
+  function saveUsageColumns(columns) {
+    try { localStorage.setItem('iwato-usage', JSON.stringify(columns)); } catch (_) { /* storage unavailable */ }
+  }
+
   // duration as 「3日4時間」 / "3d 4h".
   function duration(hours) {
     const m = Math.max(0, Math.round(hours * 60));
@@ -159,6 +172,13 @@
     if (d) return t(h ? 'usage.dur.dh' : 'usage.dur.d', { d, h });
     if (h) return t(mm ? 'usage.dur.hm' : 'usage.dur.h', { h, m: mm });
     return t('usage.dur.m', { m: mm });
+  }
+
+  // roughly is a duration in its largest unit: 「3日」 / "3d".
+  function roughly(hours) {
+    const m = Math.max(0, Math.floor(hours * 60));
+    if (m >= 1440) return t('usage.dur.d', { d: Math.floor(m / 1440) });
+    return m >= 60 ? t('usage.dur.h', { h: Math.floor(m / 60) }) : t('usage.dur.m', { m });
   }
 
   function make({ element, button, panelHeader, api, onAuth }) {
@@ -355,19 +375,55 @@
     }
 
     // The subscriptions' usage under the totals: a row per service, its
-    // 5-hour and weekly windows as bars in columns, and below it a row per
-    // model's or group's window (Fable's week), in the column of its length.
-    // No numbers (the title has them): a mark where an even pace would be
-    // now (windows of a day or more), amber when the pace runs it out
-    // before the reset. A click opens the history (UsageHistory); an older
-    // reading is dimmed, with why in the title.
+    // 5-hour and weekly windows in columns, and below it a row per model's or
+    // group's window (Fable's week), in the column of its length. The owner
+    // picks what each column shows (usageParts), by default the share used and
+    // the time until the reset over a bar: with a mark where an even pace would
+    // be now (windows of a day or more), amber when the pace runs it out before
+    // the reset. The title has all the numbers. A
+    // click opens the history (openHistory); an older reading is dimmed, with
+    // why in the title.
+    const usages = []; // the sidebar's and the menu's, which show the same
     class Usage {
       constructor(root) {
         this.root = root;
         this.root.hidden = true;
+        this.services = [];
+        // Kept between updates, which would take the focus.
+        const bind = window.IwatoI18n.bind;
+        const title = element('h3', 'res-totals-head');
+        bind(title, 'usage.title');
+        this.form = element('div', 'usage-show');
+        this.form.hidden = true;
+        const open = button('usage-show-button', '', () => { this.form.hidden = !this.form.hidden; open.setAttribute('aria-expanded', String(!this.form.hidden)); });
+        bind(open, 'usage.show');
+        open.setAttribute('aria-expanded', 'false');
+        this.form.append(element('span'), ...usageParts.map((part) => bind(element('span'), 'usage.show.' + part)));
+        this.boxes = [];
+        for (const column of ['5h', '7d']) {
+          this.form.append(bind(element('span'), 'usage.window.' + column));
+          for (const part of usageParts) {
+            const label = element('label'), box = element('input');
+            box.type = 'checkbox';
+            label.append(box, bind(element('span'), 'usage.window.' + column), bind(element('span'), 'usage.show.' + part));
+            box.addEventListener('change', () => {
+              const columns = usageColumns();
+              saveUsageColumns({ ...columns, [column]: usageParts.filter((p) => p === part ? box.checked : columns[column].includes(p)) });
+              for (const u of usages) u.update(u.services);
+            });
+            this.form.append(label);
+            this.boxes.push([column, part, box]);
+          }
+        }
+        const head = element('div', 'usage-head');
+        head.append(title, open);
+        this.rows = element('div', 'usage-rows');
+        this.root.append(head, this.form, this.rows);
+        usages.push(this);
       }
 
       update(services, now = Date.now()) {
+        this.services = services;
         this.root.hidden = !services.length;
         if (!services.length) return;
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
@@ -383,8 +439,19 @@
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
           return text;
         };
-        const cell = (w) => {
+        const columns = usageColumns();
+        for (const [column, part, box] of this.boxes) box.checked = columns[column].includes(part);
+        const shown = ['5h', '7d'].filter((c) => columns[c].length);
+        const cell = (w, parts) => {
           if (!w) return element('span');
+          const both = element('span', 'usage-full'), numbers = element('span', 'usage-numbers');
+          if (parts.includes('used')) numbers.append(element('span', '', passed(w) ? '—' : Math.round(w.used) + '%'));
+          if (parts.includes('left') && w.resetsAt && !passed(w)) numbers.append(element('small', '', roughly((Date.parse(w.resetsAt) - now) / 3600e3)));
+          if (parts.includes('used') || parts.includes('left')) both.append(numbers);
+          if (parts.includes('bar')) both.append(barOf(w));
+          return both;
+        };
+        const barOf = (w) => {
           if (passed(w)) return bar(0, '', 'res-bar usage-bar');
           const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
           const p = pace(w, now);
@@ -396,33 +463,35 @@
           return b;
         };
         const head = element('div', 'usage-row usage-columns');
-        head.append(element('span'), element('span', '', t('usage.window.5h')), element('span', '', t('usage.window.7d')));
-        const rows = [element('h3', 'res-totals-head', t('usage.title')), head];
+        head.append(element('span'), ...shown.map((c) => element('span', '', t('usage.window.' + c))));
+        const rows = [head];
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { cli: s.cli }) : '');
           const title = [s.name, ...s.windows.map((w) => line(w, s.windows)), why, t('usage.open')].filter(Boolean).join('\n');
-          const row = (name, five, week, sub, w) => {
+          const row = (name, five, week, sub) => {
+            const windows = { '5h': five, '7d': week }, w = shown.map((c) => windows[c]).find(Boolean);
             const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
             r.type = 'button';
             r.classList.toggle('usage-stale', !!stale);
             r.title = title;
             r.setAttribute('aria-haspopup', 'dialog');
-            r.append(element('strong', '', name), cell(five), cell(week));
+            r.append(element('strong', '', name), ...shown.map((c) => cell(windows[c], columns[c])));
             r.addEventListener('click', () => openHistory(s, w));
             return r;
           };
           const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
-          rows.push(row(s.name, five, week, false, five || week));
+          rows.push(row(s.name, five, week, false));
           // A model's or group's windows share a row (Gemini's Claude and GPT models: 5 hours and the week).
           const subs = s.windows.filter((w) => /^(5h|7d)-/.test(w.kind));
           for (const key of new Set(subs.map((w) => w.model || w.kind))) {
             const own = subs.filter((w) => (w.model || w.kind) === key);
             const f = own.find((w) => w.kind.startsWith('5h')) || null, k = own.find((w) => w.kind.startsWith('7d')) || null;
-            rows.push(row(label(f || k), f, k, true, f || k));
+            if (shown.some((c) => c === '5h' ? f : k)) rows.push(row(label(f || k), f, k, true));
           }
         }
-        this.root.replaceChildren(...rows);
+        this.root.classList.toggle('usage-one', shown.length === 1);
+        this.rows.replaceChildren(...(shown.length ? rows : []));
       }
     }
 
