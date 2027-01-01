@@ -486,7 +486,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	var edit PolicyEdit
-	if decode(w, r, &edit) != nil {
+	if decodeLimit(w, r, &edit, 1<<20) != nil { // remove-many has every rule's name
 		fail(w, 400, "invalid policy change")
 		return
 	}

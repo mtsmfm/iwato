@@ -4001,7 +4001,16 @@
           box.dataset.tidy = 'rule ' + r.name;
           box.checked = this.tidyPicked.has(r.name);
           box.disabled = off;
-          box.addEventListener('change', () => pick(box.checked ? [...this.tidyPicked, r.name] : [...this.tidyPicked].filter((n) => n !== r.name)));
+          // Covered rules for the same host go or stay together: one that stays
+          // would end the free reading of it.
+          box.addEventListener('change', () => {
+            const names = new Set([r.name]), hosts = new Set(r.endpoints.map((e) => e.host.toLowerCase()));
+            for (let size = 0; kind === 'covered' && size !== names.size;) {
+              size = names.size;
+              for (const o of covered) if (o.endpoints.some((e) => hosts.has(e.host.toLowerCase()))) { names.add(o.name); for (const e of o.endpoints) hosts.add(e.host.toLowerCase()); }
+            }
+            pick(box.checked ? [...this.tidyPicked, ...names] : [...this.tidyPicked].filter((n) => !names.has(n)));
+          });
           const methods = [...new Set(r.endpoints.flatMap((e) => e.rules.length ? e.rules.map((x) => x.method === '*' ? t('policy.method.all') : x.method) : [accessLabel(e.access) || t('policy.tidy.anything')]))];
           const tokens = [...new Set(r.endpoints.map((e) => e.credential).filter(Boolean))];
           const what = element('div', 'policy-preset-what');

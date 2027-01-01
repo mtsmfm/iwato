@@ -17,6 +17,7 @@ type CurrentPolicy struct {
 	Version uint32           `json:"version"`
 	Rules   []PolicyRuleView `json:"rules"`
 	stored  map[string]policy.Rule
+	before  map[string]policy.Rule // storedPolicy.before
 }
 
 // PolicyRuleView is one named network rule: which programs may reach which
@@ -190,7 +191,7 @@ func printable(s string, max int) bool {
 func (e PolicyEdit) Validate() error {
 	if e.Op == "remove-many" {
 		for i, name := range e.Names {
-			if !printable(name, 200) || policy.NetworkModeRule(name) || slices.Contains(e.Names[:i], name) {
+			if !printable(name, 512) || policy.NetworkModeRule(name) || slices.Contains(e.Names[:i], name) {
 				return errors.New("invalid rule names")
 			}
 		}

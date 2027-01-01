@@ -40,7 +40,11 @@ func TestMarkTidy(t *testing.T) {
 		e.CredentialBinding = &policy.CredentialBinding{Provider: "work"}
 	}))
 	add(readNetworkRuleName, "", networkModeRule(readNetworkRuleName).Endpoints...)
+	add("options", "other", get("options.example.com", "OPTIONS", "/**"))
+	add("added-in-the-mode", "other", get("new.example.com", "GET", "/**"))
 	p := policyView(1, rules)
+	p.before = maps.Clone(rules)
+	delete(p.before, "added-in-the-mode")
 	markTidy(p)
 	got := map[string]string{}
 	for _, r := range p.Rules {

@@ -21,7 +21,9 @@ const (
 
 // markTidy sets PolicyRuleView.Tidy, after namePresetRules. A rule is covered when
 // it only reads public hosts, and no rule that stays names them: a host that any
-// rule names follows its rules only.
+// rule names follows its rules only. One added in a mode that already let public
+// hosts be read is there because that was refused (credentials, the day's limit, the
+// host guard).
 func markTidy(p *CurrentPolicy) {
 	if p == nil {
 		return
@@ -31,7 +33,7 @@ func markTidy(p *CurrentPolicy) {
 			return e.Credential != "" && strings.HasPrefix(r.Name, providerRuleName(e.Credential))
 		})
 		switch {
-		case own && len(r.Endpoints) > 0 && !slices.ContainsFunc(p.stored[r.Name].Endpoints, func(e policy.Endpoint) bool { return !modeReads(e) }):
+		case own && len(r.Endpoints) > 0 && (p.before == nil || sameRule(p.before[r.Name], p.stored[r.Name])) && !slices.ContainsFunc(p.stored[r.Name].Endpoints, func(e policy.Endpoint) bool { return !modeReads(e) }):
 			p.Rules[i].Tidy = tidyCovered
 		case own:
 			p.Rules[i].Tidy = tidyOther
@@ -62,11 +64,14 @@ func modeReads(e policy.Endpoint) bool {
 		return false
 	}
 	registry := func(path string) bool { return strings.HasPrefix(path, "/v2/") || path == "/token" }
+	if registry(e.Path) {
+		return false
+	}
 	if len(e.Rules) == 0 {
-		return e.Access == policy.AccessReadOnly && !registry(e.Path)
+		return e.Access == policy.AccessReadOnly
 	}
 	return e.Access == policy.AccessUnspecified && !slices.ContainsFunc(e.Rules, func(r policy.L7Rule) bool {
-		return r.Allow == nil || !slices.Contains([]string{"GET", "HEAD", "OPTIONS"}, r.Allow.Method) || registry(r.Allow.Path)
+		return r.Allow == nil || !slices.Contains([]string{"GET", "HEAD"}, r.Allow.Method) || registry(r.Allow.Path)
 	})
 }
 

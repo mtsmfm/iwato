@@ -26,6 +26,8 @@ type storedPolicy struct {
 	rules   map[string]policy.Rule
 	version uint32
 	at      time.Time
+	// before are the rules there were when the strict mode ended; nil in it.
+	before map[string]policy.Rule
 }
 
 // stored is the sandbox's policy, which the caller does not change.
@@ -41,7 +43,7 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 		return p, err
 	}
 	if last := n.read[name]; last != nil && last.head == p.head {
-		p.rules, p.version, p.at = last.rules, last.version, last.at
+		p.rules, p.version, p.at, p.before = last.rules, last.version, last.at, last.before
 		return p, nil
 	}
 	commits, err := n.store.log(p.repo, 1<<30)
@@ -56,11 +58,35 @@ func (n *Native) stored(name string) (*storedPolicy, error) {
 	if p.rules, err = decodeStoreRules(b); err != nil {
 		return nil, err
 	}
+	if networkMode(p.rules) != "" {
+		if p.before, err = n.beforeMode(p.repo, commits); err != nil {
+			return nil, err
+		}
+	}
 	if n.read == nil {
 		n.read = map[string]*storedPolicy{}
 	}
 	n.read[name] = p
 	return p, nil
+}
+
+// beforeMode are the rules at the switch from the strict mode, or the first ones
+// of a sandbox made in another.
+func (n *Native) beforeMode(r *git.Repository, commits []PolicyCommit) (map[string]policy.Rule, error) {
+	at := commits[len(commits)-1]
+	for _, c := range commits {
+		if c.Kind == networkModeKind {
+			if c.Subject == networkModeSubject("") {
+				break
+			}
+			at = c
+		}
+	}
+	b, _, err := n.store.content(r, plumbing.NewHash(at.SHA))
+	if err != nil {
+		return nil, err
+	}
+	return decodeStoreRules(b)
 }
 
 // changePolicy applies what change makes of the sandbox's rules. A change that
