@@ -38,7 +38,7 @@ type (
 
 // guardSockets has whoever holds the other end of the Unix socket to decide on
 // each IPv4 or IPv6 socket this thread, and what it execs, asks for. Other
-// families but Unix's are refused. It comes after restrictCalls, which refuses
+// families but Unix's are refused, and TCP Fast Open. It comes after restrictCalls, which refuses
 // other ABIs and io_uring.
 func guardSockets(to int) error {
 	const (
@@ -49,6 +49,16 @@ func guardSockets(to int) error {
 	)
 	f := []unix.SockFilter{
 		{Code: load, K: 0}, // the call's number
+	}
+	for _, c := range []struct{ call, flags uint32 }{{unix.SYS_SENDTO, 3}, {unix.SYS_SENDMSG, 2}, {unix.SYS_SENDMMSG, 3}} {
+		f = append(f, // it connects as well, unseen by avoidPorts
+			unix.SockFilter{Code: eq, Jf: 4, K: c.call},
+			unix.SockFilter{Code: load, K: 16 + 8*c.flags},
+			unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, Jf: 1, K: unix.MSG_FASTOPEN},
+			unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EOPNOTSUPP)},
+			unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
+	}
+	f = append(f, []unix.SockFilter{
 		{Code: eq, Jt: 1, K: uint32(unix.SYS_SOCKET)},
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 		{Code: load, K: 16}, // the family
@@ -58,7 +68,7 @@ func guardSockets(to int) error {
 		{Code: eq, Jf: 1, K: unix.AF_INET6},
 		{Code: ret, K: unix.SECCOMP_RET_USER_NOTIF},
 		{Code: ret, K: refuse},
-	}
+	}...)
 	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
 	listener, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_NEW_LISTENER, uintptr(unsafe.Pointer(&prog)))
 	if e != 0 {

@@ -152,7 +152,7 @@ func worker(args []string) error {
 
 // listening are the container's TCP listeners, none of them Iwato's yet. The
 // worker's programs reach the loopback, and one there may pass on what it gets,
-// as Docker's name server does.
+// as Docker's name server does: they are kept from its ports (avoidPorts).
 func listening() ([]string, error) {
 	v4, err := os.ReadFile("/proc/net/tcp")
 	if err != nil {
@@ -162,7 +162,11 @@ func listening() ([]string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) { // without IPv6
 		return nil, err
 	}
-	return listeners(string(v4) + string(v6)), nil
+	out := listeners(string(v4) + string(v6))
+	if slices.ContainsFunc(out, func(s string) bool { return strings.HasPrefix(s, dockerDNS.String()+":") }) {
+		out = append(out, netip.AddrPortFrom(dockerDNS, 53).String())
+	}
+	return out, nil
 }
 
 func listeners(proc string) (out []string) {
@@ -224,7 +228,7 @@ func workerBox(args []string) error {
 	if err := errors.Join(dropAllBounding(), DropTo(o.id.UID, o.id.GID)); err != nil {
 		return err
 	}
-	if err := restrictCalls(); err != nil {
+	if err := errors.Join(avoidPorts(neighbours(o.outside)), restrictCalls()); err != nil {
 		return err
 	}
 	if err := guardSockets(5); err != nil {
