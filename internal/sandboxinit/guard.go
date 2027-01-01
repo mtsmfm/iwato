@@ -38,7 +38,7 @@ type (
 
 // guardSockets has whoever holds the other end of the Unix socket to decide on
 // each IPv4 or IPv6 socket this thread, and what it execs, asks for. Other
-// families but Unix's are refused, and TCP Fast Open. It comes after restrictCalls, which refuses
+// families but Unix's are refused, and so are TCP Fast Open and TCP_ULP. It comes after restrictCalls, which refuses
 // other ABIs and io_uring.
 func guardSockets(to int) error {
 	const (
@@ -59,6 +59,14 @@ func guardSockets(to int) error {
 			unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
 	}
 	f = append(f, []unix.SockFilter{
+		// TCP_ULP "smc" puts another socket in this one's place, without its device.
+		{Code: eq, Jf: 6, K: uint32(unix.SYS_SETSOCKOPT)},
+		{Code: load, K: 24}, // the level
+		{Code: eq, Jf: 3, K: unix.IPPROTO_TCP},
+		{Code: load, K: 32}, // the option
+		{Code: eq, Jf: 1, K: unix.TCP_ULP},
+		{Code: ret, K: refuse},
+		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 		{Code: eq, Jt: 1, K: uint32(unix.SYS_SOCKET)},
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 		{Code: load, K: 16}, // the family
@@ -171,6 +179,15 @@ func checkGuarded(outside []string) error {
 			unix.Close(s)
 			return fmt.Errorf("the isolation is not in place: a socket of family %d and kind %d was given", q[0], q[1])
 		}
+	}
+	s, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("the isolation gives no socket: %w", err)
+	}
+	err = unix.SetsockoptString(s, unix.IPPROTO_TCP, unix.TCP_ULP, "smc")
+	unix.Close(s)
+	if !errors.Is(err, unix.EPERM) {
+		return fmt.Errorf("the isolation is not in place: TCP_ULP: %v", err)
 	}
 	if got := reachable(outside); len(got) > 0 {
 		return fmt.Errorf("the isolation is not in place: %s answers", got[0])

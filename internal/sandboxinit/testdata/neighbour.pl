@@ -1,5 +1,5 @@
 # Tries each way to Docker's name server, and a server of its own.
-use strict; use Socket qw(:all);
+use strict; use Errno; use Socket qw(:all);
 $SIG{ALRM} = sub { die "late\n" }; $SIG{PIPE} = "IGNORE";
 my ($port) = map { /: 0B00007F:(\w+) \S+ 0A/ ? hex $1 : () } do { open(my $f, "/proc/net/tcp"); <$f> };
 print "listens on $port\n" if $port;
@@ -20,5 +20,6 @@ for my $p (53, $port) {
 	}
 }
 my ($l, $c);
+socket($c, PF_INET, SOCK_STREAM, 0) && (setsockopt($c, 6, 31, "smc") || !$!{EPERM}) && print "reached TCP_ULP\n";
 socket($l, PF_INET, SOCK_STREAM, 0) && bind($l, pack_sockaddr_in(0, INADDR_LOOPBACK)) && listen($l, 1) or die "no server: $!";
 socket($c, PF_INET, SOCK_STREAM, 0) && connect($c, getsockname($l)) && print "loopback works\n";

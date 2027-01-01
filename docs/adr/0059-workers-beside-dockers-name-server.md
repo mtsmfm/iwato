@@ -13,6 +13,8 @@ A filter on each socket (`SO_ATTACH_FILTER`, locked) would know the address, but
 
 - Where something listens, a worker's programs are kept from its port with **Landlock**, which everything they start inherits and nothing takes off, and with Docker's name server from port 53 too, which the engine redirects to it
 - Landlock as first released for TCP does not see a connection made by sending (`MSG_FASTOPEN`): the seccomp filter refuses that flag, on every worker
+- The filter also refuses the socket option `TCP_ULP`, on every worker: where a host has SMC loaded, Linux 5.17 and later let a program swap its socket for one bound to no device, which neither Landlock nor the binding holds. Kernel TLS is lost with it
+- The engine, when it restarts, may open the name server on another port: one that was not there at the start ends the worker. It is looked for every second
 - The check at the start stays: a listener, or port 53 there, that still answers a worker's program ends the worker. So does a machine without Landlock for TCP (Linux 6.7)
 - Where nothing listens, nothing changes: Linux 5.14 is enough
 

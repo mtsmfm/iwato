@@ -43,7 +43,11 @@ type served struct {
 	Config wk.Config
 	// Vast.ai's: the key that can delete this instance, and its id.
 	Instance, InstanceKey string
+	// Neighbours listened in the container at the start.
+	Neighbours []string
 }
+
+const neighbourCheck = time.Second
 
 // outsideProbes are asked by a worker's boot: one that answers it must not
 // answer the worker's programs.
@@ -67,7 +71,11 @@ func worker(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", WorkerConfig, err)
 	}
-	left, err := json.Marshal(served{Config: c, Instance: os.Getenv("CONTAINER_ID"), InstanceKey: os.Getenv("CONTAINER_API_KEY")})
+	others, err := listening()
+	if err != nil {
+		return err
+	}
+	left, err := json.Marshal(served{Config: c, Neighbours: others, Instance: os.Getenv("CONTAINER_ID"), InstanceKey: os.Getenv("CONTAINER_API_KEY")})
 	if err != nil {
 		return err
 	}
@@ -106,10 +114,6 @@ func worker(args []string) error {
 		return err
 	}
 	configW.Close()
-	others, err := listening()
-	if err != nil {
-		return err
-	}
 	listen := net.ListenConfig{Control: wk.ShortQueue}
 	listen.SetMultipathTCP(false) // its connections would not inherit the option
 	ln, err := listen.Listen(context.Background(), "tcp", ":"+strconv.Itoa(int(c.Port)))
@@ -167,6 +171,23 @@ func listening() ([]string, error) {
 		out = append(out, netip.AddrPortFrom(dockerDNS, 53).String())
 	}
 	return out, nil
+}
+
+// newNameServer returns once Docker's name server listens on a port that is not
+// among known, as after a restart of the engine: nothing keeps the programs from
+// that one.
+func newNameServer(known []string) error {
+	for ; ; time.Sleep(neighbourCheck) {
+		now, err := listening()
+		if err != nil {
+			return err
+		}
+		for _, s := range now {
+			if strings.HasPrefix(s, dockerDNS.String()+":") && !slices.Contains(known, s) {
+				return fmt.Errorf("the container has a new name server, %s", s)
+			}
+		}
+	}
 }
 
 func listeners(proc string) (out []string) {
@@ -267,7 +288,7 @@ func workerServe(args []string) error {
 	for i := range 4 {
 		unix.CloseOnExec(relayFiles + i)
 	}
-	failed := make(chan error, 2)
+	failed := make(chan error, 5)
 	go func() {
 		listener, err := takeListener(relayFiles + 1)
 		if err == nil {
@@ -298,6 +319,7 @@ func workerServe(args []string) error {
 		<-lease.Over
 		failed <- nil
 	}()
+	go func() { failed <- newNameServer(c.Neighbours) }()
 	go func() { failed <- supervise(o.child, os.NewFile(relayFiles, "stop"), stopped, ended) }()
 	err = <-failed
 	// Whatever ended it: most providers delete a machine whose program ended.
