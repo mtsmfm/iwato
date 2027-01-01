@@ -138,24 +138,9 @@ func TestDockerWorker(t *testing.T) {
 		return o.Client(t.Context(), c)
 	}
 	var client *ssh.Client
-	connect := func() error {
-		s, err := tunnel(owner)
-		if err != nil {
-			return err
-		}
-		st, err := wk.Daemon(s)
-		if err != nil {
-			return err
-		}
-		if err := termd.OpenStream(st, termd.KindSSH, nil); err != nil {
-			return err
-		}
-		conn, chans, reqs, err := ssh.NewClientConn(streamConn{st}, "worker", &ssh.ClientConfig{User: "dev", HostKeyCallback: ssh.InsecureIgnoreHostKey()})
-		if err != nil {
-			return err
-		}
-		client = ssh.NewClient(conn, chans, reqs)
-		return nil
+	connect := func() (err error) {
+		client, err = intoWorker(t, owner, address)
+		return err
 	}
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		if err = connect(); err == nil {
@@ -267,7 +252,8 @@ func (c streamConn) SetDeadline(t time.Time) error    { return c.SetReadDeadline
 func (streamConn) SetWriteDeadline(_ time.Time) error { return nil }
 
 // TestDockerWorkerNeighbour: on a network of the user's, Docker's name server
-// listens on the container's loopback and asks the internet.
+// listens on the container's loopback and asks the internet. The worker's
+// programs do not reach it.
 func TestDockerWorkerNeighbour(t *testing.T) {
 	if os.Getenv("IWATO_INIT_DOCKER") == "" && os.Getenv("GITHUB_ACTIONS") == "" {
 		t.Skip("IWATO_INIT_DOCKER is not set")
@@ -281,7 +267,7 @@ func TestDockerWorkerNeighbour(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	_, config, err := wk.Pair(7000)
+	owner, config, err := wk.Pair(7000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,11 +279,71 @@ func TestDockerWorkerNeighbour(t *testing.T) {
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 		_ = exec.Command("docker", "network", "rm", name).Run()
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--name", name, "--network", name, "-e", WorkerConfig+"="+config.Text(), "-v", dir+":/w:ro",
-		"ubuntu:24.04", "/w/iwato-init", "worker", "-uid", "10001", "-gid", "10001").CombinedOutput()
-	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "the isolation is not in place: 127.0.0.11:") {
-		t.Errorf("the worker was not refused: %v\n%s", err, out)
+	docker := func(in []byte, args ...string) string {
+		cmd := exec.CommandContext(t.Context(), "docker", args...)
+		cmd.Stdin = bytes.NewReader(in)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			out = fmt.Appendf(out, "\n%v", err)
+		}
+		return strings.TrimSpace(string(out))
 	}
+	docker(nil, "run", "-d", "--name", name, "--network", name, "-e", WorkerConfig+"="+config.Text(), "-v", dir+":/w:ro",
+		"ubuntu:24.04", "/w/iwato-init", "worker", "-uid", "10001", "-gid", "10001")
+	address := docker(nil, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
+	var client *ssh.Client
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		if client, err = intoWorker(t, owner, address); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%v\n%s", err, docker(nil, "logs", name))
+		}
+	}
+	defer client.Close()
+	script, err := os.ReadFile("testdata/neighbour.pl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Stdin = bytes.NewReader(script)
+	out, err := s.CombinedOutput("perl -")
+	if got := string(out); err != nil || !strings.Contains(got, "listens on") || !strings.Contains(got, "loopback works") || strings.Contains(got, "reached") {
+		t.Errorf("%v\n%s", err, got)
+	}
+	// Without the isolation each way works, so that the above says something.
+	got := docker(script, "exec", "-i", name, "perl", "-")
+	for _, way := range []string{"connect", "fastopen", "fastopen_connect", "udp", "TCP_ULP"} {
+		if !strings.Contains(got, "reached "+way) {
+			t.Errorf("the check does not find %s:\n%s", way, got)
+		}
+	}
+}
+
+// intoWorker is an SSH connection to a worker's programs, through the tunnel.
+func intoWorker(t *testing.T, owner wk.Owner, address string) (*ssh.Client, error) {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(address, "7000"), 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	s, err := owner.Client(t.Context(), c)
+	if err != nil {
+		return nil, err
+	}
+	st, err := wk.Daemon(s)
+	if err != nil {
+		return nil, err
+	}
+	if err := termd.OpenStream(st, termd.KindSSH, nil); err != nil {
+		return nil, err
+	}
+	conn, chans, reqs, err := ssh.NewClientConn(streamConn{st}, "worker", &ssh.ClientConfig{User: "dev", HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	if err != nil {
+		return nil, err
+	}
+	return ssh.NewClient(conn, chans, reqs), nil
 }
