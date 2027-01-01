@@ -152,12 +152,13 @@
     return left < 0 || left > w.hours ? null : 1 - left / w.hours;
   }
 
-  // What a column of the usage can show; the choice is per browser.
-  const usageShows = ['full', 'bar', 'none'];
+  // What a column of the usage shows, all by default and hidden with none; the
+  // choice is per browser.
+  const usageParts = ['used', 'left', 'bar'];
   function usageColumns() {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem('iwato-usage')); } catch (_) { /* storage unavailable */ }
-    const of = (v) => usageShows.includes(v) ? v : 'full';
+    const of = (v) => usageParts.filter((p) => !Array.isArray(v) || v.includes(p));
     return { '5h': of(saved?.['5h']), '7d': of(saved?.['7d']) };
   }
   function saveUsageColumns(columns) {
@@ -376,7 +377,7 @@
     // The subscriptions' usage under the totals: a row per service, its
     // 5-hour and weekly windows in columns, and below it a row per model's or
     // group's window (Fable's week), in the column of its length. The owner
-    // picks what each column shows (usageShows), by default the share used and
+    // picks what each column shows (usageParts), by default the share used and
     // the time until the reset over a bar: with a mark where an even pace would
     // be now (windows of a day or more), amber when the pace runs it out before
     // the reset. The title has all the numbers. A
@@ -388,7 +389,7 @@
         this.root = root;
         this.root.hidden = true;
         this.services = [];
-        // Kept between updates, which would close an open list.
+        // Kept between updates, which would take the focus.
         const bind = window.IwatoI18n.bind;
         const title = element('h3', 'res-totals-head');
         bind(title, 'usage.title');
@@ -397,23 +398,23 @@
         const open = button('usage-show-button', '', () => { this.form.hidden = !this.form.hidden; open.setAttribute('aria-expanded', String(!this.form.hidden)); });
         bind(open, 'usage.show');
         open.setAttribute('aria-expanded', 'false');
-        this.selects = ['5h', '7d'].map((column) => {
-          const label = element('label'), name = element('span'), select = element('select', 'text-input');
-          bind(name, 'usage.window.' + column);
-          for (const v of usageShows) {
-            const option = element('option');
-            option.value = v;
-            bind(option, 'usage.show.' + v);
-            select.append(option);
+        this.form.append(element('span'), ...usageParts.map((part) => bind(element('span'), 'usage.show.' + part)));
+        this.boxes = [];
+        for (const column of ['5h', '7d']) {
+          this.form.append(bind(element('span'), 'usage.window.' + column));
+          for (const part of usageParts) {
+            const label = element('label'), box = element('input');
+            box.type = 'checkbox';
+            label.append(box, bind(element('span'), 'usage.window.' + column), bind(element('span'), 'usage.show.' + part));
+            box.addEventListener('change', () => {
+              const columns = usageColumns();
+              saveUsageColumns({ ...columns, [column]: usageParts.filter((p) => p === part ? box.checked : columns[column].includes(p)) });
+              for (const u of usages) u.update(u.services);
+            });
+            this.form.append(label);
+            this.boxes.push([column, part, box]);
           }
-          select.addEventListener('change', () => {
-            saveUsageColumns({ ...usageColumns(), [column]: select.value });
-            for (const u of usages) u.update(u.services);
-          });
-          label.append(name, select);
-          this.form.append(label);
-          return [column, select];
-        });
+        }
         const head = element('div', 'usage-head');
         head.append(title, open);
         this.rows = element('div', 'usage-rows');
@@ -439,18 +440,18 @@
           return text;
         };
         const columns = usageColumns();
-        for (const [column, select] of this.selects) select.value = columns[column];
-        const shown = ['5h', '7d'].filter((c) => columns[c] !== 'none');
-        const cell = (w, show) => {
-          if (!w || show === 'bar') return barOf(w);
+        for (const [column, part, box] of this.boxes) box.checked = columns[column].includes(part);
+        const shown = ['5h', '7d'].filter((c) => columns[c].length);
+        const cell = (w, parts) => {
+          if (!w) return element('span');
           const both = element('span', 'usage-full'), numbers = element('span', 'usage-numbers');
-          numbers.append(element('span', '', passed(w) ? '—' : Math.round(w.used) + '%'));
-          if (w.resetsAt && !passed(w)) numbers.append(element('small', '', roughly((Date.parse(w.resetsAt) - now) / 3600e3)));
-          both.append(numbers, barOf(w));
+          if (parts.includes('used')) numbers.append(element('span', '', passed(w) ? '—' : Math.round(w.used) + '%'));
+          if (parts.includes('left') && w.resetsAt && !passed(w)) numbers.append(element('small', '', roughly((Date.parse(w.resetsAt) - now) / 3600e3)));
+          if (parts.includes('used') || parts.includes('left')) both.append(numbers);
+          if (parts.includes('bar')) both.append(barOf(w));
           return both;
         };
         const barOf = (w) => {
-          if (!w) return element('span');
           if (passed(w)) return bar(0, '', 'res-bar usage-bar');
           const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
           const p = pace(w, now);

@@ -124,7 +124,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height, 'the menu fits the screen');
       await shot('usage-menu.png');
       await usage.getByRole('button', { name: '表示', exact: true }).click();
-      await usage.getByLabel('5時間').selectOption({ label: 'バーだけ' });
+      for (const part of ['使用率', '残り時間']) await usage.getByRole('checkbox', { name: '5時間 ' + part }).uncheck();
       check(await usage.locator('.usage-service').first().locator('.usage-numbers').count() === 1 && await usage.isVisible(), 'a column as bars only, and the menu stays open');
       await shot('usage-menu-show.png');
       await page.click('#menu-button');
@@ -153,18 +153,19 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(await usage.locator('.usage-numbers').evaluateAll((l) => l.every((n) => { const old = n.innerHTML; n.innerHTML = '<span>100%</span><small>23時間</small>'; const fits = n.scrollWidth <= n.clientWidth; n.innerHTML = old; return fits; })), 'the longest numbers fit their columns');
       const show = usage.getByRole('button', { name: '表示', exact: true });
       await show.click();
-      await usage.getByLabel('5時間').selectOption({ label: 'バーだけ' });
+      const box = (name, part) => usage.getByRole('checkbox', { name: name + ' ' + part });
+      for (const part of ['使用率', '残り時間']) await box('5時間', part).uncheck();
       check(/^bar, 24% /.test(await columns()), 'the 5 hours as a bar only (' + await columns() + ')');
       await shot('usage-show.png');
-      await usage.getByLabel('週').selectOption({ label: '出さない' });
+      for (const part of ['使用率', '残り時間', 'バー']) await box('週', part).uncheck();
       check(await columns() === 'bar' && await usage.locator('.usage-sub').count() === 1, 'without the week, no rows that only have one');
       await page.reload();
       await usage.locator('.usage-service').first().waitFor();
       check(await columns() === 'bar', 'the choice stays after a reload');
       await show.click();
-      await usage.getByLabel('5時間').selectOption({ label: '出さない' });
+      await box('5時間', 'バー').uncheck();
       check(await usage.locator('.usage-service').count() === 0 && await show.isVisible(), 'with both hidden, only the heading stays');
-      for (const name of ['5時間', '週']) await usage.getByLabel(name).selectOption({ label: '使用率・残り時間・バー' });
+      for (const name of ['5時間', '週']) for (const part of ['使用率', '残り時間', 'バー']) await box(name, part).check();
       await show.click();
       // The history: a tab per window, the readings and the forecast.
       const row = usage.locator('.usage-service').first();
