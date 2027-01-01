@@ -145,6 +145,8 @@ func (w *workers) load() (*workersKept, error) {
 		}
 	}
 	k.Book = k.Book.Copy()
+	// One from before ADR 0060 does not tell how much is for which source.
+	maps.DeleteFunc(k.Book.Budgets, func(_ string, b rent.Budget) bool { return len(b.Sources) == 0 })
 	w.last = k
 	return k, nil
 }
@@ -207,7 +209,7 @@ func (w *workers) tell(s *netd.SandboxState) error {
 	if !ok && len(rentals) == 0 {
 		return nil
 	}
-	s.WorkerView = &netd.WorkerView{Left: max(k.Book.Left(s.ID), 0).String(), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Images: shownImages(), Workers: []netd.WorkerShown{}, Ended: w.endedOf(s.ID)}
+	s.WorkerView = &netd.WorkerView{Left: leftAt(k.Book, s.ID), MostAtOnce: b.Workers, MostHours: b.Longest.Hours(), Images: shownImages(), Workers: []netd.WorkerShown{}, Ended: w.endedOf(s.ID)}
 	for _, r := range rentals {
 		s.WorkerView.Workers = append(s.WorkerView.Workers, *shown(r))
 		if r.Address.IsValid() && !r.Ending {
@@ -215,6 +217,15 @@ func (w *workers) tell(s *netd.SandboxState) error {
 		}
 	}
 	return nil
+}
+
+// leftAt is what is left at each source the sandbox has a budget for.
+func leftAt(b rent.Book, box string) map[string]string {
+	out := map[string]string{}
+	for s := range b.Budgets[box].Sources {
+		out[s] = max(b.Left(box, s), 0).String()
+	}
+	return out
 }
 
 func shown(r rent.Rental) *netd.WorkerShown {
@@ -465,7 +476,12 @@ func hours(h float64) time.Duration {
 func budgeted(b rent.Book, box string, err error) error {
 	switch {
 	case errors.Is(err, rent.ErrOverBudget):
-		return &workerRefusal{"over_budget", fmt.Sprintf("%s is left of the budget; ask for less time or traffic or a cheaper machine, or ask the owner to add to it", max(b.Left(box), 0))}
+		left := []string{}
+		for s, m := range leftAt(b, box) {
+			left = append(left, m+" at "+s)
+		}
+		slices.Sort(left)
+		return &workerRefusal{"over_budget", fmt.Sprintf("left of the budget: %s; ask for less time or traffic, a cheaper machine or another source, or ask the owner to add to it", cmp.Or(strings.Join(left, ", "), "nothing"))}
 	case errors.Is(err, rent.ErrNotCounted):
 		return &workerRefusal{"invalid_request", "this worker's traffic is not limited"}
 	case errors.Is(err, rent.ErrTooMany):
@@ -519,14 +535,15 @@ type sourcedOffer struct {
 	rent.Offer
 }
 
-// offers are every source's, the cheapest first.
-func (w *workers) offers(ctx context.Context, k workersKept, n rent.Need) ([]sourcedOffer, error) {
+// offers are those of every source with something left of the budget, the
+// cheapest first.
+func (w *workers) offers(ctx context.Context, k workersKept, box string, n rent.Need) ([]sourcedOffer, error) {
 	var mu sync.Mutex
 	var out []sourcedOffer
 	var failed []error
 	var wait sync.WaitGroup
 	for name, key := range k.Keys {
-		if n.Source != "" && n.Source != name {
+		if n.Source != "" && n.Source != name || k.Book.Left(box, name) <= 0 {
 			continue
 		}
 		wait.Go(func() {
@@ -579,7 +596,7 @@ func (w *workers) ready(box string, wish *netd.WorkerWish) (workersKept, error) 
 		return k, &workerRefusal{"no_such_source", "source is one of: " + strings.Join(slices.Sorted(maps.Keys(k.Keys)), ", ")}
 	}
 	wish.For = hours(wish.Hours)
-	if err := budgeted(k.Book, box, k.Book.Allows(box, wish.For)); err != nil {
+	if err := budgeted(k.Book, box, k.Book.Allows(box, wish.Need.Source, wish.For)); err != nil {
 		return k, err
 	}
 	return k, w.often(box)
@@ -606,7 +623,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	var offers []sourcedOffer
 	if chosen != nil {
 		offers = []sourcedOffer{chosen.sourcedOffer}
-	} else if offers, err = w.offers(ctx, k, wish.Need); err != nil {
+	} else if offers, err = w.offers(ctx, k, box, wish.Need); err != nil {
 		return rent.Rental{}, err
 	}
 	offers = anywhere(offers)

@@ -98,13 +98,10 @@
         this.root.hidden = true;
         this.form = element('form', 'worker-budget-form');
         this.inputs = {};
-        for (const [key, max, step, value] of [['dollars', 10000, 'any', 10], ['workers', 20, 1, 1], ['hours', 720, 'any', 4]]) {
-          const label = element('label', 'worker-budget-field'), input = element('input', 'text-input');
-          Object.assign(input, { type: 'number', min: '0', max: String(max), step: String(step), required: true, value: String(value) });
-          label.append(bind(element('span'), 'workers.budget.' + key), input);
-          this.form.append(label);
-          this.inputs[key] = input;
-        }
+        this.money = {};
+        this.amounts = element('div', 'worker-amounts');
+        this.form.append(this.amounts);
+        for (const [key, max, step, value] of [['workers', 20, 1, 1], ['hours', 720, 'any', 4]]) this.form.append(this.field('workers.budget.' + key, {}, max, step, value, this.inputs, key));
         this.submit = bind(element('button', 'button button-primary'), 'workers.budget.submit');
         this.submit.type = 'submit';
         this.drop = bind(button('button button-subtle', '', () => this.save(true)), 'workers.budget.remove');
@@ -116,7 +113,7 @@
         this.ask = bind(button('button button-subtle', '', () => {
           this.asked = true;
           this.show();
-          this.inputs.dollars.focus();
+          this.amounts.querySelector('input').focus();
         }), 'workers.budget.set');
         this.unset.append(bind(element('p', 'worker-left'), 'workers.budget.unset'), this.ask);
         this.trial = bind(element('p', 'worker-trial'), 'workers.budget.trial');
@@ -125,6 +122,14 @@
         this.list = element('div', 'volume-list');
         this.status = statusLine();
         this.root.append(bind(element('h4', 'files-head'), 'workers.budget.title'), bind(element('p', 'panel-meta'), 'workers.budget.note'), this.noSource, this.unset, this.trial, this.form, this.left, this.list, this.status);
+      }
+
+      field(label, params, max, step, value, inputs, key) {
+        const field = element('label', 'worker-budget-field'), input = element('input', 'text-input');
+        Object.assign(input, { type: 'number', min: '0', max: String(max), step: String(step), required: true, value: String(value) });
+        field.append(bind(element('span'), label, params), input);
+        inputs[key] = input;
+        return field;
       }
 
       // Goes on while the section is shown: a worker takes minutes to be ready.
@@ -143,13 +148,27 @@
       take(data) {
         const b = data?.budget;
         this.root.hidden = false;
-        this.noSource.hidden = data?.sources === true;
-        this.sources = data?.sources === true;
+        const sources = (Array.isArray(data?.sources) ? data.sources : []).filter((s) => s && NAMES[s.name]);
+        this.sources = sources.length > 0;
+        this.noSource.hidden = this.sources;
+        if (sources.map((s) => s.name).join() !== Object.keys(this.money).join()) {
+          this.money = {};
+          this.amounts.replaceChildren(...sources.map((s) => {
+            const field = this.field('workers.budget.dollars', { source: NAMES[s.name] }, 10000, 'any', 0, this.money, s.name);
+            field.append(element('span', 'worker-left'));
+            return field;
+          }));
+        }
         this.budget = Boolean(b);
         this.show();
         // What is being typed stays.
-        if (b && !this.form.contains(document.activeElement)) for (const [key, input] of Object.entries(this.inputs)) input.value = String(num(b[key]));
-        this.left.textContent = b ? t('workers.budget.left', { left: num(b.left).toFixed(2), spent: num(data.spent).toFixed(2) }) : '';
+        if (b && !this.form.contains(document.activeElement)) {
+          for (const [key, input] of Object.entries(this.inputs)) input.value = String(num(b[key]));
+          for (const s of sources) this.money[s.name].value = String(num(s.dollars));
+        }
+        const left = (key, of) => t(key, { left: of.reduce((sum, s) => sum + num(s.left), 0).toFixed(2), spent: of.reduce((sum, s) => sum + num(s.spent), 0).toFixed(2) });
+        for (const s of sources) this.money[s.name].nextSibling.textContent = b ? left('workers.budget.left', [s]) : '';
+        this.left.textContent = b && sources.length > 1 ? left('workers.budget.all', sources) : '';
         this.list.replaceChildren(...(Array.isArray(data?.workers) ? data.workers : []).slice(0, 50).map((w) => this.row(w)));
       }
 
@@ -177,7 +196,8 @@
       // The machines that are rented go on to their end.
       save(remove = false) {
         return run(this, async () => {
-          const body = Object.fromEntries(Object.entries(this.inputs).map(([key, input]) => [key, remove ? 0 : Number(input.value)]));
+          const values = (inputs) => Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, remove ? 0 : Number(input.value)]));
+          const body = { ...values(this.inputs), dollars: values(this.money) };
           this.submit.focus();
           const data = await api(this.path + '/budget', { method: 'POST', body: JSON.stringify(body) });
           this.asked = false;

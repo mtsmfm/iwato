@@ -32,7 +32,7 @@ func TestWorkerTraffic(t *testing.T) {
 	w.source = func(string, string) rent.Source { return m }
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["vast"] = "k"
-		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(9), Workers: 2, Longest: 4 * time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"vast": rent.Dollars(9)}, Workers: 2, Longest: 4 * time.Hour}
 		return nil
 	})
 	// The one with the cheaper hour is the dearer one with its traffic.
@@ -60,7 +60,7 @@ func TestWorkerTraffic(t *testing.T) {
 		t.Error(err)
 	}
 	k, _ := w.get()
-	if s := k.Book.Spent["box"]; len(k.Book.Rentals) != 0 || s < rent.Dollars(0.15) || s > rent.Dollars(0.17) { // (2 * 1.2 + 0.63) GB at 0.05
+	if s := k.Book.Spent["box/vast"]; len(k.Book.Rentals) != 0 || s < rent.Dollars(0.15) || s > rent.Dollars(0.17) { // (2 * 1.2 + 0.63) GB at 0.05
 		t.Error("spent", s, k.Book.Rentals)
 	}
 
@@ -79,7 +79,7 @@ func TestWorkerTraffic(t *testing.T) {
 	// more for its traffic than it was offered for is returned.
 	m.prices, m.traffic = []float64{2, 0.5}, []float64{0, 0.13}
 	_ = w.change(func(k *workersKept) error {
-		k.Book.Budgets["box"] = rent.Budget{Total: k.Book.Spent["box"] + rent.Dollars(2.5), Workers: 2, Longest: 4 * time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"vast": k.Book.Spent["box/vast"] + rent.Dollars(2.5)}, Workers: 2, Longest: 4 * time.Hour}
 		return nil
 	})
 	if r, err = w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1, Need: rent.Need{TrafficGB: 10}}}); err != nil || r.Offer.ID != "1" {

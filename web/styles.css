@@ -431,7 +431,7 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .worker-trial{max-width:60em;border-left:3px solid var(--amber);padding:2px 0 2px 10px;line-height:1.6}
 .worker-budget .panel-meta:empty,.worker-left:empty{display:none}
 .worker-budget .volume-list{width:100%}
-.worker-budget-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
+.worker-budget-form,.worker-amounts{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}.worker-amounts{flex-basis:100%}
 .worker-budget-field{display:flex;flex-direction:column;gap:3px;color:var(--muted)}
 .worker-budget-field .text-input{width:11em}
 .policy-tidy-hint{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px}

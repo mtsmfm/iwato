@@ -1,6 +1,6 @@
 # 0053. Rented workers within a budget
 
-- Status: Accepted; hiding the source and the regions from the agent superseded by 0055, refusing machines with a listener on the loopback by 0059
+- Status: Accepted; hiding the source and the regions from the agent superseded by 0055, refusing machines with a listener on the loopback by 0059, one amount for all sources by 0060
 - Date: 2026-12-29
 
 ## Context

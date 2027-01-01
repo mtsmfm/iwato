@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"iwato/internal/netd"
+	"iwato/internal/protect"
 	"iwato/internal/rent"
 )
 
@@ -51,7 +52,7 @@ func (m *market) Offers(context.Context, rent.Need) (out []rent.Offer, err error
 		out = append(out, more...)
 	}
 	if m.last != "" {
-		out = append(out, rent.Offer{ID: "last", Country: m.last, Rate: rent.Dollars(9)})
+		out = append(out, rent.Offer{ID: "last", Country: m.last, Rate: rent.Dollars(1)})
 	}
 	return out, nil
 }
@@ -104,7 +105,7 @@ func TestWorkersRent(t *testing.T) {
 	w.source = func(string, string) rent.Source { return m }
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["runpod"] = "k"
-		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(13), Workers: 3, Longest: 5 * time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"runpod": rent.Dollars(13)}, Workers: 3, Longest: 5 * time.Hour}
 		return nil
 	})
 	rentFor := func(h float64) (rent.Rental, error) {
@@ -120,7 +121,7 @@ func TestWorkersRent(t *testing.T) {
 	left := func(want float64) {
 		t.Helper()
 		k, _ := w.get()
-		if got := k.Book.Left("box"); got != rent.Dollars(want) {
+		if got := k.Book.Left("box", "runpod"); got != rent.Dollars(want) {
 			t.Errorf("%s is left, not %s", got, rent.Dollars(want))
 		}
 	}
@@ -152,7 +153,7 @@ func TestWorkersRent(t *testing.T) {
 	}
 	left(8)
 	compare(0)
-	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left != "$8.00" {
+	if s := told(); len(s.Workers) != 1 || s.Workers[0].Address.Port() != 4000 || s.WorkerView.Left["runpod"] != "$8.00" {
 		t.Errorf("%+v", s)
 	}
 
@@ -195,7 +196,7 @@ func TestWorkersRent(t *testing.T) {
 	left(2.5) // until the provider's list confirms it
 	compare(time.Hour)
 	k, _ := w.get()
-	if spent := k.Book.Spent["box"]; spent < rent.Dollars(2) || spent > rent.Dollars(2.01) {
+	if spent := k.Book.Spent["box/runpod"]; spent < rent.Dollars(2) || spent > rent.Dollars(2.01) {
 		t.Errorf("an hour at $2 cost %s", spent)
 	}
 
@@ -227,7 +228,7 @@ func TestWorkersFlood(t *testing.T) {
 	}
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["vast"] = "k"
-		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(2), Workers: 1, Longest: time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"vast": rent.Dollars(2)}, Workers: 1, Longest: time.Hour}
 		return nil
 	})
 	ask := func(q netd.WorkerWish) error {
@@ -284,7 +285,7 @@ func TestWorkersFailedHost(t *testing.T) {
 	w.send = func(context.Context, netip.AddrPort, []byte, ed25519.PublicKey) error { return nil }
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["vast"] = "k"
-		k.Book.Budgets["box"] = rent.Budget{Total: rent.Dollars(9), Workers: 1, Longest: 4 * time.Hour}
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"vast": rent.Dollars(9)}, Workers: 1, Longest: 4 * time.Hour}
 		return nil
 	})
 	do := func(kind, name string, hours float64) rent.Rental {
@@ -331,5 +332,54 @@ func TestWorkersFailedHost(t *testing.T) {
 	k, _ := w.get()
 	if got := k.Book.Rentals[r.ID].Ends; got.Sub(r.Ends) != 150*time.Minute || m.kept.Before(got) {
 		t.Errorf("booked until %v, the machine until %v", got.Sub(r.Ends), m.kept.Sub(r.Ends))
+	}
+}
+
+// A source's money is its own: the cheaper one's is used up, and the other goes on.
+func TestWorkersBudgetBySource(t *testing.T) {
+	shops := map[string]*market{"runpod": {prices: []float64{1}, there: map[string]rent.Machine{}}, "vast": {prices: []float64{2}, there: map[string]rent.Machine{}}}
+	w := newWorkers("", quietNetd{"box": true}, []byte("init"))
+	w.source = func(name, _ string) rent.Source { return shops[name] }
+	set := func(runpod, vast float64) {
+		_ = w.change(func(k *workersKept) error {
+			k.Keys = map[string]string{"runpod": "k", "vast": "k"}
+			k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"runpod": rent.Dollars(runpod), "vast": rent.Dollars(vast)}, Workers: 9, Longest: 4 * time.Hour}
+			return nil
+		})
+	}
+	take := func(source string) string {
+		r, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1, Need: rent.Need{Source: source}}})
+		if no := (*workerRefusal)(nil); errors.As(err, &no) {
+			return no.code
+		}
+		return r.Source
+	}
+	set(2, 3)
+	if list, err := w.show(t.Context(), "box", netd.WorkerWish{Hours: 1.5}); err != nil || len(list) != 1 || list[0].Source != "runpod" {
+		t.Error("offers past what is left at their source:", list, err)
+	}
+	for i, want := range [][2]string{{"", "runpod"}, {"runpod", "over_budget"}, {"", "vast"}, {"", "over_budget"}} {
+		if got := take(want[0]); got != want[1] {
+			t.Errorf("%d: %s, not %s", i, got, want[1])
+		}
+	}
+	looked := shops["runpod"].looked
+	w.asked = map[string][]time.Time{}
+	if set(0, 9); take("") != "vast" || shops["runpod"].looked != looked {
+		t.Error("a source without a budget was asked")
+	}
+}
+
+func TestWorkersOldBudget(t *testing.T) {
+	dir := t.TempDir()
+	w := newWorkers(dir, quietNetd{}, nil)
+	_ = w.change(func(*workersKept) error { return nil })
+	old := `{"prefix":"p-","keys":{"vast":"k"},"book":{"budgets":{"box":{"total":9000000,"workers":1,"longest":3600000000000}},"spent":{"box":4000000},"rentals":{"p-1":{"id":"p-1","box":"box","source":"vast","reserved":1}}}}`
+	if err := protect.Save(w.path, []byte(old)); err != nil {
+		t.Fatal(err)
+	}
+	k, err := newWorkers(dir, quietNetd{}, nil).get()
+	if err != nil || len(k.Book.Budgets) != 0 || len(k.Book.Rentals) != 1 || k.Keys["vast"] != "k" {
+		t.Error("not only the budget is dropped:", k.Book, err)
 	}
 }

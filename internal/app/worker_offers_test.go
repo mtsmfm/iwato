@@ -22,7 +22,7 @@ func TestWorkerOffers(t *testing.T) {
 	_ = w.change(func(k *workersKept) error {
 		k.Keys["vast"] = "k"
 		for _, box := range []string{"box", "other"} {
-			k.Book.Budgets[box] = rent.Budget{Total: rent.Dollars(9), Workers: 2, Longest: 4 * time.Hour}
+			k.Book.Budgets[box] = rent.Budget{Sources: map[string]rent.Money{"vast": rent.Dollars(9)}, Workers: 2, Longest: 4 * time.Hour}
 		}
 		return nil
 	})
