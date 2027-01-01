@@ -153,25 +153,15 @@
   }
 
   // What a column of the usage can show; the choice is per browser.
-  const usageShows = ['bar', 'used', 'left', 'reset', 'forecast', 'none'];
+  const usageShows = ['full', 'bar', 'none'];
   function usageColumns() {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem('iwato-usage')); } catch (_) { /* storage unavailable */ }
-    const of = (v) => usageShows.includes(v) ? v : 'bar';
+    const of = (v) => usageShows.includes(v) ? v : 'full';
     return { '5h': of(saved?.['5h']), '7d': of(saved?.['7d']) };
   }
   function saveUsageColumns(columns) {
     try { localStorage.setItem('iwato-usage', JSON.stringify(columns)); } catch (_) { /* storage unavailable */ }
-  }
-
-  // usageValue is a window's value as a column shows it.
-  function usageValue(w, show, now) {
-    switch (show) {
-      case 'used': return Math.round(w.used) + '%';
-      case 'left': return 100 - Math.round(w.used) + '%';
-      case 'reset': return w.resetsAt ? duration((Date.parse(w.resetsAt) - now) / 3600e3) : '—';
-      default: return w.forecast ? Math.round(w.forecast.atReset) + '%' : '—';
-    }
   }
 
   // duration as 「3日4時間」 / "3d 4h".
@@ -181,6 +171,13 @@
     if (d) return t(h ? 'usage.dur.dh' : 'usage.dur.d', { d, h });
     if (h) return t(mm ? 'usage.dur.hm' : 'usage.dur.h', { h, m: mm });
     return t('usage.dur.m', { m: mm });
+  }
+
+  // roughly is a duration in its largest unit: 「3日」 / "3d".
+  function roughly(hours) {
+    const m = Math.max(0, Math.floor(hours * 60));
+    if (m >= 1440) return t('usage.dur.d', { d: Math.floor(m / 1440) });
+    return m >= 60 ? t('usage.dur.h', { h: Math.floor(m / 60) }) : t('usage.dur.m', { m });
   }
 
   function make({ element, button, panelHeader, api, onAuth }) {
@@ -379,9 +376,10 @@
     // The subscriptions' usage under the totals: a row per service, its
     // 5-hour and weekly windows in columns, and below it a row per model's or
     // group's window (Fable's week), in the column of its length. The owner
-    // picks what each column shows (usageShows), by default a bar: with a mark
-    // where an even pace would be now (windows of a day or more), amber when
-    // the pace runs it out before the reset. The title has all the numbers. A
+    // picks what each column shows (usageShows), by default the share used and
+    // the time until the reset over a bar: with a mark where an even pace would
+    // be now (windows of a day or more), amber when the pace runs it out before
+    // the reset. The title has all the numbers. A
     // click opens the history (openHistory); an older reading is dimmed, with
     // why in the title.
     const usages = []; // the sidebar's and the menu's, which show the same
@@ -444,8 +442,15 @@
         for (const [column, select] of this.selects) select.value = columns[column];
         const shown = ['5h', '7d'].filter((c) => columns[c] !== 'none');
         const cell = (w, show) => {
+          if (!w || show === 'bar') return barOf(w);
+          const both = element('span', 'usage-full'), numbers = element('span', 'usage-numbers');
+          numbers.append(element('span', '', passed(w) ? '—' : Math.round(w.used) + '%'));
+          if (w.resetsAt && !passed(w)) numbers.append(element('small', '', roughly((Date.parse(w.resetsAt) - now) / 3600e3)));
+          both.append(numbers, barOf(w));
+          return both;
+        };
+        const barOf = (w) => {
           if (!w) return element('span');
-          if (show !== 'bar') return element('span', 'usage-value ' + (passed(w) ? '' : level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : '')), passed(w) ? '—' : usageValue(w, show, now));
           if (passed(w)) return bar(0, '', 'res-bar usage-bar');
           const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
           const p = pace(w, now);
@@ -457,11 +462,7 @@
           return b;
         };
         const head = element('div', 'usage-row usage-columns');
-        head.append(element('span'), ...shown.map((c) => {
-          const name = element('span', '', t('usage.window.' + c));
-          if (columns[c] !== 'bar') name.append(element('small', '', t('usage.show.' + columns[c])));
-          return name;
-        }));
+        head.append(element('span'), ...shown.map((c) => element('span', '', t('usage.window.' + c))));
         const rows = [head];
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
@@ -696,5 +697,5 @@
     return { Row, Panel, Totals, Usage, Settings };
   }
 
-  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, usageValue, make };
+  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, make };
 })();

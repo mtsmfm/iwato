@@ -112,7 +112,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await page.click('#menu-button');
       const usage = page.locator('#menu-usage');
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
-      check(/Claude\s*Fable\s*Codex\s*Gemini/.test(await usage.innerText()) && !(await usage.innerText()).includes('%'), "the menu's usage, bars only (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
+      check(/Claude[^]*Fable[^]*Codex[^]*Gemini/.test(await usage.innerText()), "the menu's usage (" + (await usage.innerText()).replace(/\n/g, ' ') + ')');
       await usage.locator('.usage-service').first().click();
       const dialog = page.locator('.usage-dialog');
       await dialog.locator('.usage-chart-line').waitFor({ timeout: 10000 });
@@ -124,8 +124,8 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height, 'the menu fits the screen');
       await shot('usage-menu.png');
       await usage.getByRole('button', { name: '表示', exact: true }).click();
-      await usage.getByLabel('週').selectOption({ label: '使用率' });
-      check(await usage.locator('.usage-service').first().locator('.usage-value').innerText() === '24%' && await usage.isVisible(), 'a column as numbers, and the menu stays open');
+      await usage.getByLabel('5時間').selectOption({ label: 'バーだけ' });
+      check(await usage.locator('.usage-service').first().locator('.usage-numbers').count() === 1 && await usage.isVisible(), 'a column as bars only, and the menu stays open');
       await shot('usage-menu-show.png');
       await page.click('#menu-button');
     } else {
@@ -138,7 +138,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await usage.getByText('サブスクの使用量').waitFor({ timeout: 10000 });
       const usageText = await usage.innerText();
       const codexWeek = usage.locator('.usage-service', { hasText: 'Codex' }).locator('.usage-bar').nth(1);
-      check(/Claude\s*Fable\s*Codex\s*Gemini\s*Claude/.test(usageText) && !usageText.includes('%') && await codexWeek.locator('i.warn').count() === 1, 'a row per service, bars only; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
+      check(/Claude[^]*Fable[^]*Codex[^]*Gemini[^]*Claude/.test(usageText) && await codexWeek.locator('i.warn').count() === 1, 'a row per service; 88% is amber (' + usageText.replace(/\n/g, ' ') + ')');
       check(await usage.locator('.usage-pace').count() === 5, "an even-pace mark on the weeks' bars");
       const codex = usage.locator('.usage-service', { hasText: 'Codex' });
       check(await codex.evaluate((el) => el.classList.contains('usage-stale')) && (await codex.getAttribute('title')).includes('40 分前の値'), 'an older reading is dimmed, with why in its title');
@@ -148,24 +148,23 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       await usage.scrollIntoViewIfNeeded();
       await shot('usage.png');
       // What each column shows, kept in the browser.
-      const columns = async () => (await usage.locator('.usage-service').first().locator('.usage-value, .usage-bar').evaluateAll((l) => l.map((n) => n.textContent || 'bar'))).join(' ');
+      const columns = async () => (await usage.locator('.usage-service').first().locator(':scope > span').evaluateAll((l) => l.map((n) => [...n.querySelectorAll('.usage-numbers > *')].map((x) => x.textContent).join(' ') || 'bar'))).join(', ');
+      check(/^62% \d+(時間|分), 24% \d+日$/.test(await columns()) && await usage.locator('.usage-service').first().locator('.usage-bar').count() === 2, 'the share used and the time left over the bars (' + await columns() + ')');
+      check(await usage.locator('.usage-numbers').evaluateAll((l) => l.every((n) => { const old = n.innerHTML; n.innerHTML = '<span>100%</span><small>23時間</small>'; const fits = n.scrollWidth <= n.clientWidth; n.innerHTML = old; return fits; })), 'the longest numbers fit their columns');
       const show = usage.getByRole('button', { name: '表示', exact: true });
       await show.click();
-      await usage.getByLabel('5時間').selectOption({ label: '残り' });
-      check(await columns() === '38% bar', 'the 5 hours as what is left, the week as a bar (' + await columns() + ')');
-      await usage.getByLabel('週').selectOption({ label: 'リセットまで' });
-      check(/^38% \d+日/.test(await columns()), 'the week as the time until the reset (' + await columns() + ')');
-      check(await usage.locator('.usage-service, .usage-columns > span').evaluateAll((l) => l.every((n) => n.scrollWidth <= n.clientWidth + 1)), 'the values fit their columns');
-      await shot('usage-values.png');
+      await usage.getByLabel('5時間').selectOption({ label: 'バーだけ' });
+      check(/^bar, 24% /.test(await columns()), 'the 5 hours as a bar only (' + await columns() + ')');
+      await shot('usage-show.png');
       await usage.getByLabel('週').selectOption({ label: '出さない' });
-      check(await columns() === '38%' && await usage.locator('.usage-sub').count() === 1, 'without the week, no rows that only have one');
+      check(await columns() === 'bar' && await usage.locator('.usage-sub').count() === 1, 'without the week, no rows that only have one');
       await page.reload();
       await usage.locator('.usage-service').first().waitFor();
-      check(await columns() === '38%', 'the choice stays after a reload');
+      check(await columns() === 'bar', 'the choice stays after a reload');
       await show.click();
       await usage.getByLabel('5時間').selectOption({ label: '出さない' });
       check(await usage.locator('.usage-service').count() === 0 && await show.isVisible(), 'with both hidden, only the heading stays');
-      for (const name of ['5時間', '週']) await usage.getByLabel(name).selectOption({ label: 'バー' });
+      for (const name of ['5時間', '週']) await usage.getByLabel(name).selectOption({ label: '使用率・残り時間・バー' });
       await show.click();
       // The history: a tab per window, the readings and the forecast.
       const row = usage.locator('.usage-service').first();
