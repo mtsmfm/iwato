@@ -3104,7 +3104,7 @@
     'usage.window.7d-opus': 'Opus',
     'usage.window.7d-sonnet': 'Sonnet',
     'usage.show': 'Display',
-    'usage.show.full': 'Used, time left and bar',
+    'usage.show.full': 'Numbers and bar',
     'usage.show.bar': 'Bar only',
     'usage.show.none': 'Hide',
     'usage.reset.at': 'Resets {time}',
