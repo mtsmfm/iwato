@@ -28,6 +28,7 @@ Open work. Decisions live in `docs/adr/`; this file lists only the work. Remove 
 - Without a chosen offer the cheapest is taken whatever its processor: CPU-only work often lands on an old Xeon
 - [ ] Modal (ADR 0061): its prices and GPUs in `internal/rent/modal.go` are typed in from its page, as no API tells them: compare them now and then
 - Limit: what Modal bills for more than 1 TiB out a month ($0.04 a GiB) is not counted, nor is what building an image costs there
+- [ ] `checkClosed` (a GPU worker at Modal) tries IPv4 and name lookups only. Modal's containers had no IPv6 address on 2027-01-02
 - Limit: Modal tells no country, so a request that names countries gets none of its machines
 - Limit: RunPod may offer a GPU older than Turing, which the `pytorch` image cannot use; at Vast.ai they are left out
 - Limit: a machine that has its address only after Iwato was closed waits for Iwato to be opened, at most 20 minutes

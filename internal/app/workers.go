@@ -631,7 +631,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
 	tries := 0
 	for _, o := range offers {
-		if tries == rentTries {
+		if tries == rentTries || ctx.Err() != nil {
 			break
 		}
 		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC(), TrafficGB: wish.TrafficGB, SetupGB: wish.SetupGB}

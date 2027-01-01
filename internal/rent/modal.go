@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	modal "github.com/modal-labs/modal-client/go"
@@ -45,6 +47,7 @@ const (
 	modalApp     = "iwato-workers"
 	modalLongest = 24 * time.Hour // no sandbox lives longer
 	modalBuild   = 50 * time.Second
+	modalWait    = 20 * time.Second // for a GPU that is free
 )
 
 var modalGPUs = []struct {
@@ -96,9 +99,25 @@ func (m *Modal) Offers(_ context.Context, n Need) ([]Offer, error) {
 	return cheapest(n, out), nil
 }
 
+// ownSettings keeps the SDK off the settings of the owner's own Modal tools:
+// with another environment, the machines rented before would not be listed.
+var ownSettings = sync.OnceFunc(func() {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "MODAL_") {
+			os.Unsetenv(name)
+		}
+	}
+})
+
+// empty is for a field whose type has no name outside its package.
+func empty[T any](p **T) { *p = new(T) }
+
 // with runs f with a connection of its own.
 func (m *Modal) with(ctx context.Context, f func(*modal.Client, *modal.App) error) error {
-	c, err := modal.NewClientWithOptions(&modal.ClientParams{TokenID: m.id, TokenSecret: m.secret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ownSettings()
+	p := &modal.ClientParams{TokenID: m.id, TokenSecret: m.secret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	empty(&p.Config) // else ~/.modal.toml is read
+	c, err := modal.NewClientWithOptions(p)
 	if err != nil {
 		return err
 	}
@@ -127,16 +146,17 @@ func modalRefused(err error) error {
 }
 
 func (m *Modal) Rent(ctx context.Context, o Order) (id string, err error) {
+	asked := false
 	err = m.with(ctx, func(c *modal.Client, app *modal.App) error {
 		// Modal goes on with it when nobody waits, and keeps it.
 		building, cancel := context.WithTimeout(ctx, modalBuild)
 		defer cancel()
 		image, err := c.Images.FromRegistry(o.Image, nil).DockerfileCommands([]string{"RUN " + worker.Tools, "ENV IWATO_TOOLS=1"}, nil).Build(building, app, nil)
-		if building.Err() != nil && ctx.Err() == nil {
+		if building.Err() != nil {
 			return ErrPreparing
 		}
 		if err != nil {
-			return &Refused{Status: http.StatusServiceUnavailable, Text: "the image: " + err.Error()} // no machine was asked for
+			return fmt.Errorf("the image: %w", err)
 		}
 		cores := float64(o.Offer.CPUs) // Modal calls a CPU a core
 		p := &modal.SandboxCreateParams{
@@ -146,16 +166,28 @@ func (m *Modal) Rent(ctx context.Context, o Order) (id string, err error) {
 			OutboundPolicy: &modal.OutboundPolicy{Routes: []modal.OutboundRoute{modal.OutboundRouteAny{Redirect: modal.OutboundBlock{}}}},
 			Runtime:        modal.SandboxRuntimeVM,
 		}
+		creating := ctx
 		if o.Offer.GPUs > 0 {
 			p.Runtime, p.GPU = modal.SandboxRuntimeGVisor, fmt.Sprintf("%s:%d", o.Offer.ID, o.Offer.GPUs)
+			var cancel context.CancelFunc
+			creating, cancel = context.WithTimeout(ctx, modalWait)
+			defer cancel()
 		}
-		sb, err := c.Sandboxes.Create(ctx, app, image, p)
+		asked = true
+		sb, err := c.Sandboxes.Create(creating, app, image, p)
+		if err != nil && creating.Err() != nil && ctx.Err() == nil {
+			// The SDK ends what still waits for a GPU.
+			return &Refused{Status: http.StatusServiceUnavailable, Text: "no GPU was free in time"}
+		}
 		if err != nil {
 			return modalRefused(err)
 		}
 		id = sb.SandboxID
 		return nil
 	})
+	if no := (*Refused)(nil); err != nil && !asked && !errors.Is(err, ErrPreparing) && !errors.As(err, &no) {
+		err = &Refused{Status: http.StatusServiceUnavailable, Text: err.Error()}
+	}
 	return id, err
 }
 

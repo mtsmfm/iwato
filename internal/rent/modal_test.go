@@ -1,6 +1,11 @@
 package rent
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,5 +37,22 @@ func TestModalOffers(t *testing.T) {
 	}
 	if o := offers(Need{GPUModel: "a100", Interruptible: true}); len(o) != 2 || o[0].GPUMemory != 40 {
 		t.Errorf("%+v", o)
+	}
+}
+
+// A key without its secret must not be completed from the owner's own settings.
+func TestModalOwnSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "modal.toml")
+	if err := os.WriteFile(path, []byte("[me]\nactive = true\ntoken_id = \"ak\"\ntoken_secret = \"as\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODAL_CONFIG_PATH", path)
+	t.Setenv("MODAL_TOKEN_SECRET", "as")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := NewModal("ak").Rent(ctx, Order{})
+	var no *Refused
+	if !errors.As(err, &no) || !strings.Contains(no.Text, "missing credentials") {
+		t.Error(err)
 	}
 }
