@@ -152,6 +152,28 @@
     return left < 0 || left > w.hours ? null : 1 - left / w.hours;
   }
 
+  // What a column of the usage can show; the choice is per browser.
+  const usageShows = ['bar', 'used', 'left', 'reset', 'forecast', 'none'];
+  function usageColumns() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('iwato-usage')); } catch (_) { /* storage unavailable */ }
+    const of = (v) => usageShows.includes(v) ? v : 'bar';
+    return { '5h': of(saved?.['5h']), '7d': of(saved?.['7d']) };
+  }
+  function saveUsageColumns(columns) {
+    try { localStorage.setItem('iwato-usage', JSON.stringify(columns)); } catch (_) { /* storage unavailable */ }
+  }
+
+  // usageValue is a window's value as a column shows it.
+  function usageValue(w, show, now) {
+    switch (show) {
+      case 'used': return Math.round(w.used) + '%';
+      case 'left': return 100 - Math.round(w.used) + '%';
+      case 'reset': return w.resetsAt ? duration((Date.parse(w.resetsAt) - now) / 3600e3) : '—';
+      default: return w.forecast ? Math.round(w.forecast.atReset) + '%' : '—';
+    }
+  }
+
   // duration as 「3日4時間」 / "3d 4h".
   function duration(hours) {
     const m = Math.max(0, Math.round(hours * 60));
@@ -355,19 +377,54 @@
     }
 
     // The subscriptions' usage under the totals: a row per service, its
-    // 5-hour and weekly windows as bars in columns, and below it a row per
-    // model's or group's window (Fable's week), in the column of its length.
-    // No numbers (the title has them): a mark where an even pace would be
-    // now (windows of a day or more), amber when the pace runs it out
-    // before the reset. A click opens the history (UsageHistory); an older
-    // reading is dimmed, with why in the title.
+    // 5-hour and weekly windows in columns, and below it a row per model's or
+    // group's window (Fable's week), in the column of its length. The owner
+    // picks what each column shows (usageShows), by default a bar: with a mark
+    // where an even pace would be now (windows of a day or more), amber when
+    // the pace runs it out before the reset. The title has all the numbers. A
+    // click opens the history (openHistory); an older reading is dimmed, with
+    // why in the title.
+    const usages = []; // the sidebar's and the menu's, which show the same
     class Usage {
       constructor(root) {
         this.root = root;
         this.root.hidden = true;
+        this.services = [];
+        // Kept between updates, which would close an open list.
+        const bind = window.IwatoI18n.bind;
+        const title = element('h3', 'res-totals-head');
+        bind(title, 'usage.title');
+        this.form = element('div', 'usage-show');
+        this.form.hidden = true;
+        const open = button('usage-show-button', '', () => { this.form.hidden = !this.form.hidden; open.setAttribute('aria-expanded', String(!this.form.hidden)); });
+        bind(open, 'usage.show');
+        open.setAttribute('aria-expanded', 'false');
+        this.selects = ['5h', '7d'].map((column) => {
+          const label = element('label'), name = element('span'), select = element('select', 'text-input');
+          bind(name, 'usage.window.' + column);
+          for (const v of usageShows) {
+            const option = element('option');
+            option.value = v;
+            bind(option, 'usage.show.' + v);
+            select.append(option);
+          }
+          select.addEventListener('change', () => {
+            saveUsageColumns({ ...usageColumns(), [column]: select.value });
+            for (const u of usages) u.update(u.services);
+          });
+          label.append(name, select);
+          this.form.append(label);
+          return [column, select];
+        });
+        const head = element('div', 'usage-head');
+        head.append(title, open);
+        this.rows = element('div', 'usage-rows');
+        this.root.append(head, this.form, this.rows);
+        usages.push(this);
       }
 
       update(services, now = Date.now()) {
+        this.services = services;
         this.root.hidden = !services.length;
         if (!services.length) return;
         const passed = (w) => w.resetsAt && Date.parse(w.resetsAt) <= now;
@@ -383,8 +440,12 @@
           if (!passed(w) && w.forecast) text += '\n  ' + (w.forecast.fullAt ? t('usage.pace.full', { time: time(w.forecast.fullAt) }) : t('usage.pace.reset', { n: Math.round(w.forecast.atReset) }));
           return text;
         };
-        const cell = (w) => {
+        const columns = usageColumns();
+        for (const [column, select] of this.selects) select.value = columns[column];
+        const shown = ['5h', '7d'].filter((c) => columns[c] !== 'none');
+        const cell = (w, show) => {
           if (!w) return element('span');
+          if (show !== 'bar') return element('span', 'usage-value ' + (passed(w) ? '' : level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : '')), passed(w) ? '—' : usageValue(w, show, now));
           if (passed(w)) return bar(0, '', 'res-bar usage-bar');
           const b = bar(w.used / 100, level(w.used / 100) || (w.forecast?.fullAt ? 'warn' : ''), 'res-bar usage-bar');
           const p = pace(w, now);
@@ -396,33 +457,39 @@
           return b;
         };
         const head = element('div', 'usage-row usage-columns');
-        head.append(element('span'), element('span', '', t('usage.window.5h')), element('span', '', t('usage.window.7d')));
-        const rows = [element('h3', 'res-totals-head', t('usage.title')), head];
+        head.append(element('span'), ...shown.map((c) => {
+          const name = element('span', '', t('usage.window.' + c));
+          if (columns[c] !== 'bar') name.append(element('small', '', t('usage.show.' + columns[c])));
+          return name;
+        }));
+        const rows = [head];
         for (const s of services) {
           const stale = s.code || (s.at && now - Date.parse(s.at) > 15 * 60e3);
           const why = !stale ? '' : (s.at ? t('usage.stale', { ago: window.IwatoFiles.ago(s.at, now) }) : '') + (s.code ? (s.at ? ' · ' : '') + t('usage.code.' + s.code, { cli: s.cli }) : '');
           const title = [s.name, ...s.windows.map((w) => line(w, s.windows)), why, t('usage.open')].filter(Boolean).join('\n');
-          const row = (name, five, week, sub, w) => {
+          const row = (name, five, week, sub) => {
+            const windows = { '5h': five, '7d': week }, w = shown.map((c) => windows[c]).find(Boolean);
             const r = element('button', 'usage-row usage-service' + (sub ? ' usage-sub' : ''));
             r.type = 'button';
             r.classList.toggle('usage-stale', !!stale);
             r.title = title;
             r.setAttribute('aria-haspopup', 'dialog');
-            r.append(element('strong', '', name), cell(five), cell(week));
+            r.append(element('strong', '', name), ...shown.map((c) => cell(windows[c], columns[c])));
             r.addEventListener('click', () => openHistory(s, w));
             return r;
           };
           const five = s.windows.find((w) => !w.model && /^\d+h$/.test(w.kind)) || null, week = s.windows.find((w) => w.kind === '7d') || null;
-          rows.push(row(s.name, five, week, false, five || week));
+          rows.push(row(s.name, five, week, false));
           // A model's or group's windows share a row (Gemini's Claude and GPT models: 5 hours and the week).
           const subs = s.windows.filter((w) => /^(5h|7d)-/.test(w.kind));
           for (const key of new Set(subs.map((w) => w.model || w.kind))) {
             const own = subs.filter((w) => (w.model || w.kind) === key);
             const f = own.find((w) => w.kind.startsWith('5h')) || null, k = own.find((w) => w.kind.startsWith('7d')) || null;
-            rows.push(row(label(f || k), f, k, true, f || k));
+            if (shown.some((c) => c === '5h' ? f : k)) rows.push(row(label(f || k), f, k, true));
           }
         }
-        this.root.replaceChildren(...rows);
+        this.root.classList.toggle('usage-one', shown.length === 1);
+        this.rows.replaceChildren(...(shown.length ? rows : []));
       }
     }
 
@@ -629,5 +696,5 @@
     return { Row, Panel, Totals, Usage, Settings };
   }
 
-  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, make };
+  window.IwatoResources = { Store, headerMetrics, totals, level, measured, settingsView, subscriptionView, historyView, windowHours, pace, usageValue, make };
 })();

@@ -123,6 +123,10 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       const box = await page.locator('#sidebar-actions').boundingBox();
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height, 'the menu fits the screen');
       await shot('usage-menu.png');
+      await usage.getByRole('button', { name: '表示', exact: true }).click();
+      await usage.getByLabel('週').selectOption({ label: '使用率' });
+      check(await usage.locator('.usage-service').first().locator('.usage-value').innerText() === '24%' && await usage.isVisible(), 'a column as numbers, and the menu stays open');
+      await shot('usage-menu-show.png');
       await page.click('#menu-button');
     } else {
       check(!(await page.locator('#menu-usage').isVisible()), 'no usage in the PC sidebar actions');
@@ -143,6 +147,26 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
       check(/5時間 62%/.test(claudeTitle) && /週 24% \(均等なら \d+%\)/.test(claudeTitle) && /このペースだと/.test(claudeTitle), 'the title has the numbers, the even pace and the forecast');
       await usage.scrollIntoViewIfNeeded();
       await shot('usage.png');
+      // What each column shows, kept in the browser.
+      const columns = async () => (await usage.locator('.usage-service').first().locator('.usage-value, .usage-bar').evaluateAll((l) => l.map((n) => n.textContent || 'bar'))).join(' ');
+      const show = usage.getByRole('button', { name: '表示', exact: true });
+      await show.click();
+      await usage.getByLabel('5時間').selectOption({ label: '残り' });
+      check(await columns() === '38% bar', 'the 5 hours as what is left, the week as a bar (' + await columns() + ')');
+      await usage.getByLabel('週').selectOption({ label: 'リセットまで' });
+      check(/^38% \d+日/.test(await columns()), 'the week as the time until the reset (' + await columns() + ')');
+      check(await usage.locator('.usage-service, .usage-columns > span').evaluateAll((l) => l.every((n) => n.scrollWidth <= n.clientWidth + 1)), 'the values fit their columns');
+      await shot('usage-values.png');
+      await usage.getByLabel('週').selectOption({ label: '出さない' });
+      check(await columns() === '38%' && await usage.locator('.usage-sub').count() === 1, 'without the week, no rows that only have one');
+      await page.reload();
+      await usage.locator('.usage-service').first().waitFor();
+      check(await columns() === '38%', 'the choice stays after a reload');
+      await show.click();
+      await usage.getByLabel('5時間').selectOption({ label: '出さない' });
+      check(await usage.locator('.usage-service').count() === 0 && await show.isVisible(), 'with both hidden, only the heading stays');
+      for (const name of ['5時間', '週']) await usage.getByLabel(name).selectOption({ label: 'バー' });
+      await show.click();
       // The history: a tab per window, the readings and the forecast.
       const row = usage.locator('.usage-service').first();
       await row.click();
