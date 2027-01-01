@@ -65,9 +65,17 @@ func (s *Server) handleWorkerSources(w http.ResponseWriter, r *http.Request) {
 			failErr(w, 400, err)
 			return
 		}
+		shop.told(r.Context()) // the budgets may have changed
 		jsonResponse(w, 200, map[string]bool{"ok": true})
 	default:
 		fail(w, 405, "method not allowed")
+	}
+}
+
+// told has iwato-netd told of a change.
+func (w *workers) told(ctx context.Context) {
+	if err := w.runtime.Sync(context.WithoutCancel(ctx), true); err != nil {
+		log.Printf("workers: telling iwato-netd (it is tried again): %v", english(err))
 	}
 }
 
@@ -229,9 +237,7 @@ func (s *Server) handleWorkers(w http.ResponseWriter, r *http.Request, parts []s
 		return
 	}
 	if r.Method == http.MethodPost {
-		if err := shop.runtime.Sync(context.WithoutCancel(r.Context()), true); err != nil {
-			log.Printf("workers: telling iwato-netd (it is tried again): %v", english(err))
-		}
+		shop.told(r.Context())
 	}
 	k, err := shop.get()
 	if err != nil {
