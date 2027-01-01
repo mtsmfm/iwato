@@ -18,7 +18,9 @@ The switch at the top of the tab, which stays in place while you scroll, chooses
 - **Approved list**: the sandbox's policy. Rules from approved proposals can be undone (**Undo**). A rule whose destinations carry a provider's credential is marked **Credential: NAME**, and a rule a preset put in **Preset: NAME**. The box at the top of the tab narrows them to those that contain every word typed (in their name, hosts, paths, preset and the like). Under an inspected endpoint are the requests it blocked, to pick from and allow
 - **Rejected proposals**
 
-The tab also has: **Add a rule** (for every program, like approvals), adding a host or a method and path to a rule (**Add a destination**, **Add methods and paths**), removing parts of a rule, attaching or removing a provider's token on an endpoint whose host the provider's credential is meant for (**Attach / Remove NAME's token**), **History** (each change with its reason and diff; **Revert** undoes one as a new change, except the first), and **Presets**. History and Presets open in a dialog.
+The tab also has: **Add a rule** (for every program, like approvals), adding a host or a method and path to a rule (**Add a destination**, **Add methods and paths**), removing parts of a rule, attaching or removing a provider's token on an endpoint whose host the provider's credential is meant for (**Attach / Remove NAME's token**), **History** (each change with its reason and diff; **Revert** undoes one as a new change, except the first), **Presets**, and **Tidy up rules**. The last three open in a dialog.
+
+**Tidy up rules** lists the rules you added by hand or by approving proposals, and removes those you select at once. In the standard and open modes, the rules the standard mode probably covers (they only read public sites, and no rule that stays names the same destination) are selected already, and the network mode shows how many there are. **Select all** takes out everything you added. A destination left without a rule follows the mode, which may allow paths the rule did not. **Revert** in the history puts them all back.
 
 ### Editing the policy as YAML
 

@@ -434,3 +434,6 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 .worker-budget-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
 .worker-budget-field{display:flex;flex-direction:column;gap:3px;color:var(--muted)}
 .worker-budget-field .text-input{width:11em}
+.policy-tidy-hint{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px}
+.policy-tidy-bar{display:flex;flex-wrap:wrap;gap:8px;position:sticky;top:0;padding:6px 0;background:#171c22}.policy-tidy-bar .button-primary{margin-left:auto}
+.policy-tidy-row{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid #2a333a;cursor:pointer}.policy-tidy-row input{margin-top:3px}

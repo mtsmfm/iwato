@@ -150,7 +150,9 @@ type Decision struct {
 	Name    string `json:"name,omitempty"` // of the approved rule in the policy, when it is another
 	// Undo puts an approved proposal back to waiting. Its rule has to be gone from
 	// the state sent before.
-	Undo   bool   `json:"undo,omitempty"`
+	Undo bool `json:"undo,omitempty"`
+	// Forget drops an approved proposal whose rule the owner took out.
+	Forget bool   `json:"forget,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 

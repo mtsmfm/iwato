@@ -217,8 +217,10 @@ func (a *advisor) decide(d Decision) error {
 		}
 		p := &ps[i]
 		switch {
-		case d.Undo && p.Status != approved:
+		case (d.Undo || d.Forget) && p.Status != approved:
 			return nil, false, errors.New("the proposal is not approved")
+		case d.Forget:
+			return slices.Delete(ps, i, i+1), true, nil
 		case d.Undo:
 			p.Status, p.Reason, p.DecidedAt = pending, "", time.Time{}
 			return ps, true, nil

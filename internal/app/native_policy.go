@@ -173,9 +173,15 @@ func (n *Native) EditPolicy(ctx context.Context, w Sandbox, edit PolicyEdit) (Po
 			return nil, err
 		}
 		change.Rule = opsRule(ops)
-		note.Message = cmp.Or(note.Message, opsMessage(ops))
+		if note.Message = cmp.Or(note.Message, opsMessage(ops)); edit.Op == "remove-many" {
+			change.Rule = ""
+			note.Message = fmt.Sprintf("Remove %d rules\n\n%s", len(ops), opsMessage(ops))
+		}
 		return simulateMerge(cur.rules, ops)
 	})
+	if err == nil && edit.Op == "remove-many" {
+		n.forgetApproved(ctx, w, edit.Names)
+	}
 	return change, err
 }
 

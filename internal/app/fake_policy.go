@@ -186,6 +186,8 @@ func (f *fakeBackNetd) Ask(_ context.Context, q netd.Request) (netd.Answer, erro
 		p := &list[i]
 		p.DecidedAt, p.Reason = now, q.Decide.Reason
 		switch {
+		case q.Decide.Forget:
+			f.proposals[q.Decide.Sandbox] = slices.Delete(list, i, i+1)
 		case q.Decide.Undo:
 			p.Status, p.DecidedAt = "pending", time.Time{}
 		case q.Decide.Approve:

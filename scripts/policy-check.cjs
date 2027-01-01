@@ -584,6 +584,29 @@ const yamlFill = async (box, text) => { await box.locator('.cm-editor').waitFor(
     await page.click('#confirm-ok');
     await page.waitForFunction(() => !document.querySelector('.terminal-card.selected .policy-current')?.innerText.includes('mirror_mtsmfm_iwato'));
     check(await presets.locator('.policy-preset', { hasText: '(mtsmfm/iwato)' }).waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false), 'taking the preset out removes its rule');
+    // Several rules at once: nothing picked in the strict mode, and reverted
+    // as one version.
+    await policyDialog.getByRole('button', { name: '閉じる', exact: true }).first().click();
+    await current.getByRole('button', { name: '規則を整理', exact: true }).click();
+    const tidy = policyDialog.locator('.policy-tidy');
+    const tidyRow = (name) => tidy.locator('.policy-tidy-row').filter({ has: page.locator('.policy-rule-name', { hasText: new RegExp('^' + name + '$') }) });
+    await tidyRow('allow_ci_tailnet_example_443').waitFor();
+    check(await tidy.locator('input:checked').count() === 0 && await tidy.getByRole('button', { name: '0 件を外す' }).isDisabled(), 'in the strict mode no rule is picked to tidy up');
+    check(await policyDialog.locator('.policy-dialog-main').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the rules to tidy up do not make the dialog scroll sideways');
+    for (const name of ['allow_ci_tailnet_example_443', 'allow_api_example_com_443']) await tidyRow(name).locator('input').check();
+    await page.screenshot({ path: path.join(dir, 'tidy.png') });
+    await tidy.getByRole('button', { name: '2 件を外す' }).click();
+    await page.click('#confirm-ok');
+    await tidyRow('allow_ci_tailnet_example_443').waitFor({ state: 'detached' });
+    check(await rule('allow_ci_tailnet_example_443').count() === 0 && await rule('allow_api_example_com_443').count() === 0, 'the picked rules are gone');
+    await policyDialog.getByRole('button', { name: '閉じる', exact: true }).first().click();
+    await current.getByRole('button', { name: '履歴', exact: true }).click();
+    await policyDialog.locator('.policy-commit', { hasText: 'Remove 2 rules' }).first().getByRole('button', { name: /取り消す/ }).click();
+    await page.click('#confirm-ok');
+    await rule('allow_ci_tailnet_example_443').waitFor();
+    check(await rule('allow_api_example_com_443').count() === 1, 'reverting puts both back');
+    await policyDialog.getByRole('button', { name: '閉じる', exact: true }).first().click();
+    await current.getByRole('button', { name: 'プリセット', exact: true }).click();
     // The owner's presets as YAML: a rule a provider's initial rule makes
     // ambiguous is refused inline,
     // a good one is saved and listed, then deleted.

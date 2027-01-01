@@ -39,3 +39,27 @@ func TestUndoRoutes(t *testing.T) {
 		t.Fatalf("changes: %+v", cs)
 	}
 }
+
+// Several rules go as one version, with the proposals they came from.
+func TestRemoveMany(t *testing.T) {
+	s, d, do := providerServer(t)
+	if code, body := do("POST", "/api/sandboxes/dev/start", `{}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	if code, body := do("POST", "/api/sandboxes/dev/policy/remove-many", `{"names":["`+fakeGHERule+`","gone"]}`); code == 200 {
+		t.Fatal("a rule that is not there:", body)
+	}
+	if code, body := do("POST", "/api/sandboxes/dev/policy/remove-many", `{"names":["`+fakeGHERule+`","allow_registry_npmjs_org_443"]}`); code != 200 || !strings.Contains(body, `"version":3`) {
+		t.Fatal(code, body)
+	}
+	sb, _ := s.lookupSandbox("dev")
+	v, _ := d.Proposals(context.Background(), sb)
+	if len(v.Unlinked) != 1 || v.Unlinked[0].Rule != "allow_mise_versions_jdx_dev_443" {
+		t.Fatalf("unlinked: %+v", v.Unlinked)
+	}
+	for _, r := range v.Policy.Rules {
+		if r.Name == fakeGHERule || r.Name == "allow_registry_npmjs_org_443" {
+			t.Error("still there:", r.Name)
+		}
+	}
+}
