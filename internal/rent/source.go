@@ -63,9 +63,11 @@ const (
 	RunPodCommunity = "runpod/community"
 	VastDataCenter  = "vast/datacenter"
 	VastVerified    = "vast/verified"
+	ModalVM         = "modal/vm"
+	ModalGVisor     = "modal/gvisor"
 )
 
-var Tiers = []string{RunPodSecure, RunPodCommunity, VastDataCenter, VastVerified}
+var Tiers = []string{RunPodSecure, RunPodCommunity, VastDataCenter, VastVerified, ModalVM, ModalGVisor}
 
 // TiersSound is whether the tiers are ones there are.
 func (n Need) TiersSound() bool {
@@ -132,6 +134,7 @@ type Offer struct {
 	GPUModel      string   `json:"gpu_model,omitempty"`
 	Interruptible bool     `json:"interruptible,omitempty"`
 	Bid           Money    `json:"bid,omitempty"`
+	Closed        bool     `json:"closed,omitempty"` // the source lets nothing out of it (worker.Config)
 	Known         Known    `json:"known,omitzero"`
 }
 

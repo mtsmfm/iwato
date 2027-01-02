@@ -6,7 +6,7 @@
   const t = (key, params) => window.IwatoI18n.t(key, params);
   const text = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
   const num = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
-  const NAMES = { runpod: 'RunPod', vast: 'Vast.ai' };
+  const NAMES = { runpod: 'RunPod', vast: 'Vast.ai', modal: 'Modal' };
   const STATES = ['preparing', 'ready', 'ending'];
 
   function make({ element, button, api, askConfirm, onAuth }) {
@@ -62,14 +62,16 @@
           input.type = 'password';
           input.autocomplete = 'off';
           input.setAttribute('aria-label', t('workers.key', { name }));
-          input.placeholder = t(s.set ? 'workers.key.new' : 'workers.key', { name });
+          input.placeholder = s.name === 'modal' ? 'ak-…:as-…' : t(s.set ? 'workers.key.new' : 'workers.key', { name });
           const save = bind(element('button', 'button button-primary'), 'workers.save');
           save.type = 'submit';
           row.append(input, save);
           if (s.set) row.append(bind(button('button-disconnect', '', () => this.remove(s.name)), 'workers.remove'));
           row.addEventListener('submit', (event) => {
             event.preventDefault();
-            const key = input.value.trim();
+            // Modal shows its token as a command with the two parts.
+            const parts = s.name === 'modal' && [/\bak-\w+/, /\bas-\w+/].map((part) => input.value.match(part)?.[0]);
+            const key = parts && parts.every(Boolean) ? parts.join(':') : input.value.trim();
             if (key) this.send(s.name, key);
           });
           return row;

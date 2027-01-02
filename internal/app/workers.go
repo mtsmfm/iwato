@@ -115,6 +115,8 @@ func newWorkers(dir string, rt workersRuntime, init []byte) *workers {
 			return rent.NewRunPod(key)
 		case "vast":
 			return rent.NewVast(key)
+		case "modal":
+			return rent.NewModal(key)
 		}
 		return nil
 	}}
@@ -451,7 +453,7 @@ func (w *workers) do(ctx context.Context, box string, ask netd.WorkerAsk) (rent.
 		if s := w.sourceOf(k, r); s != nil && r.Machine != "" && ends != r.Ends {
 			// First: the machine may stop later than what is paid for, not sooner.
 			if err := s.Keep(ctx, r.Machine, ends.Add(stopMargin)); err != nil {
-				return r, err
+				return r, budgeted(k.Book, box, err)
 			}
 		}
 		if err := w.change(func(k *workersKept) error {
@@ -479,6 +481,8 @@ func budgeted(b rent.Book, box string, err error) error {
 		return &workerRefusal{"over_budget", fmt.Sprintf("left of the budget: %s; ask for less time or traffic, a cheaper machine or another source, or ask the owner to add to it", leftAt(b, box))}
 	case errors.Is(err, rent.ErrNotCounted):
 		return &workerRefusal{"invalid_request", "this worker's traffic is not limited"}
+	case errors.Is(err, rent.ErrNoLonger):
+		return &workerRefusal{"too_long", "the source ends this worker sooner, and that cannot be moved"}
 	case errors.Is(err, rent.ErrTooMany):
 		return &workerRefusal{"too_many_workers", fmt.Sprintf("at most %d at once: return one first", b.Budgets[box].Workers)}
 	case errors.Is(err, rent.ErrTooLong):
@@ -627,7 +631,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 	refusal := error(&workerRefusal{"nothing_fits", "no machine like that is offered at the moment; ask for less, or try later"})
 	tries := 0
 	for _, o := range offers {
-		if tries == rentTries {
+		if tries == rentTries || ctx.Err() != nil {
 			break
 		}
 		r := rent.Rental{ID: k.Prefix + strings.ToLower(rand.Text()), Box: box, Source: o.source, Offer: o.Offer, Image: image.name, Since: time.Now().UTC(), TrafficGB: wish.TrafficGB, SetupGB: wish.SetupGB}
@@ -635,6 +639,7 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		if r.Owner, config, err = worker.Pair(workerPort); err != nil {
 			return r, err
 		}
+		config.Closed = o.Closed
 		key := k.Keys[o.source]
 		if err := w.change(func(k *workersKept) (err error) {
 			if k.Keys[o.source] != key {
@@ -653,10 +658,13 @@ func (w *workers) rent(ctx context.Context, box string, wish netd.WorkerWish) (r
 		machine, err := w.source(o.source, key).Rent(ctx, rent.Order{Tag: r.ID, Offer: o.Offer, Image: image.ref,
 			Args: worker.Boot(workerPort, w.init, r.Owner.Worker), Env: map[string]string{"IWATO_WORKER": config.Text()}, Port: workerPort, Lease: r.Ends.Add(stopMargin)})
 		var no *rent.Refused
-		if errors.As(err, &no) {
+		if errors.As(err, &no) || errors.Is(err, rent.ErrPreparing) {
 			log.Printf("workers: %s: %v", o.source, err)
 			if err := w.change(func(k *workersKept) error { return k.Book.Settle(r.ID, time.Now(), false) }); err != nil {
 				return r, err
+			}
+			if no == nil {
+				return r, &workerRefusal{"try_again", "the source prepares this image the first time it is used, which takes some minutes: ask again in 2 minutes"}
 			}
 			refusal = &workerRefusal{"nothing_fits", "the machines offered could not be rented; try again later, or ask for something else"}
 			if chosen != nil {

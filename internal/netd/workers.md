@@ -18,6 +18,7 @@ ssh worker-1.iwato.internal 'cd src && make -j16'
 ```
 
 - `ssh`, `scp` and `rsync` to `NAME.iwato.internal` need no key and no rule
+- At Modal a worker is ready in seconds, and its CPUs are dear: good for short work. Its GPUs show only with `"interruptible": true`. It lives at most 24 hours, which `extend` cannot move, and `try_again` while an image is used the first time means what it says
 - **A worker has no internet**, only its loopback: nothing can be downloaded or installed there, and UDP does not work. Download here and copy it over (`pip download`, then `pip install --no-index --find-links`). Besides its image it has build-essential, git, python3 (with venv), rsync, tmux, jq, bc, zstd and pigz. You are not root
 - Choose rather than take the cheapest when you copy gigabytes (a near country), when the work's licence or data leaves out countries, or when the GPU matters
 - Many hosts charge for each GB copied, either way. `traffic_gb` is how much you will copy in all: then their offers show too, `expected_cost` (which the list is ordered by) is for the hours and the traffic, and both are reserved. At that amount the connections end and new ones are refused (`traffic_used_up`, `traffic_used_gb` tells how far it is); `extend` with more goes on. Without it only hosts that ask at most $0.005 a GB show, which most data centers do not
@@ -34,6 +35,7 @@ ssh worker-1.iwato.internal 'cd src && make -j16'
 - Whoever runs the machine can read what you copy to it: no credentials, and nothing the owner would not want read
 - `tier` in an answer is the source's own class of the machine; `"tiers": ["runpod/secure"]` rents only from those named. None promises that nobody can look: put unpublished data on a worker only when the owner has said that it may go to that tier
   - `runpod/secure`: partners' data centers (Tier 3 or 4) with certificates such as SOC 2 and ISO 27001. RunPod's terms forbid hosts to look into pods (https://docs.runpod.io/references/security-and-compliance)
+  - `modal/vm`, `modal/gvisor`: Modal's own service (SOC 2), which runs on the machines of several clouds; `vm` has CPUs only, GPUs are in `gvisor`
   - `runpod/community`: single providers RunPod has vetted; no certificates are named
   - `vast/datacenter`: companies Vast.ai has vetted, in certified data centers; its pages differ on which certificate is needed (https://docs.vast.ai/guides/reference/faq/security)
   - `vast/verified`: anyone's machine that passed automatic checks of its reliability and speed, not of who runs it

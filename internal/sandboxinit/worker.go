@@ -122,6 +122,9 @@ func worker(args []string) error {
 	}
 	ln.Close()
 
+	if o.closed = c.Closed; o.closed && len(others) > 0 {
+		return fmt.Errorf("something else listens in the container: %s", others[0])
+	}
 	o.outside = append(reachable(outsideProbes), others...)
 	child := exec.Command(self, o.args("worker-box")...)
 	child.Dir = "/"
@@ -228,11 +231,18 @@ func workerBox(args []string) error {
 	if err := errors.Join(dropAllBounding(), DropTo(o.id.UID, o.id.GID)); err != nil {
 		return err
 	}
-	if err := errors.Join(avoidPorts(neighbours(o.outside)), restrictCalls()); err != nil {
+	if !o.closed {
+		if err := avoidPorts(neighbours(o.outside)); err != nil {
+			return err
+		}
+	}
+	if err := restrictCalls(); err != nil {
 		return err
 	}
-	if err := guardSockets(5); err != nil {
-		return err
+	if !o.closed {
+		if err := guardSockets(5); err != nil {
+			return err
+		}
 	}
 	unix.CloseOnExec(5)
 	for _, fd := range []int{3, 4} {
@@ -244,7 +254,7 @@ func workerBox(args []string) error {
 	if err != nil {
 		return err
 	}
-	o.guarded = true
+	o.guarded = !o.closed
 	return unix.Exec(self, append([]string{self}, o.args("termd")...), o.environ(os.Environ()))
 }
 
@@ -267,14 +277,6 @@ func workerServe(args []string) error {
 	for i := range 4 {
 		unix.CloseOnExec(relayFiles + i)
 	}
-	failed := make(chan error, 2)
-	go func() {
-		listener, err := takeListener(relayFiles + 1)
-		if err == nil {
-			err = giveSockets(listener)
-		}
-		failed <- err
-	}()
 	var c served
 	f := os.NewFile(relayFiles+2, "config")
 	err = json.NewDecoder(f).Decode(&c)
@@ -287,6 +289,16 @@ func workerServe(args []string) error {
 	f.Close()
 	if err != nil {
 		return err
+	}
+	failed := make(chan error, 2)
+	if !c.Config.Closed {
+		go func() {
+			listener, err := takeListener(relayFiles + 1)
+			if err == nil {
+				err = giveSockets(listener)
+			}
+			failed <- err
+		}()
 	}
 	lease := wk.NewLeased()
 	go func() {

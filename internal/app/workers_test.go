@@ -391,3 +391,19 @@ func TestWorkersOldBudget(t *testing.T) {
 		t.Error("not only the budget is dropped:", k.Book, err)
 	}
 }
+
+func TestWorkersPreparingImage(t *testing.T) {
+	m := &market{prices: []float64{1, 1}, there: map[string]rent.Machine{}, fail: func(int) (bool, error) { return false, rent.ErrPreparing }}
+	w := newWorkers("", quietNetd{"box": true}, []byte("init"))
+	w.source = func(string, string) rent.Source { return m }
+	_ = w.change(func(k *workersKept) error {
+		k.Keys["modal"] = "k"
+		k.Book.Budgets["box"] = rent.Budget{Sources: map[string]rent.Money{"modal": rent.Dollars(9)}, Workers: 1, Longest: time.Hour}
+		return nil
+	})
+	_, err := w.do(t.Context(), "box", netd.WorkerAsk{Kind: netd.AskRent, Rent: netd.WorkerWish{Hours: 1}})
+	var no *workerRefusal
+	if k, _ := w.get(); !errors.As(err, &no) || no.code != "try_again" || m.rents != 1 || len(k.Book.Rentals) != 0 || k.Book.Left("box", "modal") != rent.Dollars(9) {
+		t.Error(err, m.rents, k.Book)
+	}
+}

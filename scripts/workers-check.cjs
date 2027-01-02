@@ -24,6 +24,7 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     server.stdout.on('data', (d) => { out += d; const m = out.match(/(http:\/\/127\.0\.0\.1:\d+\/)(#token=[0-9a-f]+)/); if (m) resolve(m[1] + m[2]); });
     server.on('exit', () => reject(new Error('serve -fake exited: ' + out)));
   });
+  const sent = [];
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext(phone
@@ -68,6 +69,12 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
     await sources.getByLabel('Vast.ai の API キー').fill('key-good');
     await sources.getByRole('button', { name: '保存' }).nth(1).click();
     await sources.getByText('設定済み').nth(1).waitFor();
+    // As Modal's page shows a token, made up here.
+    await page.route('**/api/worker-sources', async (route) => { if (route.request().method() === 'POST') sent.push(route.request().postDataJSON()); await route.continue(); });
+    await sources.getByLabel('Modal の API キー').fill('modal token set --token-id ak-one --token-secret as-two --profile=me');
+    await sources.getByRole('button', { name: '保存' }).nth(2).click();
+    await sources.getByText('設定済み').nth(2).waitFor();
+    check(sent.length === 1 && sent[0].source === 'modal' && sent[0].key === 'ak-one:as-two', "Modal's command is taken as its token");
     check(await noSideScroll(sources), 'the settings do not scroll sideways');
     await shot('sources.png');
     await settings(false);

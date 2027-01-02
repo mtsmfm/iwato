@@ -31,6 +31,9 @@ type Config struct {
 	Key   ed25519.PrivateKey `json:"key"`
 	Owner ed25519.PublicKey  `json:"owner"`
 	Port  uint16             `json:"port"`
+	// Closed: the provider lets nothing out of the machine, whose kernel has
+	// not what the worker's own isolation needs (ADR 0061).
+	Closed bool `json:"closed,omitempty"`
 }
 
 // Owner is the owner's side of the same rental.

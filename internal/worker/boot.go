@@ -14,14 +14,18 @@ import (
 	"time"
 )
 
+// Tools installs what a worker has besides its image. An image that has it
+// already says so with IWATO_TOOLS.
+const Tools = `apt-get update && apt-get install -y --no-install-recommends bc build-essential ca-certificates curl git jq pigz python3 python3-venv rsync tmux zstd`
+
 // bootScript gives an official image (Debian or Ubuntu) the tools, which
 // nothing can install once the worker is closed, takes iwato-init from Send and
 // becomes it. Its arguments: receive, the size, the hash, the port and the greeting. When
 // nothing comes, the machine ends as after a lease.
 const bootScript = `export DEBIAN_FRONTEND=noninteractive;
-timeout 600 sh -c "apt-get update && apt-get install -y --no-install-recommends bc build-essential ca-certificates curl git jq pigz python3 python3-venv rsync tmux zstd" </dev/null || echo "iwato: some tools are missing";
+[ -n "$IWATO_TOOLS" ] || timeout 600 sh -c "` + Tools + `" </dev/null || echo "iwato: some tools are missing";
 if perl -e "$0" "$1" "$2" "$3" "$4" && gzip -dc /tmp/iwato-init.gz >/usr/local/bin/iwato-init && chmod 755 /usr/local/bin/iwato-init;
-then rm /tmp/iwato-init.gz; exec /usr/local/bin/iwato-init worker -uid 10001 -gid 10001; fi;
+then rm /tmp/iwato-init.gz; chmod 755 /run; exec /usr/local/bin/iwato-init worker -uid 10001 -gid 10001; fi;
 [ -z "$CONTAINER_API_KEY" ] || curl -sS --retry 9 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/";
 exit 1`
 

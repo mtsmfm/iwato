@@ -21,7 +21,7 @@ type workersOwner interface {
 }
 
 // workerSources are the places to rent from, as the page lists them.
-var workerSources = []string{"runpod", "vast"}
+var workerSources = []string{"runpod", "vast", "modal"}
 
 func (s *Server) workersOwner(w http.ResponseWriter) (workersOwner, bool) {
 	rt, ok := s.rt.(workersOwner)
