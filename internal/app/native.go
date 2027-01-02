@@ -54,7 +54,9 @@ type Native struct {
 	prepErr error
 	agreed  bool // the owner, to take over (native_takeover.go)
 	prep    ImageState
-	busy    map[string]string // the state of the sandboxes being started or stopped
+	busy    map[string]string  // the state of the sandboxes being started or stopped
+	seen    map[string]seenBox // the containers as last read, since the last operate
+	changes int                // how often operate began or ended
 
 	told   string // the netd that has everything; under bring
 	wakeMu sync.Mutex

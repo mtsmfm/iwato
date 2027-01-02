@@ -317,9 +317,12 @@ func (n *Native) operate(name, state string) (done func()) {
 		n.busy = map[string]string{}
 	}
 	n.busy[name] = state
+	delete(n.seen, name)
+	n.changes++
 	return func() {
 		n.prepMu.Lock()
 		delete(n.busy, name)
+		n.changes++
 		n.prepMu.Unlock()
 		unlock()
 	}
@@ -479,10 +482,40 @@ func (n *Native) make(ctx context.Context, w Sandbox) error {
 	return nil
 }
 
+// steadyFor is how long a container that cannot be read counts as it last was:
+// a busy computer makes the engine slow, and the sandbox runs on.
+const steadyFor = time.Minute
+
+type seenBox struct {
+	native.BoxState
+	at time.Time
+}
+
+// steady keeps what was read of a container, and is that when err says that it
+// could not be read. changes is n.changes from before the reading.
+func (n *Native) steady(name string, changes int, box native.BoxState, err error, now time.Time) (native.BoxState, error) {
+	n.prepMu.Lock()
+	defer n.prepMu.Unlock()
+	if err != nil {
+		log.Printf("sandbox %s: its state could not be read: %s", name, safeCLIError(err))
+		if last, ok := n.seen[name]; ok && now.Sub(last.at) < steadyFor {
+			return last.BoxState, nil
+		}
+		return box, err
+	}
+	if changes == n.changes { // else it can be from before a start or a stop
+		if n.seen == nil {
+			n.seen = map[string]seenBox{}
+		}
+		n.seen[name] = seenBox{box, now}
+	}
+	return box, nil
+}
+
 func (n *Native) Status(ctx context.Context, w Sandbox) Status {
 	s := Status{Name: w.Name, State: "not-created"}
 	n.prepMu.Lock()
-	ready, busy := n.ready, n.busy[w.Name]
+	ready, busy, changes := n.ready, n.busy[w.Name], n.changes
 	n.prepMu.Unlock()
 	select {
 	case <-ready:
@@ -498,6 +531,7 @@ func (n *Native) Status(ctx context.Context, w Sandbox) Status {
 	var box native.BoxState
 	if err == nil {
 		box, err = n.rt.Box(ctx, w.Name)
+		box, err = n.steady(w.Name, changes, box, err, time.Now())
 	}
 	switch {
 	case err != nil:
