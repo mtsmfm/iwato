@@ -129,6 +129,10 @@ func (e *Engine) cliWith(ctx context.Context, stdin []byte, limit int, a ...stri
 		c.Stderr = out // where the CLI has the container's
 	}
 	if err := c.Run(); err != nil {
+		// On Windows one ended for the time looks like a plain exit status 1.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return out.Bytes(), fmt.Errorf("%s %s did not finish in time (is the computer busy?): %w", e.tool(), strings.Join(a[:min(2, len(a))], " "), ctx.Err())
+		}
 		return out.Bytes(), fmt.Errorf("%s %s: %w: %s", e.tool(), strings.Join(a[:min(2, len(a))], " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil

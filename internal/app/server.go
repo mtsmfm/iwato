@@ -73,6 +73,7 @@ type Server struct {
 	mu                                  sync.Mutex
 	sessions                            map[string]authSession
 	ops                                 map[string]*sandboxOp     // start, stop or delete in progress, by sandbox
+	seen                                map[string]seenStatus     // the states last read, until an operation (steady)
 	policyChanges                       map[string][]PolicyChange // for a while after each
 	connections                         map[string]int
 	ctx                                 context.Context
@@ -122,7 +123,7 @@ type Server struct {
 }
 
 func newServer(c Config, rt Runtime, fake bool, host string) *Server {
-	s := &Server{config: c, rt: rt, fake: fake && fakeHooks != nil, host: host, origin: "http://" + host, bootstrap: randomHex(32), bootstrapUntil: time.Now().Add(10 * time.Minute), cookieName: "iwato_" + randomHex(8), sessions: map[string]authSession{}, ops: map[string]*sandboxOp{}, connections: map[string]int{}, ctx: context.Background(), davKeys: &davKeys{}, agentLogos: newAgentLogos("")}
+	s := &Server{config: c, rt: rt, fake: fake && fakeHooks != nil, host: host, origin: "http://" + host, bootstrap: randomHex(32), bootstrapUntil: time.Now().Add(10 * time.Minute), cookieName: "iwato_" + randomHex(8), sessions: map[string]authSession{}, ops: map[string]*sandboxOp{}, seen: map[string]seenStatus{}, connections: map[string]int{}, ctx: context.Background(), davKeys: &davKeys{}, agentLogos: newAgentLogos("")}
 	s.files = s.newFilesPool()
 	s.ingress = newIngressManager(s, "")
 	s.resources = newResourceMonitor(s, "")
@@ -544,6 +545,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	s.ingress.observe(list)
+	s.steady(list, time.Now())
 	s.resources.observe(list)
 	images, _ := s.imagesReady()
 	body := map[string]any{"fake": s.fake && !s.demo, "sandboxes": list, "images": images, "server": currentBuild()}
@@ -560,6 +562,32 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		body["gpu"], body["cpus"], body["memoryGiB"] = s.gpuAvailable(ctx), s.engineCPUs(), s.engineMemoryGiB()
 	}
 	writeJSONETag(w, r, body)
+}
+
+// steadyFor is how long a state that cannot be read shows as it last was: a
+// busy computer makes the engine slow, and the sandbox runs on.
+const steadyFor = time.Minute
+
+type seenStatus struct {
+	Status
+	at time.Time
+}
+
+// steady replaces the states that could not be read by those last seen.
+func (s *Server) steady(list []Status, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, st := range list {
+		if st.State != "error" {
+			s.seen[st.Name] = seenStatus{st, now}
+			continue
+		}
+		log.Printf("sandbox %s: its state could not be read: %s", st.Name, safeText(st.Detail))
+		if last, ok := s.seen[st.Name]; ok && now.Sub(last.at) < steadyFor {
+			list[i] = last.Status
+			list[i].Pending = nil // the page keeps what it has
+		}
+	}
 }
 
 // pendingInList reads a running sandbox's pending proposals, the agent's
@@ -679,6 +707,7 @@ func (s *Server) endOp(name string, op *sandboxOp, err error) {
 	if s.ops[name] == op {
 		delete(s.ops, name)
 	}
+	delete(s.seen, name)
 	s.mu.Unlock()
 	// A terminal restart leaves the sandbox's files and ports as they are.
 	if op.kind != "restart" {

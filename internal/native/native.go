@@ -133,7 +133,10 @@ func (r *Runtime) inspect(ctx context.Context, kind, name string, v any) (ok boo
 	}
 	var list []json.RawMessage
 	if jerr := json.Unmarshal(out, &list); jerr != nil {
-		return false, errors.Join(err, fmt.Errorf("inspecting %s %s: %w", kind, name, jerr))
+		if err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("inspecting %s %s: %w", kind, name, jerr)
 	}
 	// None is [] and status 1. Docker prints that also when it does not reach
 	// its engine.
