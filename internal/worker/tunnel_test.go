@@ -3,6 +3,7 @@ package worker
 import (
 	"io"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -88,6 +89,9 @@ func TestRenewStuck(t *testing.T) {
 
 // A stranger that keeps opening connections pushes out its own, not the owner's.
 func TestTunnelCrowd(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS has no 127.0.0.2, and workers run on Linux")
+	}
 	owner, config, err := Pair(0)
 	if err != nil {
 		t.Fatal(err)
