@@ -27,7 +27,7 @@ func CarriedKey(o worker.Owner) string { return hex.EncodeToString(o.Worker) }
 // WorkerView is what the sandbox's agents see of its workers.
 type WorkerView struct {
 	Guide      string        `json:"guide,omitempty"` // for an image that does not name it; only in the answer: an older netd refuses a state with it
-	Left       string        `json:"budget_left"`
+	Left       string        `json:"budget_left"`     // in text: an older netd takes no other type
 	MostAtOnce int           `json:"most_workers"`
 	MostHours  float64       `json:"most_hours"`
 	Images     []WorkerImage `json:"images"`

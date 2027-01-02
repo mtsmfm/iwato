@@ -15,13 +15,13 @@ import (
 func TestBook(t *testing.T) {
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	b := Book{}.Copy()
-	b.Budgets["box"] = Budget{Total: Dollars(12), Workers: 2, Longest: 8 * time.Hour}
+	b.Budgets["box"] = Budget{Sources: map[string]Money{"vast": Dollars(12)}, Workers: 2, Longest: 8 * time.Hour}
 	take := func(id string, rate float64, long time.Duration) (Rental, error) {
-		return b.Reserve(Rental{ID: id, Box: "box", Since: now, Offer: Offer{Rate: Dollars(rate)}}, long)
+		return b.Reserve(Rental{ID: id, Box: "box", Source: "vast", Since: now, Offer: Offer{Rate: Dollars(rate)}}, long)
 	}
 	left := func(want float64) {
 		t.Helper()
-		if got := b.Left("box"); got != Dollars(want) {
+		if got := b.Left("box", "vast"); got != Dollars(want) {
 			t.Fatalf("%s is left, not %s", got, Dollars(want))
 		}
 	}
@@ -87,15 +87,15 @@ func TestBook(t *testing.T) {
 func TestTraffic(t *testing.T) {
 	now := time.Unix(1e9, 0)
 	b := Book{}.Copy()
-	b.Budgets["box"] = Budget{Total: Dollars(10), Workers: 3, Longest: 8 * time.Hour}
+	b.Budgets["box"] = Budget{Sources: map[string]Money{"vast": Dollars(10)}, Workers: 3, Longest: 8 * time.Hour}
 	left := func(want float64) {
 		t.Helper()
-		if got := b.Left("box"); got != Dollars(want) {
+		if got := b.Left("box", "vast"); got != Dollars(want) {
 			t.Errorf("%s is left, not %s", got, Dollars(want))
 		}
 	}
 	o := Offer{Rate: Dollars(1), Traffic: Dollars(0.05)}
-	r := Rental{ID: "a", Box: "box", Since: now, Offer: o, TrafficGB: 50, SetupGB: 4}
+	r := Rental{ID: "a", Box: "box", Source: "vast", Since: now, Offer: o, TrafficGB: 50, SetupGB: 4}
 	if _, err := b.Reserve(r, 90*time.Minute); err != nil {
 		t.Fatal(err)
 	}

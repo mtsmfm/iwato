@@ -33,9 +33,9 @@ const Grace = 30 * time.Minute
 
 // Budget is what the owner allows a sandbox.
 type Budget struct {
-	Total   Money         `json:"total"`   // of all its rentals together
-	Workers int           `json:"workers"` // at once
-	Longest time.Duration `json:"longest"` // of one rental
+	Sources map[string]Money `json:"sources"` // of all its rentals at each (ADR 0060)
+	Workers int              `json:"workers"` // at once
+	Longest time.Duration    `json:"longest"` // of one rental
 }
 
 // Rental is a worker of a sandbox, from before the provider is asked until the
@@ -70,7 +70,7 @@ type Rental struct {
 // and before asking a provider for anything that costs money.
 type Book struct {
 	Budgets map[string]Budget `json:"budgets"`
-	Spent   map[string]Money  `json:"spent"` // by the rentals that ended
+	Spent   map[string]Money  `json:"spent"` // by the rentals that ended, by SpentKey
 	Rentals map[string]Rental `json:"rentals"`
 }
 
@@ -94,13 +94,23 @@ func (b Book) Of(box string) []Rental {
 	return out
 }
 
-// Left is what a sandbox may still reserve.
-func (b Book) Left(box string) Money {
-	left := b.Budgets[box].Total - b.Spent[box]
+func SpentKey(box, source string) string { return box + "/" + source }
+
+// Left is what a sandbox may still reserve at a source.
+func (b Book) Left(box, source string) Money {
+	left := b.Budgets[box].Sources[source] - b.Spent[SpentKey(box, source)]
 	for _, r := range b.Of(box) {
-		left -= r.Reserved
+		if r.Source == source {
+			left -= r.Reserved
+		}
 	}
 	return left
+}
+
+// Affords tells whether an offer could be reserved for the need.
+func (b Book) Affords(box, source string, n Need, o Offer) bool {
+	r := Rental{Offer: o, TrafficGB: n.TrafficGB, SetupGB: n.SetupGB}
+	return r.cost(n.For+Grace, n.TrafficGB) <= b.Left(box, source)
 }
 
 var (
@@ -112,15 +122,21 @@ var (
 	errUnknown    = errors.New("no such rental")
 )
 
-// Allows refuses what no offer could be reserved for.
-func (b Book) Allows(box string, long time.Duration) error {
+// Allows refuses what no offer of the source ("": of any) could be reserved for.
+func (b Book) Allows(box, source string, long time.Duration) error {
 	budget := b.Budgets[box]
+	left := b.Left(box, source)
+	if source == "" {
+		for s := range budget.Sources {
+			left = max(left, b.Left(box, s))
+		}
+	}
 	switch {
 	case long <= 0 || long > budget.Longest:
 		return ErrTooLong
 	case len(b.Of(box)) >= budget.Workers:
 		return ErrTooMany
-	case b.Left(box) <= 0:
+	case left <= 0:
 		return ErrOverBudget
 	}
 	return nil
@@ -138,7 +154,7 @@ func (r Rental) cost(long time.Duration, carriedGB float64) Money {
 
 // Reserve adds r for a time, named, or changes nothing.
 func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
-	if err := b.Allows(r.Box, long); err != nil {
+	if err := b.Allows(r.Box, r.Source, long); err != nil {
 		return r, err
 	}
 	of := b.Of(r.Box)
@@ -149,7 +165,7 @@ func (b Book) Reserve(r Rental, long time.Duration) (Rental, error) {
 	if r.Offer.Rate <= 0 || r.Reserved <= 0 { // no price, or one past what Money holds
 		return r, errors.New("the offer has no price")
 	}
-	if r.Reserved > b.Left(r.Box) {
+	if r.Reserved > b.Left(r.Box, r.Source) {
 		return r, ErrOverBudget
 	}
 	for n := 1; ; n++ {
@@ -182,7 +198,7 @@ func (b Book) Extend(id string, ends time.Time, trafficGB float64) error {
 	if more < 0 || more == 0 && trafficGB == 0 { // traffic can be free
 		return errors.New("not more than it has")
 	}
-	if more > b.Left(r.Box) {
+	if more > b.Left(r.Box, r.Source) {
 		return ErrOverBudget
 	}
 	r.Ends, r.Reserved = ends, r.Reserved+more
@@ -224,7 +240,7 @@ func (b Book) Settle(id string, gone time.Time, made bool) error {
 	if made {
 		// The time apart: what is over its part must not take the traffic's.
 		long := min(max(gone.Sub(r.Since), time.Minute), r.Ends.Sub(r.Since)+Grace)
-		b.Spent[r.Box] += min(r.cost(long, float64(r.Carried)/1e9), r.Reserved)
+		b.Spent[SpentKey(r.Box, r.Source)] += min(r.cost(long, float64(r.Carried)/1e9), r.Reserved)
 	}
 	delete(b.Rentals, id)
 	return nil

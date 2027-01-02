@@ -44,9 +44,14 @@ func (w *workers) show(ctx context.Context, box string, wish netd.WorkerWish) ([
 		return nil, err
 	}
 	wish.SetupGB = image.gb + toolsGB
-	all, err := w.offers(ctx, k, wish.Need)
+	all, err := w.offers(ctx, k, box, wish.Need)
 	if err != nil {
 		return nil, err
+	}
+	found := len(all)
+	all = slices.DeleteFunc(all, func(o sourcedOffer) bool { return !k.Book.Affords(box, o.source, wish.Need, o.Offer) })
+	if found > 0 && len(all) == 0 {
+		return nil, budgeted(k.Book, box, rent.ErrOverBudget)
 	}
 	out, alike, now := []netd.WorkerOffer{}, map[string]int{}, time.Now()
 	w.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -64,9 +65,17 @@ func (s *Server) handleWorkerSources(w http.ResponseWriter, r *http.Request) {
 			failErr(w, 400, err)
 			return
 		}
+		shop.told(r.Context()) // the budgets may have changed
 		jsonResponse(w, 200, map[string]bool{"ok": true})
 	default:
 		fail(w, 405, "method not allowed")
+	}
+}
+
+// told has iwato-netd told of a change.
+func (w *workers) told(ctx context.Context) {
+	if err := w.runtime.Sync(context.WithoutCancel(ctx), true); err != nil {
+		log.Printf("workers: telling iwato-netd (it is tried again): %v", english(err))
 	}
 }
 
@@ -99,6 +108,13 @@ func (w *workers) setKey(ctx context.Context, source, key string) error {
 			}
 		}
 		delete(k.Keys, source)
+		for box, b := range k.Book.Budgets {
+			b.Sources = maps.Clone(b.Sources)
+			delete(b.Sources, source)
+			if k.Book.Budgets[box] = b; len(b.Sources) == 0 {
+				delete(k.Book.Budgets, box)
+			}
+		}
 		return nil
 	})
 }
@@ -138,6 +154,14 @@ type workerRow struct {
 	Ends     time.Time `json:"ends"`
 }
 
+// workerMoney is a sandbox's at a source that has a key.
+type workerMoney struct {
+	Name    string  `json:"name"`
+	Dollars float64 `json:"dollars"`
+	Left    float64 `json:"left"`
+	Spent   float64 `json:"spent"`
+}
+
 func dollars(m rent.Money) float64 { return float64(m) / 1e6 }
 
 // The owner's limits on a budget.
@@ -148,7 +172,7 @@ const (
 )
 
 // handleWorkers: GET /api/sandboxes/NAME/workers, POST .../workers/budget
-// {dollars, workers, hours} (dollars is the total; 0: no budget) and POST
+// {dollars, workers, hours} (dollars by source; none: no budget) and POST
 // .../workers/return {name}.
 func (s *Server) handleWorkers(w http.ResponseWriter, r *http.Request, parts []string) {
 	sb, ok := s.sandboxFor(w, parts[:min(len(parts), 2)], 2)
@@ -170,24 +194,31 @@ func (s *Server) handleWorkers(w http.ResponseWriter, r *http.Request, parts []s
 	case r.Method == http.MethodGet && what == "":
 	case r.Method == http.MethodPost && what == "budget":
 		var body struct {
-			Dollars float64 `json:"dollars"`
-			Workers int     `json:"workers"`
-			Hours   float64 `json:"hours"`
+			Dollars map[string]float64 `json:"dollars"`
+			Workers int                `json:"workers"`
+			Hours   float64            `json:"hours"`
 		}
 		if decode(w, r, &body) != nil {
 			fail(w, 400, "invalid request")
 			return
 		}
-		if body.Dollars < 0 || body.Dollars > mostDollars || body.Dollars > 0 && (body.Workers < 1 || body.Workers > mostWorkers || body.Hours <= 0 || body.Hours > mostHours) {
+		sources, sound := map[string]rent.Money{}, true
+		for s, d := range body.Dollars {
+			sound = sound && slices.Contains(workerSources, s) && d >= 0 && d <= mostDollars
+			if d > 0 {
+				sources[s] = rent.Dollars(d)
+			}
+		}
+		if !sound || len(sources) > 0 && (body.Workers < 1 || body.Workers > mostWorkers || body.Hours <= 0 || body.Hours > mostHours) {
 			failCode(w, 400, "worker_budget_invalid", map[string]any{"dollars": mostDollars, "workers": mostWorkers, "hours": mostHours}, "予算の値が範囲の外です。")
 			return
 		}
 		err = shop.change(func(k *workersKept) error {
-			if body.Dollars == 0 {
+			if len(sources) == 0 {
 				delete(k.Book.Budgets, box) // what is rented goes on to its end
 				return nil
 			}
-			k.Book.Budgets[box] = rent.Budget{Total: rent.Dollars(body.Dollars), Workers: body.Workers, Longest: hours(body.Hours)}
+			k.Book.Budgets[box] = rent.Budget{Sources: sources, Workers: body.Workers, Longest: hours(body.Hours)}
 			return nil
 		})
 	case r.Method == http.MethodPost && what == "return":
@@ -206,18 +237,23 @@ func (s *Server) handleWorkers(w http.ResponseWriter, r *http.Request, parts []s
 		return
 	}
 	if r.Method == http.MethodPost {
-		if err := shop.runtime.Sync(context.WithoutCancel(r.Context()), true); err != nil {
-			log.Printf("workers: telling iwato-netd (it is tried again): %v", english(err))
-		}
+		shop.told(r.Context())
 	}
 	k, err := shop.get()
 	if err != nil {
 		failErr(w, 500, err)
 		return
 	}
-	out := map[string]any{"sources": len(k.Keys) > 0, "spent": dollars(k.Book.Spent[box])}
-	if b, ok := k.Book.Budgets[box]; ok {
-		out["budget"] = map[string]any{"dollars": dollars(b.Total), "workers": b.Workers, "hours": b.Longest.Hours(), "left": dollars(max(k.Book.Left(box), 0))}
+	b, ok := k.Book.Budgets[box]
+	sources := []workerMoney{}
+	for _, s := range workerSources {
+		if k.Keys[s] != "" {
+			sources = append(sources, workerMoney{s, dollars(b.Sources[s]), dollars(max(k.Book.Left(box, s), 0)), dollars(k.Book.Spent[rent.SpentKey(box, s)])})
+		}
+	}
+	out := map[string]any{"sources": sources}
+	if ok {
+		out["budget"] = map[string]any{"workers": b.Workers, "hours": b.Longest.Hours()}
 	}
 	rows := []workerRow{}
 	for _, r := range k.Book.Of(box) {
